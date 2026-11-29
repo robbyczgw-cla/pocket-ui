@@ -9,26 +9,64 @@
 pull it off the shelf, click it in, and pick up right where you left off.</p>
 
 <p align="center">
-  <a href="https://pocketui.xyz"><img src="docs/media/hero.webp" width="620" alt="The shelf: Advance Wars ready to continue, the last games as cases and every console as a spine"></a>
+  <a href="https://pocketui.xyz"><img src="docs/media/hero.webp" width="640" alt="pocket-ui in the Cabinet look: Axelay's Super Nintendo box on the top board beside the console and an old TV, and a row of real Super Nintendo box spines on the shelf below"></a>
 </p>
 
 <p align="center">
   <a href="https://pocketui.xyz/install"><b>SD card image for retro handhelds</b></a> ·
   <a href="https://pocketui.xyz/install#android"><b>App for Android</b></a> ·
   <a href="https://pocketui.xyz/try">Try it in your browser</a> ·
-  <a href="https://pocketui.xyz/#trailer">Watch the trailer</a>
+  <a href="https://pocketui.xyz/#trailer">Watch the trailer</a> ·
+  <a href="https://discord.gg/sDqUV4M49g">Discord</a>
 </p>
+
+## Why you'll like it
+
+- **Every game in its real box.** Cartridges, jewel cases and cardboard boxes stand on a real shelf. Hit X to pop a
+  case open, or flip it over to read the back.
+- **Pop it in and play.** The cartridge clicks into the console, the old TV warms up, and you're in. Quit, and
+  everything packs neatly back onto the shelf.
+- **Instant Continue.** Your recent games sit slightly ajar on the shelf. One press drops you right back into the exact
+  moment you left off.
+- **The case knows your progress.** For dozens of classics, flipping the box shows how far you've gotten, read straight
+  from your save: badges, stars, hearts, missions and play clock.
+- **One pause menu for every console.** Eight visual save slots, Earlier to jump back a few minutes, screen frames and
+  CRT looks from Game Boy to GameCube.
+
+## Real boxes from ScreenScraper
+
+Since 0.8, switch on **ScreenScraper** (Settings › Games › Box art & downloads) and your shelf fills with the real
+thing: every spine just as it was printed on the box, real cartridge labels, real box backs and the original game
+manuals. No account needed; a free screenscraper.fr account gives you a higher daily limit.
 
 <table align="center">
   <tr>
-    <td align="center"><img src="docs/media/readme-insert-gba.webp" width="380" alt="Super Mario Advance 2: its box, and the cartridge right at the slot of a purple Game Boy Advance"><br><sub>In it goes: the cartridge clicks into the Game Boy Advance</sub></td>
-    <td align="center"><img src="docs/media/readme-case-back-snes.webp" width="380" alt="The back of the Super Metroid box: a picture from the game, the title screen and a few lines about it"><br><sub>Flip the box over to read the back</sub></td>
+    <td align="center" width="50%"><img src="docs/media/readme-spines-snes.webp" width="380" alt="A Super Nintendo shelf in the Retro look: Harvest Moon's box above a row of real box spines, Harvest Moon's spine pulled out a little"><br><sub>Real spines, just as printed on the box</sub></td>
+    <td align="center" width="50%"><img src="docs/media/readme-label-snes.webp" width="380" alt="The Legend of Zelda: A Link to the Past: its box, and the cartridge with its real label right above a Super Nintendo, an old TV behind it"><br><sub>Real labels on the cartridge, all the way into the console</sub></td>
   </tr>
   <tr>
-    <td align="center"><img src="docs/media/readme-save-slots-snes.webp" width="380" alt="The pause menu over The Legend of Zelda: A Link to the Past: Continue, Save in slot 2 with its picture, Load, Earlier, Options, Save &amp; quit"><br><sub>One pause menu with visual save slots</sub></td>
-    <td align="center"><img src="docs/media/readme-shelf.webp" width="380" alt="A Game Boy Advance shelf in the Retro look: Golden Sun's box above a row of spines"><br><sub>Retro style, one switch away</sub></td>
+    <td align="center"><img src="docs/media/readme-back-pokemon.webp" width="380" alt="The real back of the Pokemon Crystal box, and below it a line read from the save: 6 badges, Typhlosion level 44, game clock 30:47"><br><sub>Flip the box: the real back, and your progress from the save</sub></td>
+    <td align="center"><img src="docs/media/readme-manual-gba.webp" width="380" alt="The cover of the real Metroid Fusion instruction booklet for Game Boy Advance, page 1 of 44, with L1/R1 to turn pages and A to zoom"><br><sub>The original manual, page by page</sub></td>
+  </tr>
+  <tr>
+    <td align="center"><img src="docs/media/readme-series.webp" width="380" alt="Home ordered by series: The Legend of Zelda, 4 games, Nintendo, since 1986, with a stack of its Game Boy and Super Nintendo boxes above a row of series spines from Banjo-Kazooie to Super Mario"><br><sub>Shelves by series: every Zelda together, each in its own case</sub></td>
+    <td align="center"><img src="docs/media/readme-screenscraper.webp" width="380" alt="The Real box pictures card in pocket-ui 0.8.0: Real spines, Real labels, Real box backs and Real manuals to tick one by one, with the free game Tobu Tobu Girl as an example"><br><sub>Pick what you want: spines, labels, backs, manuals</sub></td>
   </tr>
 </table>
+
+Also since 0.8:
+
+- **Shelves by series.** Set Settings › Look › Layout › Order to By series: Zelda, Mario, Sonic, Final Fantasy and every
+  other series of yours on its own shelf, from every console in release order. X opens the series card with its key
+  games, and the biggest series come with a short history.
+- **One shelf per console, whatever its region.** Mega Drive and Genesis, SNES and Super Famicom, NES and Famicom share
+  a shelf, and you pick the name you grew up with.
+- **Smoother N64 on the TrimUI Brick**, Dreamcast in widescreen, and menus in Simplified Chinese, Vietnamese and
+  Japanese.
+- **pocket-ui for Android** starts like the handhelds, wakes straight back into your game, shows its own volume bar and
+  can open its pause menu over other emulator apps (Settings › System › Android extras).
+
+All the details: [CHANGELOG.md](CHANGELOG.md) and the [Releases page](../../releases).
 
 ## Image or app?
 
@@ -38,76 +76,35 @@ pull it off the shelf, click it in, and pick up right where you left off.</p>
     <th width="50%">pocket-ui for Android · app</th>
   </tr>
   <tr>
-    <td valign="top">For retro handhelds from Anbernic, Retroid and AYN: flash a spare microSD card, power on, and boot
-    straight to your shelf like a dedicated console. Your stock system stays untouched; swap cards to switch back. For the
-    TrimUI Brick and Smart Pro, just unzip the TrimUI package onto an empty card. Already on dArkOS? Launch
+    <td valign="top">For retro handhelds from Anbernic, Retroid, AYN and TrimUI: flash a spare microSD card, power on, and
+    boot straight to your shelf like a dedicated console. Your stock system stays untouched; swap cards to switch back.
+    For the TrimUI Brick and Smart Pro, just unzip the TrimUI package onto an empty card. Already on dArkOS? Launch
     <b>pocket-ui beta for dArkOS</b> right from the Ports menu.<br><br>
     <b><a href="https://pocketui.xyz/install">Get the image</a></b> · <a href="../../releases/latest">Releases</a></td>
     <td valign="top">Got an Android handheld with built-in controls, like a Retroid Pocket or AYN Odin 2? Run pocket-ui as
-    a frontend app: same shelf, same instant Continue, classic consoles built right in, and your own emulator apps for PS2,
-    GameCube and more. No flashing needed. Preview build for Android 8 or newer.<br><br>
+    a frontend app: same shelf, same real boxes, same instant Continue, classic consoles built right in, and your own
+    emulator apps for PS2, GameCube and more. No flashing needed. Preview build for Android 8 or newer.<br><br>
     <b><a href="https://pocketui.xyz/install#android">Get the app (APK)</a></b></td>
   </tr>
 </table>
 
-## Why you'll like it
+## And there's more
 
-- **Real game boxes.** Cartridges, jewel cases and cardboard boxes built from photos of the real hardware. Hit X to pop
-  a case open, or flip it over to read the back.
-- **Pop it in and play.** The cartridge clicks home, the old TV warms up, and you're in. Quit, and everything packs
-  neatly back onto the shelf.
-- **Instant Continue.** Your recent games sit slightly ajar on the shelf. One press drops you right back into the exact
-  moment you left off.
-- **The case knows your progress.** For dozens of classics, flipping the box shows how far you've gotten, read straight
-  from your save: badges, stars, hearts, missions and play clock.
-- **One pause menu for every console.** Eight visual save slots, Earlier to jump back a few minutes, screen frames and
-  CRT looks from Game Boy to GameCube.
+- **Retro mode** in one toggle, **Kids Mode**, **Game check** for missing BIOS files and duplicates, and one-press
+  **Wi-Fi updates**.
+- **Pocket Sync** keeps your saves in step between all your Pockets over home Wi-Fi or Tailscale. Pair once with a
+  six-digit code; no PC, no account, no cloud, and it never overwrites a save without asking.
+- **Web companion** (Settings › Connections): browse and edit your library from your phone or computer, drop in ROMs
+  and BIOS files, and see your play history.
+- **Your own RomM server** right on the shelf.
 
-Plus Retro mode in one toggle, phone-to-handheld ROM uploads, your own RomM server right on the shelf, Game check, Kids
-Mode and one-press Wi-Fi updates. [See everything it does](https://pocketui.xyz/features).
-
-Free and open source, with no account and no tracking. Menus in English, German, Spanish, Brazilian Portuguese, French,
-Italian, Korean, Simplified Chinese, Vietnamese and Japanese.
+[See everything it does](https://pocketui.xyz/features). Free and open source, with no account and no tracking. Menus in
+English, German, Spanish, Brazilian Portuguese, French, Italian, Korean, Simplified Chinese, Vietnamese and Japanese.
 
 **Supported systems:** Game Boy, GBC, GBA, NES, SNES, Mega Drive, Master System, Game Gear, PC Engine, PlayStation, N64,
 PSP, Dreamcast, Nintendo DS, Saturn, arcade and PortMaster ports. Stronger handhelds like the AYN Odin 2 also play PS2,
-GameCube, Wii and 3DS. Nintendo DS works great without a touchscreen too: move the stylus with the D-pad, flip layouts
-with one button, and enjoy faster DS play via DSperate on TrimUI and Anbernic H700 handhelds.
-[See what plays on your handheld](https://pocketui.xyz/systems)
-
-## Your Pockets, in step
-
-Play on one handheld tonight and pick up on another tomorrow with the exact same save. **Pocket Sync** keeps saves in
-sync directly from Pocket to Pocket over your home Wi-Fi or Tailscale. No PC, no account, no cloud.
-
-- **Pair once** with a six-digit code. New saves hop over after each session, and waking a Pocket pulls down anything
-  you saved elsewhere.
-- **Add as many Pockets as you own**, with no host or server to manage. A Pocket on the road finds your handheld at home
-  over Tailscale.
-- **Never overwrites your progress.** Played the same game on two handhelds? You pick which save to keep, and the other
-  goes safely into a backup folder.
-- **Clear shelf notices:** see what arrived ("New save from TrimUI Brick · Golden Sun") and check each paired Pocket's
-  last sync.
-- **Where it runs:** pocket-ui OS, the TrimUI package and pocket-ui for Android (Handheld view while open). Turn it on
-  under Settings → Connections → Pocket Sync.
-
-## Your shelf in any browser
-
-Turn on the **web companion** (Settings → Connections → Web companion) to browse your handheld from your phone or
-computer over home Wi-Fi or Tailscale:
-
-- **Full library view:** browse every console and cover, search all games, and edit play status, ratings or notes with
-  instant updates on your handheld.
-- **Easy uploads:** drop in ROMs and they sort into the right system folder (fetching box art automatically when online).
-  Upload BIOS files and PortMaster data just as easily.
-- **Stats and live view:** check play history, battery status and what's currently on your handheld's screen.
-
-Scan a QR code once to pair a browser on your Wi-Fi. The web companion stays completely off until you enable it.
-
-## What's new
-
-Full release notes live on the [Releases page](../../releases), and [CHANGELOG.md](CHANGELOG.md) tracks every version in
-one place. Both pocket-ui OS and the Android app let you know when an update is ready over Wi-Fi.
+GameCube, Wii and 3DS. Nintendo DS works great without a touchscreen too: move the stylus with the D-pad and flip
+layouts with one button. [See what plays on your handheld](https://pocketui.xyz/systems)
 
 ## Get the image
 
@@ -129,7 +126,8 @@ Add games from your phone or computer over Wi-Fi via Settings → Games → Add 
 | **AYN** | Odin 2, Odin 2 Mini, Odin 2 Portal | [Image](https://pocketui.xyz/install#odin), after installing ROCKNIX's boot helper once (it replaces the bootloader; Android apps and data stay). |
 | **TrimUI** | Brick (incl. Brick Hammer); Smart Pro and Brick Pro experimental | [Unzip the TrimUI package onto an empty FAT32 card](https://pocketui.xyz/install#brick); nothing is flashed. |
 | **Retroid, beta** | Pocket 5, Flip 2, Pocket 6, Pocket Nova | [Beta images](https://pocketui.xyz/install#rp5-uefi), see notes below. Some need OpenABL once (it replaces the bootloader; Android apps and data stay). |
-| **R36S, beta** | Genuine R36S (clones aren't covered yet) | [Own card](https://pocketui.xyz/install#r36s) in TF1; your original card stays in TF2 with your games. No Wi-Fi needed, updates come as a zip, and the first start takes up to 10 minutes. |
+| **R36S, beta** | Genuine R36S and the R36XX (other clones aren't covered yet) | [Own card](https://pocketui.xyz/install#r36s) in TF1; your original card stays in TF2 with your games. No Wi-Fi needed, updates come as a zip, and the first start takes up to 10 minutes. |
+| **RK3566, experimental** | One generic card for RK3566 handhelds, not tested on a real handheld yet | [Card and notes](https://pocketui.xyz/install#rk3566); read the notes before flashing. |
 | **Already on dArkOS** | 640×480 dArkOS handhelds, including the R36S | [pocket-ui beta for dArkOS](https://pocketui.xyz/install#darkos): unzip into `ports`; nothing is flashed. |
 | **Already on ROCKNIX** | any of the above | [Install on top in five minutes, remove any time](https://pocketui.xyz/install#way-1) |
 

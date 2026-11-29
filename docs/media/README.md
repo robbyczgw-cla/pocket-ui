@@ -22,14 +22,17 @@ these files. Run it again after a change to the screens.
 | ![Cozy extras](cozy-extras.png) | Settings, Look, Cozy extras: each little touch on or off, with Sealed new games and Progress from saves |
 | ![Look](theme.png) | Settings → Look: layout, colours, style and more, as rows |
 
-The four pictures under the README's hero show the released 0.4 in the Retro look with Cocoa colours and real box art,
-on a 640×480 screen. The insert and the Retro shelf are stills from the 0.4 video (recorded on a handheld); the box back
-and the pause menu are screenshots of pocket-ui 0.4.1 on a virtual RG35XX SP (`scripts/vdev.sh`) with two SNES games.
-They are not made by `readme-shots.sh`.
+The README's hero and the six pictures under "Real boxes from ScreenScraper" show the released 0.8.0 with real box art from ScreenScraper.
+They are frames of the real 0.8.0 app from the 0.8 video takes (frame dumps), not made by `readme-shots.sh`: all but the
+last in the TrimUI Brick's 1024×768 profile, the hero and the Retro shelf in the Retro look with Cocoa colours, the
+series shelf in the default look; the last is the 0.8.0 update card in the Retroid Pocket Mini V2's 1240×1080 profile.
 
 | Picture | Screen |
 |---|---|
-| ![Insert](readme-insert-gba.webp) | The Super Mario Advance 2 cartridge goes into the Game Boy Advance, its box beside it |
-| ![Box back](readme-case-back-snes.webp) | The back of the Super Metroid box: a picture from the game, the title screen and a few lines about it |
-| ![Save slots](readme-save-slots-snes.webp) | The pause menu over A Link to the Past, with Save in slot 2 and its picture |
-| ![Retro shelf](readme-shelf.webp) | A Game Boy Advance shelf in the Retro look |
+| ![Hero](hero.webp) | The Cabinet look: Axelay's Super Nintendo box on the top board beside the console and the old TV, real box spines below |
+| ![Real spines](readme-spines-snes.webp) | A Super Nintendo shelf in the Retro look with real box spines, Harvest Moon selected |
+| ![Real label](readme-label-snes.webp) | A Link to the Past: the cartridge with its real label on its way into the Super Nintendo |
+| ![Real box back](readme-back-pokemon.webp) | The real back of the Pokemon Crystal box with the progress line read from the save |
+| ![Real manual](readme-manual-gba.webp) | Page 1 of the real Metroid Fusion manual |
+| ![Series](readme-series.webp) | Home by series: The Legend of Zelda with a stack of its boxes |
+| ![Real box pictures](readme-screenscraper.webp) | The Real box pictures card of the 0.8.0 update, with Tobu Tobu Girl as the example |
