@@ -36,13 +36,40 @@ uses `update::brick_io::Pacer`; the TrimUI Python policy uses the same constants
 block, flushes and calls `os.fsync`. Link materialization, Unicode font preparation, pinned shared-library
 copies and preserved engine-library copies use that policy too. Validation and decompression never earn
 credit for a later burst. Failed downloads keep their cache for retry.
+`portmaster-extras.txt` pins the shared libraries and tools stock firmware lacks but ports expect, from the same TRIMUI_EX
+revision as Python: libpng16 with a newer zlib, libmpg123 (every Love2D port and PortMaster's own patcher), libjpeg 62/8,
+HarfBuzz, zstd and others, and Info-ZIP `zip` for the GameMaker patch scripts (about 6 MB in all). A fresh install stages
+them with the runtime. They are additive: `ready` compares only the main manifest, so an app update that adds an extra never
+stops installed ports. A catalogue install (`harbourmaster install NAME`, never a card install or removal) first fetches
+missing or changed extras into the cache and checks them, then writes, syncs and renames them into the active runtime
+together, so a library never arrives without the newer one it needs (libpng16 needs zlib 1.2.9); no second progress
+counter. Offline it stops at the first failed download and leaves everything as it was for the next install; a file lost
+later (a card repair) is restored the same way. `portmaster-run` sets `DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1`: stock firmware has no ICU, and the patcher's
+.NET tool (UndertaleModCli) aborts without it. Measured 29.11.2026 on 0.8.0: these gaps stopped Mr. Rescue (Love2D),
+6 Feet Under's patch (gmtoolkit) and the libpng16 ports from starting.
 Python, PortMaster and engine runtimes stay outside `app/`; the card and OTA include only small launch
 helpers, Bash and licence notices. Bash source is always in the separate source ZIP, including beta builds.
 
 `deploy/brick/portmaster/device-env.sh` declares model, glibc 2.33, aarch64, screen and physical sticks.
 The Brick has zero sticks, Pro models two. No desktop OpenGL/Vulkan/armhf capability is advertised.
+Westonpack ports (catalogue runtime `weston_pkg…`) are left out of the TrimUI catalogue: Weston needs a seat (logind or
+seatd and a VT) that stock firmware and the private root lack, and pocket-fb owns the screen; such a port stopped at
+once and waited behind the dimmed shelf until Quit (Alex the Allegator 4, 29.11.2026). ROCKNIX keeps them.
+Ports that are a libretro core run through RetroArch (2048, Quake, Cave Story lr, Rick Dangerous, Mr Boom,
+Dinothawr: `NEEDS_RETROARCH` in `src/ports.rs`, read from their launchers since the catalogue has no field for it) are left
+out too: the card has no RetroArch. A port of either kind installed earlier stays listed only for Remove.
 Firmware `trimui_inputd` supplies `TRIMUI Player1`; its measured SDL map overrides its misleading Xbox ID.
 gptokeyb/gptokeyb2 provide keyboard/mouse controls, and MENU stays with pocket-ui.
+Ports ask ALSA for its `default` device. The firmware's default is a second dmix on the chip (`ipc_key 1111`); while
+pocket-ui's own mixer (`pocket_dmix`, `ipc_key 2121`) holds the chip it fails with "Device or resource busy", which left
+every port silent (measured on 0.8.0). Inside the port's private root, `portmaster-exec` writes the firmware's
+`/etc/asound.conf` followed by `portmaster/asound.conf` and binds the result over `/etc/asound.conf` there (only when the
+firmware file is a regular file; it stays untouched, and mounts on stock are private). Every firmware PCM stays; the
+later `default` (an asym: playback through `pocket_dmix`, capture on the chip) wins, so a port plays beside the UI's
+sounds whatever HOME its script sets. The card's `asoundrc` (start.sh copies it into the
+ports' HOME as `.asoundrc`) has the same `default` for programs outside the root. Both copies of `pocket_dmix` must stay
+identical: dmix clients sharing an ipc_key must agree on the slave settings. Bluetooth headphones are not followed yet:
+a port plays on the speaker while pocket-ui's own sound goes to the headset.
 
 Firmware SDL2 uses the direct `mali` framebuffer driver although the GPU is PowerVR. `portmaster-run`
 registers a native window with `pocket-fb`: hidden UI updates do not cover the game, focus displays the pause
@@ -51,8 +78,12 @@ screen-off stop the private port session, including mappers in another process g
 
 Stock lacks Bash and PID namespaces. `portmaster-exec` builds a temporary chroot with bind mounts below the
 run directory, supplying `/bin/bash` and legacy paths without firmware writes. Its pidof/pkill/killall wrappers
-are limited to this session. An owner watcher outside the paused session compares the UI PID and start time; if it dies, stopped guests are terminated before the supervisor resumes to clean up. It reaps helpers and detaches its own mounts; a failed unmount never triggers
-recursive deletion through a live bind. Symlinks are confined to RAM, not the FAT card.
+are limited to this session. An owner watcher outside the paused session compares the UI PID and start time; if it dies, stopped guests are terminated before the supervisor resumes to clean up. It reaps helpers and detaches every mount below its private root: its own binds and any a port's
+script made there (Westonpack mounts its runtime on the private `/tmp`; Rockbox binds its own card folder to
+`/tmp/rockbox` and never unmounts it), deepest first and lazily. The tree is removed
+only when no mount is left below the root, and the walk never crosses into another filesystem (`FTW_MOUNT`), so a failed
+unmount never triggers recursive deletion through a live bind. Until 0.8.1 only our binds were undone and the walk crossed mounts: on a stock
+Brick a card folder bound to the private `/tmp` was emptied after the port ended (reproduced 29.11.2026 with a dummy port). Symlinks are confined to RAM, not the FAT card.
 
 Build `scripts/brick-portmaster-parts.sh OUT [WORK]` on the ARM build host and pass `BRICK_PORTMASTER_PARTS=OUT`
 to `brick-make-card.sh` (default `$BRICK_PARTS/portmaster`). This builds pinned GNU Bash and our launcher;

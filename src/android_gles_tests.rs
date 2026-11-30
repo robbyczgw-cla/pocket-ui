@@ -87,6 +87,52 @@ fn a_recreated_activity_context_is_never_used_to_activate_the_old_core() {
     drop(original);
 }
 
+#[test]
+fn android_hw_context_teardown_runs_callback_once_before_object_release() {
+    use glow::HasContext;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static DESTROYS: AtomicUsize = AtomicUsize::new(0);
+    unsafe extern "C" fn on_destroy() {
+        DESTROYS.fetch_add(1, Ordering::SeqCst);
+    }
+
+    let _lock = EGL_TEST.lock().unwrap_or_else(|e| e.into_inner());
+    let (gl, _headless) = match crate::headless_gl::context() {
+        Ok(context) => context,
+        Err(error) if std::env::var_os("POCKET_REQUIRE_GL").is_some() => panic!("no headless GLES: {error}"),
+        Err(_) => return,
+    };
+
+    // Explicit `destroy_callback` (CoreSession::drop order) followed by `Drop` (GL object delete):
+    // callback runs once with no GL error, and `Drop` does not invoke it again.
+    DESTROYS.store(0, Ordering::SeqCst);
+    hw::reset();
+    let mut r = Request {
+        kind: 4, reset: None, framebuffer: None, proc_address: None,
+        depth: false, stencil: false, bottom_left: false, major: 3, minor: 0,
+        cache: false, destroy: Some(on_destroy), debug: false,
+    };
+    unsafe { assert_eq!(hw::environment(14, (&mut r as *mut Request).cast()), Some(true)); }
+    let mut core = hw::HwContext::create(8, 8).unwrap().unwrap();
+    core.destroy_callback();
+    assert_eq!(DESTROYS.load(Ordering::SeqCst), 1, "context_destroy runs once on destroy_callback");
+    assert_eq!(unsafe { gl.get_error() }, glow::NO_ERROR);
+    core.destroy_callback();
+    assert_eq!(DESTROYS.load(Ordering::SeqCst), 1, "a second destroy_callback is a no-op");
+    drop(core);
+    assert_eq!(DESTROYS.load(Ordering::SeqCst), 1, "Drop does not re-run context_destroy after destroy_callback");
+    assert_eq!(unsafe { gl.get_error() }, glow::NO_ERROR);
+
+    // Direct `Drop` without prior `destroy_callback`: runs `context_destroy` once before GL deletes.
+    DESTROYS.store(0, Ordering::SeqCst);
+    let core = hw::HwContext::create(8, 8).unwrap().unwrap();
+    drop(core);
+    assert_eq!(DESTROYS.load(Ordering::SeqCst), 1, "Drop runs context_destroy once when destroy_callback was not called");
+    assert_eq!(unsafe { gl.get_error() }, glow::NO_ERROR);
+    hw::reset();
+}
+
 #[allow(dead_code)]
 #[path = "../android/src/play_cards.rs"]
 mod cards;

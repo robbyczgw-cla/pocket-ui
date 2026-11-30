@@ -22,6 +22,8 @@ pub enum Why {
     DamagedOrBios,
     /// The emulator crashed while it loaded the game (`fallback::core_crashed_notice`).
     Crashed,
+    /// The device has no graphics driver for the game yet (`fallback::no_gpu_notice`).
+    NoGpu,
     /// A PortMaster port without its files.
     Port,
     /// Anything else: said already in plain words.
@@ -53,6 +55,9 @@ pub fn why(name: &str, notice: &str) -> Why {
     }
     if rest.starts_with("Its emulator crashed while loading the game.") {
         return Why::Crashed;
+    }
+    if rest.starts_with("This device has no graphics driver") {
+        return Why::NoGpu;
     }
     if rest.starts_with("It may need files or libraries") {
         return Why::Port;
@@ -92,6 +97,7 @@ pub fn sentence(name: &str, notice: &str) -> String {
         Why::DamagedOrBios => {
             format!("{name} can't start. The ROM may be corrupt, or a BIOS is missing. Recopy the game or check Settings › Games › Add games.")
         }
+        Why::NoGpu => format!("{name} can't start yet: this device has no graphics driver for it. Your game is fine."),
         Why::Port => format!("{name} can't start. Check its game card (X) for missing files, or reinstall via Settings › Games › Box art & downloads › PortMaster games."),
         Why::Other => notice.to_string(),
     }
@@ -126,6 +132,16 @@ mod tests {
         let one = not_started_notice_on("psx", "Crash", Some("PlayStation needs a BIOS file in roms/bios: scph5501.bin"));
         let said = sentence("Crash", &one);
         assert!(said.contains("(scph5501.bin). Drop it into roms/bios"), "{said}");
+    }
+
+    #[test]
+    fn no_graphics_driver_says_so_and_that_the_game_is_fine() {
+        let notice = crate::fallback::no_gpu_notice("Mario Kart 64");
+        assert_eq!(why("Mario Kart 64", &notice), Why::NoGpu);
+        let said = sentence("Mario Kart 64", &notice);
+        assert_eq!(said, "Mario Kart 64 can't start yet: this device has no graphics driver for it. Your game is fine.");
+        assert!(!said.contains("corrupt") && !said.contains("BIOS"), "{said}");
+        plain(&said);
     }
 
     #[test]

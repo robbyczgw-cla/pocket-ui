@@ -1483,6 +1483,9 @@ Version	버전
 Free space	남은 공간
 Network	네트워크
 Not connected	연결 안 됨
+Connected · {s}	연결됨 · {s}
+Set up Wi-Fi in EmulationStation's network settings. pocket-ui uses that connection.	EmulationStation의 네트워크 설정에서 Wi-Fi를 설정하세요. pocket-ui는 그 연결을 써요.
+Set up in EmulationStation. Shows whether it is connected.	EmulationStation에서 설정해요. 연결 상태를 표시해요.
 Connected, {s}	연결됨, {s}
 Logs	로그
 Open EmulationStation…	EmulationStation 열기…
@@ -1609,6 +1612,12 @@ Check again	다시 확인
 Install now	지금 설치
 Check for updates automatically	업데이트 자동 확인
 Check automatically	자동 확인
+Send anonymous device model and version	기기 모델과 버전을 익명으로 전송
+Device model & version	기기 모델 및 버전
+Sends only your device model and pocket-ui version once a day. No ID, no game data.	기기 모델과 pocket-ui 버전만 하루에 한 번 보내요. ID나 게임 데이터는 보내지 않아요.
+Send anonymous chip class, memory and version	칩 등급, 메모리 용량과 버전을 익명으로 전송
+Chip, memory & version	칩, 메모리 및 버전
+Sends only your chip class, memory size and pocket-ui version once a day. No ID, no game data.	칩 등급, 메모리 용량과 pocket-ui 버전만 하루에 한 번 보내요. ID나 게임 데이터는 보내지 않아요.
 The battery is at {n}%. Plug in the charger first, so it cannot run out during the update.	배터리가 {n}%예요. 업데이트 중 꺼지지 않도록 먼저 충전기를 연결하세요.
 Install pocket-ui {s}	pocket-ui {s} 설치
 pocket-ui {s} is ready. Your games and settings stay.	pocket-ui {s} 업데이트가 준비됐어요. 게임과 설정은 유지돼요.
@@ -3044,6 +3053,7 @@ Wi-Fi, Bluetooth, USB file transfer, web companion.	Wi-Fi, Bluetooth, USB 파일
 Time, updates, backup and reset, the Tour, the manual, about.	시간, 업데이트, 백업 및 초기화, 둘러보기, 사용 설명서, 정보.
 Web companion	웹 컴패니언
 Browse games, stats and uploads in any browser.	브라우저에서 게임, 플레이 시간, 업로드를 관리해요.
+Browse games and stats in any browser.	브라우저에서 게임과 플레이 시간을 확인해요.
 Lens, smart shelves, labels, Echoes, versions and play history.	Lens, 스마트 선반, 라벨, Echoes, 버전, 플레이 기록.
 !{t} › {t2}	{t} › {t2}
 Motion (R1)	움직임 (R1)
@@ -3875,6 +3885,7 @@ Community rating	커뮤니티 평점
 
 # --- Screenshots (Settings > Games, the game card's row; gallery.rs, app_gallery.rs)
 The pictures you took with HOME + A, newest first.	HOME + A로 찍은 이미지예요. 최신순으로 보여요.
+Screenshots from the pause menu (Options › Screenshot), newest first.	일시정지 메뉴(옵션 › 스크린샷)에서 찍은 스크린샷이에요. 최신순으로 보여요.
 Screenshots ({n})	스크린샷 ({n})
 Newest: {t}	최신: {t}
 Today	오늘
@@ -3885,9 +3896,11 @@ Looking for screenshots…	스크린샷 찾는 중…
 No screenshots yet	아직 스크린샷이 없어요
 No screenshots of this game	이 게임의 스크린샷이 없어요
 Press HOME + A while playing to snap a screenshot. It lands here.	플레이 중 HOME을 길게 누르고 A를 누르면 찍혀요. 여기에 표시돼요.
+While playing, open the pause menu and pick Options › Screenshot. It lands here.	플레이 중 일시정지 메뉴를 열고 옵션 › 스크린샷을 선택하세요. 여기에 표시돼요.
 Shelf picture	선반 이미지
 Delete this screenshot?	이 스크린샷을 삭제할까요?
 Deleted permanently from the SD card.	SD 카드에서 영구적으로 삭제돼요.
+This can't be undone.	되돌릴 수 없어요.
 This screenshot can't be opened	이 스크린샷을 열 수 없어요
 The file may be damaged. You can still delete it with X.	파일이 손상됐을 수 있어요. X로 삭제할 수는 있어요.
 Screenshot deleted	스크린샷 삭제됨
@@ -3991,6 +4004,8 @@ This game has its own settings.	이 게임에는 개별 설정이 적용돼 있�
 Using this console's settings. Changing a row gives this game its own.	이 콘솔의 설정을 사용 중이에요. 항목을 바꾸면 이 게임만의 설정이 생겨요.
 Using the defaults. Changing a row gives this game its own settings.	기본 설정을 사용 중이에요. 항목을 바꾸면 이 게임만의 설정이 생겨요.
 This game plays on another emulator now. These settings apply when it runs on pocket-core.	이 게임은 지금 다른 에뮬레이터로 실행돼요. 이 설정은 pocket-core에서 실행할 때 적용돼요.
+This game plays on {s} now: the emulator's rows apply the next time the game starts, the others when it runs on pocket-core.	이 게임은 지금 {s}로 실행돼요. 그 항목은 다음에 게임을 시작할 때 적용되고, 나머지는 pocket-core에서 실행할 때 적용돼요.
+These settings apply the next time the game starts on {s}.	이 설정은 다음에 {s}에서 게임을 시작할 때 적용돼요.
 This game plays in another app now. These settings apply when pocket-ui's own player runs it.	이 게임은 지금 다른 앱에서 실행돼요. 이 설정은 pocket-ui 자체 플레이어로 실행할 때 적용돼요.
 This emulator has no picture settings here. Its own menu has them.	이 에뮬레이터의 화면 설정은 여기에 없어요. 에뮬레이터 자체 메뉴에서 설정하세요.
 This game starts like the others on this console now.	이제 이 게임은 이 콘솔의 다른 게임과 같은 설정으로 시작돼요.
@@ -5245,6 +5260,7 @@ Brightness and volume in one quick overlay.	선반 위 한 패널에서 밝기�
 Drop games in a ROMs folder, one per system, on device storage or memory card. Add games lists folders and BIOS.	게임은 기기 저장소나 메모리 카드의 ROMs 폴더에 시스템별 폴더로 넣으세요. 게임 추가에서 폴더와 BIOS 파일을 확인할 수 있어요.
 Bigger text and gentle fades. Sets Text size and Motion together.	글자를 키우고 메뉴 전환을 페이드로만 표시해요. 글자 크기와 움직임을 함께 바꿔요.
 Left and right change it.	왼쪽/오른쪽으로 조절해요.
+Left and right change it. On the shelf and in games: hold START and press a volume button.	왼쪽/오른쪽으로 조절해요. 선반과 게임에서는 START를 누른 채 음량 버튼을 누르세요.
 Left and right change it. The device's volume buttons work too.	왼쪽/오른쪽으로 조절해요. 기기의 음량 버튼도 사용할 수 있어요.
 Unlock achievements live in pocket-ui's player and track progress on retroachievements.org.	pocket-ui 자체 플레이어로 실행한 게임에서 업적을 획득해요. 플레이 중 해금 여부가 확인되며 retroachievements.org에 기록돼요.
 Hardcore off: save states work. Hardcore on: states are disabled, games boot from in-game saves, and unlocks count as hardcore. Offline unlocks sync next time you launch online.	하드코어가 꺼져 있으면 스테이트를 쓸 수 있어요. 켜면 스테이트가 꺼지고 게임 내 세이브부터 시작하며, 사이트에 하드코어 업적으로 기록돼요. 오프라인일 때는 해금 기록을 보관했다가 다음에 온라인으로 게임을 시작할 때 전송해요.
@@ -5281,7 +5297,7 @@ Super FX speed (Star Fox)	Super FX 속도 (Star Fox)
 Save states, rewind and cheats work. Offline unlocks queue up and sync next time you play online.	스테이트, 되감기, 치트를 쓸 수 있어요. Wi-Fi가 없으면 해금 기록을 보관했다가 다음에 온라인으로 게임을 시작할 때 전송해요.
 Save states work normally. Offline unlocks queue up and sync next time you play online.	스테이트를 쓸 수 있어요. 연결이 없으면 해금 기록을 보관했다가 다음에 온라인으로 게임을 시작할 때 전송해요.
 Settings at once	설정 바로 열기
-Press START for Settings; L1/R1 switch tabs. Tailscale, SSH and Sync live in Connections.	START로 설정을 바로 열고 L1과 R1로 카테고리를 이동해요. Tailscale, SSH, 동기화는 연결에 있어요.
+Press START for Settings. Use L1 and R1 to switch tabs.	START로 설정을 바로 열고 L1과 R1로 카테고리를 이동해요.
 START, then L1 / R1	START 후 L1 / R1
 Category	카테고리
 No PC paired >	페어링된 PC 없음 >
@@ -5720,6 +5736,7 @@ Forget this browser? You will need a new code from the Pocket.	이 브라우저 
 Search all games	모든 게임 검색
 Your shelf as a picture	내 선반 이미지
 No games on the Pocket yet. Add some under Upload.	Pocket에 아직 게임이 없어요. 업로드에서 추가하세요.
+No games on the Pocket yet.	Pocket에 아직 게임이 없어요.
 first {n}	처음 {n}개
 No game matches “{s}”.	“{s}”에 맞는 게임이 없어요.
 Play status	플레이 상태
@@ -6002,6 +6019,12 @@ Without a computer: Android's Developer options › Wireless debugging on, then 
 Once, from a computer with adb: USB debugging on, the cable in, then type this line:	한 번만, adb가 있는 컴퓨터에서: USB 디버깅을 켜고 케이블을 꽂은 다음 이 줄을 입력하세요:
 Root is ready: pocket-ui uses Magisk for what Shizuku would do.	루트가 준비되었습니다: pocket-ui가 Shizuku 대신 Magisk를 사용합니다.
 Magisk said no, or this device has no root. Press A to ask again.	Magisk가 거부했거나 이 기기에 루트가 없습니다. 다시 물으려면 A를 누르세요.
+Not taken back: Android refused a step, so the grant stays.	회수하지 못했습니다: Android가 한 단계를 거부해서 권한이 그대로 남아 있습니다.
+Android did not give the grant.	Android가 권한을 주지 않았습니다.
+Not taken back: pocket-ui could not read or save its list of Android's old settings, so the grant stays.	회수하지 못했습니다: pocket-ui가 Android의 이전 설정 목록을 읽거나 저장하지 못해서 권한이 그대로 남아 있습니다.
+Press A to try again.	다시 하려면 A를 누르세요.
+To try again, Shizuku or root has to run first. A checks again.	다시 하려면 먼저 Shizuku나 루트가 실행 중이어야 합니다. A로 다시 확인합니다.
+Not fully done: Android refused a step, or pocket-ui could not save its notes. The value shows Android's setting now.	모두 끝나지 않았습니다: Android가 한 단계를 거부했거나 pocket-ui가 메모를 저장하지 못했습니다. 값은 지금의 Android 설정입니다.
 Only with Magisk. A asks Magisk once; allow pocket-ui there.	Magisk가 있을 때만 가능합니다. A를 누르면 Magisk에 한 번 묻습니다. 거기서 pocket-ui를 허용하세요.
 HOME, or SELECT + START, opens pocket-ui's pause menu over games that pocket-ui started in other emulator apps.	HOME 또는 SELECT + START를 누르면 pocket-ui가 다른 에뮬레이터 앱에서 시작한 게임 위에 pocket-ui 일시정지 메뉴가 열립니다.
 A opens Android's accessibility page: turn on pocket-ui pause menu there. Android 13 and newer may first ask you to allow restricted settings in pocket-ui's app info.	A를 누르면 Android 접근성 페이지가 열립니다: 거기서 pocket-ui pause menu를 켜세요. Android 13 이상에서는 먼저 pocket-ui 앱 정보에서 제한된 설정을 허용하라고 할 수 있습니다.
@@ -6213,3 +6236,93 @@ Home groups your games by series, from every console, in release order.	홈에�
 Settings › Look › Layout › Order	설정 › 보기 › 레이아웃 › 정렬
 Example: {s}	예시: {s}
 Nothing is sent before START.	START를 누르기 전에는 아무것도 보내지 않아요.
+
+# --- Game rumble for every game (0.8.1)
+Game rumble	게임 진동
+Off: no game rumbles, whatever its own Rumble says.	끄면 게임별 진동 설정과 관계없이 어떤 게임도 진동하지 않아요.
+Off: no game rumbles, even if its own Rumble is on.	끄면 게임별 진동이 켜져 있어도 어떤 게임도 진동하지 않아요.
+Off: no game rumbles, this one and all others. Also in Settings › Controls.	끄면 이 게임도 다른 게임도 진동하지 않아요. 설정 › 조작에도 있어요.
+Game rumble is off for every game (Settings › Controls). This choice counts once it is on.	모든 게임에서 게임 진동이 꺼져 있어요(설정 › 조작). 다시 켜면 이 설정이 적용돼요.
+Start Android	Android 시작
+Restarts into Android. pocket-ui starts again from a computer.	Android로 다시 시작합니다. pocket-ui는 컴퓨터에서 다시 시작합니다.
+{s} didn't start. This device has no graphics driver for it yet. The game itself is fine.	{s} 게임이 시작되지 않았어요. 이 기기에는 아직 이 게임용 그래픽 드라이버가 없어요. 게임 자체는 문제없어요.
+{s} can't start yet: this device has no graphics driver for it. Your game is fine.	{s} 게임을 아직 시작할 수 없어요. 이 기기에는 이 게임용 그래픽 드라이버가 없어요. 게임은 문제없어요.
+{s} didn't start: this RetroArch can't open games from your folders. Allow it All files access in Android's settings, or install RetroArch from retroarch.com.	{s}을(를) 시작하지 못했습니다: 이 RetroArch는 폴더의 게임을 열 수 없습니다. Android 설정에서 모든 파일 액세스를 허용하거나 retroarch.com에서 RetroArch를 설치하세요.
+Next, hold: OK	다음, 길게: 확인
+Let go to confirm	놓으면 확인
+Older saves	이전 세이브
+Restore an earlier in-game save	이전 세이브 복원
+In-game save	세이브
+There are two synced versions of this save. Choose one in Two versions first.	이 세이브에는 동기화된 버전이 2개 있습니다. 먼저 버전 2개에서 하나를 고르세요.
+Restoring…	복원 중…
+Press A again to restore this save. Your current save is backed up here first, and the next start loads from this save.	A를 한 번 더 누르면 이 세이브를 복원합니다. 현재 세이브는 먼저 여기에 보관되며 다음 실행 시 이 세이브를 불러옵니다.
+Press A to restore the selected save. Your current save is kept here first.	A를 눌러 선택한 세이브를 복원합니다. 현재 세이브는 먼저 여기에 보관됩니다.
+Checking saved versions for this game.	이 게임의 저장된 버전을 확인하는 중입니다.
+No older saves yet	이전 세이브가 아직 없습니다
+Older in-game saves are kept here automatically when a game overwrites them.	게임이 세이브를 덮어쓸 때 이전 세이브가 자동으로 여기에 보관됩니다.
+Restored. Your previous save is kept at the top of this list.	복원했습니다. 직전 세이브는 이 목록 맨 위에 보관되어 있습니다.
+Restored. The next start loads from this save.	복원했습니다. 다음 실행 시 이 세이브를 불러옵니다.
+There are two versions of this save. Choose one in Two versions first.	이 세이브에는 버전이 2개 있습니다. 먼저 버전 2개에서 하나를 고르세요.
+Restore did not finish cleanly. Restart or try again to finish recovery.	복원이 완전히 끝나지 않았습니다. 재시작하거나 다시 시도해 복구를 마치세요.
+Could not finish restoring an older save. Check the SD card before starting.	이전 세이브 복원을 끝내지 못했습니다. 실행 전에 SD 카드를 확인하세요.
+This older save could not be read. Nothing was changed.	이 이전 세이브를 읽지 못했습니다. 아무것도 바뀌지 않았습니다.
+Your current save could not be backed up first. Nothing was changed.	현재 세이브를 먼저 백업하지 못했습니다. 아무것도 바뀌지 않았습니다.
+Could not restore the save. Nothing was changed.	세이브를 복원하지 못했습니다. 아무것도 바뀌지 않았습니다.
+Automatic copies of older in-game saves: at most {s} in all, {n} per game. The oldest go first.	이전 세이브 자동 사본: 전체 최대 {s}, 게임당 {n}개. 가장 오래된 것부터 지워집니다.
+None yet. Kept automatically when a game overwrites its save.	아직 없습니다. 게임이 세이브를 덮어쓸 때 자동으로 보관됩니다.
+Restore from a game's card: X on a game, then Older saves. Never deleted here.	게임 카드에서 복원: 게임에서 X를 누른 뒤 이전 세이브 선택. 여기서는 삭제되지 않습니다.
+Not while a save restore is waiting.	세이브 복원이 대기 중일 때는 할 수 없습니다.
+Another game has this file name and shares its saves or states. Rename one before restoring.	같은 파일 이름의 다른 게임이 세이브나 스테이트를 공유합니다. 복원 전에 하나를 이름 변경하세요.
+Another game has this file name. Rename one before restoring.	같은 파일 이름의 다른 게임이 있습니다. 복원 전에 하나를 이름 변경하세요.
+{s} on its own, with its own saves and pocket-ui's Options. Save in the game before you quit: pocket-ui can't continue it.	{s} 자체 세이브와 pocket-ui 옵션을 쓰는 독립 실행이에요. pocket-ui가 이어서 실행할 수 없으니 종료 전에 게임 안에서 저장하세요.
+Internal resolution. 1x is the PSP's own 480x272; 2x and up look sharper but are harder to run and use more battery.	내부 해상도예요. 1x는 PSP 원래 해상도인 480x272이고, 2x 이상은 더 선명하지만 더 무겁고 배터리를 더 써요.
+When slow: skips up to two frames when the game lags, to keep its speed. Skip 1 and Skip 2 always skip that many frames.	느려질 때: 게임이 뒤처지면 최대 두 프레임까지 건너뛰어 속도를 유지해요. 1장 건너뛰기와 2장 건너뛰기는 항상 그만큼 건너뛰어요.
+Aspect: as large as fits, in the PSP's wide shape.	화면 비율: PSP의 넓은 비율을 유지하며 최대한 크게 표시해요.
+Integer: sharp whole-number steps, smaller, with borders.	정수 배율: 선명한 정수 단위 확대, 더 작고 테두리가 있어요.
+The emulated PSP's CPU. Auto: as the game asks. 333 MHz can smooth out a game's own slowdowns, using more of this device's CPU and battery.	에뮬레이션되는 PSP의 CPU예요. 자동: 게임이 요청하는 대로. 333 MHz는 게임 자체의 느려짐을 부드럽게 할 수 있지만 이 기기의 CPU와 배터리를 더 써요.
+Skip 1	1장 건너뛰기
+Skip 2	2장 건너뛰기
+Shape of the picture. 16:9 only for games made for it.	화면 모양이에요. 16:9는 그에 맞게 만든 게임에만 쓰세요.
+Video plugin	비디오 플러그인
+Internal resolution. 1x is the Dreamcast's own 480 lines; higher looks sharper but is harder to run.	내부 해상도예요. 1x는 드림캐스트 원래의 480줄이고, 높을수록 선명하지만 더 무거워요.
+Super wide	초와이드
+Shape of the picture. Fullscreen fills the screen's width.	화면 모양이에요. 전체 화면은 화면 너비를 가득 채워요.
+Frames per second on screen. With Rice some handhelds can't show it.	화면에 초당 프레임을 표시해요. Rice에서는 일부 휴대기기에서 표시되지 않아요.
+Software (default): most accurate, always at 1x. OpenGL: uses the GPU and allows higher resolutions.	Software (기본값): 가장 정확하고 항상 1x예요. OpenGL: GPU를 써서 더 높은 해상도를 쓸 수 있어요.
+OpenGL only: set Renderer above to OpenGL. Software always runs at 1x.	OpenGL 전용이에요. 위의 렌더러에서 OpenGL을 고르세요. Software는 항상 1x예요.
+Rice (default): fastest and lightest. GLideN64: more accurate in most games and allows higher resolutions.	Rice (기본값): 가장 빠르고 가벼워요. GLideN64: 대부분의 게임에서 더 정확하고 더 높은 해상도를 쓸 수 있어요.
+GLideN64 only (Video plugin above). Screen: matches this screen. 1x: the N64's own 240p; 2x and up are sharper.	GLideN64 전용이에요 (위의 비디오 플러그인). 화면: 이 화면에 맞춰요. 1x: N64 원래의 240p, 2x 이상은 더 선명해요.
+Flycast's widescreen hack: shows more on the sides in 3D games. On: 16:9. Super wide: fills the whole screen.	Flycast의 와이드스크린 핵이에요. 3D 게임에서 양옆을 더 보여줘요. 켜짐: 16:9. 초와이드: 화면 전체를 채워요.
+Normal: skips frames when the game slows down, to keep its speed. Max: skips more.	보통: 게임이 느려지면 속도를 유지하려고 프레임을 건너뛰어요. 최대: 더 많이 건너뛰어요.
+Screen sizes	화면 크기
+How big each DS screen is. The bottom one is the touch screen.	DS 각 화면의 크기예요. 아래 화면이 터치스크린이에요.
+Even	같게
+Top bigger	위 화면 크게
+Bottom bigger	아래 화면 크게
+Bottom only	아래 화면만
+Side by side	나란히
+Hybrid	하이브리드
+Swap screens	화면 바꾸기
+Puts the bottom screen first.	아래 화면을 먼저 보여줘요.
+Scales by whole numbers: sharp pixels, a smaller picture with borders.	정수 단위로 확대해요: 선명한 픽셀, 더 작은 화면과 테두리.
+CRT filter	CRT 필터
+A CRT TV look with scanlines.	스캔라인이 있는 브라운관 TV 느낌이에요.
+Runs the N64's CPU faster: smoother in some games that slow down, can break others.	N64 CPU를 더 빠르게 돌려요. 스스로 느려지는 게임이 부드러워질 수 있지만 다른 게임이 망가질 수 있어요.
+Internal resolution. 1x is the Xbox's own 480p; higher looks sharper but is harder to run.	내부 해상도예요. 1x는 Xbox 원래의 480p이고, 높을수록 선명하지만 더 무거워요.
+Shape of the picture. Native follows the game.	화면 모양이에요. 원본은 게임을 따라요.
+Native	원본
+Screen fit	화면 맞춤
+Center	가운데
+How the two DS screens are arranged. Hybrid: one large screen with both small screens beside it.	DS 두 화면의 배치예요. 하이브리드: 큰 화면 하나와 옆에 작은 두 화면.
+Internal resolution. 1x: the N64's own. Higher: sharper, harder to run.	내부 해상도예요. 1x: N64 원래 해상도. 높을수록 선명하지만 더 무거워요.
+On: stretches the picture to 16:9, for games with a 16:9 mode or widescreen patches.	켜짐: 화면을 16:9로 늘려요. 16:9 모드가 있는 게임이나 와이드스크린 패치용이에요.
+Integer: whole-number steps, sharp. Scale: fits the screen, keeps the shape. Stretch: fills the screen. Center: unscaled.	정수 배율: 정수 단위로 선명하게. 배율: 비율을 유지하며 화면에 맞춰요. 늘리기: 화면을 채워요. 가운데: 확대 없이.
+N64 overclock	N64 오버클럭
+Letterbox	레터박스
+Crop	자르기
+Smooth scaling	부드러운 확대
+Softens the pixels when scaled up.	확대할 때 픽셀을 부드럽게 해요.
+Anti-aliasing	안티앨리어싱
+Smooths the edges of 3D, as the DS does. Off costs less.	DS처럼 3D의 가장자리를 부드럽게 해요. 끄면 더 가벼워요.
+When the game runs slow, DSperate skips drawing frames to keep its speed. Higher skips more.	게임이 느려지면 DSperate가 속도를 유지하려고 프레임 그리기를 건너뛰어요. 높을수록 더 많이 건너뛰어요.
+Sharp pixels, no uneven scaling. Letterbox: smaller, shows everything. Crop: larger, trims the edges.	선명한 픽셀, 고르지 않은 확대 없음. 레터박스: 더 작고 전부 보여요. 자르기: 더 크고 가장자리를 잘라요.

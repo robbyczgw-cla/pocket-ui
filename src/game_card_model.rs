@@ -287,6 +287,8 @@ pub enum RowKind {
     Stickers,
     /// Not Curator's: "Two versions of this game's save. Choose one…" (`sync_conflicts`), first of the rows.
     SaveVersions,
+    /// "Older saves": automatic older versions of the game's in-game save (`save_history`, `app_save_history`).
+    OlderSaves,
     /// "Screenshots (3)": the game's own, after Curator's rows (`app_gallery`).
     Screenshots,
     /// "Manual": the game's real manual from ScreenScraper (`app_manual`), only for a game it lists one for.

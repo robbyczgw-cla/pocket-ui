@@ -140,6 +140,14 @@ pub fn emulator_name(emu: Emu) -> &'static str {
         Emu::Dolphin => "Dolphin",
         Emu::Azahar => "Azahar",
         Emu::Hakux => "hakuX",
+        Emu::OptionsOnly(crate::standalone::OptionsOnly::Ppsspp) => "PPSSPP",
+        Emu::OptionsOnly(crate::standalone::OptionsOnly::DuckStation) => "DuckStation",
+        Emu::OptionsOnly(crate::standalone::OptionsOnly::Mupen64Plus) => "Mupen64Plus",
+        Emu::OptionsOnly(crate::standalone::OptionsOnly::Flycast) => "Flycast",
+        Emu::OptionsOnly(crate::standalone::OptionsOnly::MelonDs) => "melonDS",
+        Emu::OptionsOnly(crate::standalone::OptionsOnly::Gopher64) => "Gopher64",
+        Emu::OptionsOnly(crate::standalone::OptionsOnly::Xemu) => "xemu",
+        Emu::OptionsOnly(crate::standalone::OptionsOnly::Dsperate) => "DSperate",
     }
 }
 
@@ -162,6 +170,7 @@ pub fn read(emu: Emu, system: &str, rom: &Path, disc: Option<&str>, files: &File
         Emu::Dolphin => dolphin(rom, files)?,
         Emu::Azahar => azahar(files)?,
         Emu::Hakux => return Err("hakuX has no settings pocket-ui reads (Pixel Path)".into()),
+        Emu::OptionsOnly(_) => return Err(format!("{} has no settings pocket-ui reads (Pixel Path)", emulator_name(emu))),
     };
     s.emulator = emulator_name(emu).to_string();
     s.system = system.to_string();

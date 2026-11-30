@@ -35,6 +35,26 @@ pub struct Decoder {
 /// How close behind a SELECT press a Guide press counts as InputPlumber's copy of it (both come from one source event).
 pub const GUIDE_ECHO: std::time::Duration = std::time::Duration::from_millis(60);
 
+/// Whether a pad gets the Guide-echo filter (`Decoder::guide_echo`): on an RK3566 board, only InputPlumber's virtual pad,
+/// the DualSense target of ROCKNIX's RK3566 maps (`target_devices: ds5`, USB bus, 054c:0ce6), made through uhid (`virtual_dev`:
+/// its sysfs place is under `/devices/virtual/`; a real DualSense on the USB-C port is not, and keeps its PS button). A pad
+/// whose F key is its own BTN_MODE (AURKNIX's `rocknix-joypad`, "retrogame_joypad", on the MiniLoong Pocket 1) keeps every F
+/// press, also one right after SELECT.
+pub fn guide_echo_for(rk3566: bool, bus: u16, vendor: u16, product: u16, virtual_dev: bool) -> bool {
+    rk3566 && virtual_dev && bus == 0x03 && vendor == 0x054c && product == 0x0ce6
+}
+
+/// Whether an open event device is a virtual one (`/sys/class/input/eventN/device` under `/devices/virtual/`: uhid, uinput),
+/// read once when its reader starts.
+fn is_virtual(dev: &Device) -> bool {
+    use std::os::fd::AsRawFd;
+    std::fs::read_link(format!("/proc/self/fd/{}", dev.as_raw_fd()))
+        .ok()
+        .and_then(|node| node.file_name().map(|n| n.to_string_lossy().into_owned()))
+        .and_then(|event| std::fs::canonicalize(format!("/sys/class/input/{event}/device")).ok())
+        .is_some_and(|p| p.to_string_lossy().contains("/virtual/"))
+}
+
 /// One read's events with BTN_SELECT ahead of BTN_MODE (the order InputPlumber's map sends them in), so the echo filter
 /// sees SELECT first also when both arrive in one report. Nothing else moves.
 pub fn select_before_guide(batch: &mut [InputEvent]) {
@@ -57,7 +77,15 @@ impl Decoder {
         let id = dev.input_id();
         let keys = dev.supported_keys().map(|k| k.iter().map(|k| k.0).collect()).unwrap_or_default();
         let ranges = dev.get_absinfo().map(|a| a.map(|(c, a)| (c.0, a.minimum(), a.maximum())).collect()).unwrap_or_default();
-        Self::with_caps(id.bus_type().0, id.vendor(), id.product(), id.version(), dev.name().unwrap_or(""), keys, ranges)
+        let mut d = Self::with_caps(id.bus_type().0, id.vendor(), id.product(), id.version(), dev.name().unwrap_or(""), keys, ranges);
+        // InputPlumber's pad is a uhid device: only then is a Guide right after SELECT its copy (`guide_echo_for`).
+        d.guide_echo = d.guide_echo && is_virtual(dev);
+        d
+    }
+
+    /// The Guide-echo filter is on for this pad (`guide_echo_for`): then the reader puts SELECT ahead of Guide in a batch.
+    pub fn guide_echo(&self) -> bool {
+        self.guide_echo
     }
 
     pub fn with_caps(bus: u16, vendor: u16, product: u16, version: u16, name: &str, keys: Vec<u16>, ranges: Vec<(u16, i32, i32)>) -> Self {
@@ -78,7 +106,8 @@ impl Decoder {
         // Same two loops as SDL_sysjoystick.c (BTN_JOYSTICK first, then smaller key codes).
         keys.sort_by_key(|k| (*k < 0x120, *k));
         ranges.sort_by_key(|a| a.0);
-        let guide_echo = crate::device::current().model.is_some_and(|m| m.is_rk3566());
+        // Virtual or not is read from the device (`Decoder::new`, `is_virtual`); fixtures are taken as InputPlumber's own.
+        let guide_echo = guide_echo_for(crate::device::current().model.is_some_and(|m| m.is_rk3566()), bus, vendor, product, true);
         let mut out = Self { keys: BTreeMap::new(), axes: BTreeMap::new(), hats: BTreeMap::new(), held: BTreeMap::new(), name: name.into(), backlog: BTreeMap::new(),
             guide_echo, select_down_at: None, guide_dropped: false };
         // The built-in Brick pad borrows the Xbox 360 USB ID. Its measured layout
@@ -685,10 +714,90 @@ mod rk3566_guide_echo_tests {
         assert_eq!(buttons(&got), [(Button::Select, true), (Button::South, true)]);
     }
 
+    /// AURKNIX's rocknix-joypad on the MiniLoong Pocket 1 (`rk3566-miniloong.dts`: "retrogame_joypad", 484b:1101, F as
+    /// BTN_MODE, USB bus by the driver's default): no InputPlumber, so no copy to drop. F pressed right after SELECT is HOME.
+    #[test]
+    fn rocknix_joypad_keeps_an_f_press_right_after_select() {
+        assert!(guide_echo_for(true, 3, 0x054c, 0x0ce6, true), "InputPlumber's DualSense on an RK3566 board");
+        assert!(!guide_echo_for(true, 3, 0x054c, 0x0ce6, false), "a real DualSense on the USB-C port keeps its PS button");
+        assert!(!guide_echo_for(true, 3, 0x484b, 0x1101, false), "rocknix-joypad");
+        assert!(!guide_echo_for(true, 0x19, 0x484b, 0x1101, false), "rocknix-joypad on the host bus");
+        assert!(!guide_echo_for(false, 3, 0x054c, 0x0ce6, true), "a DualSense elsewhere");
+        let mut d = Decoder::with_caps_profile((3, 0x484b, 0x1101, 0x0100), "retrogame_joypad",
+            vec![304, 305, 307, 308, 310, 311, 312, 313, 314, 315, 316, 317, 318], vec![], false)
+            .with_guide_echo(guide_echo_for(true, 3, 0x484b, 0x1101, false));
+        let got: Vec<_> = [at(0, KeyCode::BTN_SELECT, 1), at(20, KeyCode::BTN_MODE, 1), at(90, KeyCode::BTN_MODE, 0), at(100, KeyCode::BTN_SELECT, 0)]
+            .into_iter().flat_map(|e| d.event(0, e)).collect();
+        assert_eq!(buttons(&got), [(Button::Select, true), (Button::Mode, true), (Button::Mode, false), (Button::Select, false)]);
+    }
+
     #[test]
     fn other_devices_keep_select_and_home_together() {
         let mut d = pad(false);
         let got: Vec<_> = [at(0, KeyCode::BTN_SELECT, 1), at(1, KeyCode::BTN_MODE, 1)].into_iter().flat_map(|e| d.event(0, e)).collect();
         assert_eq!(buttons(&got), [(Button::Select, true), (Button::Mode, true)]);
+    }
+}
+
+/// The d-pad hat goes the way the kernel says (input-event-codes: ABS_HAT0Y −1 is up, ABS_HAT0X −1 is left) for every
+/// pad the SDL records match. 2026-11-29 on the RG556: InputPlumber's virtual Xbox 360 pad (045e:028e, version 0x0001)
+/// matched an upstream record with both hat axes flipped, so up was down and left was right in menus, games and the
+/// button test.
+#[cfg(test)]
+mod hat_direction_tests {
+    use super::*;
+
+    const ABS: u16 = 3;
+
+    fn presses(dec: &mut Decoder, code: u16, value: i32) -> Vec<Button> {
+        dec.event(0, InputEvent::new(ABS, code, value)).into_iter()
+            .filter_map(|e| match e { PadEvent::Button { button, pressed: true, .. } => Some(button), _ => None }).collect()
+    }
+
+    /// `hat`: the first ABS_HAT code (ABS_HAT0X = 16 for SDL's hat 0).
+    fn assert_kernel_directions(dec: &mut Decoder, hat: u16, what: &str) {
+        let (x, y) = (hat, hat + 1);
+        for (code, value, want) in [(y, -1, Button::Up), (y, 1, Button::Down), (x, -1, Button::Left), (x, 1, Button::Right)] {
+            assert_eq!(presses(dec, code, value), [want], "{what}: hat {code} = {value}");
+            presses(dec, code, 0);
+        }
+    }
+
+    fn xpad_keys() -> Vec<u16> { vec![304, 305, 307, 308, 310, 311, 314, 315, 316, 317, 318] }
+    fn xpad_axes() -> Vec<(u16, i32, i32)> {
+        vec![(0, -32768, 32767), (1, -32768, 32767), (2, 0, 255), (3, -32768, 32767), (4, -32768, 32767), (5, 0, 255), (16, -1, 1), (17, -1, 1)]
+    }
+
+    /// InputPlumber's Xbox 360 target as ROCKNIX shows it (RG556, 2026-11-29): USB bus, 045e:028e, version 0x0001.
+    #[test]
+    fn inputplumbers_virtual_xbox_360_pad_keeps_up_up_and_left_left() {
+        let mut dec = Decoder::with_caps(3, 0x045e, 0x028e, 0x0001, "Microsoft X-Box 360 pad", xpad_keys(), xpad_axes());
+        assert_kernel_directions(&mut dec, 16, "InputPlumber Xbox 360 pad");
+        // A real wired Xbox 360 pad (xpad, bcdDevice 0x0114) stays as it was.
+        let mut dec = Decoder::with_caps(3, 0x045e, 0x028e, 0x0114, "Microsoft X-Box 360 pad", xpad_keys(), xpad_axes());
+        assert_kernel_directions(&mut dec, 16, "wired Xbox 360 pad");
+    }
+
+    /// The whole class: every record whose d-pad is a hat, decoded for the id it names, keeps the kernel's directions.
+    /// The pad advertises no hat axes here, so only the record itself can bind the d-pad (the decoder's own fallback
+    /// already has the kernel's directions and would hide a wrong or unapplied record).
+    #[test]
+    fn every_hat_record_keeps_the_kernels_directions() {
+        let le = |hex: &str| u16::from_str_radix(&hex[2..4], 16).unwrap() << 8 | u16::from_str_radix(&hex[0..2], 16).unwrap();
+        let sticks: Vec<_> = xpad_axes().into_iter().filter(|a| !(16..=23).contains(&a.0)).collect();
+        let mut checked = 0;
+        for row in DB.lines().filter(|l| !l.starts_with('#') && l.contains(",dpup:h")) {
+            let (guid, rest) = row.split_once(',').unwrap();
+            let name = rest.split(',').next().unwrap();
+            // Records with a name CRC or a name-based id never match the decoder's ids.
+            if guid.len() != 32 || [4, 12, 20, 28].iter().any(|&i| &guid[i..i + 4] != "0000") { continue; }
+            let hat: u16 = row.split(",dpup:h").nth(1).and_then(|r| r.split('.').next()).and_then(|n| n.parse().ok())
+                .unwrap_or_else(|| panic!("unreadable hat in {row}"));
+            let (bus, vendor, product, version) = (le(&guid[0..4]), le(&guid[8..12]), le(&guid[16..20]), le(&guid[24..28]));
+            let mut dec = Decoder::with_caps(bus, vendor, product, version, name, xpad_keys(), sticks.clone());
+            assert_kernel_directions(&mut dec, 16 + 2 * hat, &format!("{name} {guid}"));
+            checked += 1;
+        }
+        assert!(checked > 100, "only {checked} hat records checked");
     }
 }

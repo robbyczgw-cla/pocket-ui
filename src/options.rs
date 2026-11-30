@@ -94,6 +94,9 @@ fn lcd_colours_under_custom(s: &Setting, v: &GameSettings) -> bool {
 }
 
 /// What the row says about its current value: the Look's and the Custom rows' value explanation, else the row's own `desc`.
+/// The Rumble row's line while Game rumble is off for every game.
+pub const RUMBLE_OFF_EVERYWHERE: &str = "Game rumble is off for every game (Settings › Controls). This choice counts once it is on.";
+
 pub fn describe(setting: &Setting, values: Option<&GameSettings>) -> String {
     describe_in(setting, values, crate::device::android_profile())
 }
@@ -107,6 +110,10 @@ pub fn describe_in(setting: &Setting, values: Option<&GameSettings>, android: bo
         let look = values.map_or(look::Look::Clean, |v| v.look());
         let gba_colours = values.is_some_and(|v| v.value_of("lcd_colour") == "on" && applies("lcd_colour", &v.system));
         return look::explain(look, gba_colours).to_string();
+    }
+    // Game rumble off for every game wins over this row (`rumble::effective`): the line says so instead of a strength.
+    if setting.key == "rumble" && !android && !crate::rumble::games_rumble() {
+        return RUMBLE_OFF_EVERYWHERE.to_string();
     }
     let table = value_descs(setting.key);
     let current = values.map_or(setting.choices[setting.default].value, |v| setting.choices[v.index(setting)].value);

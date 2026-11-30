@@ -1,8 +1,6 @@
-Back to NextUI	NextUI로 돌아가기
 Back to NextUI?	NextUI로 돌아갈까요?
 Back to NextUI. Your games, saves and settings stay as they are.	NextUI로 돌아가요. 게임, 세이브, 설정은 그대로 유지돼요.
 Couldn't reach the update server over Tailscale. Is Tailscale on and connected?	Tailscale로 업데이트 서버에 연결할 수 없어요. Tailscale이 켜져 있고 연결되어 있나요?
-The SD card is too full for this update: it needs {n} MB more. Nothing was changed.	SD 카드 공간이 부족해 업데이트할 수 없어요. {n} MB 더 필요해요. 변경된 내용은 없어요.
 The update list names no usable version. Nothing was changed.	업데이트 목록에 사용할 수 있는 버전이 없어요. 변경된 내용은 없어요.
 The update is missing {s}. Nothing was changed.	업데이트에서 {s} 항목을 찾을 수 없어요. 변경된 내용은 없어요.
 The update is not version {s} inside. Nothing was changed.	업데이트 내부가 {s} 버전이 아니에요. 변경된 내용은 없어요.
@@ -30,7 +28,7 @@ F2 button	F2 버튼
 Mute slider	음소거 슬라이더
 The Brick's lights, the F1 and F2 keys and the mute slider.	Brick의 조명, F1·F2 키, 음소거 슬라이더 설정.
 Lights off	조명 끄기
-Light tactile clicks as you browse, and their strength. Game rumble is set in Options.	이동할 때 가벼운 진동과 강도를 설정해요. 게임 진동은 별도예요(일시정지 메뉴 › 옵션).
+Light tactile clicks as you browse, and their strength. Game rumble is the next row.	이동할 때 가벼운 진동과 강도를 설정해요. 게임 진동은 다음 줄에 있어요.
 Left grip	왼쪽 그립
 Right grip	오른쪽 그립
 Middle	중앙
@@ -39,7 +37,6 @@ F2 key	F2 키
 Nothing	없음
 Quick save	빠른 저장
 Quick load	빠른 불러오기
-Pause menu	일시정지 메뉴
 Mutes	음소거
 Does nothing	동작 없음
 Steady	고정
@@ -80,7 +77,6 @@ Wireless pads and headphones. Connected headphones take all audio and hand it ba
 # Settings walk 06.11.: the leave dialog on the Brick's own card
 Restart pocket-ui?	pocket-ui를 재시작할까요?
 Restarts pocket-ui in seconds. Your games, saves and settings stay untouched.	pocket-ui만 몇 초 만에 다시 시작돼요. 게임, 세이브, 설정은 그대로 유지돼요.
-New versions of pocket-ui.	pocket-ui 새 버전.
 User	사용자
 (unchanged)	(변경 없음)
 CPU speed limits for games and menus.	게임과 메뉴에서 프로세서 동작 속도를 설정해요.
@@ -91,12 +87,10 @@ Saves your game and puts the Brick to sleep. Power wakes it straight to the paus
 Turns off only the screen while pausing your game. Power turns it back on.	화면만 꺼지고 게임은 대기해요. 전원 버튼을 누르면 다시 켜져요.
 Saves the game. The power button wakes it.	게임을 저장해요. 전원 버튼을 누르면 깨어나요.
 The power button wakes it.	전원 버튼을 누르면 깨어나요.
-Back to EmulationStation	EmulationStation으로 돌아가기
 Back to EmulationStation?	EmulationStation으로 돌아갈까요?
 pocket-ui closes and EmulationStation comes back. Your games, saves and settings stay as they are.	pocket-ui가 닫히고 EmulationStation으로 돌아가요. 게임, 세이브, 설정은 그대로 유지돼요.
 The starter pack isn't available on dArkOS (pocket-ui only reads dArkOS's folders). Copy games into EASYROMS instead.	dArkOS의 pocket-ui에서는 스타터 팩을 쓸 수 없어요. dArkOS 게임 폴더는 읽기만 가능해요. 대신 dArkOS 폴더(EASYROMS 파티션)에 게임을 복사하세요.
 Set up Wi-Fi in dArkOS. pocket-ui uses the connection dArkOS makes.	dArkOS에서 Wi-Fi를 설정하세요. pocket-ui는 dArkOS의 연결을 그대로 써요.
-Connected · {s}	연결됨 · {s}
 Set up in dArkOS. Shows whether it is connected.	dArkOS에서 설정해요. 연결 상태를 표시해요.
 The clock looks wrong. Play history and the dates on saves will be off until it is set. Set it in dArkOS.	시계가 맞지 않는 것 같아요. 맞추기 전까지 플레이 기록과 세이브 날짜가 어긋나요. dArkOS에서 설정하세요.
 The clock looks wrong, so the update server can't be checked. Set it in dArkOS, or wait for network time over Wi-Fi.	시계가 맞지 않아 업데이트 서버를 확인할 수 없어요. dArkOS에서 맞추거나 Wi-Fi 네트워크 시간을 기다리세요.
@@ -104,3 +98,4 @@ It listens on your Wi-Fi. Set up Wi-Fi in dArkOS; Settings › Connections › W
 Turn on to browse your library in any browser on your Wi-Fi. The URL appears here.	켜면 같은 Wi-Fi의 브라우저에서 라이브러리를 열 수 있어요. 접속 주소가 여기에 표시돼요.
 Pair one in dArkOS, or plug one into the USB-C port. This handheld's own buttons show up here too.	dArkOS에서 페어링하거나 USB-C 포트에 연결하세요. 이 기기의 버튼도 여기에 표시돼요.
 Copy games into dArkOS's EASYROMS folders (one per system), then restart pocket-ui.	dArkOS 폴더(EASYROMS 파티션, 기기별 폴더)에 게임을 복사한 뒤 pocket-ui를 다시 시작하세요.
+Sleep failed. Still on.	절전 모드로 전환하지 못했습니다. 전원이 켜져 있습니다.

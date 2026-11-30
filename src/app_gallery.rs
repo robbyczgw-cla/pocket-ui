@@ -510,8 +510,8 @@ impl App {
         if page.shots().is_empty() {
             let (head, line) = match (page.loaded, &page.scope) {
                 (false, _) => ("Looking for screenshots…", ""),
-                (true, Scope::All) => ("No screenshots yet", "Press HOME + A while playing to snap a screenshot. It lands here."),
-                (true, Scope::Game(_)) => ("No screenshots of this game", "Press HOME + A while playing to snap a screenshot. It lands here."),
+                (true, Scope::All) => ("No screenshots yet", empty_line(pocket_ui::device::android_profile())),
+                (true, Scope::Game(_)) => ("No screenshots of this game", empty_line(pocket_ui::device::android_profile())),
             };
             // A camera with a blank photo above the words once the folder is read (`kit::empty_state`).
             let base = top + 60 + type_scale::grow(37);
@@ -708,7 +708,7 @@ impl App {
         let b1 = y + 60 + type_scale::px(50) as i32 + type_scale::px(28) as i32;
         self.text.draw(c, Face::Body, 28, x, b1, pal().dust, &what);
         let mut by = b1 + type_scale::line(28, 14);
-        for l in self.text.wrap_prose(Face::Body, 28, "Deleted permanently from the SD card.", w).into_iter().take(2) {
+        for l in self.text.wrap_prose(Face::Body, 28, delete_line(pocket_ui::device::android_profile()), w).into_iter().take(2) {
             self.text.draw(c, Face::Body, 28, x, by, pal().chalk, &l);
             by += type_scale::line(28, 8);
         }
@@ -924,4 +924,33 @@ fn made_up_picture(w: u32, h: u32, seed: u32) -> Vec<u8> {
         }
     }
     screenshot::encode_rgb(w, h, &rgb).unwrap_or_default()
+}
+
+/// What an empty gallery says: how a screenshot is made here. Android's player has no HOME + A (Alex 29.11.: HOME
+/// shortcuts wait); its Screenshot is in the pause menu's Options.
+pub(crate) fn empty_line(android: bool) -> &'static str {
+    if android {
+        "While playing, open the pause menu and pick Options › Screenshot. It lands here."
+    } else {
+        "Press HOME + A while playing to snap a screenshot. It lands here."
+    }
+}
+
+/// The delete question's line: on Android the screenshots are in the app's own folder, not on an SD card.
+pub(crate) fn delete_line(android: bool) -> &'static str {
+    if android { "This can't be undone." } else { "Deleted permanently from the SD card." }
+}
+
+#[cfg(test)]
+mod android_line_tests {
+    /// Android's gallery (29.11.2026) names no HOME + A (its player's Screenshot is in Options) and no SD card (the pictures are
+    /// in the app's folder); Linux keeps its lines.
+    #[test]
+    fn android_s_gallery_names_its_own_way_to_a_screenshot() {
+        for line in [super::empty_line(true), super::delete_line(true)] {
+            assert!(!line.contains("HOME + A") && !line.contains("SD card"), "{line}");
+        }
+        assert!(super::empty_line(true).contains("Options"));
+        assert!(super::empty_line(false).contains("HOME + A") && super::delete_line(false).contains("SD card"));
+    }
 }

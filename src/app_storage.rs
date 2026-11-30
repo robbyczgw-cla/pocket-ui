@@ -243,7 +243,7 @@ impl App {
 
     /// The value of the Settings row: the free space when it is known.
     pub(crate) fn storage_list_value(&self) -> String {
-        pocket_ui::settings_values::page(&self.storage.free.map(|f| format!("{} free", storage::size(f))).unwrap_or_default())
+        pocket_ui::settings_values::page(&self.storage.free.map(|f| format!("{} free", storage::size_localized(f))).unwrap_or_default())
     }
 
     // ---- the low-space notice -------------------------------------------------------------------------------------
@@ -360,6 +360,23 @@ impl App {
         self.web_library_changed();
     }
 
+    /// Whether another installed game of this system (shown or hidden) shares `path`'s battery save:
+    /// any same-stem twin when saves are flattened under `saves_dir`, or any same-stem twin in the
+    /// same folder when saves live beside the ROM (respecting case-insensitivity on FAT32/exFAT).
+    fn shares_battery_save(&self, system: &str, path: &Path, saves_dir: Option<&Path>) -> bool {
+        let save_ci = saves_dir
+            .map(pocket_ui::save_history::path_may_be_case_insensitive)
+            .unwrap_or_else(|| path.parent().is_some_and(pocket_ui::save_history::path_may_be_case_insensitive));
+        let twins = self.same_name_games_with_case(system, path, save_ci);
+        if saves_dir.is_some() {
+            return !twins.is_empty();
+        }
+        let Some(dir) = path.parent() else { return false };
+        twins
+            .iter()
+            .any(|other| other.parent().is_some_and(|od| pocket_ui::save_history::same_dir_following_links(od, dir)))
+    }
+
     /// "Delete from the card…": what it takes is worked out on a thread.
     pub(crate) fn card_plan_delete(&mut self) {
         if let Some(why) = self.delete_refused() {
@@ -371,12 +388,15 @@ impl App {
         let Some(open) = self.card.as_ref() else { return };
         let (proxy, es, data) = (self.proxy.clone(), self.es_systems.clone(), self.data_dir.clone());
         let (system, path) = (open.system.clone(), open.path.clone());
+        let saves_dir = own_saves_dir(&path);
         let shared = !self.same_name_games(&system, &path).is_empty();
+        let shared_saves = self.shares_battery_save(&system, &path, saves_dir.as_deref());
         self.storage.plan = None;
         std::thread::spawn(move || {
             let protected = protected_folders(&es, &data);
             let states = pocket_ui::slots::states_dir();
-            let plan = game_files::plan(&system, &path, &Places { states: &states, data: &data, protected: &protected, shared, saves_dir: own_saves_dir(&path) });
+            let history = Some((pocket_ui::save_history::default_root(), pocket_ui::save_history::default_save_root()));
+            let plan = game_files::plan(&system, &path, &Places { states: &states, data: &data, protected: &protected, shared, shared_saves, saves_dir, history });
             let _ = proxy.send_event(UserEvent::Storage(Event::Planned(path, plan)));
         });
     }
@@ -388,7 +408,7 @@ impl App {
             game_bytes: p.game_bytes(),
             files: p.game.len(),
             names: p.game.iter().take(2).map(|i| i.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()).collect(),
-            kept_files: p.saves.len() + p.states.len(),
+            kept_files: p.saves.len() + p.states.len() + p.history.len(),
             kept_bytes: p.kept_bytes(),
         });
         open.card.delete_info(info.map_err(|e| e.clone()), synced);
@@ -434,12 +454,15 @@ impl App {
             return Err("Games can't be deleted on this device: their folder is read only.".into());
         }
         let (proxy, es, data) = (self.proxy.clone(), self.es_systems.clone(), self.data_dir.clone());
+        let saves_dir = own_saves_dir(&path);
         let shared = !self.same_name_games(&system, &path).is_empty();
+        let shared_saves = self.shares_battery_save(&system, &path, saves_dir.as_deref());
         println!("library: deleting {} from the web companion{}", path.display(), if with_saves { ", with saves and states" } else { "" });
         std::thread::spawn(move || {
             let protected = protected_folders(&es, &data);
             let states = pocket_ui::slots::states_dir();
-            let result = game_files::plan(&system, &path, &Places { states: &states, data: &data, protected: &protected, shared, saves_dir: own_saves_dir(&path) }).and_then(|plan| game_files::delete(&plan, with_saves, &protected));
+            let history = Some((pocket_ui::save_history::default_root(), pocket_ui::save_history::default_save_root()));
+            let result = game_files::plan(&system, &path, &Places { states: &states, data: &data, protected: &protected, shared, shared_saves, saves_dir, history }).and_then(|plan| game_files::delete(&plan, with_saves, &protected));
             let _ = proxy.send_event(UserEvent::Storage(Event::Deleted(path, result)));
         });
         Ok(())
@@ -484,7 +507,7 @@ impl App {
                 }
                 self.storage.changed();
                 let name = name.unwrap_or_else(|| path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
-                self.toast = Some((format!("Deleted {name}: {} freed.", storage::size(freed)), Instant::now()));
+                self.toast = Some((format!("Deleted {name}: {} freed.", storage::size_localized(freed)), Instant::now()));
                 self.history_card_closed(&path);
             }
         }
@@ -541,6 +564,7 @@ impl App {
                         Row::Free => "Free on the SD card".to_string(),
                         Row::Kind(k) => k.label().to_string(),
                         Row::Earlier => "Earlier states".to_string(),
+                        Row::SaveHistory => "Older saves".to_string(),
                         Row::Hidden => "Hidden games".to_string(),
                         Row::Health => "SD card check".to_string(),
                     };
@@ -548,7 +572,7 @@ impl App {
                     (name, page.value(*r), alert)
                 })
                 .collect(),
-            View::Systems => page.usage.as_ref().map_or_else(Vec::new, |u| u.systems.iter().map(|(n, b)| (n.clone(), storage::size(*b), false)).collect()),
+            View::Systems => page.usage.as_ref().map_or_else(Vec::new, |u| u.systems.iter().map(|(n, b)| (n.clone(), storage::size_localized(*b), false)).collect()),
             View::Hidden => page
                 .hidden
                 .iter()
@@ -718,7 +742,7 @@ impl App {
         let Some(open) = self.card.as_mut() else { return true };
         let info = || DeleteInfo { game_bytes: 2_310_000_000, files: 3, names: vec!["Racer.cue".into(), "Racer (Track 1).bin".into()], kept_files: 4, kept_bytes: 41_200_000 };
         if matches!(mode, "delete" | "delete-one" | "armed" | "saves" | "working" | "error") {
-            open.card.mode = Mode::Delete(pocket_ui::game_card::DeleteSheet { info: None, with_saves: false, sel: 1, armed: false, synced: false, busy: false });
+            open.card.mode = Mode::Delete(pocket_ui::game_card::DeleteSheet { info: None, with_saves: false, sel: 1, armed: false, synced: false, busy: false, a_ready_at: None });
             match mode {
                 "working" => {}
                 "error" => open.card.delete_info(Err("The game's file is no longer on the SD card.".into()), false),

@@ -59,6 +59,7 @@ fn painter_of(at: &str) -> &'static str {
             "port performance" => "port perf",
             "screenshots" => "gallery",
             "save versions" => "conflicts",
+            "older saves" => "save history",
             "console" => "console",
             "search" => "search",
             _ => "?",

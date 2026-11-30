@@ -769,7 +769,7 @@ pub static FEATURES: &[Feature] = &[
         id: "settings_at_once",
         title: "Settings at once",
         plain: "Settings at once",
-        line: "Press START for Settings; L1/R1 switch tabs. Tailscale, SSH and Sync live in Connections.",
+        line: "Press START for Settings. Use L1 and R1 to switch tabs.",
         place: "START, then L1 / R1",
         guide: "settings.md#open-settings",
         since: "0.4.1",
@@ -786,7 +786,7 @@ pub static FEATURES: &[Feature] = &[
 /// NextUI stay hidden (`device::hides`).
 #[cfg(not(feature = "brick"))]
 pub fn available() -> impl Iterator<Item = (usize, &'static Feature)> {
-    available_on(crate::device::current().has_sticks(), false)
+    available_on(crate::device::current().offers_stick_lights(), false)
 }
 
 #[cfg(feature = "brick")]
@@ -903,6 +903,9 @@ pub const ANDROID_LINES: &[(&str, &str)] = &[
 
 /// A feature card's line as it reads on this device (`ANDROID_LINES`).
 pub fn line_in(f: &Feature, android: bool) -> &'static str {
+    if f.id == "perf_fan" && crate::device::no_fan() {
+        return "Processor speed, in games and in menus.";
+    }
     ANDROID_LINES.iter().find(|(id, _)| *id == f.id).filter(|_| android).map_or(f.line, |(_, line)| *line)
 }
 
@@ -1816,6 +1819,19 @@ pub fn row_back(c: &mut Canvas, (x, y, w, h): (i32, i32, i32, i32), stripe: u32,
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn settings_tour_points_to_tabs_on_profiles_with_and_without_linux_services() {
+        let card = super::FEATURES.iter().find(|card| card.id == "settings_at_once").unwrap();
+        for android in [true, false] {
+            let line = super::line_in(card, android);
+            assert!(["START", "L1", "R1"].iter().all(|button| line.contains(button)), "{line}");
+            for service in ["Tailscale", "SSH", "Sync"] {
+                assert!(!line.contains(service), "{line}");
+            }
+        }
+    }
+
     use super::*;
 
     #[test]

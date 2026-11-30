@@ -127,6 +127,35 @@ grep -q "^nav_carry=" "$TMP/full-pre.txt" && ok "pre receipt says whether the na
 POCKETUI_TEST_QUICK=1 POCKETUI_TEST_STATES=sample POCKETUI_SNAPSHOT_CACHE_DIR="$TMP/foreign-cache" fullpre 0
 expect "pre clears inherited samples/cache for all release extras" 0 'PRE-RELEASE: ok'
 
+# --- pre-release.sh --part / --with-part (30.11.2026: text-fit on a second host beside the full run) ----------------------
+part() { : >"$RELEASE_FIXTURE_CALLS"; OUT=$(bash "$F/scripts/pre-release.sh" --only "$1" --part "$2" --logs "$TMP/part-logs" "$F" 2>&1); RC=$?; }
+withpart() { : >"$RELEASE_FIXTURE_CALLS"; OUT=$(PRE_PART_WAIT=${2:-0} bash "$F/scripts/pre-release.sh" --with-part "$1" --receipt "$TMP/wp-pre.txt" --logs "$TMP/wp-logs" "$F" 2>&1); RC=$?; }
+part text-fit "$TMP/part-tf.txt"; expect "a part runs its step and names its file" 0 'pre-release: part .*part-tf.txt'
+grep -qx 'kind=pre-release-part' "$TMP/part-tf.txt" && grep -qx 'result=ok' "$TMP/part-tf.txt" && grep -qx "commit=$SHA" "$TMP/part-tf.txt" && grep -qx 'steps=text-fit:ok' "$TMP/part-tf.txt" \
+    && ok "the part file names kind, result, commit and its step" || bad "part file" "$(cat "$TMP/part-tf.txt")"
+grep -q -- '-- --ignored$' "$RELEASE_FIXTURE_CALLS" && ! grep -q -- '--include-ignored' "$RELEASE_FIXTURE_CALLS" && ! grep -q full-gate "$RELEASE_FIXTURE_CALLS" \
+    && ok "a part uses the full run's selection (release ignores only) and runs no full suite" || bad "part selection" "$(cat "$RELEASE_FIXTURE_CALLS")"
+printf '// dirty\n' >> "$F/src/lib.rs"; part text-fit "$TMP/part-dirty.txt"; expect "a part of a dirty checkout is refused (it would name the clean tree)" 2 'uncommitted changes'
+[ ! -e "$TMP/part-dirty.txt" ] && ok "no part file for a dirty checkout" || bad "a dirty checkout wrote a part"; git -C "$F" checkout -q -- src/lib.rs
+mkdir -p "$TMP/caller"; cp "$TMP/part-tf.txt" "$TMP/caller/rel-part.txt"
+OUT=$(cd "$TMP/caller" && PRE_PART_WAIT=0 bash "$F/scripts/pre-release.sh" --with-part text-fit:rel-part.txt --receipt "$TMP/rel-pre.txt" --logs "$TMP/rel-logs" "$F" 2>&1); RC=$?
+expect "a relative part file is found from the caller's directory, not the tree's" 0 'text-fit ok from its part'; rm -f "$TMP/rel-pre.txt"
+sed 's/^commit=.*/commit=0000/' "$TMP/part-tf.txt" > "$TMP/part-old.txt"
+withpart "text-fit:$TMP/part-old.txt" 0; expect "a part of an earlier commit is waited past, then red" 1 'text-fit RED'
+part nav "$TMP/part-nav.txt"; expect "nav stays in the full run (its evidence is host-bound)" 2 'full-suite and nav stay in the full run'
+OUT=$(bash "$F/scripts/pre-release.sh" --part "$TMP/x.txt" "$F" 2>&1); RC=$?; expect "--part needs --only" 2 '--part needs --only'
+withpart "text-fit:$TMP/part-tf.txt"; expect "the full run takes the step from its part" 0 'text-fit ok from its part'
+grep -q '^steps=.*full-suite:ok' "$TMP/wp-pre.txt" && grep -q '^steps=.*text-fit:ok@' "$TMP/wp-pre.txt" && ok "the receipt records the full suite and the part's step" || bad "receipt steps" "$(cat "$TMP/wp-pre.txt")"
+grep -q full-gate "$RELEASE_FIXTURE_CALLS" && ! grep -q -- '--test long_titles' "$RELEASE_FIXTURE_CALLS" && printf '%s\n' "$OUT" | grep -q 'text-fit left to its part' \
+    && ok "the full run leaves text-fit to the part" || bad "text-fit ran twice" "$OUT"
+rm -f "$TMP/wp-pre.txt"; sed 's/^tree=.*/tree=0000/' "$TMP/part-tf.txt" > "$TMP/part-other.txt"
+withpart "text-fit:$TMP/part-other.txt"; expect "a part of another tree is red" 1 'text-fit RED \(its part .* is not a part of commit'
+[ ! -e "$TMP/wp-pre.txt" ] && ok "no receipt with a foreign part" || bad "receipt with a foreign part"
+sed 's/^steps=.*/steps=text-fit:red/; s/^result=.*/result=red/' "$TMP/part-tf.txt" > "$TMP/part-red.txt"
+withpart "text-fit:$TMP/part-red.txt"; expect "a red part makes the full run red" 1 'PRE-RELEASE: RED: text-fit'
+withpart "text-fit:$TMP/part-none.txt" 0; expect "a part that never arrives is red" 1 'text-fit RED \(its part .* never arrived\)'
+withpart "full-suite:$TMP/part-tf.txt"; expect "the full suite is never left to a part" 2 'STEP one of docs release-text text-fit brick bookkeeping'
+
 fresh() { OUT=$(RELEASE_FIXTURE_RED="$1" sh "$F/scripts/full-suite.sh" --receipt "$TMP/fresh.json" "$F" 2>&1); RC=$?; }
 cutcheck() { OUT=$(python3 "$ROOT/scripts/pre-cut-check.py" --repo "$F" --main "$1" --receipt "$2" 2>&1); RC=$?; }
 cutcheck "$SHA" "$TMP/missing.json"; expect "cut refused without receipt" 2 'PRE-CUT: REFUSED'

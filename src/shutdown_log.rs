@@ -118,15 +118,48 @@ fn kernel_tail(kmsg: &Path, n: usize) -> Vec<String> {
     lines.into()
 }
 
-/// How a command ended, for the log: "exit 0", "exit 1", "killed by signal 15", "not started: …".
+/// How long the power command (`systemctl poweroff|reboot`) may take before it counts as failed. It returns at once
+/// when systemd takes the job; one that hangs (logind behind a hung bus, RG556 29.11.2026) left the device in
+/// "Switching off…" for good, with every later power request ignored. Past the limit the screen says it didn't work.
+pub const POWER_COMMAND_LIMIT: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// How a command ended, for the log: "exit 0", "exit 1", "killed by signal 15", "not started: …", "no answer in 60s".
 pub fn run_and_describe(cmd: &str) -> (bool, String) {
-    match std::process::Command::new("sh").arg("-c").arg(cmd).status() {
-        Ok(s) if s.success() => (true, "exit 0".into()),
-        Ok(s) => match s.code() {
-            Some(c) => (false, format!("exit {c}")),
-            None => (false, format!("{s}")),
-        },
-        Err(e) => (false, format!("not started: {e}")),
+    run_and_describe_within(cmd, POWER_COMMAND_LIMIT)
+}
+
+/// `run_and_describe` with its own limit. Not `proc::status_with_timeout`: the tests' stand-in power commands
+/// (`echo poweroff >> …`) must run under the mock, as they always did.
+fn run_and_describe_within(cmd: &str, limit: std::time::Duration) -> (bool, String) {
+    use std::os::unix::process::CommandExt;
+    let child = std::process::Command::new("sh").arg("-c").arg(cmd).process_group(0).spawn();
+    let mut child = match child {
+        Ok(c) => c,
+        Err(e) => return (false, format!("not started: {e}")),
+    };
+    let end = std::time::Instant::now() + limit;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(s)) => break s,
+            Ok(None) if std::time::Instant::now() >= end => {
+                // SAFETY: kill(2) with a negative pid signals only the group this child leads.
+                unsafe { libc::kill(-(child.id() as i32), libc::SIGKILL) };
+                let _ = child.kill();
+                // Reaped beside, not here: a child stuck in the kernel (a hung bus) doesn't die at once, and the screen
+                // must say the power command failed now (Sol review 29.11.2026).
+                std::thread::spawn(move || {
+                    let _ = child.wait();
+                });
+                return (false, format!("no answer in {}s, stopped", limit.as_secs()));
+            }
+            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(20)),
+            Err(e) => return (false, format!("not waited for: {e}")),
+        }
+    };
+    match status.code() {
+        Some(0) => (true, "exit 0".into()),
+        Some(c) => (false, format!("exit {c}")),
+        None => (false, format!("{status}")),
     }
 }
 
@@ -239,6 +272,10 @@ mod tests {
     #[test]
     fn a_command_is_described_by_how_it_ended() {
         assert_eq!(run_and_describe("true"), (true, "exit 0".into()));
+        // A power command that hangs is stopped and reported (Sol review 29.11.2026): never "Switching off…" for good.
+        let t = std::time::Instant::now();
+        assert_eq!(run_and_describe_within("sleep 20", std::time::Duration::from_millis(200)), (false, "no answer in 0s, stopped".into()));
+        assert!(t.elapsed() < std::time::Duration::from_secs(5));
         assert_eq!(run_and_describe("exit 3"), (false, "exit 3".into()));
         let (ok, text) = run_and_describe("kill -9 $$");
         assert!(!ok && text.contains("signal"), "{text}");

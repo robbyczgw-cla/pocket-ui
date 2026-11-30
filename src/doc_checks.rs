@@ -514,6 +514,10 @@ fn the_pause_menu_table_matches_the_menu_of_each_emulator() {
             // hakuX while its core has no save states: the line in place of Save and Load.
             let saves = pocket_ui::pause_saves::Saves::of(Saver::Standalone, false, Some(pocket_ui::hakux::NO_STATES));
             ("hakuX", (super::main_items(false, saves, false), saves))
+        } else if kind.starts_with("PSP (PPSSPP)") {
+            // PPSSPP, DuckStation, Mupen64Plus, Flycast on their own: the other emulators' menu, with their own Options page
+            // (`Emu::OptionsOnly`).
+            ("ppsspp", page(Saver::Other, false))
         } else if kind.starts_with("RetroArch") {
             ("retroarch", page(Saver::RetroArch, false))
         } else if kind.starts_with("PortMaster") {
@@ -529,7 +533,7 @@ fn the_pause_menu_table_matches_the_menu_of_each_emulator() {
         assert_eq!(doc, code, "docs/user/pause-menu.md, the row {kind:?}");
         seen.insert(key);
     }
-    let kinds = if pocket_ui::achievements::hardcore::OFFERED { 9 } else { 8 };
+    let kinds = if pocket_ui::achievements::hardcore::OFFERED { 10 } else { 9 };
     assert_eq!(seen.len(), kinds, "docs/user/pause-menu.md: a row for each kind of emulator, {seen:?}");
     // What Quit does is a setting, not a row: the guide names it beside Quit.
     let name = super::SETTINGS.iter().find(|s| matches!(s.1, super::Opens::RememberQuit)).expect("the Settings row").0;

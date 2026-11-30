@@ -306,6 +306,30 @@ def settings(d, look):
         json.dump(s, fh)
 
 
+def afternoon(mock_now):
+    """The fixed clock (Unix seconds) falls where the room's light is "as made" (src/room_light.rs DAY, 13:00-16:30),
+    in the zone the x86 walks paint in (the machine's)."""
+    t = time.localtime(int(mock_now))
+    return 13 * 60 <= t.tm_hour * 60 + t.tm_min < 16 * 60 + 30
+
+
+def android_settings(look, hidden, mock_now):
+    """The Android card's settings.json. The x86 walks take the fixed clock the kit gives them (POCKETUI_MOCK_NOW, 13:53);
+    the Android copy runs on the device's own clock, and the room's light and the TV's evening glow follow it
+    (room_light, tv_glow): 28.11.2026 at 05:28 the Schrank was 21.5 % lit against 29.7 % in a reference made at 18:31.
+    With a fixed clock asked for, those two extras are off there: their neutral light is the afternoon's ("as made",
+    13:00-16:30), the light the x86 walks paint at 13:53."""
+    extras = {"cabinet_tv": True, "tv_plays_game": False, "tv_switch_on": True, "sealed_new_games": False}
+    if mock_now and not afternoon(mock_now):
+        print(f"kern-walk: note: the fixed clock {time.strftime('%H:%M', time.localtime(int(mock_now)))} is not in the "
+              "afternoon (13:00-16:30): the x86 walks paint its light, Android paints the neutral one", file=sys.stderr)
+    if mock_now:
+        # (the Window's sky follows the clock too; it is not drawn since 0.6, off here for when it comes back)
+        extras.update(time_of_day_light=False, evening_tv_glow=False, window=False)
+    return {"onboarded": True, "seen_version": "9.9.9", "theme": look, "animations": "cozy", "motion": "full",
+            "where_was_i": True, "extras": extras, "hidden_systems": hidden}
+
+
 # --- one walk on one device -----------------------------------------------------------------------------------------
 class Session:
     """pocket-fb on a file and pocket-ui (with pocket-core) inside it, with their own /tmp."""
@@ -618,7 +642,10 @@ class Android:
         self.stop_watch, self.abort, self.running_before = True, None, set()
 
     def sh(self, cmd, check=True, timeout=60):
-        r = subprocess.run(self.adb + ["shell", cmd], capture_output=True, text=True, timeout=timeout)
+        try:
+            r = subprocess.run(self.adb + ["shell", cmd], capture_output=True, text=True, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            raise ToolAbort(f"adb shell {cmd[:80]}: no answer in {timeout:.0f} s")
         if check and r.returncode != 0:
             raise ToolAbort(f"adb shell {cmd[:80]}: {r.stderr.strip() or r.stdout.strip()}")
         return r.stdout
@@ -665,6 +692,7 @@ class Android:
             cover(os.path.join(work, "card", f"cover{i}.png"), i)
         # The games folder inside the package's own external folder, which Android makes (owned by the package) when the
         # view first starts; one made by the shell before that stays unreadable to the app ("no games").
+        self.wake()
         self.sh(f"am start -n {self.pkg}/xyz.pocketui.app.HandheldActivity --es updateUrl http://127.0.0.1:9/none.json")
         t0 = time.monotonic()
         while self.sh(f"ls -d /sdcard/Android/data/{self.pkg}/files", check=False).strip() == "":
@@ -674,24 +702,49 @@ class Android:
         # Every system the copy knows (its es_systems.cfg, by id: "gamecube", not the folder "gc") is hidden but ours,
         # so none of the owner's games is on its shelf (21.11.2026: folder names hid nothing, a press started his
         # GameCube game in his Dolphin).
-        cfg = self.sh(f"run-as {self.pkg} cat files/handheld/es_systems.cfg", check=False)
-        names = re.findall(r"<name>([^<]+)</name>", cfg)
+        names = self.systems()
         if self.system not in names:
             raise ToolAbort(f"the copy's es_systems.cfg does not list {self.system} ({len(names)} systems)")
-        self.hidden = sorted(set(names) - {self.system})
+        # The folders' names stay hidden too: an unknown name hides nothing, a missing one could show the owner's games.
+        self.hidden = sorted((set(names) | set(self.hidden)) - {self.system})
         self.sh(f"am force-stop {self.pkg}")
         self.sh(f"rm -rf {self.tmp}; mkdir -p {self.tmp} {self.games}/{self.system}")
         self.adb_run("push", rom, os.path.join(work, "card", "cover0.png"), os.path.join(work, "card", "cover1.png"), self.tmp + "/")
         for i, g in enumerate(GAMES):
             self.sh(f"cp {self.tmp}/game{self.ext} '{self.games}/{self.system}/{g}{self.ext}'")
 
+    def wake(self, limit=5.0):
+        """The screen on, right before an activity starts: an Android that dozes starts none (29.11.2026: the Mini V2 lay
+        with its screen off, the view never wrote its systems and the walk stopped). WAKEUP only wakes, never the power
+        key; the screen goes off again by the owner's own timeout."""
+        end = time.monotonic() + limit
+        self.sh("input keyevent KEYCODE_WAKEUP", timeout=limit)
+        while True:
+            left = end - time.monotonic()
+            if left <= 0:
+                raise ToolAbort("the screen did not wake (mWakefulness is not Awake)")
+            if "mWakefulness=Awake" in self.sh("dumpsys power", check=False, timeout=left):
+                return
+            time.sleep(min(0.3, max(0.0, end - time.monotonic())))
+
+    def systems(self, limit=30.0):
+        """The system ids of the QA copy's es_systems.cfg, once the view has written all of it (its closing </systemList>):
+        the file comes a moment after the view's folder (29.11.2026: read at once it was empty), and is not written
+        atomically, so a part of it is never taken. [] when it never came whole."""
+        end = time.monotonic() + limit
+        while True:
+            left = end - time.monotonic()
+            if left <= 0:
+                return []
+            cfg = self.sh(f"run-as {self.pkg} cat files/handheld/es_systems.cfg", check=False, timeout=left)
+            if "</systemList>" in cfg:
+                return re.findall(r"<name>([^<]+)</name>", cfg)
+            time.sleep(min(0.5, max(0.0, end - time.monotonic())))
+
     def card(self, look):
         """A fresh card in the QA package for one look: no game played, our covers and settings."""
         self.sh(f"am force-stop {self.pkg}")
-        s = json.dumps({"onboarded": True, "seen_version": "9.9.9", "theme": look, "animations": "cozy", "motion": "full",
-                        "where_was_i": True, "extras": {"cabinet_tv": True, "tv_plays_game": False, "tv_switch_on": True,
-                                                        "sealed_new_games": False},
-                        "hidden_systems": self.hidden})
+        s = json.dumps(android_settings(look, self.hidden, os.environ.get("POCKETUI_MOCK_NOW")))
         self.sh(f"echo '{s}' > {self.tmp}/settings.json")
         h = "files/handheld"
         self.runas(f"rm -rf files/states files/saves {h}/recents.json {h}/recents.json.bak {h}/last-game.json {h}/play-log.bin; "
@@ -699,6 +752,7 @@ class Android:
                    f"cp {self.tmp}/cover0.png \"{h}/covers/{self.system}/{GAMES[0]}.png\"; cp {self.tmp}/cover1.png \"{h}/covers/{self.system}/{GAMES[1]}.png\"; "
                    f"echo /storage/emulated/0/Android/data/{self.pkg}/files/kern-roms > {h}/games-folders")
         # No update offer from the real list (the QA copy is older than the release): a list nobody answers.
+        self.wake()
         self.sh(f"am start -n {self.pkg}/xyz.pocketui.app.HandheldActivity --es updateUrl http://127.0.0.1:9/none.json")
         t0 = time.monotonic()
         while time.monotonic() - t0 < 30:
@@ -1098,6 +1152,62 @@ def self_test():
     assert v["red"] == [] and v["once"] == ["einlegen"], v
     assert verdict([[]], [tool, None]) == {"red": [], "once": [], "first": [], "incomplete": "", "walks": 2}
     assert verdict([shrunk], [None, tool, tool])["red"] == shrunk, "a red the walker saw stays red when its re-walks stop"
+    # The Android card with the kit's fixed clock: nothing in the room follows the device's own clock (28.11.2026).
+    fixed = android_settings("cabinet", [], "1794139200")["extras"]
+    assert fixed["time_of_day_light"] is False and fixed["evening_tv_glow"] is False and fixed["window"] is False, fixed
+    real = android_settings("cabinet", [], None)["extras"]
+    assert "time_of_day_light" not in real and "evening_tv_glow" not in real, real
+    import inspect
+    # 29.11.2026 (R6 on the Mini V2): a dozing screen started no activity, the view wrote no systems and every walk stopped;
+    # the walk wakes the screen (WAKEUP, never power) right before each start and takes the view's systems only whole.
+    class FakeAndroid(Android):
+        def __init__(self, power=("Awake",), cfgs=("",), slow=0.0):
+            self.power, self.cfgs, self.sent, self.slow, self.timeouts, self.pkg = list(power), list(cfgs), [], slow, [], "xyz.pocketui.qa.kern"
+        def sh(self, cmd, check=True, timeout=60):
+            self.sent.append(cmd)
+            self.timeouts.append(timeout)
+            if self.slow:  # a stalled adb call: subprocess.run would raise at the timeout, sh turns it into ToolAbort
+                if self.slow > timeout:
+                    time.sleep(timeout)
+                    raise ToolAbort(f"adb shell {cmd[:80]}: no answer in {timeout:.0f} s")
+                time.sleep(self.slow)
+            pick = lambda l: l.pop(0) if len(l) > 1 else l[0]
+            if cmd == "dumpsys power":
+                return f"mWakefulness={pick(self.power)}"
+            return pick(self.cfgs) if "es_systems.cfg" in cmd else ""
+    fa = FakeAndroid(["Dozing", "Dozing", "Awake"])
+    fa.wake()
+    assert fa.sent[0] == "input keyevent KEYCODE_WAKEUP" and not any("POWER" in c for c in fa.sent), fa.sent
+    for dark in (FakeAndroid(["Dozing"]), FakeAndroid(["Awake"], slow=1.0)):  # stays dark / dumpsys stalls past the limit
+        t0 = time.monotonic()
+        try:
+            dark.wake(limit=0.4)
+            raise AssertionError("a screen that stays dark (or an adb that stalls) stops the walk as the tool's")
+        except ToolAbort:
+            pass
+        assert time.monotonic() - t0 < 1.0 and max(dark.timeouts) <= 0.4, ("the wake keeps its limit", dark.timeouts)
+    whole = "<?xml version=\"1.0\"?>\n<systemList>\n<system><name>megadrive</name></system>\n<system><name>gamecube</name></system>\n</systemList>\n"
+    part = whole[:whole.index("<system><name>gamecube")]
+    fa = FakeAndroid(cfgs=["", part, whole])
+    assert fa.systems(limit=5) == ["megadrive", "gamecube"], "a part of the file (megadrive without gamecube) is never taken"
+    assert FakeAndroid(cfgs=[part]).systems(limit=0.6) == [], "never whole: no systems, the walk stops as the tool's"
+    fa = FakeAndroid(cfgs=[whole], slow=1.0)
+    t0 = time.monotonic()
+    try:
+        fa.systems(limit=0.4)
+        raise AssertionError("a stalled read of the systems stops the walk as the tool's")
+    except ToolAbort:
+        pass
+    assert time.monotonic() - t0 < 1.0 and max(fa.timeouts) <= 0.4, ("the wait keeps its limit", fa.timeouts)
+    b = inspect.getsource(Android.begin)
+    assert b.index('self.adb_run("install"') < b.index("self.wake()") < b.index("am start"), "awake right before the view starts"
+    assert "self.systems()" in b and "set(names) | set(self.hidden)" in b, "the folders' names stay hidden too"
+    c = inspect.getsource(Android.card)
+    assert c.index("self.wake()") < c.index("am start") and "self.wake()" not in c[:c.index("runas(")], "each look's card: awake right before its start"
+    assert 'android_settings(look, self.hidden, os.environ.get("POCKETUI_MOCK_NOW"))' in inspect.getsource(Android.card), \
+        "the Android card writes other settings, or without the walk's fixed clock"
+    noon = time.mktime((2026, 11, 28, 13, 53, 0, 0, 0, -1))
+    assert afternoon(noon) and not afternoon(noon + 6 * 3600), "13:53 is the afternoon, 19:53 is not"
     print(f"kern-walk self-test: ok ({len(MOMENTS)} moments)")
     return 0
 

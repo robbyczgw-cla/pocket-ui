@@ -39,7 +39,8 @@ A and B follow your handheld's own setting: on the Odin its Controller style (Xb
 A on the right). In a game the right button is the console's A in both.
 
 The volume buttons change the volume everywhere, with pocket-ui's own level bar at the top instead of Android's volume
-panel, on the shelf and in a game. On the shelf, HOME or START held with a volume button sets the brightness.
+panel, on the shelf and in a game. On the shelf and in a game, HOME or START held with a volume button sets the
+brightness, and the shelf keeps the level you set.
 
 ## Handheld or Mobile
 
@@ -49,5 +50,6 @@ time here: the shelf says when you last played it and how long in all, and your 
 
 ## Pages
 
-1. [Playing](playing.md): starting a game, the pause menu, saving, Continue, which systems play where.
-2. [Settings](settings.md): what each category has on Android, and RetroAchievements.
+1. [Quick manual](quick-manual.md): games, buttons, saving, box art and updates in two minutes.
+2. [Playing](playing.md): starting a game, the pause menu, saving, Continue, which systems play where.
+3. [Settings](settings.md): what each category has on Android, and RetroAchievements.

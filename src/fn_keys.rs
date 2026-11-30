@@ -92,6 +92,57 @@ fn kids_keys_at(on: bool, data_dir: &Path, cfg_path: &Path, restart: impl FnOnce
     Ok(changed)
 }
 
+/// ROCKNIX's own switch for its fake standby. `input_sense` runs `rocknix-fake-suspend power` on every press of the
+/// power key; with `system.suspendmode=off` (set by ROCKNIX on SM8550/SM8650, by us on the RG556) that script turns
+/// the backlight off, parks CPUs 1-7 and runs `evtest --grab` on every input device, beside pocket-ui's own power
+/// handling: pocket-ui then gets no key at all, not even the power key (RG556 29.11.2026, three freezes right after
+/// "power key held, power menu"; the Odin 2's "fake standby"). The script reads this key at every run and exits at
+/// once when it is `0`.
+pub const FAKE_SUSPEND_KEY: &str = "system.suspend.enable";
+const FAKE_SUSPEND_SCRIPT: &str = "usr/bin/rocknix-fake-suspend";
+/// The script's own flag while its power standby is on (input grabbed): then nothing is written, so the next press can
+/// still end it the script's way.
+const FAKE_SUSPEND_ACTIVE: [&str; 2] = ["var/run/power-fake-suspend-active.flag", "var/run/lid-closed.flag"];
+/// In the data folder: pocket-ui switched the fake standby off. The launcher (`deploy/run-pocket-ui.sh`,
+/// `fake_standby_back`) switches it on again before EmulationStation takes over, which needs it on SM8550/SM8650.
+pub const FAKE_SUSPEND_NOTE: &str = "rocknix-fake-suspend-off";
+
+/// Switches ROCKNIX's fake standby off in system.cfg (`system.suspend.enable=0`, under ROCKNIX's lock) where the
+/// script exists, once pocket-ui holds the power key itself (`sleep`'s logind inhibitor). True when it wrote the key.
+/// A file read and maybe a write: call it from a thread. Never under the mock (a test must not edit the machine).
+pub fn fake_suspend_off() -> bool {
+    if crate::proc::mock() {
+        return false;
+    }
+    match fake_suspend_off_at(Path::new("/"), &crate::system_cfg::SystemCfg::rocknix(), &crate::shutdown_log::default_dir()) {
+        Ok(wrote) => {
+            if wrote {
+                println!("sleep: ROCKNIX's fake standby off ({FAKE_SUSPEND_KEY}=0): pocket-ui has the power key");
+            }
+            wrote
+        }
+        Err(e) => {
+            eprintln!("sleep: couldn't switch ROCKNIX's fake standby off: {e}");
+            false
+        }
+    }
+}
+
+fn fake_suspend_off_at(root: &Path, cfg: &crate::system_cfg::SystemCfg, data_dir: &Path) -> std::io::Result<bool> {
+    if !root.join(FAKE_SUSPEND_SCRIPT).exists() || cfg.get(FAKE_SUSPEND_KEY).as_deref() == Some("0") {
+        return Ok(false);
+    }
+    if FAKE_SUSPEND_ACTIVE.iter().any(|f| root.join(f).exists()) {
+        println!("sleep: ROCKNIX's fake standby is on right now; left to it (its next power press ends it)");
+        return Ok(false);
+    }
+    // The note first: a crash between the two leaves at worst a note the launcher clears for nothing.
+    std::fs::create_dir_all(data_dir)?;
+    std::fs::write(data_dir.join(FAKE_SUSPEND_NOTE), "system.suspend.enable=0 set by pocket-ui\n")?;
+    cfg.set(FAKE_SUSPEND_KEY, "0")?;
+    Ok(true)
+}
+
 pub const KEYS: [(&str, &str); 3] = [
     ("key.function.b", "BTN_S[TE][AL]*"),
     ("key.function.b.up", "true"),
@@ -212,6 +263,40 @@ mod tests {
         // Nothing set before: nothing stays.
         let (closed, kept) = kids_closed("a=1\n");
         assert_eq!(kids_opened(&closed, &kept), "a=1\n");
+    }
+
+    /// RG556 29.11.2026: with `system.suspendmode=off` every power press ran ROCKNIX's fake standby, which grabbed every
+    /// input device: pocket-ui froze with its power menu open. Where the script exists the key goes to 0 (once, the
+    /// rest of the file kept); elsewhere (dArkOS, the Brick, no script) nothing is written.
+    #[test]
+    fn rocknix_fake_standby_is_switched_off_only_where_it_exists() {
+        let root = crate::testutil::TestDir::new("fake-suspend");
+        let cfg_path = root.join("system.cfg");
+        std::fs::write(&cfg_path, "system.suspendmode=off\nsystem.suspend.enable=1\nwifi.enabled=1\n").unwrap();
+        let cfg = crate::system_cfg::SystemCfg::at(&cfg_path);
+        let data = root.join("data");
+        assert!(!fake_suspend_off_at(&root, &cfg, &data).unwrap(), "no script: nothing to switch off");
+        assert_eq!(cfg.get(FAKE_SUSPEND_KEY).as_deref(), Some("1"));
+        std::fs::create_dir_all(root.join("usr/bin")).unwrap();
+        std::fs::write(root.join(FAKE_SUSPEND_SCRIPT), "#!/bin/sh\n").unwrap();
+        // The script's standby is on right now (input grabbed): left to it.
+        std::fs::create_dir_all(root.join("var/run")).unwrap();
+        for flag in FAKE_SUSPEND_ACTIVE {
+            std::fs::write(root.join(flag), "").unwrap();
+            assert!(!fake_suspend_off_at(&root, &cfg, &data).unwrap(), "{flag}");
+            std::fs::remove_file(root.join(flag)).unwrap();
+        }
+        assert!(fake_suspend_off_at(&root, &cfg, &data).unwrap());
+        assert!(data.join(FAKE_SUSPEND_NOTE).exists(), "the launcher's note that it was us");
+        let text = std::fs::read_to_string(&cfg_path).unwrap();
+        assert_eq!(cfg.get(FAKE_SUSPEND_KEY).as_deref(), Some("0"), "{text}");
+        assert!(text.contains("system.suspendmode=off") && text.contains("wifi.enabled=1"), "the rest stays: {text}");
+        assert_eq!(text.matches("system.suspend.enable=").count(), 1, "{text}");
+        assert!(!fake_suspend_off_at(&root, &cfg, &data).unwrap(), "already off: not written again");
+        // A file without the key (ROCKNIX's default is on) gets it too.
+        std::fs::write(&cfg_path, "system.suspendmode=off\n").unwrap();
+        assert!(fake_suspend_off_at(&root, &cfg, &data).unwrap());
+        assert_eq!(cfg.get(FAKE_SUSPEND_KEY).as_deref(), Some("0"));
     }
 
     #[test]

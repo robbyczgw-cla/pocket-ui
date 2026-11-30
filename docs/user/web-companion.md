@@ -10,6 +10,9 @@ until you switch it on.
 > verified on a Mini V2. Home Wi-Fi pairing, file uploads and in-game access were verified in desktop tests with a mock
 > library. Let us know how it runs on your handheld.
 
+On dArkOS, copy games and BIOS files with dArkOS itself: the companion has no Upload tab there, and Add games has no
+phone upload. Saves still download from the Saves tab, and a game's page still puts a save back.
+
 Just want to drop a few ROMs from your phone without enabling the web companion? Press Y inside Add games
 ([From your phone](phone-upload.md)) for a one-off upload page that closes as soon as you leave.
 

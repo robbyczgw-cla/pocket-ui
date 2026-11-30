@@ -55,9 +55,10 @@ pub struct Listen {
     pub lan: bool,
 }
 
-/// The Wi-Fi interface: `wlan0` on ROCKNIX and the Brick, `POCKETUI_WIFI_IFACE` in the virtual device (as `wifi::ip`).
+/// The Wi-Fi interface: the one the Wi-Fi page joins with (`wifi::interface_name`): the USB adapter found at the start
+/// on a handheld without a Wi-Fi chip (`wlx…`), else `wlan0`; `POCKETUI_WIFI_IFACE` in the virtual device.
 pub fn wifi_iface() -> String {
-    std::env::var("POCKETUI_WIFI_IFACE").ok().filter(|v| !v.is_empty()).unwrap_or_else(|| "wlan0".into())
+    crate::wifi::interface_name()
 }
 
 /// An IPv4 address of a home network: 10/8, 172.16/12, 192.168/16, link-local 169.254/16, and 100.64/10 (what a phone

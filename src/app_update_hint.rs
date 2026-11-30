@@ -6,6 +6,8 @@
 //! asks again. During a game nothing happens either, and the notice waits until the shelf is free, so it is never over
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 use pocket_ui::gfx::Canvas;
@@ -76,6 +78,8 @@ pub(crate) struct UpdateHintUi {
     shown: Option<String>,
     /// When the last look came back, by the wall clock (it counts the time a handheld sleeps; `Instant` does not).
     looked_at: Option<SystemTime>,
+    /// Live consent flag shared with any dispatched anonymous usage ping thread; flipped immediately on toggle.
+    usage_allowed: Arc<AtomicBool>,
 }
 
 fn ineligible(state: &State) -> StopReason {
@@ -91,13 +95,14 @@ impl UpdateHintUi {
         let looks = update_hint::looks_in(update::release_build(), ANDROID_APK, &state);
         let silent = !looks || std::env::var_os("POCKETUI_MOCK").is_some();
         let found = std::env::var_os("POCKETUI_MOCK").and_then(|_| std::env::var("POCKETUI_UPDATE_HINT").ok()).filter(|v| !v.is_empty());
+        let usage_allowed = Arc::new(AtomicBool::new(!state.usage_off));
         if let Some(version) = found.filter(|_| !state.off) {
             let pending = update::newer(&version, update::shown_version()).then_some(version).filter(|v| state.said.as_deref() != Some(v));
-            return UpdateHintUi { phase: HintPhase::Waiting { at: now, pending }, state, failures: 0, installing: false, shown: None, looked_at: None };
+            return UpdateHintUi { phase: HintPhase::Waiting { at: now, pending }, state, failures: 0, installing: false, shown: None, looked_at: None, usage_allowed };
         }
         let phase = if silent { HintPhase::Stopped { reason: ineligible(&state), pending: None } }
             else { HintPhase::Waiting { at: now + update_hint::first_look(ANDROID_APK), pending: None } };
-        UpdateHintUi { phase, state, failures: 0, installing: false, shown: None, looked_at: None }
+        UpdateHintUi { phase, state, failures: 0, installing: false, shown: None, looked_at: None, usage_allowed }
     }
 }
 
@@ -159,7 +164,7 @@ mod characterisation {
 
     #[test]
     fn an_off_notice_keeps_its_consumed_version_without_scheduling_or_pending_work() {
-        let hint = UpdateHintUi::new(State { said: Some("99.0.0".into()), off: true }, Instant::now());
+        let hint = UpdateHintUi::new(State { said: Some("99.0.0".into()), off: true, ..State::default() }, Instant::now());
         assert_eq!(hint.state.said.as_deref(), Some("99.0.0"));
         assert!(hint.state.off);
         assert!(hint.phase.when().is_none() && hint.phase.pending().is_none() && !hint.phase.checking());
@@ -255,6 +260,8 @@ impl App {
                 self.update_hint.failures = 0;
                 let at = if pending.is_some() { now } else { now + update_hint::EVERY };
                 self.update_hint.phase = HintPhase::Waiting { at, pending };
+                let channel = self.hint_url();
+                self.maybe_dispatch_usage_ping(&channel);
             }
             Err(why) => {
                 println!("update hint: {why}");
@@ -278,8 +285,8 @@ impl App {
     /// back. The next version is a new notice.
     pub(crate) fn update_hint_closed(&mut self) {
         if let Some(version) = self.update_hint.shown.take() {
-            self.update_hint.state.said = Some(version);
-            self.update_hint.state.save(&state_dir(&self.data_dir));
+            self.update_hint.state.said = Some(version.clone());
+            update_hint::save_field_soon(&state_dir(&self.data_dir), move |s| s.said = Some(version));
         }
     }
 
@@ -287,6 +294,7 @@ impl App {
     /// clock or there was none yet; a version found while the view was away is said now (the tick runs next).
     #[cfg_attr(not(all(target_os = "android", feature = "handheld")), allow(dead_code))]
     pub(crate) fn update_hint_front(&mut self, now: Instant) {
+        self.sync_shared_update_state();
         let since = self.update_hint.looked_at.and_then(|t| SystemTime::now().duration_since(t).ok());
         if !update_hint::look_on_front(self.update_hint.looked_at.is_some(), since) {
             return;
@@ -327,7 +335,7 @@ impl App {
     /// look, anything it found and a request's answer that is still on its way.
     pub(crate) fn set_update_auto(&mut self, on: bool, now: Instant) {
         self.update_hint.state.set_auto(on);
-        self.update_hint.state.save(&state_dir(&self.data_dir));
+        update_hint::save_field_soon(&state_dir(&self.data_dir), move |s| s.set_auto(on));
         self.update_hint.failures = 0;
         let due = on.then_some(now + update_hint::AGAIN).filter(|_| self.update_hint_may_look());
         let reason = ineligible(&self.update_hint.state);
@@ -353,6 +361,64 @@ impl App {
     /// Whether the switch is On.
     pub(crate) fn update_auto(&self) -> bool {
         !self.update_hint.state.off
+    }
+
+    /// Settings → System → Updates → "Send anonymous device type and version": On by default; Off stops any usage request.
+    /// Flips live consent immediately and queues an ordered, locked write off the UI thread (flushed on view switch & exit).
+    pub(crate) fn set_update_usage(&mut self, on: bool) {
+        self.update_hint.state.set_usage(on);
+        self.update_hint.usage_allowed.store(on, Ordering::Release);
+        update_hint::save_field_soon(&state_dir(&self.data_dir), move |s| s.set_usage(on));
+    }
+
+    /// Whether the anonymous device-type and version switch is On.
+    pub(crate) fn update_usage(&self) -> bool {
+        !self.update_hint.state.usage_off
+    }
+
+    /// Reloads shared `update-hint.json` on Android so toggles made in the Mobile view are reflected immediately.
+    pub(crate) fn sync_shared_update_state(&mut self) {
+        if ANDROID_APK {
+            let loaded = State::load(&state_dir(&self.data_dir));
+            self.update_hint.usage_allowed.store(!loaded.usage_off, Ordering::Release);
+            self.update_hint.state = loaded;
+        }
+    }
+
+    /// After a successful manifest fetch, checks live consent and platform eligibility and dispatches a detached,
+    /// durably-reserved, at-most-once-a-day anonymous usage check without delaying the Updates UI.
+    pub(crate) fn maybe_dispatch_usage_ping(&self, channel_url: &str) {
+        let release = if ANDROID_APK { pocket_ui::update_channel::android_is_release_apk() } else { update::release_build() };
+        let built = update_hint::built_unix();
+        let now_unix = update_hint::unix_now();
+        let mock = std::env::var_os("POCKETUI_MOCK").is_some();
+        let has_override = !ANDROID_APK && (
+            self.update_url.is_some()
+                || std::env::var_os("POCKETUI_UPDATE_URL").is_some()
+                || std::env::var_os("POCKETUI_DARKOS_UPDATE_URL").is_some()
+        );
+        let target = update_hint::current_usage_target();
+        let Some(ping_url) = update_hint::usage_request(
+            channel_url,
+            update_hint::current_expected_public_channel(),
+            has_override,
+            release,
+            mock,
+            update::shown_version(),
+            &target,
+            &self.update_hint.state,
+            now_unix,
+            built,
+        ) else {
+            return;
+        };
+        update_hint::dispatch_usage_ping(
+            state_dir(&self.data_dir),
+            Arc::clone(&self.update_hint.usage_allowed),
+            ping_url,
+            built,
+            send_usage_ping,
+        );
     }
 
     /// A on the notice: gone, and the Updates page is up (B from there goes back through Settings to the shelf). In
@@ -453,4 +519,12 @@ pub(crate) fn fetch(url: &str) -> Result<Manifest, String> {
     return pocket_ui::update_channel::android_fetch(url);
     #[cfg(not(all(target_os = "android", feature = "handheld")))]
     update::fetch_manifest(url)
+}
+
+/// Quiet per-family release asset fetch on the update-check thread, after the manifest succeeds.
+pub(crate) fn send_usage_ping(url: &str) -> bool {
+    #[cfg(all(target_os = "android", feature = "handheld"))]
+    return pocket_ui::update_channel::android_usage_ping(url);
+    #[cfg(not(all(target_os = "android", feature = "handheld")))]
+    update::send_usage_ping(url)
 }

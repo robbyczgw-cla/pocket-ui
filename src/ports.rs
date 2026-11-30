@@ -31,6 +31,9 @@ pub struct Port {
     pub instructions: String,
     /// The catalogue's checksum of this version (`source.md5`); an installed port with another one is out of date.
     pub md5: String,
+    /// Can't run on this handheld and is listed only because it is already installed (`parse_catalog_with`):
+    /// Remove, never Install or Update.
+    pub remove_only: bool,
 }
 
 #[derive(Deserialize)]
@@ -65,6 +68,10 @@ struct Attr {
     exp: bool,
     #[serde(default)]
     inst: Option<String>,
+    /// Engine packages the port mounts at its start ("mono-6.12.0.122-aarch64.squashfs", "weston_pkg_0.2"): a list, or
+    /// rarely a single name.
+    #[serde(default)]
+    runtime: serde_json::Value,
 }
 
 #[derive(Deserialize)]
@@ -79,17 +86,26 @@ struct Source {
 /// requiring missing controls, desktop graphics or a newer stock C library are left out.
 pub fn parse_catalog(json: &[u8]) -> Vec<Port> {
     let capabilities = trimui_capabilities();
-    parse_catalog_for(json, capabilities.as_deref())
+    parse_catalog_with(json, capabilities.as_deref(), &|launcher| Path::new(PORTS_DIR).join(launcher).exists())
 }
 
+#[cfg(test)]
 fn parse_catalog_for(json: &[u8], capabilities: Option<&[&str]>) -> Vec<Port> {
+    parse_catalog_with(json, capabilities, &|_| false)
+}
+
+/// `installed(launcher)`: a port that can't run here but is already on the card stays listed, so its Remove still
+/// takes the whole port away (the shelf's Delete would leave its folder behind).
+fn parse_catalog_with(json: &[u8], capabilities: Option<&[&str]>, installed: &dyn Fn(&str) -> bool) -> Vec<Port> {
     let Ok(catalog) = serde_json::from_slice::<Catalog>(json) else { return Vec::new() };
     let mut ports: Vec<Port> = catalog
         .ports
         .into_values()
         .filter(|e| !e.attr.exp && e.attr.arch.iter().any(|a| a == "aarch64"))
-        .filter(|e| capabilities.is_none_or(|caps| requirements_match(&e.attr.reqs, caps) && stock_glibc_supports(e.attr.min_glibc.as_deref())))
+        .filter(|e| capabilities.is_none_or(|caps| requirements_match(&e.attr.reqs, caps) && stock_glibc_supports(e.attr.min_glibc.as_deref())
+            && (!unsupported_on_trimui(&e.name, &e.attr.runtime) || e.items.iter().find(|i| i.ends_with(".sh")).is_some_and(|l| installed(l)))))
         .filter_map(|e| {
+            let remove_only = capabilities.is_some() && unsupported_on_trimui(&e.name, &e.attr.runtime);
             let launcher = e.items.iter().find(|i| i.ends_with(".sh"))?.clone();
             let dir = port_dir(&e.items)?;
             Some(Port {
@@ -103,6 +119,7 @@ fn parse_catalog_for(json: &[u8], capabilities: Option<&[&str]>) -> Vec<Port> {
                 needs_files: !e.attr.rtr,
                 instructions: e.attr.inst.unwrap_or_default().replace("\r\n", "\n").trim().to_string(),
                 md5: e.source.md5,
+                remove_only,
             })
         })
         .collect();
@@ -158,6 +175,28 @@ fn requirements_match(requirements: &serde_json::Value, capabilities: &[&str]) -
         serde_json::Value::Object(reqs) => reqs.keys().all(|r| matches(r)),
         _ => false,
     }
+}
+
+/// Westonpack ports run their game inside a Weston compositor on DRM. Stock TrimUI has no seat for it (no logind or
+/// seatd, no VT in the port's root) and pocket-fb owns the screen, so Weston stops at once and the port hangs behind a
+/// dimmed shelf until Quit (measured 29.11.2026, Alex the Allegator 4). Not offered there.
+fn needs_compositor(runtime: &serde_json::Value) -> bool {
+    let weston = |name: &str| name.trim().to_ascii_lowercase().starts_with("weston");
+    match runtime {
+        serde_json::Value::String(name) => weston(name),
+        serde_json::Value::Array(names) => names.iter().any(|n| n.as_str().is_some_and(weston)),
+        _ => false,
+    }
+}
+
+/// Ports that are a libretro core started through RetroArch (`$raloc/retroarch -L <core>`). The standalone TrimUI card
+/// has no RetroArch, so they end at once with "retroarch: No such file or directory" (measured 29.11.2026: 2048,
+/// Quake). The catalogue says nothing about it; this is every one among the ports offered there, from their launchers.
+const NEEDS_RETROARCH: [&str; 6] = ["2048.zip", "quake.zip", "cave.story.zip", "rick.dangerous.zip", "mr.boom.zip", "dinothawr.zip"];
+
+/// Can't run on the standalone TrimUI card: a Westonpack port or a RetroArch core.
+fn unsupported_on_trimui(name: &str, runtime: &serde_json::Value) -> bool {
+    needs_compositor(runtime) || NEEDS_RETROARCH.contains(&name)
 }
 
 fn stock_glibc_supports(minimum: Option<&str>) -> bool {
@@ -657,7 +696,8 @@ static VERSIONS: std::sync::Mutex<Option<std::collections::HashMap<String, Strin
 
 /// Remembers the catalogue's versions (md5 by port name).
 pub fn note_versions(ports: &[Port]) {
-    let map = ports.iter().filter(|p| !p.md5.is_empty()).map(|p| (p.name.clone(), p.md5.clone())).collect();
+    // A port listed only for removal has no update to announce on the shelf either (the browser offers none).
+    let map = ports.iter().filter(|p| !p.md5.is_empty() && !p.remove_only).map(|p| (p.name.clone(), p.md5.clone())).collect();
     *VERSIONS.lock().unwrap_or_else(|e| e.into_inner()) = Some(map);
 }
 
@@ -828,6 +868,97 @@ mod tests {
         assert_eq!(brick.iter().map(|p| p.title.as_str()).collect::<Vec<_>>(), ["KeyboardOrPad", "Puzzle"]);
         let sticks = parse_catalog_for(json.as_bytes(), Some(&["aarch64", "analog_0", "analog_1", "analog_2"]));
         assert_eq!(sticks.iter().map(|p| p.title.as_str()).collect::<Vec<_>>(), ["DualStick", "KeyboardOrPad", "Puzzle"]);
+    }
+
+    /// An ALSA config without its comments: a commented-out block must not count as defined.
+    fn alsa_uncommented(config: &str) -> String {
+        config.lines().map(|line| line.split('#').next().unwrap_or("")).collect::<Vec<_>>().join("\n")
+    }
+    /// The `pcm.<name> { … }` block of an ALSA config, and the PCM it sends its sound to.
+    fn alsa_pcm<'a>(config: &'a str, name: &str) -> Option<&'a str> {
+        let start = config.find(&format!("pcm.{name} {{"))?;
+        let body = &config[start..];
+        let mut depth = 0;
+        for (i, c) in body.char_indices() {
+            match c {
+                '{' => depth += 1,
+                '}' => { depth -= 1; if depth == 0 { return Some(&body[..=i]); } }
+                _ => {}
+            }
+        }
+        None
+    }
+    /// Where a block sends its playback: an asym's `playback.pcm`, else its `slave.pcm`.
+    fn alsa_slave(block: &str) -> Option<&str> {
+        let key = if block.contains("playback.pcm") { "playback.pcm" } else { "slave.pcm" };
+        let rest = &block[block.find(key)? + key.len()..];
+        rest.trim_start().strip_prefix('"')?.split('"').next()
+    }
+    /// Follows `slave.pcm` from `name` to the dmix that finally opens the chip, and returns that block.
+    fn alsa_mixer<'a>(config: &'a str, name: &str) -> Option<&'a str> {
+        let mut name = name.to_string();
+        for _ in 0..8 {
+            let block = alsa_pcm(config, &name)?;
+            if block.contains("type dmix") { return Some(block); }
+            name = alsa_slave(block)?.to_string();
+        }
+        None
+    }
+
+    /// 29.11.2026 on a stock Brick: every port was silent. pocket-ui and pocket-core play to "pipewire", a dmix on the chip;
+    /// ports play to ALSA's "default", and the firmware's default is another dmix on the same chip, which then can't open it
+    /// ("Device or resource busy"). Nothing checked which mixer a program other than ours reaches. A port reaches the very
+    /// same mixer as pocket-ui through the port root's /etc/asound.conf (whatever HOME its script sets) and, with the card's
+    /// HOME, through .asoundrc too; dmix clients sharing an ipc_key must agree on every slave setting.
+    #[test]
+    fn trimui_ports_play_through_the_same_mixer_as_pocket_ui() {
+        let card = alsa_uncommented(include_str!("../deploy/brick/asoundrc"));
+        let ours = alsa_mixer(&card, "pipewire").expect("pocket-ui's \"pipewire\" ends in a dmix on the chip");
+        assert!(ours.contains("ipc_key 2121") && ours.contains("hw:audiocodec,0"), "{ours}");
+        let session = alsa_uncommented(include_str!("../deploy/brick/portmaster/asound.conf"));
+        for (file, config) in [("asoundrc", &card), ("portmaster/asound.conf", &session)] {
+            let ports = alsa_mixer(config, "!default").unwrap_or_else(|| panic!("{file}: ALSA's default must not be left to the firmware"));
+            assert_eq!(ports, ours, "{file}: a port's sound must join pocket-ui's mixer, not open a second one on the busy chip");
+        }
+        let disabled = alsa_uncommented(&include_str!("../deploy/brick/portmaster/asound.conf").replace("pcm.!default", "# pcm.!default"));
+        assert!(alsa_mixer(&disabled, "!default").is_none(), "a commented-out default is no default");
+        for config in [&card, &session] {
+            // playback.pcm/capture.pcm mean something only in an asym; ALSA refuses them in another type.
+            assert!(alsa_pcm(config, "!default").is_some_and(|b| b.contains("type asym") && b.contains("capture.pcm")), "recording keeps a device: {config}");
+        }
+    }
+
+    #[test]
+    fn trimui_catalog_leaves_out_ports_that_need_a_compositor() {
+        let json = br#"{"ports":{
+            "plain.zip":{"name":"plain.zip","items":["Plain.sh","plain"],"attr":{"title":"Plain","arch":["aarch64"],"runtime":[]},"source":{}},
+            "mono.zip":{"name":"mono.zip","items":["Mono.sh","mono"],"attr":{"title":"Mono","arch":["aarch64"],"runtime":["mono-6.12.0.122-aarch64.squashfs"]},"source":{}},
+            "alex4.zip":{"name":"alex4.zip","items":["Alex.sh","alex4"],"attr":{"title":"Alex","arch":["aarch64"],"runtime":["weston_pkg_0.2"]},"source":{}},
+            "spd.zip":{"name":"spd.zip","items":["SPD.sh","spd"],"attr":{"title":"SPD","arch":["aarch64"],"runtime":["weston_pkg_0.2.squashfs","zulu17.54.21-ca-jre17.0.13-linux.squashfs"]},"source":{}},
+            "one.zip":{"name":"one.zip","items":["One.sh","one"],"attr":{"title":"One","arch":["aarch64"],"runtime":"weston_pkg_0.2.squashfs"},"source":{}}
+        }}"#;
+        let brick = parse_catalog_for(json, Some(&["aarch64", "analog_0"]));
+        assert_eq!(brick.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["mono.zip", "plain.zip"]);
+        assert_eq!(parse_catalog_for(json, None).len(), 5, "ROCKNIX runs Westonpack ports; its catalogue keeps them");
+        let installed = parse_catalog_with(json, Some(&["aarch64", "analog_0"]), &|launcher| launcher == "Alex.sh");
+        assert_eq!(installed.iter().map(|p| (p.name.as_str(), p.remove_only)).collect::<Vec<_>>(),
+            [("alex4.zip", true), ("mono.zip", false), ("plain.zip", false)],
+            "one installed before the update stays listed, so Remove still takes its whole folder away");
+        assert!(parse_catalog_for(json, None).iter().all(|p| !p.remove_only), "ROCKNIX installs and updates them");
+    }
+
+    #[test]
+    fn trimui_catalog_leaves_out_ports_that_need_retroarch() {
+        let json = br#"{"ports":{
+            "2048.zip":{"name":"2048.zip","items":["2048.sh","2048/"],"attr":{"title":"2048","arch":["aarch64"],"rtr":true},"source":{}},
+            "quake.zip":{"name":"quake.zip","items":["Quake.sh","quake/"],"attr":{"title":"Quake 1","arch":["aarch64"],"rtr":true},"source":{}},
+            "2048plus.zip":{"name":"2048plus.zip","items":["2048 Plus.sh","2048plus/"],"attr":{"title":"2048 Plus","arch":["aarch64"],"rtr":true},"source":{}}
+        }}"#;
+        let brick = parse_catalog_for(json, Some(&["aarch64", "analog_0"]));
+        assert_eq!(brick.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["2048plus.zip"], "a native port of a similar name stays");
+        assert_eq!(parse_catalog_for(json, None).len(), 3, "ROCKNIX has RetroArch");
+        let installed = parse_catalog_with(json, Some(&["aarch64", "analog_0"]), &|launcher| launcher == "2048.sh");
+        assert!(installed.iter().any(|p| p.name == "2048.zip" && p.remove_only), "one already installed can still be removed");
     }
 
     #[test]
@@ -1214,6 +1345,12 @@ mod tests {
         let versions = VERSIONS.lock().unwrap();
         assert_eq!(versions.as_ref().unwrap().get("2048.zip").map(String::as_str), Some("b41f"));
         assert!(!versions.as_ref().unwrap().contains_key("nover.zip"));
+        drop(versions);
+        // A port listed only for removal announces no update on the shelf's card either.
+        let mut kept = ports.clone();
+        kept.iter_mut().filter(|p| p.name == "2048.zip").for_each(|p| p.remove_only = true);
+        note_versions(&kept);
+        assert!(!VERSIONS.lock().unwrap().as_ref().unwrap().contains_key("2048.zip"));
     }
 
     #[test]

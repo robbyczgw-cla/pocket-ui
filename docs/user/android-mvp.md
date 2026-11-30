@@ -188,8 +188,8 @@ Android extras are for players who want pocket-ui to feel even more like the who
 | Level | What you do | What it gives you | How to undo it |
 |---|---|---|---|
 | **1. Standard** (nothing to set up) | Nothing | Everything pocket-ui does without special rights: the shelf, the player, the [Home app](settings-system.md) option, pocket-ui's own volume bar, Settings → System → **Run in background** (Android stops holding pocket-ui back, for example during a download with the screen off) and the clock and battery in the header | Nothing to undo |
-| **2. ADB grant** (once, from a computer) | `adb shell pm grant xyz.pocketui.app android.permission.WRITE_SECURE_SETTINGS`, then **A** on the **ADB grant** row (**Check again**) | The four switches: **No pop-up notifications**, **No animations**, **Stay awake while charging** and, on Android 10 and older, **Hide system bars**. The grant stays after restarts | Switch the switches **Off** (Android's own values come back), then `adb shell pm revoke xyz.pocketui.app android.permission.WRITE_SECURE_SETTINGS`, or uninstall pocket-ui |
-| **3. Shizuku** (no computer, Android 11 or newer) | Install Shizuku, turn on Wireless debugging, pair and start Shizuku, then allow pocket-ui | Everything from level 2, with the grant given and taken back by one **A** on the **ADB grant** row, **Save state** and **Load state** in the [pause menu over other emulators](#pause-menu-in-other-emulators) (Android 13 and newer), and the whole system log in a [problem report](#report-a-problem) | **A** on **ADB grant** (**Take back**), then uninstall or stop Shizuku. After a restart Shizuku has to be started again, your switches keep working |
+| **2. ADB grant** (once, from a computer) | `adb shell pm grant xyz.pocketui.app android.permission.WRITE_SECURE_SETTINGS`, then **A** on the **ADB grant** row (**Check again**) | The four switches: **No pop-up notifications**, **No animations**, **Stay awake while charging** and, on Android 10 and older, **Hide system bars**. The grant stays after restarts | Switch **Off** the switches you turned **On** in pocket-ui (Android's earlier values come back). A setting of your own that you switched **Off** here stays off after a revoke: turn it back on in Android. Then `adb shell pm revoke xyz.pocketui.app android.permission.WRITE_SECURE_SETTINGS`, or uninstall pocket-ui |
+| **3. Shizuku** (no computer, Android 11 or newer) | Install Shizuku, turn on Wireless debugging, pair and start Shizuku, then allow pocket-ui | Everything from level 2, with the grant given and taken back by one **A** on the **ADB grant** row, **Save state** and **Load state** in the [pause menu over other emulators](#pause-menu-in-other-emulators) (Android 13 and newer), and the whole system log in a [problem report](#report-a-problem) | **A** on **ADB grant** (**Take back**), then uninstall or stop Shizuku. After a restart Shizuku has to be started again (13.6.0 and newer can start by itself on a trusted Wi-Fi), your switches keep working |
 | **4. Root** (only if your handheld is already rooted) | **A** on **Root (Magisk)** (**Check root**) and allow pocket-ui in Magisk | The same as Shizuku, through Magisk. Nothing more on the page today | **A** on **ADB grant** (**Take back**) |
 
 The **Pause menu in other emulators** is its own switch and does not need any level. You turn it on at Android's accessibility page, see [below](#pause-menu-in-other-emulators).
@@ -226,20 +226,20 @@ What the switches do, all over Android and not only inside pocket-ui:
 | **Stay awake while charging** | The screen stays on while the handheld is plugged in | |
 | **Hide system bars** | Android's status and navigation bars stay hidden in every app | Android 10 and older only. Android 11 removed this setting, so the row is not shown there. pocket-ui's own screens and player hide the bars anyway |
 
-pocket-ui writes down Android's previous values first, so **Off** puts back exactly what was there.
+pocket-ui writes down Android's previous values first, so **Off** puts back what was there (a setting Android didn't have yet comes back as Android's default). A switch you had already turned on in Android stays as it is until you change it here; **Off** then really turns it off, and **Take back** on **ADB grant** returns it to your own setting.
 
 ### Level 3: Shizuku
 
 [Shizuku](https://shizuku.rikka.app/) is a free app that lends pocket-ui Android's shell, with no computer. You need Android 11 or newer and Wi-Fi.
 
-1. In pocket-ui, highlight **Shizuku** and press **A** (**Get Shizuku**), or scan the code on the page. Install it and allow notifications for it.
+1. In pocket-ui, highlight **Shizuku** and press **A** (**Get Shizuku**), or scan the code on the page. Take version 13.6.0 or newer: the [GitHub release](https://github.com/RikkaApps/Shizuku/releases/tag/v13.6.0) is the one pocket-ui was checked with, and 13.6.0 adds support for Android 16 QPR1. Install it and allow notifications for it.
 2. In Android's Developer options, switch on **Wireless debugging**.
 3. In the Shizuku app, tap **Pairing**, then in Developer options tap the text **Wireless debugging** and choose **Pair device with pairing code**. Enter the 6-digit code in Shizuku's notification.
 4. In Shizuku, tap **Start** under *Start via Wireless debugging*. The top says **Shizuku is running**.
 5. Back in pocket-ui, press **A** on **Shizuku** (**Allow**) and choose **Allow all the time** in Shizuku's question. It says **Ready**.
 6. If **ADB grant** says **Not granted**, press **A** (**Grant**). With the grant already active, **A** on that row takes it back.
 
-**After a restart:** Android stops Shizuku whenever the handheld restarts (it can start by itself on a rooted device). Your grant and switches keep working. Start Shizuku again when you want to take the grant back or send the whole system log: Wireless debugging on, **A** on **Shizuku** (**Open Shizuku**), **Start**. You do not pair again.
+**After a restart:** Android stops Shizuku whenever the handheld restarts (it can start by itself on a rooted device). Your grant and switches keep working. Start Shizuku again when you want to take the grant back or send the whole system log: Wireless debugging on, **A** on **Shizuku** (**Open Shizuku**), **Start**. You do not pair again. From Android 13, Shizuku 13.6.0 and newer can also start by itself after a restart when the handheld is on a trusted Wi-Fi (see Shizuku's own settings).
 
 Shizuku also lets pocket-ui add the whole Android system log to a [problem report](#report-a-problem) (Settings → Help & tools → **Report a problem**), which helps a lot when another emulator app misbehaves.
 
@@ -257,7 +257,9 @@ This row works at every level. It needs no computer and no Shizuku.
 
 On Android 13 and newer the switch can be greyed out for an app installed outside the Play Store. Open Android's **Settings → Apps → pocket-ui**, tap **⋮** and **Allow restricted settings**, then turn the service on.
 
-Start a game from the shelf in ARMSX2, Dolphin, Azahar, PPSSPP, DuckStation, hakuX or RetroArch, then press **HOME** or **SELECT + START**: pocket-ui's pause menu opens over it with **Continue**, **Back to the shelf** (the game keeps running behind it) and **Emulator's own menu** (where you save and quit). Games not started by pocket-ui are left alone.
+Some handhelds (for example Retroid's Android 13) have no **⋮** menu there, so **Allow restricted settings** is missing. This line does the same, from a computer as `adb shell appops set xyz.pocketui.app ACCESS_RESTRICTED_SETTINGS allow`, or without `adb shell` in a Shizuku or root shell. Then turn the service on. An update of pocket-ui through its own update can grey the switch out again; the same line helps then too.
+
+Start a game from the shelf in ARMSX2, Dolphin, Azahar, PPSSPP, DuckStation, hakuX or RetroArch, then press **HOME** or **SELECT + START**: pocket-ui's pause menu opens over it with **Continue**, **Back to the shelf** (the game keeps running behind it; in Dolphin, Play on the same game brings it back where you left it) and **Emulator's own menu** (where you save and quit; pocket-ui sends Android's Back a moment after its menu closes, so if another window comes in front in that very moment, Back goes there). Games not started by pocket-ui are left alone.
 
 **Save and load from the menu** (with Shizuku or root, Android 13 and newer): the menu also has **Save state** and **Load
 state**. pocket-ui presses the emulator's save key (**F2**) or load key (**F4**) for you. RetroArch knows these keys from
@@ -280,8 +282,8 @@ Good to know: some handhelds keep **HOME** for Android (**SELECT + START** still
 
 ## Undo everything
 
-1. Settings → System → **Android extras**: **A** (**Change**) on every switch that is **On**.
-2. **ADB grant**: **A** (**Take back**) with Shizuku or root running, or `adb shell pm revoke xyz.pocketui.app android.permission.WRITE_SECURE_SETTINGS` from a computer. Uninstalling pocket-ui removes it as well, so turn the switches off first.
+1. **ADB grant**: **A** (**Take back**) with Shizuku or root running. pocket-ui first puts back every setting it changed, as Android had it, and leaves the ones you set in Android yourself alone. If Android refuses one, the row says so and the grant stays, so you can try again.
+2. Without Shizuku or root: `adb shell pm revoke xyz.pocketui.app android.permission.WRITE_SECURE_SETTINGS` from a computer, or uninstalling pocket-ui, puts nothing back. Before that, press **A** (**Change**) only on the switches you turned **On** in pocket-ui. A setting of your own that you switched **Off** in pocket-ui stays off: turn it back on in Android, or first use **Take back** in pocket-ui with Shizuku or root running.
 3. **Pause menu in other emulators**: **A**, then switch **pocket-ui pause menu** off on Android's accessibility page.
 4. Optional: uninstall Shizuku, switch off USB debugging, Wireless debugging and Developer options.
 
@@ -292,6 +294,9 @@ over to an installed external emulator (RetroArch, PPSSPP, DuckStation). Only in
 falls back to pocket-ui automatically. Experimental built-in cores (N64, PSP, Saturn, Dreamcast) are labelled
 "Experimental" beside **pocket-ui**. External apps use their own pause menus and Continue (RetroArch needs its matching
 core installed inside RetroArch); switch back to **pocket-ui** anytime to restore pocket-ui's pause menu and Continue.
+RetroArch from the Google Play Store opens games only through Android's file picker, not from your folders: when your
+RetroArch can't read them, the shelf says so instead of starting it. Allow it **All files access** in Android's settings,
+or install RetroArch from [retroarch.com](https://www.retroarch.com/?page=platforms).
 
 ## Save backup
 
@@ -393,7 +398,10 @@ commit and patches (matching source bundles live beside each release APK, or ope
 
 ## Updates over Wi-Fi
 
-Open **Settings → Updates** to check your version, tap **Check again**, or toggle **Check for updates automatically**.
+Open **Settings → Updates** to check your version, tap **Check again**, or toggle **Check for updates automatically**
+and **Send anonymous chip class, memory and version** (On by default; at most once a day over Wi-Fi it fetches a tiny
+release file on GitHub for your coarse chip class, memory size bucket and pocket-ui version, with no device ID or game
+data; turn it Off to send nothing beyond the normal update check).
 Uses its own signed Android APK channel over **Wi-Fi only** (never mobile data; press B or Cancel to stop). First time
 only, Android asks permission to install updates from pocket-ui, then asks to confirm each install; reopen pocket-ui
 once done; games, folder permissions, settings and saves stay untouched. *(Never uninstall to update; if you ever do

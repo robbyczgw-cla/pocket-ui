@@ -10,7 +10,7 @@
 #   docs          scripts/i18n-extract.py --check: every string of src/ has its German line
 #   release-text  scripts/release-text-tests.txt (--lib --bins --test i18n_snapshots, --include-ignored), each name must have run
 #   text-fit      the text-fit suites' release matrices (--ignored; the full suite ran their ordinary cases), suites as in pre-release
-#   brick         with the Brick feature: the extra Large-text cases (text_size textfit_extras)
+#   brick         with the Brick feature: the extra Large-text cases (text_size textfit_extras) and its i18n unit tests (--lib i18n)
 #   nav           the D-pad explorer's release-only cases (tests/nav_explorer.rs --ignored)
 # A red test gets one more run alone in a process of its own (as pre-release.sh's `ct`: language/font tests share a global).
 # Output: "release-extras: <step> ok|RED (N s)" per step; a red run ends with a "GATE: release extras FAILED ..." line (the nightly
@@ -107,6 +107,7 @@ fi
 if want brick && grep -Eq '^[[:space:]]*brick[[:space:]]*=' Cargo.toml; then
 t0=$(date +%s); : >"$LOGS/brick.log"; rc=0
 ct "$LOGS/brick.log" --features brick --test text_size -- textfit_extras || rc=1
+ct "$LOGS/brick.log" --features brick --lib -- i18n || rc=1   # 30.11.2026: as pre-release.sh brick (gate/full suite run --lib without the feature)
 [ $rc != 0 ] || ran_some "$LOGS/brick.log" || rc=1
 step_end brick $rc "$t0"
 fi

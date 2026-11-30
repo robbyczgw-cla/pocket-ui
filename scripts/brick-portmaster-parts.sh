@@ -14,6 +14,10 @@ actual=$(shasum -a 256 "$archive" | cut -d' ' -f1)
 [ -d "$work/bash-5.2.37" ] || tar -xzf "$archive" -C "$work"
 zig=${ZIG:-zig}
 "$zig" cc -target aarch64-linux-gnu.2.33 -O2 -s -ffile-prefix-map="$here"=/pocket-ui "$here/deploy/brick/portmaster-exec.c" -o "$out/bin/portmaster-exec"
+# brick-make-card.sh refuses a helper built from another portmaster-exec.c (its cleanup and port setup live there), or
+# one replaced after this stamp (an older builder writing into the same folder).
+printf 'source %s\nbinary %s\n' "$(shasum -a 256 "$here/deploy/brick/portmaster-exec.c" | cut -d' ' -f1)" \
+  "$(shasum -a 256 "$out/bin/portmaster-exec" | cut -d' ' -f1)" >"$out/portmaster-exec.source.sha256"
 cd "$work/bash-5.2.37"
 if [ ! -f Makefile ]; then
   CC="$zig cc -target aarch64-linux-gnu.2.33" AR="$zig ar" RANLIB="$zig ranlib" CFLAGS="-Os -ffile-prefix-map=$work=/portmaster-build" \

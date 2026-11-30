@@ -29,13 +29,23 @@ alive() { [ -f "$1" ] && kill -0 "$(cat "$1" 2>/dev/null)" 2>/dev/null; }
 
 sync_once() {
   mkdir -p "$CARD_CONF" "$RUN" 2>/dev/null || return 1
-  for f in $FILES; do
-    [ -s "$LIVE/$f" ] || continue
-    cmp -s "$LIVE/$f" "$CARD_CONF/$f" 2>/dev/null && continue
-    cp "$LIVE/$f" "$CARD_CONF/$f.new" && mv -f "$CARD_CONF/$f.new" "$CARD_CONF/$f" && echo "$(date '+%H:%M:%S' 2>/dev/null) saved $f to the card" >>"$LOG"
-  done
-  [ "$(wc -c <"$LOG" 2>/dev/null || echo 0)" -gt 2000000 ] && { tail -c 500000 "$LOG" >"$LOG.old"; : >"$LOG"; }
-  return 0
+  (
+    flock -x 9 || exit 1
+    rc=0
+    for f in $FILES; do
+      [ -s "$LIVE/$f" ] || continue
+      cmp -s "$LIVE/$f" "$CARD_CONF/$f" 2>/dev/null && continue
+      tmp="$CARD_CONF/$f.new.$$"
+      if cp "$LIVE/$f" "$tmp" && mv -f "$tmp" "$CARD_CONF/$f"; then
+        echo "$(date '+%H:%M:%S' 2>/dev/null) saved $f to the card" >>"$LOG"
+      else
+        rm -f "$tmp" 2>/dev/null
+        rc=1
+      fi
+    done
+    [ "$(wc -c <"$LOG" 2>/dev/null || echo 0)" -gt 2000000 ] && { tail -c 500000 "$LOG" >"$LOG.old"; : >"$LOG"; }
+    exit $rc
+  ) 9>"$RUN/sync.lock"
 }
 
 stop_pid() { # pidfile

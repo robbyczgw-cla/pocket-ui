@@ -141,6 +141,36 @@ impl Feedback {
     }
 }
 
+/// Game rumble switched while the game runs (the pause menu Options): pocket-ui writes `haptics.json`, and this
+/// process reads the small file again about once a second and follows a changed value. The value, not the file's time:
+/// a write between two looks, or on a card with coarse file times, is never missed (Sol review).
+struct GamesRumbleWatch {
+    data: std::path::PathBuf,
+    next: Instant,
+}
+
+impl GamesRumbleWatch {
+    const EVERY: Duration = Duration::from_secs(1);
+
+    fn new(data: &Path) -> GamesRumbleWatch {
+        GamesRumbleWatch { data: data.to_path_buf(), next: Instant::now() + Self::EVERY }
+    }
+
+    /// True when the switch changed.
+    fn look(&mut self, now: Instant) -> bool {
+        if now < self.next {
+            return false;
+        }
+        self.next = now + Self::EVERY;
+        let on = crate::rumble::games_rumble_in(&self.data);
+        if on == crate::rumble::games_rumble() {
+            return false;
+        }
+        crate::rumble::set_games_rumble_live(on);
+        true
+    }
+}
+
 /// The standalone emulators that get the bridge's seats (`wrap`): those that find a pad by its SDL name (Dolphin's
 /// `Device = SDL/0/<name>`, which start_dolphin_gc.sh writes from what SDL reports) or its index (ARMSX2's `SDL-0`).
 /// Not Azahar: its qt-config.ini binds every button to the built-in pad's SDL GUID, and a bridge pad's GUID is
@@ -157,6 +187,8 @@ pub fn run(program: &std::ffi::OsStr, args: &[std::ffi::OsString], data: &Path) 
         let settings = crate::options::GameSettings::load(data, system, Path::new(rom));
         crate::rumble::set_strength(crate::extras::Settings::from_values(&settings.values).rumble);
     }
+    // Game rumble for every game (Settings > Controls, the pause menu): off wins over the game's Rumble.
+    crate::rumble::load_games_rumble(data);
     match seats() {
         Ok((base, ids, devices)) => run_bridged(program, args, data, base, ids, devices),
         Err(e) => {
@@ -190,10 +222,12 @@ fn run_bridged(program: &std::ffi::OsStr, args: &[std::ffi::OsString], data: &Pa
     while let Ok(e) = rx.try_recv() { mux.feed(e); }
     let order = Order::load(data);
     let mut seats = Seats::arrange(&order.order, &mux.controllers(), Mode::Compact);
+    let mut games_rumble = GamesRumbleWatch::new(data);
     let worker = std::thread::spawn(move || {
         let mut last: [Option<(u32, [f32; 6])>; MAX] = Default::default();
         let mut feedback: [Feedback; MAX] = Default::default();
         loop {
+            games_rumble.look(Instant::now());
             let event = match rx.recv_timeout(Duration::from_millis(10)) {
                 Ok(e) => Some(e), Err(mpsc::RecvTimeoutError::Timeout) => None, Err(_) => return,
             };

@@ -93,8 +93,8 @@ your hardware.
 | Retroid Pocket Mini V2, Mini, Pocket 5, Flip 2 (Snapdragon 865) | 2x (3x offered) | 2x (3x offered) | 2x | Original (2x offered) |
 | Retroid Pocket 6, Nova, AYN Odin 2 family (Snapdragon 8 Gen 2) | 2x (3x offered) | 2x (3x offered) | 2x | Original (2x offered) |
 
-  *(Other Android chips, H700, RK3566 and RK3326 omit this row, since H700/Rockchip use ROCKNIX's emulators for N64/PSP/Dreamcast
-  and PS1 Enhanced Resolution stays under [Emulator](#emulator).)*
+  *(Other Android chips, H700, RK3566 and RK3326 omit this row: H700/Rockchip use ROCKNIX's emulators for N64/Dreamcast,
+  PSP plays at its own 480×272 there, and PS1 Enhanced Resolution stays under [Emulator](#emulator).)*
 - The TrimUI Brick has no Resolution row either: N64 starts at its own 320×240 there, for full speed. For a sharper 640×480 picture
   set **Native Resolution Factor** to 2x under [Emulator](#emulator) (busy scenes run slower).
 - PS1 defaults to Original because 2x (Enhanced Resolution) can black out pause menus in a few titles (like Crash
@@ -230,7 +230,7 @@ Pause menu → Options → **Speed, rumble, fan** (bold values are defaults):
 | **Rewind** | **Off**, On | Buffers the last minute so holding HOME + L2 rewinds smoothly ("REWIND", muted; costs extra CPU/battery). |
 | **Earlier states** | Off, **On** | Auto-snapshots every 5 minutes (last 30 min) plus session start for pause menu **Earlier** ([Earlier](pause-menu-saves.md#earlier)). **Defaults Off on N64, PSP, DS, Dreamcast and Saturn** (8 to 40 MB states). Capped at 100 MB/game and 1 GB total. |
 | **Over the game** | **Off**, FPS, FPS + sensors, Pixel Path (with Pixel Path in the pause menu) | Live overlay: **FPS** ("60 FPS   CPU 23%"), **FPS + sensors** (adds temp, fan, battery; [details](pause-menu.md#the-fps-line-and-sensors)), or **Pixel Path** ([details](pause-menu.md#pixel-path-over-the-game)). Defaults to Settings → Playing → [Over the game](settings-playing.md#over-the-game). |
-| **Rumble** | Off, Low, **Medium**, High | Vibration intensity for rumble-capable games. |
+| **Rumble** | Off, Low, **Medium**, High | Vibration intensity for rumble-capable games. With [Game rumble](settings-sound.md#game-rumble) Off, no game rumbles and the row's line says so. |
 | **Performance** | Battery, **Auto**, Max | **Auto** *(formerly Balanced)* scales dynamically; **Battery** caps CPU around half speed for light 2D; **Max** locks top clocks. |
 | **Fan** | Very quiet, **Quiet**, Auto, Cool | Game cooling curve (smooth with [Smooth fan](performance.md#smooth-fan) On; hidden on fanless H700 and TrimUI Brick). |
 | **Run-ahead** | **Off**, 1 frame, 2 frames | Cuts 1 to 2 frames of internal game latency on supported 8/16-bit and handheld cores (NES, FDS, SNES, GB/GBC/GBA, Mega Drive, Master System, Game Gear, SG-1000, PC Engine, SuperGrafx, Atari 2600, WonderSwan, Virtual Boy). See [Run-ahead](#run-ahead). |
@@ -283,7 +283,10 @@ followed by pocket-core and every working ROCKNIX emulator for that console:
 - **pocket-core:** instant Continue, eight visual save slots, live Options, shortcuts, run-ahead, fast switcher and
   RetroAchievements.
 - **RetroArch:** single auto-save on Quit, slower start, without pocket-ui's slots, Options or achievements.
-- **Standalone:** ARMSX2, Dolphin and Azahar keep pocket-ui Save/Load/Options/Continue; others use in-game saving only.
+- **Standalone:** ARMSX2, Dolphin and Azahar keep pocket-ui Save/Load/Options/Continue; PPSSPP (PSP), DuckStation
+  (PlayStation), Mupen64Plus and Gopher64 (N64), Flycast (Dreamcast), melonDS and DSperate (DS) and xemu (Xbox) have pocket-ui's
+  Options, applied at the next start, and in-game
+  saving; others use in-game saving only.
 
 Save states never cross emulators; switching emulators boots from your in-game save.
 

@@ -84,6 +84,9 @@ static WEAK: [AtomicU16; PORTS] = [ZERO; PORTS];
 /// The level last sent to the worker, so a core that repeats itself every frame doesn't flood it.
 static SENT: [AtomicU16; PORTS] = [ZERO; PORTS];
 static MENU: AtomicBool = AtomicBool::new(false);
+/// Game rumble for every game (Settings > Controls > Game rumble): false is off in every game whatever a
+/// game's or console's Rumble row says. On by default; `haptics.json` keeps it as `"games"`.
+static GAMES: AtomicBool = AtomicBool::new(true);
 /// How strong the menu ticks are when `MENU` is on: 1 low, 2 medium, 3 high (Settings > Haptics on the Brick).
 #[cfg(feature = "brick")]
 static MENU_STEP: AtomicU8 = AtomicU8::new(2);
@@ -161,8 +164,33 @@ pub fn set_strength(s: Strength) {
     }
 }
 
+/// The strength games rumble with now: the game's own, or Off while Game rumble is off for every game.
 pub fn strength() -> Strength {
-    Strength::from_u8(STRENGTH.load(Ordering::Relaxed))
+    effective(Strength::from_u8(STRENGTH.load(Ordering::Relaxed)), games_rumble())
+}
+
+/// A game's Rumble choice under the switch for every game: Off wins (Alex 28.11.: "aus heißt aus", also for a game
+/// whose own row says High).
+pub fn effective(game: Strength, games_on: bool) -> Strength {
+    if games_on { game } else { Strength::Off }
+}
+
+/// Whether games may rumble at all (`GAMES`).
+pub fn games_rumble() -> bool {
+    GAMES.load(Ordering::Relaxed)
+}
+
+/// Game rumble for every game, in memory only (the pause menu and `pad_bridge`; the file is pocket-ui's): off stops a
+/// rumble that is on, on lets the next request through at the game's strength.
+pub fn set_games_rumble_live(on: bool) {
+    GAMES.store(on, Ordering::Relaxed);
+    if on {
+        for port in 0..PORTS {
+            update_level(port);
+        }
+    } else {
+        stop();
+    }
 }
 
 fn update_level(port: usize) {
@@ -279,7 +307,8 @@ fn tick_default(dark_os: bool) -> (u16, u16) {
 
 const DARKOS_TICK_MS: u16 = 30;
 
-fn haptics_file(data_dir: &std::path::Path) -> std::path::PathBuf {
+/// `<data>/haptics.json`: the menu ticks and Game rumble.
+pub fn haptics_file(data_dir: &std::path::Path) -> std::path::PathBuf {
     data_dir.join("haptics.json")
 }
 
@@ -287,22 +316,86 @@ fn haptics_file(data_dir: &std::path::Path) -> std::path::PathBuf {
 /// Brick's strength (1 low, 2 medium, 3 high); a file without it means medium.
 #[cfg(not(feature = "brick"))]
 pub fn load_menu_haptics(data_dir: &std::path::Path) -> bool {
-    let on = std::fs::read(haptics_file(data_dir))
-        .ok()
-        .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
-        .and_then(|v| v["menu"].as_bool())
-        .unwrap_or(false);
+    let v = read_haptics(data_dir);
+    let on = v.as_ref().and_then(|v| v["menu"].as_bool()).unwrap_or(false);
     MENU.store(on, Ordering::Relaxed);
+    GAMES.store(games_in(v.as_ref()), Ordering::Relaxed);
     on
+}
+
+fn read_haptics(data_dir: &std::path::Path) -> Option<serde_json::Value> {
+    std::fs::read(haptics_file(data_dir)).ok().and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+}
+
+/// Game rumble as the file says: on unless it says `"games": false` (no file, an old file or a damaged one: on, as before).
+fn games_in(v: Option<&serde_json::Value>) -> bool {
+    v.and_then(|v| v["games"].as_bool()).unwrap_or(true)
+}
+
+/// Game rumble for every game as `haptics.json` in `data_dir` says, for a process that only reads it (pocket-core, the
+/// Android player): sets the switch and gives it back.
+pub fn load_games_rumble(data_dir: &std::path::Path) -> bool {
+    let on = games_in(read_haptics(data_dir).as_ref());
+    set_games_rumble_live(on);
+    on
+}
+
+/// Game rumble as `haptics.json` in `data_dir` says, nothing switched.
+pub fn games_rumble_in(data_dir: &std::path::Path) -> bool {
+    games_in(read_haptics(data_dir).as_ref())
+}
+
+/// Game rumble in Android's player: the handheld view's choice when it started the game (`android_handheld::launch_settings`
+/// hands it as `games_rumble`), else the app's own `haptics.json` in `files` (a game from the Mobile view; no file: on).
+pub fn player_games_rumble(prefs: &serde_json::Value, files: &std::path::Path) -> bool {
+    prefs["games_rumble"].as_bool().unwrap_or_else(|| games_rumble_in(files))
+}
+
+/// Switches Game rumble for every game and remembers it, menu haptics untouched.
+pub fn set_games_rumble(data_dir: &std::path::Path, on: bool) {
+    set_games_rumble_live(on);
+    save_haptics(data_dir);
+}
+
+/// Writes the switches as they are in memory now: for a thread started after a change (the pause menu).
+/// Whichever thread writes last writes the newest state, so a slow one never brings back an older choice (Sol review).
+pub fn save_haptics_now(data_dir: &std::path::Path) {
+    save_haptics(data_dir);
+}
+
+/// `haptics.json` with these choices over what the file held (`old`): keys this build doesn't set stay, so a build without
+/// the Brick's strength keeps a Brick's `step` (`step`: Some only on the Brick).
+fn haptics_json_of(old: Option<serde_json::Value>, menu: bool, step: Option<u8>, games: bool) -> String {
+    let mut v = old.filter(|v| v.is_object()).unwrap_or_else(|| serde_json::json!({}));
+    v["menu"] = menu.into();
+    if let Some(n) = step {
+        v["step"] = n.into();
+    }
+    v["games"] = games.into();
+    format!("{v}\n")
+}
+
+/// One writer at a time, each with the memory of the moment it writes (`save_haptics_now`).
+static SAVING: Mutex<()> = Mutex::new(());
+
+fn save_haptics(data_dir: &std::path::Path) {
+    let _one = SAVING.lock().unwrap_or_else(|e| e.into_inner());
+    #[cfg(feature = "brick")]
+    let step = Some(MENU_STEP.load(Ordering::Relaxed));
+    #[cfg(not(feature = "brick"))]
+    let step = None;
+    let json = haptics_json_of(read_haptics(data_dir), menu_haptics(), step, games_rumble());
+    let _ = crate::fsutil::write_atomic(&haptics_file(data_dir), json.as_bytes());
 }
 
 #[cfg(feature = "brick")]
 pub fn load_menu_haptics(data_dir: &std::path::Path) -> bool {
-    let v = std::fs::read(haptics_file(data_dir)).ok().and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok());
+    let v = read_haptics(data_dir);
     let on = v.as_ref().and_then(|v| v["menu"].as_bool()).unwrap_or(false);
     let step = v.as_ref().and_then(|v| v["step"].as_u64()).map_or(2, |n| n.clamp(1, 3) as u8);
     MENU.store(on, Ordering::Relaxed);
     MENU_STEP.store(step, Ordering::Relaxed);
+    GAMES.store(games_in(v.as_ref()), Ordering::Relaxed);
     on
 }
 
@@ -316,17 +409,12 @@ pub fn menu_step() -> u8 {
     if menu_haptics() { MENU_STEP.load(Ordering::Relaxed) } else { 0 }
 }
 
-#[cfg(feature = "brick")]
-fn save_menu_haptics(data_dir: &std::path::Path) {
-    let json = format!("{{\"menu\": {}, \"step\": {}}}\n", menu_haptics(), MENU_STEP.load(Ordering::Relaxed));
-    let _ = crate::fsutil::write_atomic(&haptics_file(data_dir), json.as_bytes());
-}
 
 /// Switches the menu ticks and remembers the choice. A tick confirms "on".
 #[cfg(not(feature = "brick"))]
 pub fn set_menu_haptics(data_dir: &std::path::Path, on: bool) {
     MENU.store(on, Ordering::Relaxed);
-    let _ = crate::fsutil::write_atomic(&haptics_file(data_dir), format!("{{\"menu\": {on}}}\n").as_bytes());
+    save_haptics(data_dir);
     if on {
         tick();
     }
@@ -335,7 +423,7 @@ pub fn set_menu_haptics(data_dir: &std::path::Path, on: bool) {
 #[cfg(feature = "brick")]
 pub fn set_menu_haptics(data_dir: &std::path::Path, on: bool) {
     MENU.store(on, Ordering::Relaxed);
-    save_menu_haptics(data_dir);
+    save_haptics(data_dir);
     if on {
         tick();
     }
@@ -348,7 +436,7 @@ pub fn set_menu_step(data_dir: &std::path::Path, step: u8) {
         MENU_STEP.store(step.min(3), Ordering::Relaxed);
     }
     MENU.store(step > 0, Ordering::Relaxed);
-    save_menu_haptics(data_dir);
+    save_haptics(data_dir);
     // Let the new strength be felt at once, whatever the gap since the last tick.
     LAST_TICK_MS.store(0, Ordering::Relaxed);
     tick();
@@ -1010,6 +1098,60 @@ mod tests {
             assert!((iface.set_rumble_state)(1, 0, 0), "other players are accepted");
             assert!((iface.set_rumble_state)(9, 0, 65535), "and ports beyond the fourth ignored");
         }
+    }
+
+    /// Alex 28.11. (RG556): rumble annoyed him in every game, and the only switch was each game's or console's Rumble row.
+    /// Game rumble Off now wins over every game's own choice, High included; On leaves each game its own.
+    #[test]
+    fn game_rumble_off_wins_over_every_games_own_strength() {
+        for s in [Strength::Off, Strength::Low, Strength::Medium, Strength::High] {
+            assert_eq!(effective(s, false), Strength::Off, "{s:?}");
+            assert_eq!(effective(s, true), s, "{s:?}");
+            assert_eq!(scaled(65535, effective(s, false)), 0, "{s:?}: nothing reaches the motor");
+        }
+    }
+
+    /// Game rumble is kept in haptics.json beside the menu ticks: on unless the file says `"games": false` (an old file, none,
+    /// a damaged one: on, as before), and writing the menu ticks keeps it.
+    #[test]
+    fn game_rumble_is_kept_beside_the_menu_ticks() {
+        let parse = |t: &str| serde_json::from_str::<serde_json::Value>(t).ok();
+        assert!(games_in(None), "no file: on");
+        assert!(games_in(parse("{\"menu\": true}").as_ref()), "a file from before: on");
+        assert!(!games_in(parse("{\"menu\": true, \"games\": false}").as_ref()));
+        assert!(games_in(parse("junk").as_ref()));
+        for (menu, step, games) in [(true, None, false), (false, Some(3), false), (false, None, true)] {
+            let v = parse(&haptics_json_of(None, menu, step, games)).expect("valid JSON");
+            assert_eq!((v["menu"].as_bool(), games_in(Some(&v))), (Some(menu), games), "{v}");
+            assert_eq!(v["step"].as_u64(), step.map(u64::from), "{v}");
+        }
+        // A Brick's file saved by a build without the Brick's strength keeps its step (Sol review).
+        let v = parse(&haptics_json_of(parse("{\"menu\": true, \"step\": 3}"), true, None, false)).unwrap();
+        assert_eq!((v["step"].as_u64(), games_in(Some(&v))), (Some(3), false), "{v}");
+        // What pocket-core and the bridge read at their start (the value only: other tests share the switch).
+        let dir = TestDir::new("game-rumble");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(haptics_file(&dir), haptics_json_of(None, false, None, false)).unwrap();
+        assert!(!games_in(read_haptics(&dir).as_ref()), "pocket-core and the bridge read it off");
+    }
+
+    /// pocket-core and the standalone controller bridge read Game rumble at their start, before the game's settings are applied.
+    #[test]
+    fn pocket_core_and_bridge_read_game_rumble_at_start() {
+        let core = include_str!("bin/pocket_core.rs");
+        let (read, extras) = (core.find("pocket_ui::rumble::load_games_rumble(&data)"), core.find("let mut ex = Extras::new(&values"));
+        assert!(read.is_some() && read < extras, "read before the game's own Rumble is applied");
+        assert!(include_str!("pad_bridge.rs").contains("crate::rumble::load_games_rumble(data)"), "ARMSX2 and Dolphin: the bridge reads it");
+    }
+
+    /// Android's player runs the core's first frame inside `Player::new` (and one more after a resume): Game rumble Off must be
+    /// set before it, or the start can shake (Sol review 29.11.2026).
+    #[test]
+    fn android_s_player_sets_game_rumble_before_the_core_runs() {
+        let player = include_str!("../android/src/player.rs");
+        let set = player.find("set_games_rumble_live(pocket_ui::rumble::player_games_rumble(").expect("the player sets Game rumble");
+        let start = player.find("match Player::new(&core").expect("the player's start");
+        assert!(set < start, "Game rumble is set before the core runs");
     }
 
     #[test]

@@ -66,8 +66,12 @@ impl Ui {
     }
     pub(super) fn updates_rows(&self) -> Vec<MenuRow> {
         self.updates.actions().into_iter().map(|a| MenuRow {
-            label: tr(&a.label(self.updates.available().map(|r| r.version.as_str()))),
-            value: if a == UpdateAction::Auto { tr(if self.updates.hint.off { "Off" } else { "On" }) } else { String::new() },
+            label: tr(&a.label_in(self.updates.available().map(|r| r.version.as_str()), true)),
+            value: match a {
+                UpdateAction::Auto => tr(if self.updates.hint.off { "Off" } else { "On" }),
+                UpdateAction::Usage => tr(if self.updates.hint.usage_off { "Off" } else { "On" }),
+                _ => String::new(),
+            },
             check: None, stepper: false,
         }).collect()
     }
@@ -87,6 +91,10 @@ impl Ui {
                     self.updates.hint.set_auto(self.updates.hint.off);
                     return Command::UpdateAuto;
                 }
+                if action == UpdateAction::Usage {
+                    self.updates.hint.set_usage(self.updates.hint.usage_off);
+                    return Command::UpdateUsage;
+                }
                 if self.updates.busy() { return Command::None; }
                 self.updates.message.clear();
                 match action {
@@ -100,7 +108,7 @@ impl Ui {
                         return Command::UpdateInstall;
                     }
                     UpdateAction::Later => { self.updates.confirming = false; self.menu = 0; }
-                    UpdateAction::Auto | UpdateAction::Card => {}
+                    UpdateAction::Auto | UpdateAction::Usage | UpdateAction::Card => {}
                 }
             }
             _ => {}

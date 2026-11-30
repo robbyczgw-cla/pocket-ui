@@ -503,8 +503,10 @@ class Run:
             new = text[seen.get(name, 0):]
             seen[name] = len(text)
             for line in new.splitlines():
-                if name == "ui.log" and NO_DISPLAY.search(line):
+                if NO_DISPLAY.search(line):
                     self.note("HARNESS", f"harness: no display ({line.strip()[:200]})")
+                    if name == "core.log":
+                        self._core_blind = True
                 elif PANIC.search(line):
                     self.note("PANIC", f"{name}: {line.strip()[:300]}")
                 elif STOPPED.search(line):
@@ -598,6 +600,118 @@ def private_tmp(out, bwrap_ok, unshare_ok):
     return None, "no bwrap or mount namespace here for a /tmp per run, and parallel runs would answer each other's commands"
 
 
+# weston 13 (Ubuntu 24.04) and 10 (Debian 12, the build container) name the headless backend and its GL differently.
+WESTON_FLAGS = (["--backend=headless", "--renderer=gl"], ["--backend=headless-backend.so", "--use-gl"], ["--backend=headless-backend.so"])
+
+
+class Compositor:
+    """The sweep's headless weston, started fresh and watched.
+
+    28.11.2026 (0.8.0 sweeps, 481 and 93 bogus crashes): a socket left in the kept run folder by an aborted sweep made
+    the first attempt (a flag weston 10 doesn't know, it exits at once) count as started; every pocket-core then died
+    with NoCompositor. So: the old socket and its lock go first, a start counts only when weston still lives after a
+    moment and its socket is new, and `ensure` starts it again before a run when it has died since."""
+
+    def __init__(self, runtime, name, log, cmd=("nice", "-n", "19", "weston"), settle=0.5):
+        self.runtime, self.name, self.log, self.cmd, self.settle = runtime, name, log, list(cmd), settle
+        self.socket = os.path.join(runtime, name)
+        self.proc, self.restarts, self.generation = None, 0, 0
+        self._lock = __import__("threading").Lock()
+
+    def _clear(self):
+        for path in (self.socket, self.socket + ".lock"):
+            try:
+                os.remove(path)
+            except FileNotFoundError:
+                pass
+
+    def alive(self):
+        return self.proc is not None and self.proc.poll() is None and os.path.exists(self.socket)
+
+    def start(self):
+        self.stop()
+        self._clear()
+        for flags in WESTON_FLAGS:
+            t0 = time.time()
+            with open(self.log, "a") as log:
+                log.write(f"crash-sweep: weston {' '.join(flags)}\n")
+                self.proc = subprocess.Popen([*self.cmd, *flags, f"--socket={self.name}", "--width=1240", "--height=1080", "--idle-time=0"],
+                                             env=dict(os.environ, XDG_RUNTIME_DIR=self.runtime), stdout=log,
+                                             stderr=subprocess.STDOUT, start_new_session=True)
+            for _ in range(100):
+                if os.path.exists(self.socket) or self.proc.poll() is not None:
+                    break
+                time.sleep(0.05)
+            time.sleep(self.settle)
+            try:
+                fresh = os.stat(self.socket).st_mtime >= t0 - 1
+            except OSError:
+                fresh = False
+            if fresh and self.alive():
+                self.generation += 1
+                return True
+            self.stop()
+            self._clear()
+        self.proc = None
+        return False
+
+    def ensure(self):
+        """weston is up for the next run: started again (and counted) when it died since. Its generation, or None."""
+        with self._lock:
+            if not self.alive():
+                with open(self.log, "a") as log:
+                    log.write("crash-sweep: weston is down, starting it again\n")
+                self.restarts += 1
+                if not self.start():
+                    return None
+            return self.generation
+
+    def alive_since(self, gen):
+        """The weston of generation `gen` still runs (not dead, not replaced by another run's restart)."""
+        with self._lock:
+            return self.generation == gen and self.alive()
+
+    def stop(self):
+        if self.proc is not None and self.proc.poll() is None:
+            try:
+                os.killpg(self.proc.pid, signal.SIGTERM)
+                self.proc.wait(5)
+            except (ProcessLookupError, subprocess.TimeoutExpired):
+                try:
+                    os.killpg(self.proc.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+
+
+WESTON_DOWN = "harness: weston is down and did not start again"
+WESTON_DIED = "harness: weston died during this run"
+STUB_DOWN = "harness: no display, the run never started"
+
+
+def harness_findings(findings):
+    """A run whose weston died: what came from pocket-core's side (its exit, its log, a game that stopped) becomes a
+    harness note, the old kind kept in the text. pocket-ui paints into its own stub, so its death, its panic and a
+    pause without its menu stay findings."""
+    def core_side(k, d):
+        return k in ("EXIT", "ENDED", "STOPPED") or (k == "PANIC" and d.startswith("core.log:"))
+    return [("HARNESS", f"harness (no compositor): {k}: {d}", st) if k in REAL and core_side(k, d) else (k, d, st) for k, d, st in findings]
+
+
+def settle_run(tries):
+    """A run's findings from its tries ((findings, lost) pairs, the second drawn only when the first lost weston).
+    Lost once: the run again on a fresh weston; pocket-ui's own findings of the first try stay (it paints into its own
+    stub, weston can't explain them). Lost twice: pocket-core's findings become notes and the run counts as unswept."""
+    first, lost = next(tries)
+    if not lost:
+        return first
+    # pocket-ui's findings stay findings; pocket-core's stay in the report as notes (weston died somewhen in that try)
+    kept = [(k, f"first try: {d}", st) for k, d, st in harness_findings(first) if k in REAL or k == "HARNESS"]
+    second, lost = next(tries)
+    if not lost:
+        return kept + second
+    return kept + harness_findings(second) + [("HARNESS", f"{WESTON_DIED} (twice; weston.log)", "start")]
+
+
 def jobs_for(asked, wrap, shared):
     """Runs at once: several only where each has its own /tmp (or the red-before demonstration asks for one /tmp)."""
     return asked if wrap or shared else 1
@@ -624,8 +738,66 @@ def self_test():
     assert private_tmp("/w/out", False, True)[0] == UNSHARE
     assert private_tmp("/tmp/out", False, True)[0] is None and private_tmp("/w/out", False, False)[0] is None
     assert jobs_for(3, None, False) == 1 and jobs_for(3, [], False) == 1 and jobs_for(3, BWRAP, False) == 3
+    weston_self_test()
     print(f"crash-sweep self-test: ok ({len(full)} runs, --quick {len(quick)})")
     return 0
+
+
+def weston_self_test():
+    """The compositor trap of 28.11.2026 with a stand-in weston: an old socket in the kept run folder, the first flags
+    unknown (exit at once), the second ones work. The start must take the second and a dead weston must come back."""
+    # a short folder: the stand-in's socket must fit a Unix socket's 107 bytes whatever TMPDIR is
+    short = "/tmp" if len(tempfile.gettempdir()) > 40 and os.access("/tmp", os.W_OK) else None
+    with tempfile.TemporaryDirectory(prefix="csw-", dir=short) as d:
+        # run by the interpreter, so a noexec TMPDIR is fine
+        fake = os.path.join(d, "fake_weston.py")
+        with open(fake, "w") as h:
+            h.write("import os, socket, sys, time\n"
+                    "if '--backend=headless' in sys.argv: print('unknown backend'); sys.exit(1)\n"
+                    "name = [x.split('=', 1)[1] for x in sys.argv if x.startswith('--socket=')][0]\n"
+                    "s = socket.socket(socket.AF_UNIX); s.bind(os.path.join(os.environ['XDG_RUNTIME_DIR'], name)); time.sleep(60)\n")
+        run = os.path.join(d, "run")
+        os.makedirs(run)
+        for stale in ("wl", "wl.lock"):
+            open(os.path.join(run, stale), "w").close()
+        os.utime(os.path.join(run, "wl"), (time.time() - 86400,) * 2)
+        c = Compositor(run, "wl", os.path.join(d, "weston.log"), cmd=[sys.executable, "-I", fake], settle=0.3)
+        try:
+            assert c.start(), "the second flags' weston was not taken"
+            assert "--backend=headless-backend.so" in c.proc.args, f"took {c.proc.args} (the old socket counted as a start)"
+            assert c.alive() and not os.path.exists(os.path.join(run, "wl.lock"))
+            gen = c.ensure()
+            assert gen == 1 and c.alive_since(gen) and c.restarts == 0
+            os.killpg(c.proc.pid, signal.SIGKILL)
+            c.proc.wait()
+            assert not c.alive() and not c.alive_since(gen), "a dead weston counted as alive"
+            # the next run's start brings it back; the run that lost it still sees the loss
+            gen2 = c.ensure()
+            assert gen2 == 2 and c.alive_since(gen2) and c.restarts == 1, "a dead weston did not come back before the next run"
+            assert not c.alive_since(gen), "a run whose weston was replaced meanwhile counted as fine"
+        finally:
+            c.stop()
+        # pocket-core without its compositor (core.log) is the harness's trouble, not a PANIC (28.11.2026)
+        r = Run.__new__(Run)
+        r.dir, r.ui, r.findings, r.steps = d, None, [], ["start fresh"]
+        with open(os.path.join(d, "run-game.core.log"), "w") as h:
+            h.write("thread 'main' panicked at src/bin/pocket_core.rs:1:1:\nevent loop: WaylandError(Connection(NoCompositor))\n")
+        r.check()
+        assert getattr(r, "_core_blind", False) and "HARNESS" in [k for k, *_ in r.findings], \
+            f"pocket-core without a compositor not seen as the harness's trouble: {r.findings}"
+    # the run's verdict from its tries (`settle_run`)
+    ui_panic, core_exit = ("PANIC", "ui.log: panicked at y", "a"), ("EXIT", "pocket-core ended with 1", "a")
+    assert settle_run(iter([([core_exit], False)])) == [core_exit], "a real crash with weston alive was hidden"
+    fs = settle_run(iter([([ui_panic, core_exit], True), ([], False)]))
+    assert [k for k, *_ in fs] == ["PANIC", "HARNESS"] and all("first try" in d for _, d, _ in fs), f"the first try's findings got lost: {fs}"
+    fs = settle_run(iter([([core_exit], True), ([core_exit], False)]))
+    assert [k for k, *_ in fs] == ["HARNESS", "EXIT"] and fs[-1] == core_exit, f"the retry's real crash was hidden: {fs}"
+    fs = settle_run(iter([([core_exit], True), ([core_exit], True)]))
+    assert [k for k, *_ in fs] == ["HARNESS"] * 3 and WESTON_DIED in fs[-1][1], f"twice without weston: {fs}"
+    fs = harness_findings([("EXIT", "pocket-core ended with 1", "a"), ("PANIC", "core.log: panicked at x", "a"),
+                           ("PANIC", "ui.log: panicked at y", "a"), ("DIED", "pocket-ui exited with 101", "a"),
+                           ("NOTE", "row not reached", "a")])
+    assert [k for k, *_ in fs] == ["HARNESS", "HARNESS", "PANIC", "DIED", "NOTE"] and "EXIT" in fs[0][1], fs
 
 
 def main():
@@ -680,25 +852,12 @@ def main():
     if longest > SOCK_MAX:
         print(f"crash-sweep: harness: --out {a.out} is too deep for a Unix socket ({longest} > {SOCK_MAX} bytes); give a shorter one", file=sys.stderr)
         return 2
-    # One headless compositor for every pocket-core of the sweep.
+    # One headless compositor for every pocket-core of the sweep, checked before every run (`Compositor`).
     a.runtime = os.path.join(a.out, "run")
     os.makedirs(a.runtime, mode=0o700, exist_ok=True)
     a.wayland = os.path.join(a.runtime, "wl-sweep")
-    # weston 13 (Ubuntu 24.04) and 10 (Debian 12, the build container) name the headless backend and its GL differently.
-    weston = None
-    for flags in (["--backend=headless", "--renderer=gl"], ["--backend=headless-backend.so", "--use-gl"], ["--backend=headless-backend.so"]):
-        weston = subprocess.Popen(["nice", "-n", "19", "weston", *flags, "--socket=wl-sweep", "--width=1240", "--height=1080", "--idle-time=0"],
-                                  env=dict(os.environ, XDG_RUNTIME_DIR=a.runtime), stdout=open(os.path.join(a.out, "weston.log"), "a"),
-                                  stderr=subprocess.STDOUT, start_new_session=True)
-        for _ in range(100):
-            if os.path.exists(a.wayland) or weston.poll() is not None:
-                break
-            time.sleep(0.05)
-        if os.path.exists(a.wayland) and weston.poll() is None:
-            break
-        if weston.poll() is None:
-            os.killpg(weston.pid, signal.SIGTERM)
-    else:
+    weston = Compositor(a.runtime, "wl-sweep", os.path.join(a.out, "weston.log"))
+    if not weston.start():
         print("crash-sweep: weston did not start (weston.log)", file=sys.stderr)
         return 2
     in_container = os.path.exists("/.dockerenv") or os.path.exists("/run/.containerenv")
@@ -722,9 +881,10 @@ def main():
     # pocket-ui itself paints into the test driver's stub compositor (its frames on request).
     stubs = []
 
-    def one(numbered):
-        n, (tag, s, sysid, kind) = numbered
+    def attempt(n, tag, s, sysid, kind):
+        """One drive of a run; also whether weston died meanwhile (its pocket-core findings then say nothing)."""
         r = Run(a, tag, s, sysid, kind, env, wrap)
+        shutil.rmtree(r.dir, ignore_errors=True)  # an earlier sweep's logs in a reused --out are not this run's
         os.makedirs(r.dir, exist_ok=True)
         sock = sock_path(a.out, n)
         os.makedirs(os.path.dirname(sock), exist_ok=True)
@@ -735,24 +895,47 @@ def main():
                 break
             time.sleep(0.01)
         r.env_base = dict(env, WAYLAND_DISPLAY=sock)
-        t0 = time.time()
+        # pocket-core paints into weston: a dead one is the sweep's trouble, so it starts again before the run.
+        gen = weston.ensure()
         try:
-            if not os.path.exists(sock):
-                r.note("HARNESS", f"harness: no display (the wayland stub's socket {sock} did not come up)")
+            if gen is None:
+                r.note("HARNESS", f"{WESTON_DOWN} (weston.log)")
+                r._dead = True
+            elif not os.path.exists(sock):
+                r.note("HARNESS", f"{STUB_DOWN} (the wayland stub's socket {sock} did not come up)")
                 r._dead = True
             else:
                 r.journey()
         finally:
-            real = r.finish()
+            r.finish()
             stub_p.kill()
             stub_p.wait()
             try:
                 os.remove(sock)
             except OSError:
                 pass
-        mark = "FAIL" if [f for f in r.findings if f[0] in REAL] else ("note" if r.findings else "ok")
-        print(f"{mark:4} {time.time() - t0:5.0f} s  {tag}" + "".join(f"\n       {k}\t{st}\t{d}" for k, d, st in r.findings), flush=True)
-        return tag, r.findings
+        # lost: weston died or was replaced meanwhile, or pocket-core could not reach it (NoCompositor in its log)
+        lost = gen is not None and (not weston.alive_since(gen) or getattr(r, "_core_blind", False))
+        return r, lost
+
+    def one(numbered):
+        n, (tag, s, sysid, kind) = numbered
+        t0 = time.time()
+
+        def tries():
+            r, lost = attempt(n, tag, s, sysid, kind)
+            if lost and os.path.isdir(r.dir):
+                # the first try's logs kept beside the second
+                shutil.rmtree(r.dir + ".weston-died", ignore_errors=True)
+                os.rename(r.dir, r.dir + ".weston-died")
+            yield r.findings, lost
+            r, lost = attempt(n, tag, s, sysid, kind)
+            yield r.findings, lost
+
+        findings = settle_run(tries())
+        mark = "FAIL" if [f for f in findings if f[0] in REAL] else ("note" if findings else "ok")
+        print(f"{mark:4} {time.time() - t0:5.0f} s  {tag}" + "".join(f"\n       {k}\t{st}\t{d}" for k, d, st in findings), flush=True)
+        return tag, findings
 
     # A stop from outside (timeout, Ctrl-C) still ends the compositor and the runs (`finally` below).
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
@@ -763,10 +946,7 @@ def main():
         with ThreadPoolExecutor(jobs) as pool:
             results = list(pool.map(one, enumerate(runs)))
     finally:
-        try:
-            os.killpg(weston.pid, signal.SIGTERM)
-        except ProcessLookupError:
-            pass
+        weston.stop()
     with open(os.path.join(a.out, "findings.tsv"), "w") as h:
         for tag, fs in results:
             for kind, detail, st in fs:
@@ -779,11 +959,18 @@ def main():
             h.write(f"- **{k}** `{t}` at {st}: {d}\n")
     print(f"crash-sweep: {len(runs)} runs, {len(real)} crash findings, {len(notes)} notes ({a.out}/report.md)")
     # No run reached its display: nothing was swept, which is no green either (exit 2, the harness's trouble).
-    blind = sum(1 for _, fs in results if any(k == "HARNESS" for k, *_ in fs))
+    blind = sum(1 for _, fs in results if any(k == "HARNESS" and not d.startswith("first try") for k, d, _ in fs))
     if blind:
         print(f"crash-sweep: harness: {blind} of {len(runs)} runs had no display (notes in report.md)")
     if runs and blind == len(runs) and not real:
         return 2
+    # Runs weston left unswept: the sweep is incomplete, no green (exit 2) unless a real crash was found anyway.
+    unswept = sum(1 for _, fs in results if any(k == "HARNESS" and not d.startswith("first try") and
+                                                   any(w in d for w in (WESTON_DOWN, WESTON_DIED, STUB_DOWN)) for k, d, _ in fs))
+    if unswept:
+        print(f"crash-sweep: harness: {unswept} of {len(runs)} runs were not swept (weston or the display stub; weston.log, report.md)")
+        if not real:
+            return 2
     return 1 if real else 0
 
 

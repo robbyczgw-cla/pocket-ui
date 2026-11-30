@@ -21,7 +21,7 @@ use std::{
     cell::RefCell,
     collections::HashMap,
     path::{Path, PathBuf},
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, UNIX_EPOCH},
 };
 #[path = "picture.rs"]
 mod picture;
@@ -162,6 +162,8 @@ struct Player {
     stylus: pocket_ui::platform::android_pointer::Pointer,
     title: String,
     system: String,
+    /// The game's file name without its extension: a screenshot's name, as the gallery groups them (`screenshot_name`).
+    rom_stem: String,
     base: PathBuf,
     data: PathBuf,
     key: String,
@@ -188,6 +190,9 @@ struct Player {
     menu_at_suspend: bool,
     control_names: Vec<pocket_ui::controls::Target>,
     hold_button: Option<u8>,
+    /// The brightness START or HOME + Vol set last (`nativeBrightnessKey`): the next press steps from it, whatever the
+    /// window has applied yet. None until the first such press, which asks the Activity.
+    brightness: Option<u8>,
     held: pocket_ui::controls::HoldToggle,
     ds_pad: pocket_ui::ds_pad::Pad,
     haptics: bool,
@@ -599,6 +604,8 @@ impl Player {
             title,
             album: pocket_ui::album::Camera::start(&data.join("handheld"), &system, Path::new(rom), pocket_ui::album::on(&data.join("handheld"))),
             album_ring: std::collections::VecDeque::new(),
+            // A game Android hands over as a document (the Mobile view's) has no file name of its own here: its title then.
+            rom_stem: if rom.starts_with("content:") || rom.starts_with("/proc/") { String::new() } else { Path::new(rom).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default() },
             system,
             base,
             data,
@@ -619,6 +626,7 @@ impl Player {
             menu_at_suspend: false,
             control_names,
             hold_button: None,
+            brightness: None,
             held: Default::default(),
             ds_pad: Default::default(),
             haptics: false,
@@ -2294,11 +2302,10 @@ impl Player {
                 return;
             }
             5 => {
-                let path = self.data.join("screenshots").join(format!(
-                    "{}-{}.png",
-                    self.key,
-                    SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs()
-                ));
+                // Linux's names (`<system>/<game> <time>.png`) in the app's screenshots folder, which Android's handheld view
+                // reads as its own (`POCKETUI_SCREENSHOTS`): the Screenshots page and the game card show them.
+                let game = if self.rom_stem.is_empty() { &self.title } else { &self.rom_stem };
+                let path = pocket_ui::screenshot_name::target(&self.data.join("screenshots"), &self.system, game, &pocket_ui::screenshot_name::Stamp::now());
                 self.frame.as_deref().ok_or_else(|| "No frame yet".into()).and_then(|image| png(&path, image))
             }
             6 => {
@@ -3856,6 +3863,10 @@ pub extern "system" fn Java_xyz_pocketui_app_PlayerActivity_nativeCreate(
     let system = string(&mut env, system);
     let key = string(&mut env, key);
     let title = string(&mut env, title);
+    // Game rumble for every game (haptics.json, as on Linux; a game from the handheld view brings that view's switch,
+    // `rumble::player_games_rumble`) and this game's strength, before the core's first frame can ask for a rumble (Sol review).
+    pocket_ui::rumble::set_games_rumble_live(pocket_ui::rumble::player_games_rumble(&prefs, &pocket_ui::platform::data_dir()));
+    pocket_ui::rumble::set_strength(pocket_ui::rumble::Strength::parse(prefs["picture"][pause_options::RUMBLE_KEY].as_str().unwrap_or("medium")));
     let error = PLAYER.with(|slot| {
         slot.borrow_mut().take();
         let frozen = prefs["frozen_shown"].as_bool().unwrap_or(false);
@@ -3869,7 +3880,8 @@ pub extern "system" fn Java_xyz_pocketui_app_PlayerActivity_nativeCreate(
                 }
                 // A game from the Handheld view: its pause menu is the handhelds' (`pause_list`).
                 player.list_menu = prefs["pause_menu"].as_str() == Some("handheld");
-                // Rumble as Speed, rumble, fan › Rumble says for this game (Linux's `Extras::apply_settings`).
+                // Rumble as Speed, rumble, fan › Rumble says for this game (Linux's `Extras::apply_settings`), now with its
+                // defaults; Game rumble (off wins over it) was set before the core started, above.
                 pocket_ui::rumble::set_strength(pocket_ui::rumble::Strength::parse(player.picture.value(pause_options::RUMBLE_KEY).unwrap_or("medium")));
                 player.sounds_muted = prefs["muted"].as_bool().unwrap_or(false);
                 player.haptics = prefs["haptics"].as_bool().unwrap_or(false);
@@ -4095,6 +4107,30 @@ pub extern "system" fn Java_xyz_pocketui_app_PlayerActivity_nativeVolumeKey(_: J
             p.overlay_size = None;
         }
     });
+    1
+}
+/// START or HOME + Vol (PlayerActivity's `VolumeCombo` decides): the brightness, as Linux's combos (`volume_steps::key_moves`),
+/// with pocket-ui's level bar. A HOME used for it is no tap: letting it go opens no pause menu. A game from the handheld view
+/// hands the level back to the shelf, as Linux's brightness is the device's.
+#[no_mangle]
+pub extern "system" fn Java_xyz_pocketui_app_PlayerActivity_nativeBrightnessKey(_: JNIEnv, _: JObject, up: jboolean) -> jboolean {
+    let Some((known, from_shelf)) = PLAYER.with(|slot| slot.borrow_mut().as_mut().map(|p| {
+        p.speed.combo_used();
+        (p.brightness, p.list_menu)
+    })) else { return 0 };
+    let now = known.or_else(|| pocket_ui::platform::android::strings("brightnessState", &[]).ok().and_then(|l| l.trim().parse::<u8>().ok())).unwrap_or(50);
+    let pct = pocket_ui::volume_steps::brightness_key_step(now, up != 0);
+    PLAYER.with(|slot| {
+        if let Some(p) = slot.borrow_mut().as_mut() {
+            p.brightness = Some(pct);
+            p.level_bar = Some((pocket_ui::osd::Data::percent("Brightness", pct), Instant::now() + pocket_ui::osd::SHOW_FOR));
+            p.overlay_size = None;
+        }
+    });
+    match pocket_ui::platform::android::strings("setBrightness", &[&pct.to_string(), if from_shelf { "true" } else { "false" }]) {
+        Ok(said) if said.is_empty() => {}
+        Ok(said) | Err(said) => log::warn!("player brightness: {said}"),
+    }
     1
 }
 #[no_mangle]

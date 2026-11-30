@@ -103,6 +103,12 @@ pub fn own_long(id: &str) -> Option<&'static str> {
     }
 }
 
+/// Whether `name` is one of [`own_long`]'s English names, so `i18n::tr_system` translates it even when a caller hands
+/// in the English string directly.
+pub fn is_own_long(name: &str) -> bool {
+    matches!(name, "Java phone games (J2ME)")
+}
+
 /// The name for a spine: the table's short name; else the system's own name without its note and, for a long one, without
 /// the maker in front ("Sega Dreamcast" is "Dreamcast", but never "Atari 8-bit family" down to "8-bit family": what is left
 /// must name a console, so a rest that starts with a digit keeps the maker); else its id in capitals when it is a short id.

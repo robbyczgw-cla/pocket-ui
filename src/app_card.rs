@@ -281,6 +281,7 @@ impl App {
             .chain(self.curator_card_rows(path))
             .chain(self.card_screenshots_row(system, path))
             .chain(self.game_card_manual_row(system, path))
+            .chain(self.card_save_history_row(system, path))
             .chain(self.card_crate_row(path))
             .chain(self.card_dolphin_row(system, path))
             .chain(self.card_cover_rows(system, path))

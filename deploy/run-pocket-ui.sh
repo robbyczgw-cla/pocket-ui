@@ -497,8 +497,23 @@ clean_up() {
 }
 
 # Hands the screen to EmulationStation: in essway mode by exec, by hand by starting the essway unit. $1: why.
+# pocket-ui switched ROCKNIX's fake standby off while it had the power key (src/fn_keys.rs, `fake_suspend_off`; its note
+# in the data folder). EmulationStation needs it back (SM8550/SM8650 have no other standby): the key goes, as
+# ROCKNIX's del_setting removes it. A 0 the owner set without the note stays.
+fake_standby_back() {
+  # Looked up here: dev.env (read after these definitions) may set POCKETUI_DATA.
+  note=${POCKETUI_FAKE_STANDBY_NOTE:-${POCKETUI_DATA:-/storage/.config/pocket-ui}/rocknix-fake-suspend-off}
+  [ -f "$note" ] || return 0
+  # The note goes only once the key is gone: a failed edit is tried again at the next hand-over.
+  if [ ! -f "$SYSTEM_CFG" ] || sed -i '/^system\.suspend\.enable=/d' "$SYSTEM_CFG"; then
+    rm -f "$note"
+    log "ROCKNIX's fake standby on again for EmulationStation"
+  fi
+}
+
 hand_over() {
   clean_up
+  fake_standby_back
   [ "$AS_ESSWAY" = 1 ] && run_es "$1"
   log "$1, EmulationStation comes back"
   stop_logd

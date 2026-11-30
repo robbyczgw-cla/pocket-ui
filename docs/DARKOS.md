@@ -32,7 +32,7 @@ tree's labels say.
 | RG503 | Anbernic RG503 | RK3566 | 960×544 | refused: no layout check |
 | RGB30 | Powkiddy RGB30 | RK3566 | 720×720 | refused (the CubeXX's 720×720 is `not_yet` too) |
 | RGB20PRO | Powkiddy RGB20 Pro | RK3566 | 1024×768 | refused: no layout check |
-| MINILOONG | MiniLoong Pocket 1 | RK3566 | 720×960, turned | refused |
+| MINILOONG | MiniLoong Pocket 1 | RK3566 | 720×960, turned | beta: pocket-fb turns it to 960×720 ([below](#turned-panels-miniloong-pocket-1)) |
 | RG351MP | Anbernic RG351MP | RK3326 | 640×480 | runs |
 | G350 | BatleXP G350 | RK3326 | 640×480 | runs |
 | A10MINI | A10 Mini | RK3326 | 640×480 | runs |
@@ -52,7 +52,7 @@ RetroArch `input_menu_toggle_btn = "16"`) is HOME like R3. Not checked on a devi
 
 1. checks the programs, `/dev/fb0` and the board: dArkOS's `.DEVICE` name, else the device tree's `model`, against the table
    above (`src/darkos.rs` has the same rows, a test holds the two together). A refused board or a screen that is not
-   640×480 gets a message on the screen and EmulationStation comes back (see "When it cannot start" below). It sets `POCKETUI_HOST=darkos`,
+   640×480 (the MiniLoong's: its own 720×960) gets a message on the screen and EmulationStation comes back (see "When it cannot start" below). It sets `POCKETUI_HOST=darkos`,
    `POCKETUI_DEVICE=darkos-<board>`;
 2. continues in a mount namespace of its own (`unshare -m`, private): a tmpfs view in `/tmp/pocket-ui-darkos/view` with the
    system's folders bound in (`/roms`, and the port's own folder at its own path when it sits on a second card, `/roms2`),
@@ -66,6 +66,33 @@ RetroArch `input_menu_toggle_btn = "16"`) is HOME like R3. Not checked on a devi
 4. picks the sound device (below), puts tty1 in graphics mode (KDSETMODE), starts `pocket-fb --take` on fb0 and pocket-ui in
    the view (`chroot`), `POCKET_CORE_SOFTWARE=1` (the game's picture by the CPU);
 5. at the end puts the console back and lights a screen left dark; volume and brightness stay as the player set them.
+
+### Turned panels (MiniLoong Pocket 1)
+
+The MiniLoong Pocket 1 (`.DEVICE` `MINILOONG`, tree `rk3566-miniloong.dts`, `model` "MINILOONG Pocket1 …") is a landscape
+handheld with a 720×960 portrait panel (`panel-miniloong-pocket1`, 60, 90 or 120 Hz). Nothing below user space turns it:
+the tree has no `rotation`, fbdev's emulation shows the panel's own 720×960, and dArkOS turns each program itself, its
+console with `fbcon=rotate:3` (`finishing_touches-rk3566.sh`, `hdmi-test.sh`), its SDL2 with RGA's 270°
+(`sdl2-patch-0004-miniloong-rotate-kmsdrm`, which also swaps the mode's width and height), retrorun, Dolphin and PPSSPP
+with their own patches. So start.sh's line for the board names the panel and the turn (`PANEL=720x960 TURN=ccw`,
+`darkos::TURNED`): fb0 must be 720×960, and pocket-fb runs with `--turn ccw`. pocket-ui, pocket-core and the Wayland
+size they get see a 960×720 screen (the board's row); pocket-fb writes every picture a quarter turn anticlockwise onto the
+panel, row by row of the panel so its writes into fb0 stay in order (`turn_into`), the same direction as fbcon's
+`rotate:3`: the screen's top edge is the panel's left edge. The GPU path (`--gl`) is left off with a turn. A native port's
+screenshot is turned back. `start.log` logs fbcon's `rotate` beside fb0's geometry.
+
+pocket-ui lays 960×720 out as 1280×960 and reduces it by 3:4 (`scaled_layout`), so every page has the RG35XX Plus's
+proportions (the same 4:3 canvas); the sweep at 960×720 (dark and light, Normal and Large, English and German) is the
+layout check that lets the board run (`darkos::BETA_SCREENS`). The reduction is the frame's cost: on the Air a settled Home
+took 2.0 ms against 0.13 ms painted at its own size (29.11.2026); on the RK3566 that is an estimate of 10 to 20 ms a full
+frame. Painting 960×720 natively would need the frame's shares for a 4:3 screen of 720 lines (`kit::chrome` keeps the
+design's pixels at 720 lines, made for the Smart Pro's 16:9) and is left until a device shows the menus are slow. The rest is
+the RG353M's: `retrogame_joypad` with the usual codes (F, BTN_MODE, is dArkOS's hotkey and pocket-ui's HOME; one stick,
+L3 only), Vol± on `gpio-keys-vol`, power on `rk805 pwrkey`, the rk817 codec behind the same softvol `Master` and dmix at
+44.1 kHz, `/sys/class/power_supply/battery`, the PWM backlight, and a motor (pwm2). ogage's `miniloong` branch has the
+rg353v keys (F + D-pad brightness and volume). Its aw20036 RGB lights stay dArkOS's. Not checked on a device: the
+direction of the turn on a real panel, the frame time of the 3:4 reduction on the RK3566, and HDMI (dArkOS puts fbcon
+back to 0 there; fb0 is then the HDMI mode and start.sh refuses the size).
 
 **The screen.** EmulationStation-fcamod hides itself before it runs a port (`HideWindow`, true on Linux): `SDL_Quit` closes
 its KMS device, then it waits in `system()` and opens it again when the port ends. Nobody stops EmulationStation.
@@ -152,6 +179,7 @@ A row that does nothing is worse than none, so the port leaves out what dArkOS k
 |---|---|
 | Bluetooth, Remote access (SSH), Time | dArkOS's own: the stand-ins answer "not available" (set them in dArkOS) |
 | Tailscale, Sync (Syncthing) | not in the port, and `systemctl` starts no service |
+| Stick lights | the port has no ROCKNIX stick-light controls |
 | RomM | each system's games folder is shown read only, so a download has nowhere to go |
 | Screen frames, a game's Picture rows, Pixel Path's live strip (Tour) | need the bridge's GPU path; pocket-fb runs without `--gl` here (`brick_profile::picture_rows_out`) |
 
@@ -161,6 +189,15 @@ everything of the look and the games. The texts that name a Settings row name on
 Wi-Fi, the clock notices say "Set it in dArkOS", Test buttons says to pair in dArkOS, the web companion's notes leave Tailscale
 out (`tests/brick_settings_walk.rs`, `the_darkos_port_points_only_at_rows_it_has`). The starter pack's page says it doesn't work in the port (`starter::NOT_IN_DARKOS`: the games folders are read
 only), and RomM games never stand on the shelf there (`romm::shelf_games`).
+
+Quick settings leaves the Wi-Fi and Bluetooth switches to dArkOS. The Wi-Fi page under Connections shows the current
+connection.
+
+The first-start setup goes from the welcome to your games. dArkOS owns Wi-Fi and time, including when resuming a setup
+that stopped at the time zone step.
+
+The web companion has no Upload tab on dArkOS because the host's games and BIOS folders are read only.
+Saves still download from the Saves tab, and a game's page puts a save back into the port's own storage.
 
 **Wi-Fi.** The board rows say `wifi: false`: pocket-ui offers no Wi-Fi page, phone page or file sharing in the port
 (`device::no_own_wifi`). dArkOS's own Wi-Fi still counts for the pages that need a network (`device::no_wifi_chip`): when the
@@ -258,6 +295,11 @@ exFAT driver). The cards are mounted the way dArkOS mounts them (`umask=0000,ioc
 | `/roms2` (second card) | exFAT | the same (this layout failed in test 1: the view had no `/roms2`) |
 | `/roms2` | exFAT, `/roms` also exFAT, both mounted at once (the tester's RG353M) | the same |
 
+`container-test.sh turned` starts the port as the MiniLoong Pocket 1 (its `.DEVICE`, `model` and compatible, a 720×960
+screen file): start.sh takes the board and logs the turn, pocket-fb turns the panel, the welcome page turned back has its
+hint bar at the bottom right, a GBA game starts on pocket-core and Save & quit comes back, the end is clean, and the RGB30
+is still refused.
+
 `container-test.sh pad` (a virtual `retrogame_joypad` from `vpad.py`, evdev codes pressed on the welcome screen) checks the face buttons with the standard layout (no system file is read); `container-test.sh ui` checks Back to EmulationStation from Settings and from the quick settings (clean end, no
 failure screen) and that Power off reaches `systemctl poweroff`; both leave `clean-exit` in pocket-ui's logs (no logger runs on
 dArkOS), so the next boot's start shows no "The device shut down unexpectedly last time.", while a pocket-ui killed like a
@@ -293,7 +335,7 @@ the real console (the container checks the bytes written to tty1 and their layou
 ## Not done in the prototype
 
 Nothing has run on a real RK3566 or RK3326 yet. The GPU (Mali's GBM/KMS), Wi-Fi, Bluetooth, updates, HDMI and the screens
-other than 640×480 are out. The virtual power test covers input ownership and saving, not real suspend/wake or PMIC timing. What was checked
+other than 640×480 and the MiniLoong's turned 960×720 are out. The virtual power test covers input ownership and saving, not real suspend/wake or PMIC timing. What was checked
 where, and the tester's steps: `~/pocket-review/DARKOS-PROTO.md` (outside the repository).
 
 ## test-5: signed port updates

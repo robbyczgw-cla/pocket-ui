@@ -32,6 +32,11 @@ pub enum Model {
     /// no fan, 3 GB. Its hall sensor is a lid switch (`SW_LID`, "Hall Swivel") that means the screen turned, not a closed lid
     /// (`Model::lid_turns_screen`). Experimental, no card yet.
     RgRotate,
+    /// Anbernic RG556 (Unisoc T820: 4x Cortex-A76 + 4x Cortex-A55, Mali-G57, 8 GB) on pocket-ui OS for RG556 (our kernel in
+    /// the boot slot Android isn't on, ROCKNIX's userland on the card; not a ROCKNIX image). The 5.48" AMOLED panel is
+    /// portrait-native (1080x1920); sway turns it, so pocket-ui sees 1920x1080. Two sticks, a fan, touch, one card slot.
+    /// Experimental.
+    Rg556,
     /// A one-screen handheld of ROCKNIX's RK3566 image on the Generic U-Boot (RG353 family, RG503, RGB30, RK2023): one
     /// profile like the H700's (1 GB counted, no fan; Cortex-A55), one row per model in `RK3566_BOARDS`.
     Rk3566(&'static H700Board),
@@ -112,11 +117,33 @@ pub const RK3566_BOARDS: &[H700Board] = &[
     board("rgb30", "Powkiddy RGB30", &["powkiddy,rgb30"], (720, 720), true, true, false),
     board("rgb20sx", "Powkiddy RGB20SX", &["powkiddy,rgb20sx"], (720, 720), true, true, false),
     board("rk2023", "Powkiddy RK2023", &["powkiddy,rk2023"], (640, 480), true, false, false),
+    // Not in ROCKNIX's image: AURKNIX's (a ROCKNIX fork, `rk3566-miniloong.dts`, release 20261125). Its tree says
+    // `model = "MINILOONG Pocket1"` (`RK3566_TREE_MODELS`) and keeps the Powkiddy X55's `compatible`, so only `model` tells it.
+    // The 720x960 panel is turned by sway (`rotation = <270>`, fbcon 3, `transform 270`): pocket-ui sees 960x720, laid out on
+    // 1280x960 and reduced by 3:4 as on the dArkOS port. One stick (L3, no R3), F is BTN_MODE (rocknix-joypad), two TF slots.
+    board("miniloong", "MiniLoong Pocket 1", &[], (960, 720), true, true, false),
 ];
+
+/// Rows whose device tree's `model` is not the name people know them by: (key, `model`). `rk3566_board` finds them by it,
+/// and the installers' lists hold it (`rk3566_tree_model`).
+pub const RK3566_TREE_MODELS: &[(&str, &str)] = &[("miniloong", "MINILOONG Pocket1")];
+
+/// The device tree's `model` of an RK3566 row: its name, or the one in `RK3566_TREE_MODELS`.
+pub fn rk3566_tree_model(b: &H700Board) -> &'static str {
+    RK3566_TREE_MODELS.iter().find(|(k, _)| *k == b.key).map_or(b.name, |(_, m)| m)
+}
+
+/// A second card slot (TF2) on an RK3566 row: the `rg*` keys (the Anbernics, the Powkiddy RGB30 and RGB20SX), as before, and
+/// the MiniLoong Pocket 1 (`sdmmc2` in its tree, TF2).
+pub fn rk3566_second_card_slot(b: &H700Board) -> bool {
+    b.key.starts_with("rg") || b.key == "miniloong"
+}
 
 /// The RK3566 model with this device tree `model` or `compatible` entry: `model` first (the RG353M), as `h700_board` the other way round.
 pub fn rk3566_board(model: &str, compatible: &[&str]) -> Option<&'static H700Board> {
-    let by_model = RK3566_BOARDS.iter().find(|b| !model.trim().is_empty() && b.name.eq_ignore_ascii_case(model.trim()));
+    let by_model = RK3566_BOARDS.iter().find(|b| {
+        !model.trim().is_empty() && (b.name.eq_ignore_ascii_case(model.trim()) || rk3566_tree_model(b).eq_ignore_ascii_case(model.trim()))
+    });
     by_model.or_else(|| {
         compatible.iter().find_map(|c| {
             let c = c.trim().to_ascii_lowercase();

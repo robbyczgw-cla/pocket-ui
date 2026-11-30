@@ -28,6 +28,8 @@ pub mod video_basics;
 pub mod state_policy;
 /// Pocket-to-Pocket sync, the core: version vectors, matching saves across devices, the plan (docs/SYNC-OWN.md).
 pub mod pocket_sync;
+/// Automatic battery-save history (Option A, 0.8.1): isolated versioned copies of in-game saves with crash-safe restore.
+pub mod save_history;
 pub mod signed_data;
 #[path = "update/channel.rs"]
 pub mod update_channel;
@@ -35,6 +37,8 @@ pub mod update_channel;
 pub mod update_page;
 /// Android's media volume steps: the handheld view's row and the player's volume keys (`android_controls`, android/src/player.rs).
 pub mod volume_steps;
+/// The screenshots' folder and names: Linux's HOME + A, Android's player and the gallery (`screenshot`, `gallery`).
+pub mod screenshot_name;
 /// Waking an Android handheld in a game: the game goes on, as on Linux (android/src/player.rs).
 pub mod android_wake;
 #[cfg(any(target_os = "android", test))]

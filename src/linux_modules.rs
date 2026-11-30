@@ -288,6 +288,9 @@ pub mod room_window;
 pub mod osd;
 pub mod fn_keys;
 pub mod mako_osd;
+/// pocket-ui OS leaves ROCKNIX's stats report, rpcbind and wsdd2 off (masked in /storage/.config/system.d).
+#[cfg(target_os = "linux")]
+pub mod rocknix_quiet;
 pub mod quick;
 pub mod quick_paint;
 pub mod quick_profiles;
@@ -374,6 +377,7 @@ pub mod pocket_sync_page;
 /// Save conflicts from Syncthing: found, tied to their games, one version kept and the others moved aside.
 pub mod sync_conflicts;
 pub mod sync_conflict_page;
+pub mod save_history_page;
 pub mod auto_texts;
 pub mod leds;
 pub mod tailscale;
@@ -495,7 +499,8 @@ pub mod system_names;
 pub mod region_pairs;
 
 pub mod device_model;
-#[cfg(feature = "brick")]
+/// pocket-core without a GPU: the Brick, and a handheld whose GPU has no driver yet (the RG556, `soft_screen::wanted`).
+#[cfg(target_os = "linux")]
 pub mod soft_screen;
 #[cfg(feature = "brick")]
 pub mod brick_profile;

@@ -387,7 +387,7 @@ pub fn respond(ctx: &Ctx, conn: &Conn, req: &Request, body: &mut impl BufRead) -
     if m != "POST" {
         if let Some((ty, bytes, keep)) = assets::find(path) {
             let mut r = if path == "/" || path == "/index.html" {
-                Response::new(200, ty, assets::INDEX_HTML.replace("{{v}}", crate::update::app_version()).into_bytes())
+                Response::new(200, ty, assets::index(crate::update::app_version()).into_bytes())
             } else {
                 Response { status: 200, content_type: ty, headers: Vec::new(), body: Body::Static(bytes) }
             };
@@ -723,9 +723,36 @@ fn game(ctx: &Ctx, req: &Request) -> Result<Response, Response> {
     // (dArkOS's read-only view, Android), so the page offers no button there.
     if crate::game_files::can_delete(&gm.path) {
         let saves_dir = ctx.roots.saves.as_ref().and_then(|_| super::saves::save_dir(&ctx.roots, &gm.path));
-        let places = crate::game_files::Places { states: &ctx.roots.states, data: &ctx.shared.data_dir, protected: &[], shared: false, saves_dir };
+        let own_sys = sys.own_id(&gm.path);
+        let states_ci = crate::save_history::path_may_be_case_insensitive(&ctx.roots.states);
+        let save_ci = saves_dir
+            .as_deref()
+            .map(crate::save_history::path_may_be_case_insensitive)
+            .unwrap_or_else(|| gm.path.parent().is_some_and(crate::save_history::path_may_be_case_insensitive));
+        let system_dirs: Vec<PathBuf> = crate::library::read_sources(&ctx.shared.es_systems)
+            .into_iter()
+            .filter(|(id, _)| id == own_sys)
+            .map(|(_, dir)| dir)
+            .collect();
+        let in_system = |path: &Path| system_dirs.is_empty() || system_dirs.iter().any(|d| path.starts_with(d));
+        let twins_for = |ci: bool| -> Vec<PathBuf> {
+            let shown = sys.games.iter().filter(|other| sys.own_id(&other.path) == own_sys).map(|other| other.path.as_path());
+            crate::frozen::twins_matching(&gm.path, shown, p.meta.hidden_games(), in_system, ci)
+        };
+        let shared = !twins_for(states_ci).is_empty();
+        let shared_saves = if saves_dir.is_some() {
+            !twins_for(save_ci).is_empty()
+        } else {
+            gm.path.parent().is_some_and(|dir| {
+                twins_for(save_ci)
+                    .into_iter()
+                    .any(|other| other.parent().is_some_and(|od| crate::save_history::same_dir_following_links(od, dir)))
+            })
+        };
+        let history = Some((crate::save_history::default_root(), crate::save_history::default_save_root()));
+        let places = crate::game_files::Places { states: &ctx.roots.states, data: &ctx.shared.data_dir, protected: &[], shared, shared_saves, saves_dir, history };
         if let Ok(plan) = crate::game_files::plan(&sys.name, &gm.path, &places) {
-            v["delete"] = json!({ "bytes": plan.game_bytes(), "files": plan.game.len(), "saves": plan.kept_bytes(), "saveFiles": plan.saves.len() + plan.states.len() });
+            v["delete"] = json!({ "bytes": plan.game_bytes(), "files": plan.game.len(), "saves": plan.kept_bytes(), "saveFiles": plan.saves.len() + plan.states.len() + plan.history.len() });
         }
     }
     let shots = crate::screenshot::list(&ctx.roots.screenshots, &sys.name, &stem);

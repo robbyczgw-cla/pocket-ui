@@ -8,6 +8,13 @@
 //! A long press is told while the key is still held (`poll`, from the event loop's timer: the power menu opens then),
 //! and its release once more (`LongEnd`: a long press that sleeps sleeps then, so the key is up before the suspend);
 //! a long press never also counts as a short one.
+//!
+//! **In the open power menu** the key is the menu's own way through it, for when the pad is gone (RG556 29.11.2026: the
+//! D-pad came through InputPlumber, which hung on a stuck PMIC, while the power key, straight from gpio-keys, still
+//! worked; there was no way to Restart). A short press moves to the next entry (`MenuNext`); held for `LONG_PRESS` it
+//! says so while held (`MenuHeld`, the menu shows "Let go to confirm") and runs the selected entry when the key goes up
+//! (`MenuRun`), so no release arrives while the system suspends or shuts down. The press that opened the menu stays a
+//! long press (`LongEnd`): holding on after the menu appears runs nothing.
 
 use std::time::{Duration, Instant};
 
@@ -27,6 +34,27 @@ pub enum Step {
     Long,
     /// The key went up after `Long` was told while it was held.
     LongEnd,
+    /// A short press in the open power menu: the next entry.
+    MenuNext,
+    /// A press in the open power menu has been held for `LONG_PRESS`, the key is still down.
+    MenuHeld,
+    /// A press in the open power menu that was held for `LONG_PRESS` ended: run the selected entry.
+    MenuRun,
+    /// The same, but the key went up before `MenuHeld` could be told (a busy event loop): run what is selected now.
+    MenuRunLate,
+}
+
+/// What the power key did in the open power menu, for the menu (`Sleep::take_menu_key`, `quick::Sys::power_key`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MenuKey {
+    /// A short press: the next entry.
+    Next,
+    /// Held long enough: letting go now runs the selected entry.
+    Held,
+    /// Let go after "Let go to confirm" showed: run the selected entry, if it still shows (`PowerMenu::armed`).
+    Run,
+    /// Let go after holding long enough, before "Let go to confirm" could show: run the selected entry.
+    RunLate,
 }
 
 /// What the caller knows when a press arrives.
@@ -36,7 +64,7 @@ pub struct Gate {
     pub ours: bool,
     /// The press is the one that just woke the device (or its bounce).
     pub guarded: bool,
-    /// The power menu is open: a press belongs to the menu (it closes it).
+    /// The power menu is open: a press steps through it (`MenuNext`, `MenuRun`).
     pub menu_open: bool,
 }
 
@@ -44,6 +72,8 @@ pub struct Gate {
 pub struct PowerKey {
     down: Option<Instant>,
     fired: bool,
+    /// The press began while the power menu was open: it is the menu's.
+    menu: bool,
     /// The input devices (`PadEvent`'s source) that have the key down now.
     holding: Vec<usize>,
 }
@@ -52,7 +82,7 @@ impl PowerKey {
     /// The key went down on input device `source`. A second report of the same press (two input devices) keeps the first
     /// one's time.
     pub fn press(&mut self, source: usize, now: Instant, gate: Gate) -> Step {
-        if gate.menu_open || !gate.ours {
+        if !gate.ours {
             return Step::Pass;
         }
         if gate.guarded {
@@ -61,6 +91,7 @@ impl PowerKey {
         if self.down.is_none() {
             self.down = Some(now);
             self.fired = false;
+            self.menu = gate.menu_open;
             self.holding.clear();
         }
         if !self.holding.contains(&source) {
@@ -83,12 +114,15 @@ impl PowerKey {
             return Step::Swallow;
         }
         let Some(since) = self.down.take() else { return Step::Pass };
-        if std::mem::take(&mut self.fired) {
-            Step::LongEnd
-        } else if now.duration_since(since) >= LONG_PRESS {
-            Step::Long
-        } else {
-            Step::Short
+        let fired = std::mem::take(&mut self.fired);
+        let long = now.duration_since(since) >= LONG_PRESS;
+        match (std::mem::take(&mut self.menu), fired, long) {
+            (true, true, _) => Step::MenuRun,
+            (true, false, true) => Step::MenuRunLate,
+            (true, false, false) => Step::MenuNext,
+            (false, true, _) => Step::LongEnd,
+            (false, false, true) => Step::Long,
+            (false, false, false) => Step::Short,
         }
     }
 
@@ -97,7 +131,7 @@ impl PowerKey {
         match self.down {
             Some(since) if !self.fired && now.duration_since(since) >= LONG_PRESS => {
                 self.fired = true;
-                Step::Long
+                if self.menu { Step::MenuHeld } else { Step::Long }
             }
             _ => Step::Pass,
         }
@@ -117,10 +151,19 @@ impl PowerKey {
         self.down.is_some()
     }
 
+    /// The power menu closed: a press that began in it is forgotten, so its release can't step or run anything in a menu
+    /// opened later (Sol review 29.11.2026). A press that opened the menu is left alone.
+    pub fn forget_menu_press(&mut self) {
+        if self.menu {
+            self.cancel();
+        }
+    }
+
     /// Forget the key (the device went to sleep or woke up meanwhile).
     pub fn cancel(&mut self) {
         self.down = None;
         self.fired = false;
+        self.menu = false;
         self.holding.clear();
     }
 }
@@ -239,13 +282,65 @@ mod tests {
         assert_eq!(k.release(0, t0 + ms(3100)), Step::Pass);
     }
 
+    /// RG556 29.11.2026: the pad was gone (InputPlumber behind a hung PMIC), the power key still came. With the menu open
+    /// it steps through it: short = next entry, held = run it at the release. It never sleeps or opens the menu again.
     #[test]
-    fn with_the_menu_open_a_press_goes_to_the_menu_and_never_sleeps() {
+    fn with_the_menu_open_a_short_press_is_next_and_a_held_one_runs_at_the_release() {
         let (mut k, t0) = (PowerKey::default(), Instant::now());
         let open = Gate { menu_open: true, ..OURS };
-        assert_eq!(k.press(0, t0, open), Step::Pass, "the menu closes on it");
+        assert_eq!(k.press(0, t0, open), Step::Swallow);
+        assert_eq!(k.poll(t0 + ms(100)), Step::Pass);
+        assert_eq!(k.release(0, t0 + ms(120)), Step::MenuNext, "a short press: the next entry");
+        assert_eq!(k.press(0, t0 + ms(1000), open), Step::Swallow);
+        assert_eq!(k.poll(t0 + ms(1000) + LONG_PRESS), Step::MenuHeld, "held: told while still down");
+        assert_eq!(k.poll(t0 + ms(1000) + LONG_PRESS + ms(300)), Step::Pass, "only once");
+        assert_eq!(k.release(0, t0 + ms(2500), ), Step::MenuRun, "runs when the key goes up");
+        // Held past the threshold without the timer seeing it: a late run, never a short press.
+        k.press(0, t0 + ms(4000), open);
+        assert_eq!(k.release(0, t0 + ms(4000) + LONG_PRESS + ms(10)), Step::MenuRunLate);
+        // An echo from a second device doesn't cut a held press in the menu short either.
+        k.press(1, t0 + ms(6000), open);
+        k.press(2, t0 + ms(6001), open);
+        assert_eq!(k.release(2, t0 + ms(6002)), Step::Swallow);
+        assert_eq!(k.poll(t0 + ms(6000) + LONG_PRESS), Step::MenuHeld);
+        assert_eq!(k.release(1, t0 + ms(7500)), Step::MenuRun);
+    }
+
+    /// The press that opened the menu (held until it appeared) stays the menu's opener: letting go runs nothing.
+    #[test]
+    fn the_press_that_opened_the_menu_runs_nothing_when_it_ends() {
+        let (mut k, t0) = (PowerKey::default(), Instant::now());
+        k.press(0, t0, OURS);
+        assert_eq!(k.poll(t0 + LONG_PRESS), Step::Long, "the menu opens");
+        // The menu is open now; this is still the same press (a second device's report of it too).
+        assert_eq!(k.press(1, t0 + LONG_PRESS + ms(5), Gate { menu_open: true, ..OURS }), Step::Swallow);
+        assert_eq!(k.release(1, t0 + LONG_PRESS + ms(6)), Step::Swallow);
+        assert_eq!(k.release(0, t0 + ms(2000)), Step::LongEnd, "not a run, not a next");
+    }
+
+    /// Where the key is not ours (logind's, NextUI's), the menu keeps the key as before: the event goes on.
+    #[test]
+    fn with_the_menu_open_a_key_that_is_not_ours_goes_on() {
+        let (mut k, t0) = (PowerKey::default(), Instant::now());
+        let open = Gate { menu_open: true, ours: false, guarded: false };
+        assert_eq!(k.press(0, t0, open), Step::Pass);
         assert_eq!(k.poll(t0 + LONG_PRESS), Step::Pass);
-        assert_eq!(k.release(0, t0 + ms(100)), Step::Pass, "and the release is not a short press");
+        assert_eq!(k.release(0, t0 + ms(100)), Step::Pass);
+    }
+
+    /// Sol review 29.11.2026: a held press in a menu that closed (B, a game ending) must not run an entry later.
+    #[test]
+    fn a_closed_menu_forgets_the_press() {
+        let (mut k, t0) = (PowerKey::default(), Instant::now());
+        let open = Gate { menu_open: true, ..OURS };
+        k.press(0, t0, open);
+        assert_eq!(k.poll(t0 + LONG_PRESS), Step::MenuHeld);
+        k.forget_menu_press();
+        assert_eq!(k.release(0, t0 + ms(2000)), Step::Pass, "the menu closed: nothing to run");
+        // The opener is no menu press: closing the menu leaves it (its release stays LongEnd).
+        k.press(0, t0 + ms(3000), OURS);
+        k.forget_menu_press();
+        assert_eq!(k.release(0, t0 + ms(3000) + LONG_PRESS), Step::Long);
     }
 
     #[test]

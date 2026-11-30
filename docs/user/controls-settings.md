@@ -19,7 +19,7 @@ where supported. Select with Up/Down, open with A, return with B.
 | On the top icon bar | Left / Right (or L1 / R1) switch categories; Down or A enters the rows; B closes Settings. |
 | L1 / R1 | Jump straight to the previous or next category (wraps at ends; tap any icon on touchscreens). |
 | HOME | Return directly to Home from almost any Settings page (lists, About, Battery, Lights, Night light, Cozy extras, Sleep & power, Curator). Pages mid-operation (updates, downloads, sign-in, pairing, cleanups, remapping) stay open so nothing aborts; use B there. On Home/shelf, HOME still opens Quick settings. |
-| A | Opens rows ending in **›**; resets Screen colour to Neutral; does nothing on Brightness/Volume; toggles or cycles every inline setting (Appearance, Colours, Style, Text size, Motion, Game start animation, Lived-in shelf, Menu sounds, Case sounds, Haptics, On start, Continue where I quit, Console boot screen, Remind me where I was, Screen frames, Over the game, Zoom in the pause menu, Shelf space, Language). |
+| A | Opens rows ending in **›**; resets Screen colour to Neutral; does nothing on Brightness/Volume; toggles or cycles every inline setting (Appearance, Colours, Style, Text size, Motion, Game start animation, Lived-in shelf, Menu sounds, Case sounds, Haptics, Game rumble, On start, Continue where I quit, Console boot screen, Remind me where I was, Screen frames, Over the game, Zoom in the pause menu, Shelf space, Language). |
 | D-pad Left / Right | Adjusts inline rows (without **›**, highlighted with **‹ ›**): toggles switches, cycles values, sets Menu sounds/Brightness/Volume level or Screen colour warmth. On the Buttons page, flips Button layout or Button symbols. |
 | B | Closes Settings straight back to the shelf or game list you came from. |
 
@@ -219,7 +219,9 @@ with a description under each row:
 |---|---|
 | D-pad Up / Down | Move. |
 | A | Confirm. |
-| B, or Power again | Close the power menu and resume gameplay. |
+| B | Close the power menu and resume gameplay. |
+| Power, short press | Next entry. Handy if the D-pad or buttons ever stop responding. |
+| Power, held (~1 second) | The selected line changes to **Let go to confirm**; let go and the entry runs. |
 
 Mid-game, the power menu pauses your game cleanly behind it and restores play if you cancel or wake from Sleep.
 

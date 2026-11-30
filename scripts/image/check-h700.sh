@@ -556,6 +556,11 @@ sort >"$W/lists/storage.expected" <<EOF
 644 0:0 f ./.pocket-seed/.config/system.d/pocket-splash.service
 755 0:0 d ./.pocket-seed/.config/system.d/sysinit.target.wants
 777 0:0 l ./.pocket-seed/.config/system.d/sysinit.target.wants/pocket-splash.service ../pocket-splash.service
+777 0:0 l ./.pocket-seed/.config/system.d/rocknix-report-stats.timer /dev/null
+777 0:0 l ./.pocket-seed/.config/system.d/rocknix-report-stats.service /dev/null
+777 0:0 l ./.pocket-seed/.config/system.d/rpcbind.socket /dev/null
+777 0:0 l ./.pocket-seed/.config/system.d/rpcbind.service /dev/null
+777 0:0 l ./.pocket-seed/.config/system.d/wsdd2.service /dev/null
 755 0:0 d ./pocket-ui
 755 0:0 f ./pocket-ui/run-pocket-ui.sh
 777 0:0 l ./pocket-ui/current releases/$V

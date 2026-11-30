@@ -284,6 +284,12 @@ if [ -f scripts/test-host-budgets.sh ] && tool_changed '^scripts/(test-)?host-bu
         echo "GATE: host-budget script tests FAILED ($budgets_log)"; tail -10 "$budgets_log"; exit 1;
     }
 fi
+if [ -f scripts/test-build-scripts-fresh.sh ] && tool_changed '^scripts/(test-)?build-scripts-fresh\.(py|sh)$'; then
+    bsf_log=/tmp/gate-build-scripts-fresh-$name.log
+    sh scripts/test-build-scripts-fresh.sh >"$bsf_log" 2>&1 || {
+        echo "GATE: build-scripts-fresh tests FAILED ($bsf_log)"; tail -10 "$bsf_log"; exit 1;
+    }
+fi
 if [ "$gate_selftests" -eq 1 ] && [ -f scripts/test-gate-comments.py ]; then
     comments_log=/tmp/gate-comments-$name.log
     python3 -I scripts/test-gate-comments.py >"$comments_log" 2>&1 || {
@@ -485,6 +491,11 @@ fi
 # public exports without this feature keep their ordinary integration tier.
 has_brick=0
 if [ -f src/input_corpus_tests.rs ] && grep -Eq '^[[:space:]]*brick[[:space:]]*=' Cargo.toml; then has_brick=1; fi
+# Settings visibility crosses shared Linux and Brick code, so the ordered Brick
+# profiles run even when the diff does not mention Brick.
+if [ "$trc" -eq 0 ] && [ "$docs_only" -eq 0 ] && [ "$has_brick" -eq 1 ] && [ -f src/settings_visibility_snapshot.rs ]; then
+    nice -n "$nice_increment" cargo test $pflag --features brick --bin pocket-ui -q settings_visibility_by_profile >>"$T" 2>&1 || trc=1
+fi
 # brick_full=0 with brick_text=1 (only translations or manual text changed): the Brick's text-fit cases run, the
 # corpus, slider, navigation and title search wait for the nightly run (gate-parts.py).
 if [ "$trc" -eq 0 ] && [ "$docs_only" -eq 0 ] && [ "$has_brick" -eq 1 ] && { [ "$brick_full" -eq 1 ] || [ "$brick_text" -eq 1 ]; }; then

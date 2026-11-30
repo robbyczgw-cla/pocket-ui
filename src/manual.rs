@@ -29,6 +29,7 @@ pub const PAGES: &[(&str, &str)] = &[
     ("index", include_str!("../docs/user/index.md")),
     #[cfg(feature = "brick")]
     ("index", include_str!("../docs/user/brick-index.md.inc")),
+    ("quick-manual", include_str!("../docs/user/quick-manual.md")),
     #[cfg(not(feature = "brick"))]
     ("getting-started", include_str!("../docs/user/getting-started.md")),
     #[cfg(not(feature = "brick"))]
@@ -106,6 +107,7 @@ pub const PAGES: &[(&str, &str)] = &[
 /// names are the pages' link names, so `playing.md` in them opens Android's Playing page.
 pub const ANDROID_PAGES: &[(&str, &str)] = &[
     ("index", include_str!("../docs/user/android-index.md.inc")),
+    ("quick-manual", include_str!("../docs/user/android-quick-manual.md.inc")),
     ("playing", include_str!("../docs/user/android-playing.md.inc")),
     ("settings", include_str!("../docs/user/android-settings.md.inc")),
 ];
@@ -1763,6 +1765,55 @@ mod tests {
                 crate::i18n::Lang::Ja => "Japanese",
             };
             assert!(line.contains(english), "{lang:?} is missing: {line}");
+        }
+    }
+
+    /// Night QA 29.11.2026: Quick manual was added only to `PAGES`, so Android's handheld manual (`ANDROID_PAGES`) lacked it;
+    /// `doc_checks::the_first_page_lists_the_manual_pages_in_their_order` checked only `PAGES`, never `ANDROID_PAGES`.
+    /// Checks the whole Android manual: `quick-manual` sits right after `index`, `android-index.md.inc`'s Pages list matches
+    /// `ANDROID_PAGES` in order, and every local `.md` link on every Android page resolves inside `ANDROID_PAGES`.
+    #[test]
+    fn the_android_manual_includes_quick_manual_and_matches_its_pages_list() {
+        let names: Vec<&str> = ANDROID_PAGES.iter().map(|(n, _)| *n).collect();
+        assert_eq!(names.first().copied(), Some("index"));
+        assert_eq!(names.get(1).copied(), Some("quick-manual"), "Android manual starts with Quick manual right after index: {names:?}");
+
+        fn local_md(target: &str) -> Option<&str> {
+            if target.contains("://") {
+                return None;
+            }
+            let file = target.split('#').next()?.trim_start_matches("./");
+            if file.contains('/') {
+                return None;
+            }
+            file.strip_suffix(".md")
+        }
+
+        let index = ANDROID_PAGES[0].1;
+        let pages_section = index.split("## Pages").nth(1).expect("android-index.md.inc has ## Pages");
+        let mut listed = Vec::new();
+        let mut rest = pages_section;
+        while let Some(open) = rest.find("](") {
+            let after = &rest[open + 2..];
+            let Some(close) = after.find(')') else { break };
+            if let Some(stem) = local_md(&after[..close]) {
+                listed.push(stem);
+            }
+            rest = &after[close + 1..];
+        }
+        assert_eq!(listed, &names[1..], "android-index.md.inc Pages list must match ANDROID_PAGES in order");
+
+        for (page, md) in ANDROID_PAGES {
+            let mut r = *md;
+            while let Some(open) = r.find("](") {
+                let after = &r[open + 2..];
+                let Some(close) = after.find(')') else { break };
+                let target = &after[..close];
+                if let Some(stem) = local_md(target) {
+                    assert!(names.contains(&stem), "Android manual page {page:?} links to missing Android page {target:?}");
+                }
+                r = &after[close + 1..];
+            }
         }
     }
 

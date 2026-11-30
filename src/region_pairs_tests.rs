@@ -183,7 +183,7 @@ fn the_data_of_a_genesis_shelf_from_before_stays_with_its_games() {
     assert_eq!(crate::achievements::snapshot::Summary::path(&data, "megadrive", &game), tally);
     assert_eq!(crate::covers::custom::path(&data, "megadrive", &game), custom, "a custom cover is keyed by the game's own system");
     let protected = [card.dir.join("roms/genesis"), card.dir.join("roms")];
-    let places = crate::game_files::Places { states: &states, data: &data, protected: &protected, shared: false, saves_dir: None };
+    let places = crate::game_files::Places { states: &states, data: &data, protected: &protected, shared: false, shared_saves: false, saves_dir: None, history: None };
     let plan = crate::game_files::plan("megadrive", &game, &places).unwrap();
     assert_eq!(plan.states.iter().map(|i| i.path.clone()).collect::<Vec<_>>(), [state.clone()], "Delete game finds its states");
     assert!(plan.pictures.contains(&cover) && plan.pictures.contains(&snap) && plan.pictures.contains(&frame));

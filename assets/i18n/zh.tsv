@@ -1498,6 +1498,9 @@ Version	版本
 Free space	可用空间
 Network	网络
 Not connected	未连接
+Connected · {s}	已连接 · {s}
+Set up Wi-Fi in EmulationStation's network settings. pocket-ui uses that connection.	请在 EmulationStation 的网络设置中设置 Wi-Fi，pocket-ui 会使用这个连接。
+Set up in EmulationStation. Shows whether it is connected.	在 EmulationStation 中设置，此处仅显示连接状态。
 Connected, {s}	已连接，{s}
 Logs	日志
 Open EmulationStation…	打开 EmulationStation…
@@ -1624,6 +1627,12 @@ Check again	重新检查
 Install now	立即安装
 Check for updates automatically	自动检查更新
 Check automatically	自动检查
+Send anonymous device model and version	匿名发送设备型号和版本
+Device model & version	设备型号和版本
+Sends only your device model and pocket-ui version once a day. No ID, no game data.	每天最多发送一次，仅含设备型号和 pocket-ui 版本。不含 ID，不含游戏数据。
+Send anonymous chip class, memory and version	匿名发送芯片类别、内存大小和版本
+Chip, memory & version	芯片、内存和版本
+Sends only your chip class, memory size and pocket-ui version once a day. No ID, no game data.	每天最多发送一次，仅含芯片类别、内存大小和 pocket-ui 版本。不含 ID，不含游戏数据。
 The battery is at {n}%. Plug in the charger first, so it cannot run out during the update.	当前电量为 {n}%。请先接通充电器，避免更新过程中电量耗尽。
 Install pocket-ui {s}	安装 pocket-ui {s}
 pocket-ui {s} is ready. Your games and settings stay.	pocket-ui {s} 已就绪。你的游戏和设置都会保留。
@@ -3061,6 +3070,7 @@ Wi-Fi, Bluetooth, USB file transfer, web companion.	Wi-Fi、蓝牙、USB 文件�
 Time, updates, backup and reset, the Tour, the manual, about.	时间、更新、备份与重置、功能导览、手册、关于。
 Web companion	网页助手
 Browse games, stats and uploads in any browser.	在任意浏览器中浏览游戏、统计数据并上传文件。
+Browse games and stats in any browser.	在任意浏览器中浏览游戏和统计数据。
 Lens, smart shelves, labels, Echoes, versions and play history.	Lens、智能书架、标签、Echoes、多版本管理与游玩记录。
 !{t} › {t2}	{t} › {t2}
 Motion (R1)	动效（R1）
@@ -3895,6 +3905,7 @@ Community rating	社区评分
 
 # --- Screenshots (Settings > Games, the game card's row; gallery.rs, app_gallery.rs)
 The pictures you took with HOME + A, newest first.	按最新顺序展示你用 HOME + A 拍摄的截图。
+Screenshots from the pause menu (Options › Screenshot), newest first.	来自暂停菜单（选项 › 截图）的截图，最新的排在最前面。
 Screenshots ({n})	截图（{n}）
 Newest: {t}	最新：{t}
 Today	今天
@@ -3905,9 +3916,11 @@ Looking for screenshots…	正在查找截图…
 No screenshots yet	还没有截图
 No screenshots of this game	这款游戏还没有截图
 Press HOME + A while playing to snap a screenshot. It lands here.	游玩时按 HOME + A 即可截屏，截图会显示在这里。
+While playing, open the pause menu and pick Options › Screenshot. It lands here.	游玩时打开暂停菜单，选择选项 › 截图，截图会显示在这里。
 Shelf picture	设为书架展示图
 Delete this screenshot?	要删除这张截图吗？
 Deleted permanently from the SD card.	将从 SD 卡中永久删除。
+This can't be undone.	此操作无法撤销。
 This screenshot can't be opened	无法打开这张截图
 The file may be damaged. You can still delete it with X.	文件可能已损坏，你仍可按 X 删除它。
 Screenshot deleted	已删除截图
@@ -4011,6 +4024,8 @@ This game has its own settings.	此游戏使用独立设置。
 Using this console's settings. Changing a row gives this game its own.	当前沿用主机设置。修改任意一项后将为此游戏创建独立设置。
 Using the defaults. Changing a row gives this game its own settings.	当前使用默认设置。修改任意一项后将为此游戏创建独立设置。
 This game plays on another emulator now. These settings apply when it runs on pocket-core.	此游戏当前使用其他模拟器运行，以下设置仅在使用 pocket-core 时生效。
+This game plays on {s} now: the emulator's rows apply the next time the game starts, the others when it runs on pocket-core.	此游戏当前使用 {s} 运行：其选项在下次启动游戏时生效，其他设置仅在使用 pocket-core 时生效。
+These settings apply the next time the game starts on {s}.	这些设置在下次使用 {s} 启动游戏时生效。
 This game plays in another app now. These settings apply when pocket-ui's own player runs it.	此游戏当前使用其他应用运行，以下设置仅在使用 pocket-ui 内置播放器时生效。
 This emulator has no picture settings here. Its own menu has them.	此模拟器在此处没有画面设置，请在其自带菜单中调整。
 This game starts like the others on this console now.	此游戏现在将与该主机的其他游戏使用相同设置启动。
@@ -5268,6 +5283,7 @@ Brightness and volume in one quick overlay.	一个快捷浮层同时调节亮度
 Drop games in a ROMs folder, one per system, on device storage or memory card. Add games lists folders and BIOS.	在内置存储或存储卡的 ROMs 文件夹中按系统分类存放游戏。“添加游戏”会列出目录与 BIOS 需求。
 Bigger text and gentle fades. Sets Text size and Motion together.	更大字体与柔和过渡，同时调整字体大小与动效。
 Left and right change it.	左右键调节。
+Left and right change it. On the shelf and in games: hold START and press a volume button.	左右键调节。在书架和游戏中：按住 START 并按音量键。
 Left and right change it. The device's volume buttons work too.	左右键调节，设备自带的音量键同样可用。
 Unlock achievements live in pocket-ui's player and track progress on retroachievements.org.	在 pocket-ui 内置播放器中实时解锁成就，并在 retroachievements.org 同步进度。
 Hardcore off: save states work. Hardcore on: states are disabled, games boot from in-game saves, and unlocks count as hardcore. Offline unlocks sync next time you launch online.	关闭硬核模式时可使用即时存档。开启后禁用即时存档，游戏从游戏内存档启动，解锁记为硬核成就。离线解锁会在下次联网启动时同步。
@@ -5304,7 +5320,7 @@ Super FX speed (Star Fox)	Super FX 提速（Star Fox）
 Save states, rewind and cheats work. Offline unlocks queue up and sync next time you play online.	即时存档、倒带和金手指均可使用。离线解锁的成就会暂存，下次联网游玩时同步。
 Save states work normally. Offline unlocks queue up and sync next time you play online.	即时存档可正常使用。离线解锁的成就会暂存，下次联网游玩时同步。
 Settings at once	快速访问设置
-Press START for Settings; L1/R1 switch tabs. Tailscale, SSH and Sync live in Connections.	按 START 直接打开设置，L1 / R1 切换分类。Tailscale、SSH 和同步位于“连接”中。
+Press START for Settings. Use L1 and R1 to switch tabs.	按 START 直接打开设置，L1 / R1 切换分类。
 START, then L1 / R1	按 START，再按 L1 / R1
 Category	分类
 No PC paired >	未配对电脑 >
@@ -5743,6 +5759,7 @@ Forget this browser? You will need a new code from the Pocket.	要忘记此浏�
 Search all games	搜索全部游戏
 Your shelf as a picture	将书架保存为图片
 No games on the Pocket yet. Add some under Upload.	Pocket 上还没有游戏，请在“上传”中添加。
+No games on the Pocket yet.	Pocket 上还没有游戏。
 first {n}	前 {n} 项
 No game matches “{s}”.	没有匹配“{s}”的游戏。
 Play status	游玩状态
@@ -6017,6 +6034,12 @@ Without a computer: Android's Developer options › Wireless debugging on, then 
 Once, from a computer with adb: USB debugging on, the cable in, then type this line:	只需一次，在装有 adb 的电脑上：打开 USB 调试，接好数据线，然后输入这一行：
 Root is ready: pocket-ui uses Magisk for what Shizuku would do.	Root 已就绪：pocket-ui 用 Magisk 完成 Shizuku 的工作。
 Magisk said no, or this device has no root. Press A to ask again.	Magisk 拒绝了，或此设备没有 root。按 A 再问一次。
+Not taken back: Android refused a step, so the grant stays.	未撤回：Android 拒绝了一步，授权仍然保留。
+Android did not give the grant.	Android 没有给出授权。
+Not taken back: pocket-ui could not read or save its list of Android's old settings, so the grant stays.	未撤回：pocket-ui 无法读取或保存 Android 旧设置的列表，授权仍然保留。
+Press A to try again.	按 A 再试一次。
+To try again, Shizuku or root has to run first. A checks again.	要再试一次，需要先运行 Shizuku 或 root。A 会重新检查。
+Not fully done: Android refused a step, or pocket-ui could not save its notes. The value shows Android's setting now.	未完全完成：Android 拒绝了一步，或 pocket-ui 无法保存它的记录。数值显示 Android 现在的设置。
 Only with Magisk. A asks Magisk once; allow pocket-ui there.	仅限 Magisk。按 A 会询问 Magisk 一次；请在那里允许 pocket-ui。
 HOME, or SELECT + START, opens pocket-ui's pause menu over games that pocket-ui started in other emulator apps.	HOME 或 SELECT + START 会在 pocket-ui 于其他模拟器应用中启动的游戏上打开 pocket-ui 暂停菜单。
 A opens Android's accessibility page: turn on pocket-ui pause menu there. Android 13 and newer may first ask you to allow restricted settings in pocket-ui's app info.	按 A 打开 Android 的无障碍页面：在那里开启 pocket-ui pause menu。Android 13 及更新版本可能会先要求你在 pocket-ui 的应用信息中允许受限设置。
@@ -6228,3 +6251,93 @@ Home groups your games by series, from every console, in release order.	主页�
 Settings › Look › Layout › Order	设置 › 外观 › 布局 › 排序
 Example: {s}	示例：{s}
 Nothing is sent before START.	按 START 之前不会发送任何内容。
+
+# --- Game rumble for every game (0.8.1)
+Game rumble	游戏震动
+Off: no game rumbles, whatever its own Rumble says.	关闭：无论各游戏的震动设置如何，所有游戏都不震动。
+Off: no game rumbles, even if its own Rumble is on.	关闭：即使单个游戏的震动已开启，所有游戏也不会震动。
+Off: no game rumbles, this one and all others. Also in Settings › Controls.	关闭：本游戏和其他游戏都不震动。设置 › 操作中也有。
+Game rumble is off for every game (Settings › Controls). This choice counts once it is on.	所有游戏的游戏震动已关闭（设置 › 操作）。重新打开后此选项生效。
+Start Android	启动 Android
+Restarts into Android. pocket-ui starts again from a computer.	重启进入 Android。pocket-ui 需从电脑再次启动。
+{s} didn't start. This device has no graphics driver for it yet. The game itself is fine.	{s} 未能启动。此设备还没有适用于这款游戏的图形驱动，游戏本身完好。
+{s} can't start yet: this device has no graphics driver for it. Your game is fine.	{s} 暂时无法启动：此设备没有适用于这款游戏的图形驱动。你的游戏完好。
+{s} didn't start: this RetroArch can't open games from your folders. Allow it All files access in Android's settings, or install RetroArch from retroarch.com.	{s} 未能启动：此 RetroArch 无法打开你文件夹中的游戏。请在 Android 设置中允许它访问所有文件，或从 retroarch.com 安装 RetroArch。
+Next, hold: OK	下一项，长按：确定
+Let go to confirm	松开即确认
+Older saves	旧存档
+Restore an earlier in-game save	恢复之前的存档
+In-game save	存档
+There are two synced versions of this save. Choose one in Two versions first.	此存档有两个同步版本。请先在“两个版本”中选择一个。
+Restoring…	正在恢复…
+Press A again to restore this save. Your current save is backed up here first, and the next start loads from this save.	再按一次 A 恢复此存档。当前存档会先备份在这里，下次启动将加载此存档。
+Press A to restore the selected save. Your current save is kept here first.	按 A 恢复所选存档。当前存档会先保留在这里。
+Checking saved versions for this game.	正在检查此游戏的已保存版本。
+No older saves yet	还没有旧存档
+Older in-game saves are kept here automatically when a game overwrites them.	当游戏覆盖存档时，旧存档会自动保留在这里。
+Restored. Your previous save is kept at the top of this list.	已恢复。你之前的存档保留在此列表顶部。
+Restored. The next start loads from this save.	已恢复。下次启动将加载此存档。
+There are two versions of this save. Choose one in Two versions first.	此存档有两个版本。请先在“两个版本”中选择一个。
+Restore did not finish cleanly. Restart or try again to finish recovery.	恢复未完整结束。请重启或重试以完成恢复。
+Could not finish restoring an older save. Check the SD card before starting.	未能完成旧存档恢复。请在启动前检查 SD 卡。
+This older save could not be read. Nothing was changed.	无法读取此旧存档。未做任何更改。
+Your current save could not be backed up first. Nothing was changed.	无法先备份当前存档。未做任何更改。
+Could not restore the save. Nothing was changed.	无法恢复存档。未做任何更改。
+Automatic copies of older in-game saves: at most {s} in all, {n} per game. The oldest go first.	旧存档自动副本：总计最多 {s}，每个游戏 {n} 个。最早的会先移除。
+None yet. Kept automatically when a game overwrites its save.	暂无。当游戏覆盖存档时会自动保留。
+Restore from a game's card: X on a game, then Older saves. Never deleted here.	从游戏卡片恢复：在游戏上按 X，然后选择旧存档。此处不会删除。
+Not while a save restore is waiting.	等待存档恢复期间无法操作。
+Another game has this file name and shares its saves or states. Rename one before restoring.	另一个游戏使用了相同文件名并共享存档或即时存档。请先重命名其中一个再恢复。
+Another game has this file name. Rename one before restoring.	另一个游戏使用了相同文件名。请先重命名其中一个再恢复。
+{s} on its own, with its own saves and pocket-ui's Options. Save in the game before you quit: pocket-ui can't continue it.	独立运行 {s}，使用其自带的存档和 pocket-ui 的选项。退出前请在游戏内保存，pocket-ui 无法自动续玩。
+Internal resolution. 1x is the PSP's own 480x272; 2x and up look sharper but are harder to run and use more battery.	内部分辨率。1x 为 PSP 原生的 480x272；2x 及以上更清晰，但负载更高、更耗电。
+When slow: skips up to two frames when the game lags, to keep its speed. Skip 1 and Skip 2 always skip that many frames.	卡顿时启用：游戏跟不上时最多跳过两帧以保持速度。跳过 1 帧和跳过 2 帧则始终跳过该数量。
+Aspect: as large as fits, in the PSP's wide shape.	“原比例”：按 PSP 的宽屏比例尽可能放大。
+Integer: sharp whole-number steps, smaller, with borders.	“整数倍”：清晰的整数倍缩放，画面较小，带黑边。
+The emulated PSP's CPU. Auto: as the game asks. 333 MHz can smooth out a game's own slowdowns, using more of this device's CPU and battery.	模拟 PSP 的 CPU。自动：按游戏要求。333 MHz 可让游戏自身的掉帧更流畅，但会占用本机更多 CPU 和电量。
+Skip 1	跳过 1 帧
+Skip 2	跳过 2 帧
+Shape of the picture. 16:9 only for games made for it.	画面形状。16:9 仅适用于专为其制作的游戏。
+Video plugin	视频插件
+Internal resolution. 1x is the Dreamcast's own 480 lines; higher looks sharper but is harder to run.	内部分辨率。1x 为 Dreamcast 原生的 480 行；更高更清晰，但负载更高。
+Super wide	超宽
+Shape of the picture. Fullscreen fills the screen's width.	画面形状。“全屏”会填满屏幕宽度。
+Frames per second on screen. With Rice some handhelds can't show it.	在画面上显示每秒帧数。使用 Rice 时部分掌机无法显示。
+Software (default): most accurate, always at 1x. OpenGL: uses the GPU and allows higher resolutions.	Software（默认）：最精确，始终为 1x。OpenGL：使用 GPU，可用更高分辨率。
+OpenGL only: set Renderer above to OpenGL. Software always runs at 1x.	仅限 OpenGL：请在上方渲染器中选择 OpenGL。Software 始终为 1x。
+Rice (default): fastest and lightest. GLideN64: more accurate in most games and allows higher resolutions.	Rice（默认）：最快、最轻量。GLideN64：多数游戏更精确，可用更高分辨率。
+GLideN64 only (Video plugin above). Screen: matches this screen. 1x: the N64's own 240p; 2x and up are sharper.	仅限 GLideN64（上方视频插件）。“屏幕”：匹配本机屏幕。1x：N64 原生 240p；2x 及以上更清晰。
+Flycast's widescreen hack: shows more on the sides in 3D games. On: 16:9. Super wide: fills the whole screen.	Flycast 的宽屏修改：在 3D 游戏中两侧显示更多。“开”：16:9。“超宽”：填满整个屏幕。
+Normal: skips frames when the game slows down, to keep its speed. Max: skips more.	“标准”：游戏变慢时跳过帧以保持速度。“最高”：跳过更多。
+Screen sizes	屏幕大小
+How big each DS screen is. The bottom one is the touch screen.	DS 两个屏幕各自的大小。下屏为触摸屏。
+Even	相同
+Top bigger	上屏较大
+Bottom bigger	下屏较大
+Bottom only	仅下屏
+Side by side	并排
+Hybrid	混合
+Swap screens	交换屏幕
+Puts the bottom screen first.	把下屏放在前面。
+Scales by whole numbers: sharp pixels, a smaller picture with borders.	按整数倍缩放：像素清晰，画面较小，带黑边。
+CRT filter	CRT 滤镜
+A CRT TV look with scanlines.	带扫描线的显像管电视效果。
+Runs the N64's CPU faster: smoother in some games that slow down, can break others.	让 N64 的 CPU 运行更快：部分自行变慢的游戏会更流畅，也可能导致其他游戏出错。
+Internal resolution. 1x is the Xbox's own 480p; higher looks sharper but is harder to run.	内部分辨率。1x 为 Xbox 原生 480p；更高更清晰，但负载更高。
+Shape of the picture. Native follows the game.	画面形状。“原生”跟随游戏。
+Native	原生
+Screen fit	适配屏幕
+Center	居中
+How the two DS screens are arranged. Hybrid: one large screen with both small screens beside it.	DS 两个屏幕的排列方式。“混合”：一个大屏，旁边是两个小屏。
+Internal resolution. 1x: the N64's own. Higher: sharper, harder to run.	内部分辨率。1x：N64 原生。更高：更清晰，但负载更高。
+On: stretches the picture to 16:9, for games with a 16:9 mode or widescreen patches.	“开”：将画面拉伸为 16:9，适用于有 16:9 模式的游戏或宽屏补丁。
+Integer: whole-number steps, sharp. Scale: fits the screen, keeps the shape. Stretch: fills the screen. Center: unscaled.	“整数倍”：整数倍缩放，清晰。“缩放”：保持比例适配屏幕。“拉伸”：填满屏幕。“居中”：不缩放。
+N64 overclock	N64 超频
+Letterbox	留边
+Crop	裁切
+Smooth scaling	平滑缩放
+Softens the pixels when scaled up.	放大时让像素更柔和。
+Anti-aliasing	抗锯齿
+Smooths the edges of 3D, as the DS does. Off costs less.	像 DS 本身一样平滑 3D 边缘。关闭更省资源。
+When the game runs slow, DSperate skips drawing frames to keep its speed. Higher skips more.	游戏变慢时，DSperate 跳过绘制帧以保持速度。数值越高跳过越多。
+Sharp pixels, no uneven scaling. Letterbox: smaller, shows everything. Crop: larger, trims the edges.	像素清晰，无不均匀缩放。“留边”：画面较小，完整显示。“裁切”：画面较大，裁掉边缘。

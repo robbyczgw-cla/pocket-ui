@@ -57,6 +57,16 @@ pub fn android_version_name() -> &'static str {
     MANIFEST.split_once(KEY).and_then(|(_, rest)| rest.split_once('"')).map_or("unknown", |(v, _)| v)
 }
 
+/// True only for an official public release APK built by `scripts/android/release-apk.sh` (`POCKETUI_ANDROID_RELEASE=1`,
+/// `xyz.pocketui.app`, not debuggable): QA packages (including `ANDROID_QA_VERSION` builds) never count in usage numbers.
+pub fn android_is_release_apk() -> bool {
+    const MANIFEST: &str = include_str!("../../android/AndroidManifest.xml");
+    option_env!("POCKETUI_ANDROID_RELEASE").is_some()
+        && MANIFEST.contains("package=\"xyz.pocketui.app\"")
+        && MANIFEST.contains("android:debuggable=\"false\"")
+        && android_version_name() != "unknown"
+}
+
 /// True when `candidate` is a later version than `current`: number groups compared in order
 /// ("0.10.0" > "0.9.3", "20261101" > "20261001"); anything else in the string is ignored.
 pub fn newer(candidate: &str, current: &str) -> bool {
@@ -92,6 +102,13 @@ pub fn android_fetch(url: &str) -> Result<Manifest, String> {
     let manifest = parse_manifest(json.as_bytes(), &signature, &crate::signed_data::PUBLIC_KEY)?;
     android_offer(&manifest, url)?;
     Ok(manifest)
+}
+
+/// Quiet, bounded anonymous usage check on Android through the same Wi-Fi-only HTTPS reader (`UpdateInstaller.read`).
+#[cfg(target_os = "android")]
+pub fn android_usage_ping(url: &str) -> bool {
+    url.starts_with("https://")
+        && crate::platform::android::strings("updateRead", &[url, "4096"]).is_ok_and(|r| r.starts_with("OK\n"))
 }
 
 /// Android can install only one bounded APK from this separate channel. Never interpret an OS entry as an APK.

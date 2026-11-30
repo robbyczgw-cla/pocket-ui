@@ -37,7 +37,7 @@ impl Notice {
         Self::take_from(std::path::Path::new(ERROR_FILE))
     }
 
-    fn take_from(file: &std::path::Path) -> Option<Notice> {
+    pub fn take_from(file: &std::path::Path) -> Option<Notice> {
         let text = std::fs::read_to_string(file).ok()?;
         let _ = std::fs::remove_file(file);
         let text = text.trim();
@@ -193,8 +193,16 @@ mod tests {
             let _ = std::fs::remove_file(&file);
             if let Some(bytes) = bytes { std::fs::write(&file, bytes).unwrap(); }
             let notice = Notice::take_from(&file);
-            if label == "valid" { assert_eq!(notice.as_ref().unwrap().text(), "The game needs a BIOS file."); }
+            if label == "valid" {
+                let n = notice.as_ref().unwrap();
+                assert_eq!(n.text(), "The game needs a BIOS file.");
+                assert!(n.report, "pocket-core error keeps its report hint");
+            }
             if let Some(notice) = notice { assert!(!notice.text().trim().is_empty(), "{label}: blank notice"); }
         }
+        std::fs::write(&file, crate::fallback::NO_GPU_DIAGNOSTIC).unwrap();
+        let reworded = Notice::take_from(&file).unwrap().reworded(crate::fallback::no_gpu_notice("Mario Kart 64"));
+        assert!(reworded.report, "reworded hosted notice retains the report hint");
+        assert!(reworded.text().contains("graphics driver"), "{}", reworded.text());
     }
 }

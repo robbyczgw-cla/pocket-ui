@@ -7,7 +7,7 @@
 #   /img   roms-exfat.img and roms2-exfat.img (mkfs.exfat images, 128 MB or more)
 # GLENV: extra environment for the port in a container without the Mali GPU (test-6: EGL_PLATFORM=surfaceless for Mesa's
 # llvmpipe standing in for the blob, with the real image's cores; docs/DARKOS.md "PSP and Dreamcast").
-# container-test.sh <layout>     layout: roms | roms2 | both | pad (the face buttons, standard layout, with a virtual pad: /ship/vpad.py, or VPAD_PY) | ui (Back to EmulationStation, Power off) | osd (the level bar over a game on the CPU copy) | power (virtual PMIC key, host isolation, crash recovery)
+# container-test.sh <layout>     layout: roms | roms2 | both | turned (the MiniLoong Pocket 1: a 720x960 panel turned to 960x720) | pad (the face buttons, standard layout, with a virtual pad: /ship/vpad.py, or VPAD_PY) | ui (Back to EmulationStation, Power off) | osd (the level bar over a game on the CPU copy) | power (virtual PMIC key, host isolation, crash recovery)
 # The card is mounted the way dArkOS mounts it (exFAT, umask=0000, uid/gid of ark: fmask=0000,dmask=0000), the port is started
 # as EmulationStation starts it (user ark, through ports/pocket-ui.sh and sudo), the screen is a plain file, the console a
 # file. It checks the welcome screen, a game start from that card, Save & quit back to the shelf, a clean end (no mounts,
@@ -39,7 +39,7 @@ install_port() { # card
   chown -R ark:ark "$1" 2>/dev/null; chmod +x "$1/ports/pocket-ui.sh" 2>/dev/null
 }
 es_start() { # card: as EmulationStation: user ark, the port's entry, sudo
-  EP=$1/ports; : >/tmp/tty.out; head -c $((640 * 480 * 4)) /dev/zero >/tmp/fb.raw; chmod 666 /tmp/fb.raw /tmp/tty.out
+  EP=$1/ports; : >/tmp/tty.out; head -c $((${FB_W:-640} * ${FB_H:-480} * 4)) /dev/zero >/tmp/fb.raw; chmod 666 /tmp/fb.raw /tmp/tty.out
   rm -rf "$EP/pocket-ui/logs" /tmp/pocket-ui.status /tmp/es-rc
   echo 'Defaults env_keep += "DARKOS_* EGL_PLATFORM POCKET_CORE_TEST"' >/etc/sudoers.d/zz-container-test; chmod 440 /etc/sudoers.d/zz-container-test
   su ark -c "DARKOS_FB=/tmp/fb.raw DARKOS_TTY=/tmp/tty.out DARKOS_HOLD=${HOLD:-1} $PADENV setsid '$EP/pocket-ui.sh' >/tmp/es-stdout.txt 2>&1 </dev/null; echo \$? >/tmp/es-rc" &
@@ -565,6 +565,54 @@ run_osd() {
   stop_port "$C"
 }
 
+# The MiniLoong Pocket 1 (docs/DARKOS.md "Turned panels"): fb0 is its 720x960 portrait panel. start.sh takes the board (it
+# refused it before), pocket-fb turns every picture a quarter anticlockwise, pocket-ui and the game see 960x720. The picture
+# turned back must show the welcome page's hint bar at the bottom right; a GBA game starts and Save & quit comes back; the
+# other boards beyond 640x480 stay refused.
+turned_lum() { # x0 y0 x1 y1: mean brightness of that box of the 960x720 screen, read from the 720x960 panel turned back
+  python3 -I - "$@" <<'PY'
+import sys
+x0, y0, x1, y1 = map(int, sys.argv[1:])
+fb = open('/tmp/fb.raw', 'rb').read(); W, H = 960, 720
+tot = n = 0
+for y in range(y0, y1, 2):
+    for x in range(x0, x1, 2):
+        c, r = y, W - 1 - x  # Turn::Ccw: (x, y) -> panel (y, w-1-x)
+        i = (r * 720 + c) * 4
+        tot += fb[i] + fb[i + 1] + fb[i + 2]; n += 3
+print(tot // max(n, 1))
+PY
+}
+run_turned() { # card
+  C=$1; P=$C/ports/pocket-ui; echo "=== the MiniLoong Pocket 1, its panel turned, on $C"
+  install_port "$C"
+  ML="DARKOS_DEVICE=MINILOONG DARKOS_MODEL='MINILOONG Pocket1 aka me loove it loong time' DARKOS_COMPATIBLE='miniloong,pocket1 rockchip,rk3566'"
+  FB_W=720 FB_H=960 PADENV="$ML" es_start "$C"
+  waitfor place setup:welcome 20 && ok "$C: MiniLoong: welcome screen" || bad "$C: MiniLoong: no welcome screen (place=$(status place); $(tail -n 3 "$P/logs/start.log" 2>/dev/null))"
+  check "$C: start.sh takes the MiniLoong, turned to 960x720" grep -q "board darkos-miniloong .*screen 720x960 turned ccw to 960x720" "$P/logs/start.log"
+  check "$C: pocket-fb turns the 720x960 panel" grep -q "panel 720x960 turned Ccw: the screen is 960x720" "$P/logs/pocket-fb.log"
+  sleep 2
+  bar=$(turned_lum 560 676 900 704); dark=$(turned_lum 20 600 300 650)
+  echo "  turned back: hint bar $bar, empty corner $dark"
+  check "$C: the turned picture shows the hint bar at the bottom right" test "$bar" -gt $((dark + 20))
+  finish_setup
+  key a; key a 3
+  waitfor game playing 20 && ok "$C: MiniLoong: a GBA game starts" || bad "$C: MiniLoong: game did not start (place=$(status place))"
+  check "$C: MiniLoong: it is the GBA game, on pocket-core" grep -q "launch gba $C\|launch gba /storage/roms/gba" "$P/logs/pocket-ui.log"
+  sleep 1; game=$(turned_lum 0 0 960 720)
+  echo "  turned back during the game: mean brightness $game"
+  check "$C: MiniLoong: the game's picture is on the panel" test "$game" -gt 0
+  sleep 2; key home; key up; key a 3
+  waitfor place shelf 10 && ok "$C: MiniLoong: Save & quit is back on the shelf" || bad "$C: MiniLoong: not back on the shelf (place=$(status place))"
+  stop_port "$C"
+  check "$C: MiniLoong: no pocket-ui processes left" test -z "$(pgrep -f "$P/app/bin/pocket")"
+  check "$C: MiniLoong: no mounts left" test "$(grep -c pocket-view /proc/mounts)" = 0
+  check "$C: MiniLoong: a normal end shows no failure screen" test ! -s /tmp/tty.out
+  : >/tmp/tty.out; rm -rf "$P/logs"
+  PADENV="DARKOS_DEVICE=RGB30 DARKOS_MODEL='Powkiddy RGB30' DARKOS_COMPATIBLE=''" HOLD=1 es_start "$C"; wait_end
+  grep -q "RGB30's 720x720 screen is not supported" /tmp/tty.out && ok "$C: the RGB30 stays refused" || bad "$C: the RGB30 (console: $(tr -d '\033' </tmp/tty.out | head -c 200))"
+}
+
 case "$LAYOUT" in systems) card_mount /roms2 /img/roms2-exfat.img || bad "mount /roms2"; run_systems /roms2; echo "=== $FAILS failed"; [ "$FAILS" = 0 ]; exit ;; esac
 case "$LAYOUT" in update56) [ "$(df -k /dev/shm | awk 'NR==2{print $2}')" -ge 262144 ] || mount -o remount,size=512m /dev/shm; card_mount /roms /img/roms-exfat.img || bad "mount /roms"; run_update56 /roms; echo "=== $FAILS failed"; [ "$FAILS" = 0 ]; exit ;; esac
 case "$LAYOUT" in updates) card_mount /roms /img/roms-exfat.img || bad "mount /roms"; run_updates /roms; echo "=== $FAILS failed"; [ "$FAILS" = 0 ]; exit ;; esac
@@ -572,6 +620,7 @@ case "$LAYOUT" in power) card_mount /roms /img/roms-exfat.img || bad "mount /rom
 
 case "$LAYOUT" in ui) card_mount /roms /img/roms-exfat.img || bad "mount /roms"; run_ui /roms; echo "=== $FAILS failed"; [ "$FAILS" = 0 ]; exit ;; esac
 case "$LAYOUT" in osd) card_mount /roms /img/roms-exfat.img || bad "mount /roms"; run_osd /roms; echo "=== $FAILS failed"; [ "$FAILS" = 0 ]; exit ;; esac
+case "$LAYOUT" in turned) card_mount /roms /img/roms-exfat.img || bad "mount /roms"; run_turned /roms; echo "=== $FAILS failed"; [ "$FAILS" = 0 ]; exit ;; esac
 case "$LAYOUT" in pad) card_mount /roms /img/roms-exfat.img || bad "mount /roms"; run_pad /roms; echo "=== $FAILS failed"; [ "$FAILS" = 0 ]; exit ;; esac
 case "$LAYOUT" in roms|both) card_mount /roms /img/roms-exfat.img || bad "mount /roms" ;; esac
 case "$LAYOUT" in roms2|both) card_mount /roms2 /img/roms2-exfat.img || bad "mount /roms2" ;; esac

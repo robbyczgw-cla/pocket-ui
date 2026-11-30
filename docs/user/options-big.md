@@ -38,6 +38,55 @@ next time you start the game** (the menu reminds you) rather than restarting mid
 Options set here apply to the current game; to set defaults for all Xbox games, use `xbox.pocket_resolution` and
 `xbox.pocket_scaling` in ROCKNIX's `system.cfg` (matching pocket-core's Options → Picture → Screen scaling names).
 
+## PSP on PPSSPP
+
+Options for PSP games running on PPSSPP on its own (chosen under the game's or the console's **Runs on**). PPSSPP can't take a
+change while the game runs, and the game saves inside itself, so changes **take effect the next time you start the game**
+(the menu says so). They are kept for this game, and you find the same rows on the game's This game page (START on its card), whose note under the list says they apply at the
+next start on PPSSPP (the picture rows above them are pocket-core's):
+
+| Option | PSP |
+|---|---|
+| Resolution | 1x (the PSP's own 480x272), 2x, 3x, 4x |
+| Frame skip | Off, When slow (leaves out up to two pictures when the game falls behind), Skip 1, Skip 2 |
+| Screen scaling | Aspect (the PSP's shape, default), Fullscreen (fills the screen), Integer (whole-number steps) |
+| Show FPS | On/Off |
+| CPU clock | Auto (as the game asks), 222 MHz, 333 MHz (can smooth out a game's own slowdowns) |
+
+Defaults for all PSP games are the same keys without a game in ROCKNIX's `system.cfg`: `psp.internal_resolution`,
+`psp.show_fps`, `psp.clock_speed` (ROCKNIX's own) and `psp.pocket_frame_skip`, `psp.pocket_screen_scaling` (pocket-ui's).
+A game with PPSSPP's own game-specific settings (made in PPSSPP's menu) keeps those instead. The PSP has no rumble, so
+there's no Game rumble row.
+
+## PlayStation, N64 and Dreamcast on their own emulators
+
+Games you set to DuckStation (PlayStation), Mupen64Plus (N64) or Flycast (Dreamcast) under **Runs on** get Options in
+the pause menu and on This game too. As with PPSSPP, changes are kept for this game and **take effect the next time you
+start it**. Each first value is what ROCKNIX uses when nothing is chosen:
+
+| Option | PlayStation (DuckStation) | N64 (Mupen64Plus) | Dreamcast (Flycast) |
+|---|---|---|---|
+| Renderer / Video plugin | Software, OpenGL | Rice, GLideN64, Glide64mk2 | - |
+| Resolution | 1x to 5x (OpenGL only) | Screen, 1x to 4x (GLideN64 only) | 1x, 1.5x, 2x, 2.5x, 3x, 0.5x |
+| Aspect ratio / Widescreen | 4:3, 16:9, Stretch | 4:3, Fullscreen | Widescreen Off, On, Super wide |
+| Frame skip | - | - | Off, Normal, Max |
+| Show FPS | On/Off | On/Off | On/Off |
+
+Defaults for all games of a console are the same keys without a game in ROCKNIX's `system.cfg` (`psx.`, `n64.`,
+`dreamcast.` followed by `graphics_backend`, `internal_resolution`, `aspect_ratio`, `video_plugin`, `game_aspect_ratio`,
+`auto_frame_skipping`, `show_fps`). A game with its own settings in the emulator's menu keeps those instead.
+
+## DS, Gopher64 and xemu
+
+The same goes for melonDS and DSperate on its own (DS), Gopher64 (N64) and xemu (Xbox, when chosen instead of hakuX):
+
+| Emulator | Options (first value: ROCKNIX's default) |
+|---|---|
+| melonDS | Renderer (Software, OpenGL), Resolution 1x to 5x (OpenGL only), Screen sizes (Even, Top bigger, Bottom bigger, Top only, Bottom only), Layout (Stacked, Side by side, Hybrid; without a choice it shows what your card plays: Side by side from ROCKNIX 20261101 on, Stacked before), Swap screens |
+| DSperate | Frame skip (Off, 1 to 3), Integer scaling (Off, Letterbox, Crop), Smooth scaling, Anti-aliasing |
+| Gopher64 | Resolution 1x to 4x, Integer scaling, Widescreen (stretched to 16:9), CRT filter, N64 overclock |
+| xemu | Resolution 1x to 4x, Aspect ratio (Native, 4:3, 16:9), Screen fit (Integer, Scale, Stretch, Center), Show FPS |
+
 On 3DS, **Top only** hides the bottom screen; games that need touch controls require one of the two-screen layouts.
 
 **Performance** controls how hard your handheld pushes while playing, taking effect right away:
@@ -47,6 +96,10 @@ On 3DS, **Top only** hides the bottom screen; games that need touch controls req
 - **Auto** *(called Balanced before October 2026)*: follows ROCKNIX's system profile for that console. Where ROCKNIX
   already sets PS2, GameCube or 3DS to "performance", Auto runs at full speed too, so Auto and Max feel identical.
 - **Battery:** caps top speeds lower, which is fine for lighter titles, though demanding 3D games will slow down.
+
+**Game rumble** *(PlayStation 2, GameCube and Wii)* switches rumble for every game, at once: Off stops the shaking in
+this game and all others, whatever a game's own Rumble choice says. It is the same switch as Settings → Controls →
+**Game rumble**. Azahar (3DS) and Xbox games rumble on their own, and the PSP has no rumble, so the row isn't there.
 
 If you haven't set a per-game choice here, the game follows **Games: performance** (Settings → Playing → Performance &
 fan, or Quick settings' **Performance** row; see [Quick settings](quick-settings.md#quick-settings)): Battery stays

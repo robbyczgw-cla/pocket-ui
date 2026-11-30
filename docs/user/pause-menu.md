@@ -14,6 +14,7 @@ stays dimmed behind the menu. Available rows depend on which emulator runs that 
 | pocket-ui's own host, for ScummVM, PICO-8 and TIC-80 (no save states) | Continue, Options, Quit |
 | PlayStation 2 (ARMSX2), GameCube and Wii (Dolphin), 3DS (Azahar) | Continue, Save, Load, Options, Save & quit |
 | Xbox (hakuX in RetroArch, experimental) | Continue, Options, Quit |
+| PSP (PPSSPP), PlayStation (DuckStation), N64 (Mupen64Plus, Gopher64), Dreamcast (Flycast), DS (melonDS, DSperate), Xbox (xemu) on their own | Continue, Options, Quit |
 | RetroArch | Continue, Save, Load, Options, Save & quit |
 | PortMaster ports | Continue, Options, Quit |
 | Other emulators | Continue, Options, Quit |
@@ -296,6 +297,14 @@ Quit, and says "No save states for Xbox games yet: save in the game before you q
 Save, Load or Earlier: the core cannot save states yet. The Xbox's own saves in the game work, and they stay on the Pocket
 (not in `roms/xbox`). Quit closes the game cleanly; if it hangs, pocket-ui stops it after about 20 seconds. The Save and Load rows
 appear by themselves when a later core can save states. More in [Systems](systems.md#xbox).
+
+## PSP on PPSSPP
+
+PSP games on PPSSPP on its own have Continue, Options (resolution, frame skip, screen scaling, FPS counter and CPU clock,
+applied at the next start, see [Options for PSP](options-big.md#psp-on-ppsspp)) and Quit. PPSSPP keeps its own saves:
+save in the game before you quit. PlayStation games on DuckStation, N64 games on Mupen64Plus and Dreamcast games on
+Flycast work the same way ([their Options](options-big.md#playstation-n64-and-dreamcast-on-their-own-emulators)), and
+so do melonDS, DSperate, Gopher64 and xemu ([theirs](options-big.md#ds-gopher64-and-xemu)).
 
 ## PortMaster ports
 

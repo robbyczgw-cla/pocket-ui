@@ -207,14 +207,15 @@ for m in "Anbernic RG99XX|anbernic,rg99xx" "Trimui Smart Pro|trimui,smart-pro"; 
   boot
   check "${m%%|*}: refused with a sentence, nothing installed, files stay, ROCKNIX goes on" '[ ! -e "$T/storage/pocket-ui" ] && [ -f "$T/flash/mount-storage.sh" ] && [ -f "$T/flash/pocket-ui-seed.tar.gz" ] && grep -q "has no profile for it" "$T/flash/pocket-ui-install.log" && grep -q "NOT INSTALLED: this H700 handheld is .${m%%|*}." "$T/flash/pocket-ui-install.log" && grep -q "^mount_part LABEL=STORAGE" "$T/calls"'
 done
-for m in "Anbernic RG353M|anbernic,rg353p" "Anbernic RG503|anbernic,rg503" "Powkiddy RGB30|powkiddy,rgb30" "Powkiddy RK2023|powkiddy,rk2023"; do
+for m in "Anbernic RG353M|anbernic,rg353p" "Anbernic RG503|anbernic,rg503" "Powkiddy RGB30|powkiddy,rgb30" "Powkiddy RK2023|powkiddy,rk2023" "MINILOONG Pocket1|powkiddy,x55"; do
   echo "== RK3566 card: ${m%%|*}"
   dt "${m%%|*}" "${m##*|}" rockchip,rk3566
   setup resized
   boot
   check "${m%%|*}: installed, the log names the device" '[ -x "$T/storage/pocket-ui/current/pocket-ui" ] && [ ! -e "$T/flash/mount-storage.sh" ] && grep -q "device: ${m%%|*} (RK3566 image, experimental)" "$T/flash/pocket-ui-install.log"'
 done
-for m in "Powkiddy x35s|powkiddy,x35s|rockchip,rk3566" "Anbernic RG DS|anbernic,rg-ds|rockchip,rk3568"; do
+# The X55 stays refused: the MiniLoong Pocket 1's AURKNIX tree borrows its compatible, its model is what tells them apart.
+for m in "Powkiddy x35s|powkiddy,x35s|rockchip,rk3566" "Powkiddy x55|powkiddy,x55|rockchip,rk3566" "Anbernic RG DS|anbernic,rg-ds|rockchip,rk3568"; do
   soc=${m##*|}; rest=${m%|*}
   echo "== RK3566 card, no profile: ${rest%%|*}"
   dt "${rest%%|*}" "${rest##*|}" "$soc"

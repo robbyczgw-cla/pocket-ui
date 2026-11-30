@@ -8,12 +8,15 @@ case $profile in release) pflag=--release ;; *) pflag="--profile $profile" ;; es
 start=$(date +%s)
 stage=linux
 trap 'rc=$?; [ "$rc" -eq 0 ] || echo "compile-first: $stage FAILED ($(( $(date +%s) - start )) s)"' EXIT
+# The build script fresh by content, not by file time (a shared target, rsynced file times: scripts/build-scripts-fresh.py
+# runs each cargo under its lock).
+fresh() { if [ -f scripts/build-scripts-fresh.py ]; then python3 -I scripts/build-scripts-fresh.py "${CARGO_TARGET_DIR:-$PWD/target}" . -- "$@"; else "$@"; fi; }
 echo 'compile-first: linux --all-targets (including examples)'
-cargo check $pflag --locked --all-targets
+fresh cargo check $pflag --locked --all-targets
 if grep -Eq '^[[:space:]]*brick[[:space:]]*=' Cargo.toml; then
     stage=brick
     echo 'compile-first: brick --all-targets'
-    cargo check $pflag --locked --all-targets --features brick
+    fresh cargo check $pflag --locked --all-targets --features brick
 fi
 # Check only configurations this tree still ships. A branch may remove a
 # platform (and its check-platforms argument) while another train is in flight.

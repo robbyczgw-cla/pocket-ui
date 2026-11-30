@@ -1,8 +1,9 @@
-//! D-pad as left stick for N64, PSP and Dreamcast games on ROCKNIX's own emulators. On the H700 handhelds these systems
-//! stay on ROCKNIX (`hostsys::H700_STAYS_ON_ROCKNIX`), and exactly those handhelds (RG35XX Plus/SP/2024, RG28XX, RG34XX…)
-//! have no sticks: Mario 64 could not walk. pocket-core does it for its own games (`controls::dpad_to_stick`); this does
-//! the same for ROCKNIX's defaults there (es_systems.cfg of the H700 image 20261001): RetroArch's Mupen64Plus-Next for
-//! N64, RetroArch's Flycast for Dreamcast, standalone PPSSPP for PSP.
+//! D-pad as left stick for N64, PSP and Dreamcast games on ROCKNIX's own emulators. On the H700 handhelds N64 and
+//! Dreamcast stay on ROCKNIX (`hostsys::H700_STAYS_ON_ROCKNIX`), and exactly those handhelds (RG35XX Plus/SP/2024, RG28XX,
+//! RG34XX…) have no sticks: Mario 64 could not walk. pocket-core does it for its own games (`controls::dpad_to_stick`), PSP
+//! by default since 0.8.1; this does the same for ROCKNIX's emulators there (es_systems.cfg of the H700 image 20261001):
+//! RetroArch's Mupen64Plus-Next for N64, RetroArch's Flycast for Dreamcast, standalone PPSSPP for a PSP game set to it in
+//! Runs on (and by default on the RK3326, `hostsys::RK3326_STAYS_ON_ROCKNIX`).
 //!
 //! Runs on › D-pad (`emu_choice::RA_SETTINGS`, key `dpadstick`, per game or console in system.cfg): Automatic (the left
 //! stick on a handheld without sticks), Left stick, or D-pad.

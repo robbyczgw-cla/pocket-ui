@@ -33,8 +33,9 @@ MODELS_PLAYED="AYN Odin 2 Mini|Anbernic RG35XX Plus|Anbernic RG35XX SP"
 # two in step).
 MODELS_H700="Anbernic RG28XX|Anbernic RG35XX 2024|Anbernic RG35XX Plus|Anbernic RG35XX H|Anbernic RG35XX Pro|Anbernic RG35XX SP|Anbernic RG40XX H|Anbernic RG40XX V|Anbernic RG34XX|Anbernic RG34XX-SP|Anbernic RG-SP|Anbernic RG CubeXX"
 # The models of ROCKNIX's RK3566 image pocket-ui has a profile for: the RG DS Plus (src/device.rs Model::RgDsPlus, its two
-# screens) and the one-screen handhelds of src/device_model.rs RK3566_BOARDS, in that order (a test keeps them in step).
-MODELS_RK3566="Anbernic RG DS Plus|Anbernic RG353M|Anbernic RG353P|Anbernic RG353PS|Anbernic RG353V|Anbernic RG353VS|Anbernic RG503|Powkiddy RGB30|Powkiddy RGB20SX|Powkiddy RK2023"
+# screens) and the one-screen handhelds of src/device_model.rs RK3566_BOARDS, in that order (a test keeps them in step), by
+# their device tree's model: the MiniLoong Pocket 1 runs AURKNIX (a ROCKNIX fork), whose tree calls it "MINILOONG Pocket1".
+MODELS_RK3566="Anbernic RG DS Plus|Anbernic RG353M|Anbernic RG353P|Anbernic RG353PS|Anbernic RG353V|Anbernic RG353VS|Anbernic RG503|Powkiddy RGB30|Powkiddy RGB20SX|Powkiddy RK2023|MINILOONG Pocket1"
 # The models of ROCKNIX's RK3326 image pocket-ui has a profile for (src/device_model.rs RK3326_BOARDS; the same test).
 MODELS_RK3326="Game Console R36S"
 MODEL_FILE=${POCKETUI_MODEL_FILE:-$R/sys/firmware/devicetree/base/model}
@@ -128,7 +129,7 @@ if [ "$dev" = RK3566 ]; then
   experimental=0
   # Many handhelds share ROCKNIX's RK3566 image; pocket-ui has a profile for these (screen size, buttons, what each has).
   case "|$MODELS_RK3566|" in *"|$model|"*) [ -n "$model" ] && experimental=1 ;; esac
-  [ $experimental = 1 ] || die "this RK3566 handheld is '${model:-unknown}'; pocket-ui knows the Anbernic RG353 (M, P, PS, V, VS), RG503 and RG DS Plus and the Powkiddy RGB30, RGB20SX and RK2023 on this image (not the first RG DS). Another model has no profile yet, so nothing is installed"
+  [ $experimental = 1 ] || die "this RK3566 handheld is '${model:-unknown}'; pocket-ui knows the Anbernic RG353 (M, P, PS, V, VS), RG503 and RG DS Plus and the Powkiddy RGB30, RGB20SX and RK2023 on this image (not the first RG DS), and the MiniLoong Pocket 1 on AURKNIX. Another model has no profile yet, so nothing is installed"
 fi
 if [ "$dev" = RK3326 ]; then
   experimental=0

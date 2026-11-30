@@ -419,8 +419,43 @@ pub fn route(system: &str, bios_dir: &Path) -> Option<&'static str> {
 
 /// Systems whose pocket-core cores are far heavier than an H700's four Cortex-A53 allow (docs/DEVICES.md): on those
 /// handhelds they retain the system's own emulators, as an unverified system does.
-/// DS uses the bundled lighter core on these devices.
-pub const H700_STAYS_ON_ROCKNIX: &[&str] = &["n64", "psp", "dreamcast"];
+/// DS uses the bundled lighter core on these devices. PSP left the list for 0.8.1 (29.11.2026, PSP built in on every
+/// handheld): the core is the same PPSSPP as ROCKNIX's standalone one, in every ROCKNIX image (scripts/release-routes.json), and
+/// on the TrimUI Brick's A133P (four Cortex-A53 at 1.8 GHz, the H700's class) it holds GTA: Chinatown Wars at its full 30 fps
+/// with 8.9 ms core time a frame (docs/TRIMUI-BRICK-CORES.md). Standalone PPSSPP stays in Runs on.
+pub const H700_STAYS_ON_ROCKNIX: &[&str] = &["n64", "dreamcast"];
+
+/// Systems the RK3326 handhelds (R36S: four Cortex-A35, the slowest chip) start with ROCKNIX's own emulator by default,
+/// with pocket-core still a choice in Runs on (`emu_choice::Ctx::rocknix_first`). PSP (0.8.1, 30.11.2026): built in
+/// is measured on the A133P (the H700's class), not yet on an A35, so the R36S keeps standalone PPSSPP (with pocket-ui's
+/// Options page) until it is measured there (docs/DEVICE-TESTS.md "PSP on an H700").
+pub const RK3326_STAYS_ON_ROCKNIX: &[&str] = &["psp"];
+
+/// ROCKNIX's default comes before pocket-core for `system` on this handheld when nobody chose (`rocknix_first_on`).
+/// dArkOS plays everything in pocket-core (`darkos_port`).
+pub fn rocknix_first(system: &str) -> bool {
+    !crate::device::darkos_port() && rocknix_first_on(system, crate::device::current().model)
+}
+
+/// `rocknix_first` on `model`: the RK3326's `RK3326_STAYS_ON_ROCKNIX`.
+pub fn rocknix_first_on(system: &str, model: Option<crate::device::Model>) -> bool {
+    model.is_some_and(|m| m.is_rk3326()) && RK3326_STAYS_ON_ROCKNIX.contains(&system)
+}
+
+/// The PSP memory stick on ROCKNIX: standalone PPSSPP's, `<roms>/psp` (`PSP/SAVEDATA` there), for every PSP game, so an
+/// in-game save made in one emulator continues in the other. pocket-core used to take the game's own folder, which differs
+/// for a game in a subfolder (`roms/psp/Lumines/`) or on a read-only ArkOS card in TF2 (`/storage/games-external/psp`;
+/// Sol review 29.11.2026, when the small chips left standalone PPSSPP). None (the game's folder stays the memory stick):
+/// the game is in `<roms>/psp` itself, pocket-core already saved in the game's folder before 0.8.1 (a writable `PSP/SAVEDATA`
+/// with something in it; PPSSPP makes the empty folder at every start), or there is no `<roms>/psp`. `bios_dir` is `<roms>/bios`.
+pub fn psp_memory_stick(rom: &Path, bios_dir: &Path) -> Option<PathBuf> {
+    let parent = rom.parent()?;
+    let stick = roms_of(bios_dir).join("psp");
+    // Old saves beside the game only count where they can still be written (not on the read-only ArkOS card).
+    let saves = parent.join("PSP/SAVEDATA");
+    let own_saves = std::fs::read_dir(&saves).is_ok_and(|mut d| d.next().is_some()) && crate::game_files::folder_writable(&saves);
+    (parent != stick && !own_saves && stick.is_dir()).then_some(stick)
+}
 
 /// `route` for an H700 handheld or the RG DS Plus (`h700`, `Model::small_chip`) or any other device.
 pub fn route_on(system: &str, bios_dir: &Path, h700: bool) -> Option<&'static str> {
@@ -852,7 +887,7 @@ mod tests {
         }];
         let ctx = crate::emu_choice::Ctx {
             system: "xbox", emulators: &emulators, pocket_core: None, pocket_cores: &[],
-            file_ok: true, fell_back: false, default_override: default_emulator("xbox", &dir),
+            file_ok: true, fell_back: false, default_override: default_emulator("xbox", &dir), rocknix_first: false,
         };
         use crate::emu_choice::{resolve, Cfg, Runner};
         let automatic = resolve(&ctx, &Cfg::default(), Some("Top Spin.iso"));
@@ -873,6 +908,57 @@ mod tests {
         }
         for light in ["gb", "gba", "snes", "nes", "megadrive"] {
             assert_eq!(route_on(light, bios, true), route_on(light, bios, false), "{light}");
+        }
+    }
+
+    /// Standalone PPSSPP keeps one memory stick, `<roms>/psp`; pocket-core gave a game in a subfolder or on a read-only ArkOS
+    /// card that folder's own, so its in-game saves were not found or not written (Sol review 29.11.2026). Saves pocket-core
+    /// already made in a game's folder stay found; the empty `SAVEDATA` PPSSPP makes at every start doesn't count.
+    #[test]
+    fn every_psp_game_shares_standalone_ppsspps_memory_stick() {
+        let d = crate::testutil::TestDir::new("psp-memstick");
+        let (roms, card) = (d.join("storage/roms"), d.join("storage/games-external/psp"));
+        let (bios, psp) = (roms.join("bios"), roms.join("psp"));
+        for dir in [psp.join("Lumines"), psp.join("Disgaea/More"), card.clone()] { std::fs::create_dir_all(dir).unwrap(); }
+        assert_eq!(psp_memory_stick(&psp.join("Lumines/Lumines (USA).iso"), &bios), Some(psp.clone()), "a subfolder");
+        assert_eq!(psp_memory_stick(&psp.join("Disgaea/More/Disgaea.cso"), &bios), Some(psp.clone()), "deeper too");
+        assert_eq!(psp_memory_stick(&card.join("Patapon.iso"), &bios), Some(psp.clone()), "the ArkOS card in TF2 (read only)");
+        assert_eq!(psp_memory_stick(&psp.join("Top.iso"), &bios), None, "directly in the PSP folder: as before");
+        std::fs::create_dir_all(psp.join("Lumines/PSP/SAVEDATA")).unwrap();
+        assert_eq!(psp_memory_stick(&psp.join("Lumines/Lumines (USA).iso"), &bios), Some(psp.clone()), "PPSSPP's empty folder");
+        std::fs::create_dir_all(psp.join("Lumines/PSP/SAVEDATA/ULUS10013DATA")).unwrap();
+        assert_eq!(psp_memory_stick(&psp.join("Lumines/Lumines (USA).iso"), &bios), None, "pocket-core's old saves there stay found");
+        // Saves beside a game on a folder that can't be written (the read-only ArkOS card): the shared stick, where saving works.
+        let ro = psp.join("Lumines/PSP/SAVEDATA");
+        std::fs::set_permissions(&ro, std::os::unix::fs::PermissionsExt::from_mode(0o555)).unwrap();
+        if !crate::game_files::folder_writable(&ro) {
+            assert_eq!(psp_memory_stick(&psp.join("Lumines/Lumines (USA).iso"), &bios), Some(psp.clone()), "read only: the shared stick");
+        }
+        std::fs::set_permissions(&ro, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        assert_eq!(psp_memory_stick(&psp.join("Top.iso"), &d.join("nowhere/bios")), None, "no PSP folder: the game's own");
+    }
+
+    /// 0.8.1 (30.11.2026): PSP built in on the H700 and RK3566 handhelds too (pause menu, slots, Continue), as on
+    /// every bigger handheld. The RK3326 (R36S, Cortex-A35, not measured built in yet) starts standalone PPSSPP by
+    /// default; pocket-core stays offered there (routed), only the default differs.
+    #[test]
+    fn psp_plays_built_in_on_h700_and_rk3566_and_standalone_first_on_the_r36s() {
+        use crate::device::Model;
+        use crate::device_model::{H700_BOARDS, RK3326_BOARDS, RK3566_BOARDS};
+        let bios = Path::new("/nonexistent/bios");
+        assert!(!H700_STAYS_ON_ROCKNIX.contains(&"psp"));
+        assert_eq!(route_on("psp", bios, true), Some("ppsspp"), "H700, RK3566, RK3326, RG DS Plus: pocket-core is there");
+        assert_eq!(route_on("psp", bios, false), Some("ppsspp"), "every other handheld, as before");
+        let small: Vec<Model> = H700_BOARDS.iter().map(|b| Model::H700(b)).chain(RK3566_BOARDS.iter().map(|b| Model::Rk3566(b))).collect();
+        for m in small.iter().copied().chain([Model::RgDsPlus, Model::MiniV2]) {
+            assert!(!rocknix_first_on("psp", Some(m)), "{m:?}: built in by default");
+        }
+        assert!(!rocknix_first_on("psp", None), "unknown device");
+        for b in RK3326_BOARDS {
+            assert!(rocknix_first_on("psp", Some(Model::Rk3326(b))), "RK3326 {}: standalone PPSSPP by default", b.key);
+            for other in ["gba", "snes", "psx", "nds", "n64", "dreamcast"] {
+                assert!(!rocknix_first_on(other, Some(Model::Rk3326(b))), "{other}: PSP only");
+            }
         }
     }
 

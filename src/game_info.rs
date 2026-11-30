@@ -230,7 +230,8 @@ impl InfoView {
         let first = title_top + type_scale::px(lines.first().map_or(50, |l| l.px)) as i32;
         crate::title_block::paint(text, c, Face::Title, &lines, tx, first, pal().chalk, pal().dust, false);
         ty = meta_y;
-        let mut meta = vec![d.system.clone()];
+        let system = if text.translating() { crate::i18n::tr_system(&d.system) } else { d.system.clone() };
+        let mut meta = vec![system];
         meta.extend(d.year.map(|y| y.to_string()));
         // Retro's 28 and 24 share a pixel grid at Large: let the Favourite mark take the next visible step before losing the year.
         let fav_px = if d.favorite && text.literal(|text| text.width(Face::Body, 24, &meta.join(" · "))) + text.width(Face::Body, 28, "Favourite") + 24 > tw { 21 } else { 28 };

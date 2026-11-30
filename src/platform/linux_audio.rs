@@ -145,7 +145,7 @@ const ALSA_CYCLE_US: c_uint = 32_000;
 pub(crate) enum Ring {
     /// `ALSA_LATENCY_US`, only while the graph runs at a quantum of 256 (the speaker, `audio_route`).
     Short,
-    /// A whole cycle of ROCKNIX's 1024: 32 ms normally, 64 ms on H700 for scheduling headroom.
+    /// A whole cycle of ROCKNIX's 1024: 32 ms normally, 64 ms on H700 and RG556 for scheduling headroom.
     Cycle,
 }
 
@@ -153,7 +153,7 @@ impl Ring {
     pub(crate) fn us(self) -> c_uint {
         match self {
             Ring::Short => ALSA_LATENCY_US,
-            Ring::Cycle => cycle_latency_us(is_h700()),
+            Ring::Cycle => cycle_latency_us(large_quantum()),
         }
     }
 }
@@ -164,15 +164,25 @@ impl Ring {
 /// (`audio_route`, which sets it on a thread of its own and follows a change of output while the game plays).
 const GAME_QUANTUM: u32 = 256;
 
-/// The quantum a game asks for on the speaker: 1024 on H700, 256 elsewhere.
+/// The quantum a game asks for on the speaker: 0 (no change) on fixed-quantum devices (`Model::fixed_audio_quantum`),
+/// else `POCKET_CORE_QUANTUM` if set, else 1024 on H700 (`Model::large_audio_quantum`) and 256 elsewhere.
 /// `audio_route` leaves ROCKNIX's on Bluetooth; an explicit 0 requests no change.
 pub(crate) fn game_quantum() -> u32 {
-    let h700 = is_h700();
-    std::env::var("POCKET_CORE_QUANTUM").ok().and_then(|v| v.parse().ok()).unwrap_or(default_game_quantum(h700))
+    let env_override = std::env::var("POCKET_CORE_QUANTUM").ok().and_then(|v| v.parse().ok());
+    resolved_game_quantum(crate::device::current().model, env_override)
 }
 
-fn is_h700() -> bool {
-    crate::device::current().model.is_some_and(|m| m.h700_class())
+/// [`game_quantum`] with an explicit model and optional `POCKET_CORE_QUANTUM` override: fixed-quantum devices (RG556)
+/// enforce 0 before any override so `ui_sound::game_ended` can never leave a forced quantum behind.
+fn resolved_game_quantum(model: Option<crate::device::Model>, env_override: Option<u32>) -> u32 {
+    if model.is_some_and(|m| m.fixed_audio_quantum()) {
+        return 0;
+    }
+    env_override.unwrap_or_else(|| default_game_quantum(model.is_some_and(|m| m.large_audio_quantum())))
+}
+
+fn large_quantum() -> bool {
+    crate::device::current().model.is_some_and(|m| m.large_audio_quantum())
 }
 
 fn cycle_latency_us(h700: bool) -> c_uint {
@@ -667,6 +677,21 @@ mod tests {
     use super::*;
     use std::collections::VecDeque;
 
+
+    /// 27.11.2026, RG556: crackling and odd sounds at the pause menu and going into and out of a game; nothing may force a
+    /// quantum there (ROCKNIX's 1024 stays), and the long ring holds its cycle.
+    #[test]
+    fn the_rg556_never_forces_a_quantum_and_h700_keeps_its_1024() {
+        use crate::device::Model;
+        assert_eq!(resolved_game_quantum(Some(Model::Rg556), None), 0);
+        assert_eq!(resolved_game_quantum(Some(Model::Rg556), Some(256)), 0, "fixed-quantum policy wins over env override");
+        assert_eq!(crate::audio_route::game_quantum(crate::audio_route::Output::Speaker, 0), None, "0: no force, no restore");
+        assert_eq!(resolved_game_quantum(Some(Model::H700(&crate::device_model::H700_BOARDS[0])), None), 1024);
+        assert_eq!(resolved_game_quantum(Some(Model::MiniV2), None), 256);
+        assert_eq!(resolved_game_quantum(Some(Model::MiniV2), Some(512)), 512);
+        assert_eq!(resolved_game_quantum(None, None), 256);
+        assert!(!crate::audio_route::short_quantum(Some(1024)), "ROCKNIX's 1024 takes the cycle ring");
+    }
 
     #[test]
     fn h700_pcm_holds_a_graph_cycle_and_two_writer_chunks() {

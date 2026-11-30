@@ -5,6 +5,59 @@ and versions follow [Semantic Versioning](https://semver.org/) (before 1.0, a mi
 
 ## [Unreleased]
 
+## [0.8.1] - 2026-11-30
+
+### Added
+
+- **Game rumble for every game:** one switch turns rumble off (or on again) in all supported games at once, under Settings › Controls › Game rumble. Off wins over every game's own Rumble choice, and it reaches PlayStation 2 (ARMSX2) and GameCube and Wii (Dolphin) games as well: their pause menu Options now have the Game rumble row.
+- **PSP in pocket-ui's own player on more handhelds:** PSP games on Anbernic H700 handhelds (RG35XX, RG28XX, RG34XX, RG40XX) and RK3566 handhelds now start in pocket-ui's built-in PSP player, with the pause menu, save slots and Continue, as on the bigger handhelds. Standalone PPSSPP is still one choice away in Runs on, and a game or console you already set to it keeps it. On the R36S, PSP games keep starting in standalone PPSSPP, now with pocket-ui's Options, and the built-in player is one choice away in Runs on.
+- **Options for PSP games on PPSSPP:** PSP games running on PPSSPP on its own now have pocket-ui's Options in the pause menu and on the game's This game page: Resolution, Frame skip (Off, When slow, Skip 1, Skip 2), Screen scaling (Aspect, Fullscreen, Integer), Show FPS and CPU clock, kept for each game and applied the next time the game starts.
+- **Options for PlayStation, N64 and Dreamcast games on their own emulators:** games on DuckStation, Mupen64Plus or Flycast (chosen under Runs on) now have pocket-ui's Options too, in the pause menu and on This game: DuckStation's Renderer, Resolution, Aspect ratio and Show FPS; Mupen64Plus's Video plugin, Resolution, Aspect ratio and Show FPS; Flycast's Resolution, Widescreen, Frame skip and Show FPS. Kept for each game, applied the next time the game starts.
+- **Options for melonDS, Gopher64 and xemu games too:** melonDS for DS (Renderer, Resolution, Screen sizes, Layout, Swap screens), Gopher64 for N64 (Resolution, Integer scaling, Widescreen, CRT filter, N64 overclock) and xemu for Xbox (Resolution, Aspect ratio, Screen fit, Show FPS) now have pocket-ui's Options in the pause menu and on This game, applied the next time the game starts.
+- **Options for DSperate on its own:** DS games set to DSperate (the standalone one) under Runs on get Frame skip, Integer scaling, Smooth scaling and Anti-aliasing, applied the next time the game starts.
+- **Delete a game from its box:** press X on the game box for More, with Details, Note, Hide from the shelf and Delete from the card in one short list. Delete still asks twice and keeps your saves unless you choose otherwise.
+- **Brightness in your games on Android:** hold START or HOME and press Vol+ or Vol- to change the brightness while you play, just like on pocket-ui OS. Back on the shelf, the brightness carries on from where you left it in the game.
+- **Your Android screenshots in the gallery:** screenshots taken from the pause menu's Options now show up in Settings › Games › Screenshots under their console and game, and the game card counts them.
+- **Quick manual:** a new two-minute page at the top of the manual on your handheld covers adding games, the buttons, saving and Continue, box art and updates.
+- **Older saves (automatic in-game save history):** on ROCKNIX and TrimUI Brick, pocket-ui now automatically keeps older versions of in-game battery saves (`.srm` / `.sav` and paired cartridge clocks `.rtc`) in the background whenever a game overwrites them (up to 10 per game, 64 MB total, oldest removed first, local only and never synced). Open a game's card → **More** → **Older saves** to restore an earlier save after two A presses; your current save is backed up at the top of the list first so every restore can be undone. Settings → System → **Storage** shows the space used by Older saves (never cleared by Storage clean-ups).
+
+- **Power menu with the power key alone:** in the open Sleep & power menu, a short press on Power moves to the next entry and holding it runs the selected one ("Let go to confirm"), so you can restart or switch off even when the D-pad doesn't answer. This works where pocket-ui owns the power key: pocket-ui OS, the TrimUI Brick's own card and pocket-ui beta for dArkOS.
+- **MiniLoong Pocket 1 (beta):** pocket-ui installs on the MiniLoong Pocket 1 running AURKNIX, a ROCKNIX fork for it, and pocket-ui beta for dArkOS runs on it too, turned to its landscape screen. Nobody has played pocket-ui on a MiniLoong Pocket 1 yet, so the first start says so.
+- **Anonymous handheld count:** pocket-ui counts handhelds anonymously: only the device model (on Android a coarse chip class and memory size) and the pocket-ui version, at most once a day, with no ID and no game data. Switch it off under Settings › System › Updates.
+
+### Fixed
+
+- **D-pad directions with InputPlumber:** on handhelds where ROCKNIX shows the built-in pad as an Xbox 360 controller, up, down, left and right no longer come out reversed in pocket-ui's menus and button test, and in games that take their controls from pocket-ui.
+- **PortMaster games keep their files on the TrimUI Brick:** after Rockbox (and any game that links one of its folders the same way) ended, cleaning up could delete that game's own folder on the card, settings included. Cleanup now releases everything a game linked or mounted before it tidies up, and never reaches into those folders.
+- **Sound in PortMaster games on the TrimUI Brick:** ports now play their music and sound effects. Before, every port started silent because pocket-ui's own sounds already held the Brick's sound chip.
+- **More PortMaster games start on the TrimUI Brick:** Love2D games (like Mr. Rescue), GameMaker games that PortMaster patches on their first start (like 6 Feet Under) and games that need newer picture libraries now start. Your next game install fetches the few missing helper libraries (about 6 MB, once).
+- **PortMaster games the TrimUI Brick can run:** the catalogue no longer offers games that need a desktop compositor (Westonpack) or RetroArch (like 2048 and Quake). On the Brick they could not start.
+- **Accidental double-presses when deleting a game:** the Delete from the card sheet now waits half a second after opening and after the first confirm before accepting A, so a bouncing button can't delete a game by mistake. B still cancels right away.
+- **Smoother PSP on the TrimUI Brick:** PPSSPP now starts with Frameskip off at 480x272 instead of skipping every second frame (measured on GTA: Chinatown Wars at full 30 fps with cleaner audio). You can still turn Frameskip on per game in Options › Emulator.
+- **Game details header on the TrimUI Brick:** long game titles on the Details page no longer push the console and year line into the play status line, in both Normal and Large text.
+- **Time on the TrimUI Brick's own card:** Settings › System shows Time again, so you can set your time zone and clock right on the Brick.
+- **RetroArch from the Play Store on Android:** when your RetroArch can't open games from your folders, the shelf now tells you how to fix it (All files access, or RetroArch from retroarch.com) instead of a black screen.
+- **More emulator apps on Android:** ARMSX2 nightly, NetherSX2-Turnip and AzaharPlus are now offered for PS2 and 3DS games.
+- **PSP games at normal speed on ROCKNIX:** 30 fps PSP games no longer run too fast on ROCKNIX handhelds whose RetroArch config turns on PPSSPP frameskip or disables frame duplication. Resetting an emulator option back to its default in Options → Emulator also stays saved across restarts when RetroArch had a different setting for it.
+- **Closing N64 games:** returning to the shelf after closing an N64 game now stays smooth without a brief stutter on Mali handhelds.
+- **Web companion with a USB Wi-Fi adapter:** on a handheld without built-in Wi-Fi, the web companion now opens on the USB Wi-Fi adapter the Wi-Fi page connects with, so your browser at home reaches it there too.
+- **Clear message when a graphics driver is missing:** when pocket-core reports that a game can't start because the handheld has no graphics driver for it yet, pocket-ui no longer retries with another emulator and tells you on the shelf that the graphics driver is missing and your game is fine, instead of suggesting a corrupt ROM.
+- **First start by touch:** on "How cozy should it be?" a tap on Plain or Everything now picks it, and a second tap finishes with it. Before, only the preselected level could be taken by touch.
+- **Android pause menu over other emulators:** Emulator's own menu opens the emulator's menu again (for example Dolphin's). Before, it did nothing.
+- **Back to your Dolphin game on Android:** after Back to the shelf, Play on the same game brings it back in Dolphin where you left it. Before, Dolphin's game list opened over the running game.
+- **Android extras after removing root:** once root is gone from the handheld, the pause menu over other emulators stops offering Save state and Load state, and Check root asks again. Before, the buttons stayed and did nothing.
+- **Android extras, Take back:** taking the ADB grant back no longer switches off settings you set in Android yourself, like the developer option Stay awake. pocket-ui puts back only what it changed, as Android had it before. If Android refuses to put one back, the grant stays and the row says why. Stay awake while charging now reads On for any charger Android keeps the screen on for.
+- **Continue after the app was closed in a game on Android:** when Android ended pocket-ui while a game ran (an update, a crash, the battery), the Handheld view now keeps that game on Continue with the play time it had, also after the next update; before, the game could drop off the shelf, and the hours until the next start (the device switched off included) were added to its play time. Time added that way before this version stays in the total.
+- **Game rumble on Android:** Settings › Controls › Game rumble now shows on Android too, and switching it off really turns rumble off in every game you start.
+- **A Tour that fits your handheld:** the Settings card and the Tour's pictures now show only rows your handheld really has, so Android and dArkOS no longer see Tailscale, SSH or Sync, and the Big text picture names the Style row as Settings does.
+- **Stick lights only where they light up:** on dArkOS and on the R36S, Settings and the Tour leave out the stick light controls, since those handhelds have no stick lights for pocket-ui to drive.
+- **First start on dArkOS and inside another system on TrimUI handhelds:** setup now goes from the welcome straight to your games, since Wi-Fi and the clock are set in the host system there.
+- **Quick settings on dArkOS and inside another system:** the Wi-Fi and Bluetooth switches are left out where the host system runs the radios, so every switch in Quick settings does what it says.
+- **Web companion on dArkOS:** the Upload tab is gone there, since the games and BIOS folders are read only in the port. Saves still download from the Saves tab, and a game's page still puts a save back.
+- **Quieter on your network:** pocket-ui OS no longer sends ROCKNIX install statistics (your handheld's ID and model, once per start) and closes two network services you don't need. File sharing works as before: connect with the address shown in Add games.
+- **Power key on ROCKNIX handhelds with standby switched off:** holding Power no longer freezes every button. ROCKNIX's own fake standby now stays out of the way while pocket-ui handles the power key.
+- **TrimUI Brick that can't go to sleep:** when standby fails, the Brick turns its screen back on, keeps a running game in its pause menu and tells you "Sleep failed. Still on." instead of staying dark while it runs.
+
 ## [0.8.0] - 2026-11-28
 
 ### Added

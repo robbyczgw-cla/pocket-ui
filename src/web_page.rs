@@ -176,7 +176,7 @@ impl WebPage {
     /// The line for the selected row, in the hint bar.
     pub fn describe(&self, row: Row) -> &'static str {
         match row {
-            Row::Switch => "Browse games, stats and uploads in any browser.",
+            Row::Switch => companion_description(),
             Row::Pair if self.prefs.enabled => "Generate a one-time pairing code.",
             Row::Pair => "Switch the web companion on first.",
             Row::Browsers => "Paired browsers. Press A to revoke access.",
@@ -257,5 +257,15 @@ mod tests {
         }
         assert_eq!(p.value(Row::Browsers), "None");
         assert_eq!(p.value(Row::Tailnet), "Open");
+    }
+}
+
+
+/// What the companion can offer from this host.
+pub fn companion_description() -> &'static str {
+    if crate::device::darkos_port() {
+        "Browse games and stats in any browser."
+    } else {
+        "Browse games, stats and uploads in any browser."
     }
 }

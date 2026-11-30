@@ -45,9 +45,10 @@ fn installed_in(dir: &Path, retroarch: &Path) -> bool {
 }
 
 /// These ROCKNIX Snapdragon handhelds have Vulkan 1.3 through Turnip and enough RAM for hakuX.
+/// The RG556 (Unisoc T820) is in for Alex's own device test of hakuX on it (27.11.).
 pub fn supported(device: &crate::device::Device) -> bool {
     use crate::device::Model;
-    device.is_sm8550() || matches!(device.model, Some(Model::MiniV1 | Model::MiniV2 | Model::Pocket5 | Model::Flip2))
+    device.is_sm8550() || matches!(device.model, Some(Model::MiniV1 | Model::MiniV2 | Model::Pocket5 | Model::Flip2 | Model::Rg556))
 }
 
 /// A running ROCKNIX release can carry hakuX in its app archive. The updater in the previous
@@ -456,8 +457,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn xbox_is_only_offered_on_the_snapdragon_handhelds_that_can_run_it() {
-        for model in ["mini", "miniv2", "rp5", "flip2", "rp6", "odin2mini"] {
+    fn xbox_is_only_offered_on_supported_handhelds() {
+        for model in ["mini", "miniv2", "rp5", "flip2", "rp6", "odin2mini", "rg556"] {
             assert!(supported(&crate::device::from_override(model)), "{model}");
         }
         for model in ["rg35xx-plus", "r36s", "rg353m", "rg-ds-plus", "Retroid Pocket Classic", "generic"] {

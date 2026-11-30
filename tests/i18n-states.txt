@@ -448,6 +448,7 @@ sys:power-noboot
 sys:power-nobattery
 sys:power-loading
 sys:power-charging
+sys:power-held
 sys:time
 sys:time:2
 sys:time-wrong
@@ -627,6 +628,14 @@ ps2-options
 gc-options
 wii-options
 3ds-options
+psp-options
+psx-options
+n64-options
+dreamcast-options
+nds-options
+gopher64-options
+xemu-options
+dsperate-options
 gc-more
 wii-more
 achievements-menu
@@ -993,3 +1002,9 @@ pockets:faults
 pockets:syncing
 pockets:pocket
 pockets:pocket-empty
+
+# Automatic battery-save history (`app_save_history`)
+save-history:empty
+save-history:list
+save-history:confirm
+save-history:more

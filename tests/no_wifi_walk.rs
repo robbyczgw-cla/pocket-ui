@@ -344,3 +344,17 @@ fn a_handheld_without_a_fan_has_no_fan_row_in_quick_settings() {
         }
     }
 }
+
+#[test]
+fn r36s_hides_stick_lights_in_settings_and_the_tour() {
+    let pages = vec!["settings:3:99".to_string(), "tour-new:leds".to_string()];
+    let r36s = paint("r36s", &pages);
+    let controls = r36s[0].1.as_ref().unwrap();
+    assert!(controls.contains("Game rumble"), "{controls}");
+    assert!(!controls.contains("LEDs"), "{controls}");
+    let card = r36s[1].1.as_ref().unwrap();
+    assert!(!card.contains("Stick lights"), "{card}");
+    let mini = paint("miniv2", &pages);
+    assert!(mini[0].1.as_ref().unwrap().contains("LEDs"));
+    assert!(mini[1].1.as_ref().unwrap().contains("Stick lights"));
+}

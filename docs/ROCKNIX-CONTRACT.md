@@ -243,6 +243,9 @@ relies on it first, then the row.
 | sshd.service starts only with /storage/.cache/services/sshd.conf | remote.rs SERVICE_FLAG | `/usr/lib/systemd/system/sshd.service` has a line matching `^ConditionPathExists=\\|?/storage/\.cache/services/sshd\.conf` | `grep` |
 | smbd.service | wifi.rs shares | `/usr/lib/systemd/system/smbd.service` is there | `file` |
 | nmbd.service | wifi.rs shares | `/usr/lib/systemd/system/nmbd.service` is there | `file` |
+| rocknix-report-stats.timer | rocknix_quiet.rs masks it on pocket-ui OS (under a new name it would send again) | `/usr/lib/systemd/system/rocknix-report-stats.timer` is there | `file` |
+| rpcbind.socket | rocknix_quiet.rs masks it on pocket-ui OS (port 111) | `/usr/lib/systemd/system/rpcbind.socket` is there | `file` |
+| wsdd2.service | rocknix_quiet.rs masks it on pocket-ui OS (it starts smbd with sharing off) | `/usr/lib/systemd/system/wsdd2.service` is there | `file` |
 | syncthing.service | sync.rs | `/usr/lib/systemd/system/syncthing.service` is there | `file` |
 | tailscaled.service | tailscale.rs | `/usr/lib/systemd/system/tailscaled.service` is there | `file` |
 | tailscale | tailscale.rs | `/usr/sbin/tailscale` is there | `file` |

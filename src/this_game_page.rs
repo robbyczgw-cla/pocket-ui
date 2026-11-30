@@ -199,19 +199,41 @@ impl ThisGamePage {
     }
 
     /// The lines under the list that belong to the page, not to a row: what plays the game when that is not what the
-    /// picture settings are for.
-    pub fn footer(&self) -> Option<&'static str> {
+    /// picture settings are for, and when the standalone emulator's rows apply (RG556 30.11.: a PSP game on PPSSPP
+    /// showed PPSSPP's rows above "These settings apply when it runs on pocket-core").
+    pub fn footer(&self) -> Option<String> {
+        // The game isn't running here, so a standalone emulator takes its rows when the game starts next.
+        let standalone = self.standalone.as_ref().map(|m| m.title());
         if self.subject.hosted && !self.subject.on_pocket_core {
             // Android's handheld view: another emulator app, and pocket-ui's own player is what these settings are for.
             if crate::device::android_profile() {
-                return Some("This game plays in another app now. These settings apply when pocket-ui's own player runs it.");
+                return Some("This game plays in another app now. These settings apply when pocket-ui's own player runs it.".into());
             }
-            Some("This game plays on another emulator now. These settings apply when it runs on pocket-core.")
-        } else if !self.subject.hosted && self.standalone.is_none() {
-            Some("This emulator has no picture settings here. Its own menu has them.")
+            Some(match standalone {
+                Some(emu) => format!("This game plays on {emu} now: the emulator's rows apply the next time the game starts, the others when it runs on pocket-core."),
+                None => "This game plays on another emulator now. These settings apply when it runs on pocket-core.".into(),
+            })
+        } else if let Some(emu) = standalone.filter(|_| !self.subject.hosted) {
+            Some(format!("These settings apply the next time the game starts on {emu}."))
+        } else if !self.subject.hosted {
+            Some("This emulator has no picture settings here. Its own menu has them.".into())
         } else {
             None
         }
+    }
+
+    /// "Runs on" changed while the page was open (the App asks on each paint): the note and the standalone emulator's
+    /// rows follow the new runner, so a game moved off PPSSPP never shows PPSSPP's rows or names it (review 30.11.).
+    pub fn set_runner(&mut self, runs_on: String, on_pocket_core: bool, emu: Option<Emu>) {
+        if runs_on == self.subject.runs_on && on_pocket_core == self.subject.on_pocket_core {
+            return;
+        }
+        self.subject.runs_on = runs_on;
+        self.subject.on_pocket_core = on_pocket_core;
+        self.subject.emu = emu;
+        self.standalone = emu.and_then(|e| Menu::for_game(e, &self.subject.system, &self.subject.rom, None, &self.files));
+        self.sel = self.sel.min(self.rows().len() - 1);
+        self.rev += 1;
     }
 
     /// Sets a setting in memory only (`--snapshot`), to show a frame's sub-choices without a file.
@@ -480,6 +502,46 @@ mod tests {
         assert!(p.footer().unwrap().contains("no picture settings"));
         let other = ThisGamePage::new(subject("gba", true, false), &dir, Files::default());
         assert!(other.footer().unwrap().contains("another emulator"), "hosted, but RetroArch plays it now");
+    }
+
+    /// RG556 30.11.: a PSP game on standalone PPSSPP showed PPSSPP's rows above "These settings apply when it runs on
+    /// pocket-core". Not caught: the footer test knew only RetroArch and pocket-core. Every standalone emulator with
+    /// Options, hosted by pocket-core or not, says its rows wait for the next start; pocket-core keeps its own note.
+    #[test]
+    fn the_note_under_the_list_names_the_runner_its_rows_apply_on() {
+        let dir = TestDir::new("tg-note");
+        let files = || Files { system_cfg: dir.join("system.cfg"), root: dir.to_path_buf() };
+        let psp = |emu: Option<Emu>| {
+            let mut s = subject("psp", true, emu.is_none());
+            s.rom = PathBuf::from("/roms/psp/Vice City Stories.iso");
+            s.runs_on = if emu.is_some() { "Standalone · PPSSPP" } else { "PPSSPP on pocket-core" }.into();
+            s.emu = emu;
+            s
+        };
+        let p = ThisGamePage::new(psp(Some(Emu::OptionsOnly(crate::standalone::OptionsOnly::Ppsspp))), &dir, files());
+        assert!(p.rows().iter().any(|r| matches!(r, Row::Standalone(_))), "PPSSPP's rows are on the page");
+        let note = p.footer().unwrap();
+        assert!(note.contains("PPSSPP") && note.contains("next time the game starts"), "{note}");
+        // The same game on pocket-core: no standalone rows, and the page is pocket-core's.
+        assert_eq!(ThisGamePage::new(psp(None), &dir, files()).footer(), None, "on pocket-core the settings are its own");
+        // Runs on moves it off PPSSPP while the page is open: no PPSSPP rows, and the note doesn't name it.
+        let mut p = ThisGamePage::new(psp(Some(Emu::OptionsOnly(crate::standalone::OptionsOnly::Ppsspp))), &dir, files());
+        p.sel = p.rows().len() - 1;
+        p.set_runner("PPSSPP in RetroArch".into(), false, None);
+        assert!(!p.rows().iter().any(|r| matches!(r, Row::Standalone(_))), "{:?}", p.rows());
+        let note = p.footer().unwrap();
+        assert!(note.contains("another emulator") && !note.contains("PPSSPP"), "{note}");
+        let _ = p.row();
+        // A system pocket-core doesn't host, on its standalone emulator: the rows wait for the next start there.
+        for (system, emu, title) in [("xbox", Emu::Hakux, "hakuX"), ("ps2", Emu::Armsx2, "ARMSX2")] {
+            let mut s = subject(system, false, false);
+            s.rom = PathBuf::from(format!("/roms/{system}/Game.iso"));
+            s.emu = Some(emu);
+            let p = ThisGamePage::new(s, &dir, files());
+            let note = p.footer().unwrap_or_default();
+            assert!(note.contains(title) && note.contains("next time the game starts"), "{system}: {note}");
+            assert!(!note.contains("pocket-core"), "{system}: pocket-core never plays it");
+        }
     }
 
     #[test]

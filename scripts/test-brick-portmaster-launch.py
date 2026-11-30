@@ -70,5 +70,36 @@ class PortLaunch(unittest.TestCase):
             self.assertIn("pocket_port end", events[-1])
 
 
+    def test_gamemaker_patchers_find_zip_and_run_dotnet_without_icu(self):
+        """29.11.2026: every gmtoolkit patch failed on stock firmware: no `zip` ("Missing zip!"), then .NET aborted
+        without ICU. The runtime's own bin (where the extras put zip) must be on PATH, and .NET must run invariant."""
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            app, runtime, pm, home = [base / p for p in ["app", "runtime", "pm", "home"]]
+            for path in [app / "bin", app / "portmaster", runtime / "bin", pm, home]:
+                path.mkdir(parents=True)
+            (app / "portmaster/device-env.sh").write_text(ENV.read_text())
+            binary = app / "bin/portmaster-exec"
+            binary.write_text('#!/bin/sh\nexec "$BRICK_APP/bin/bash" "$@"\n')
+            binary.chmod(0o755)
+            (app / "bin/bash").symlink_to("/bin/bash")
+            zip_tool = runtime / "bin/zip"
+            zip_tool.write_text("#!/bin/sh\nexit 0\n")
+            zip_tool.chmod(0o755)
+            game = base / "Patched Port.sh"
+            # On the card the root's /bin has no zip, so the runtime's bin must be on PATH (the host's /bin may have one).
+            game.write_text('case ":$PATH:" in *":$BRICK_PORTMASTER_RUNTIME/bin:"*) z=on-path;; *) z=missing;; esac\n'
+                            'printf "%s|%s" "$z" "$DOTNET_SYSTEM_GLOBALIZATION_INVARIANT" >"$RESULT"\n')
+            env = {**os.environ, "BRICK_APP": str(app), "BRICK_DATA": str(base / "data"),
+                   "BRICK_RUN": str(base / "run"), "BRICK_PORTMASTER_HOME": str(pm),
+                   "BRICK_PORTMASTER_RUNTIME": str(runtime), "POCKETUI_DEVICE": "brick",
+                   "HOME": str(home), "RESULT": str(base / "result")}
+            env.pop("SWAYSOCK", None)
+            env.pop("DOTNET_SYSTEM_GLOBALIZATION_INVARIANT", None)
+            out = subprocess.run(["sh", str(RUN), str(game)], env=env, capture_output=True, text=True)
+            self.assertEqual(out.returncode, 0, out.stderr)
+            self.assertEqual((base / "result").read_text().split("|"), ["on-path", "1"])
+
+
 if __name__ == "__main__":
     unittest.main()

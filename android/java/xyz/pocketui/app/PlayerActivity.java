@@ -69,6 +69,9 @@ public final class PlayerActivity extends Activity {
     }
     private native void nativeZoom(float factor);
     private native boolean nativeVolumeKey(boolean up);
+    private native boolean nativeBrightnessKey(boolean up);
+    /** START or HOME held: a volume key is the brightness (VolumeCombo). */
+    private final VolumeCombo volumeCombo=new VolumeCombo();
     private volatile int safeLeft,safeTop,safeRight,safeBottom,holeLeft,holeTop,holeRight,holeBottom;
     private native String nativeCreate(String core,String rom,String system,String key,String title);
     private native String nativeTranslate(String text);
@@ -189,6 +192,26 @@ public final class PlayerActivity extends Activity {
     /** Game rumble (`rumble.rs`, Android's backend): `target` is a controller's InputDevice id or "motor" (the handheld's own);
      *  `magnitude` 0..65535 (0 stops), `ms` the one-shot's length the worker renews. "" when it went to a vibrator. */
     public String rumble(String target,String magnitude,String ms){return Rumble.play(this,target,Integer.parseInt(magnitude),Long.parseLong(ms));}
+    /** The window's own brightness: the shelf's level it started with (onCreate), then what START/HOME + Vol set; -1 Android's. */
+    private volatile int windowBrightness=-1;
+    /** START/HOME + Vol in a game (`nativeBrightnessKey`): this window's brightness in percent, else Android's; "" when neither is known. */
+    public String brightnessState(){int own=windowBrightness;if(own>=0)return Integer.toString(own);try{return Integer.toString(android.provider.Settings.System.getInt(getContentResolver(),android.provider.Settings.System.SCREEN_BRIGHTNESS)*100/255);}catch(Exception e){return "";}}
+    /** The file a game from the handheld view leaves its brightness in: the shelf runs in another process and takes it when it is back (PocketBase.adoptGameBrightness). */
+    static final String GAME_BRIGHTNESS="game-brightness";
+    /** START/HOME + Vol: this window's brightness now (no permission, Android's own stays); `keep` "true" hands it back to the shelf,
+     *  written whole beside the file and then moved over it, so the shelf never reads half a number. */
+    public String setBrightness(String percent,String keep){
+        final int value;try{value=Math.max(5,Math.min(100,Integer.parseInt(percent.trim())));}catch(RuntimeException e){return "Brightness not changed";}
+        windowBrightness=value;
+        runOnUiThread(()->{android.view.WindowManager.LayoutParams attrs=getWindow().getAttributes();attrs.screenBrightness=value/100f;getWindow().setAttributes(attrs);});
+        if("true".equals(keep)){
+            java.io.File file=new java.io.File(getFilesDir(),GAME_BRIGHTNESS),part=new java.io.File(getFilesDir(),GAME_BRIGHTNESS+".part");
+            try{java.nio.file.Files.write(part.toPath(),Integer.toString(value).getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+                java.nio.file.Files.move(part.toPath(),file.toPath(),java.nio.file.StandardCopyOption.REPLACE_EXISTING,java.nio.file.StandardCopyOption.ATOMIC_MOVE);}
+            catch(java.io.IOException|RuntimeException e){return "Brightness not kept: "+e.getMessage();}
+        }
+        return "";
+    }
     /** The media volume for the volume keys' level bar (`volume_steps`): "index,max,muted", the device's own steps. */
     public String volumeLevels(){AudioManager a=(AudioManager)getSystemService(AUDIO_SERVICE);return a.getStreamVolume(AudioManager.STREAM_MUSIC)+","+a.getStreamMaxVolume(AudioManager.STREAM_MUSIC)+","+a.isStreamMute(AudioManager.STREAM_MUSIC);}
     /** A step of the media volume, without Android's panel: pocket-ui's level bar shows it (`nativeVolumeKey`). */
@@ -204,7 +227,7 @@ public final class PlayerActivity extends Activity {
         if(android.os.Build.VERSION.SDK_INT>=28){android.view.WindowManager.LayoutParams attrs=getWindow().getAttributes();attrs.layoutInDisplayCutoutMode=android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;getWindow().setAttributes(attrs);}
         // The handheld view's brightness row holds in the game it starts (extra set by launchPath); Android's own is the default.
         int shelfBrightness=getIntent().getIntExtra("brightness",-1);
-        if(shelfBrightness>=0){android.view.WindowManager.LayoutParams attrs=getWindow().getAttributes();attrs.screenBrightness=Math.max(5,Math.min(100,shelfBrightness))/100f;getWindow().setAttributes(attrs);}
+        if(shelfBrightness>=0){windowBrightness=Math.max(5,Math.min(100,shelfBrightness));android.view.WindowManager.LayoutParams attrs=getWindow().getAttributes();attrs.screenBrightness=windowBrightness/100f;getWindow().setAttributes(attrs);}
         try{hapticsEnabled=new org.json.JSONObject(playerSettings()).optBoolean("haptics",false);}catch(org.json.JSONException ignored){hapticsEnabled=false;}
         immersive();
         surface=new GLSurfaceView(this); surface.setEGLContextClientVersion(3); surface.setPreserveEGLContextOnPause(true);
@@ -276,7 +299,7 @@ public final class PlayerActivity extends Activity {
         if(android.os.Build.VERSION.SDK_INT>=30){android.view.WindowInsetsController c=getWindow().getInsetsController();if(c!=null){c.hide(android.view.WindowInsets.Type.systemBars());// Transient-bar mode suppresses edge Back until the bars are revealed on Android 15.
             c.setSystemBarsBehavior(android.view.WindowInsetsController.BEHAVIOR_DEFAULT);}}
     }
-    @Override public void onWindowFocusChanged(boolean focused){super.onWindowFocusChanged(focused);
+    @Override public void onWindowFocusChanged(boolean focused){super.onWindowFocusChanged(focused);if(!focused)volumeCombo.reset();
         if(focused)immersive();}
     @Override public boolean dispatchKeyEvent(KeyEvent event) {
         int key=event.getKeyCode();
@@ -285,7 +308,14 @@ public final class PlayerActivity extends Activity {
         if(closeStartError(key,event))return true;
         // The volume keys step the media volume with pocket-ui's level bar over the game, as on Linux; Android's panel stays
         // away. Held, they repeat as Android repeats them. Should the game not answer (no levels), Android's own handling.
+        if(key==VolumeCombo.START||key==VolumeCombo.MODE)volumeCombo.key(key,event.getAction()==KeyEvent.ACTION_DOWN);
         if(key==KeyEvent.KEYCODE_VOLUME_UP||key==KeyEvent.KEYCODE_VOLUME_DOWN){
+            // START or HOME held: the brightness, as Linux's START + Vol and HOME + Vol, whatever the media volume allows.
+            if(ready&&volumeCombo.brightness()){
+                if(event.getAction()==KeyEvent.ACTION_DOWN){final boolean up=key==KeyEvent.KEYCODE_VOLUME_UP;
+                    queuePlayer(()->{if(nativeBrightnessKey(up))surface.postDelayed(surface::requestRender,1500);});surface.requestRender();}
+                return true;
+            }
             // A device whose media volume is fixed or has no steps (or a game not up yet): Android's own handling.
             AudioManager audio=(AudioManager)getSystemService(AUDIO_SERVICE);
             if(!ready||audio.isVolumeFixed()||audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC)<=0)return super.dispatchKeyEvent(event);
@@ -340,7 +370,7 @@ public final class PlayerActivity extends Activity {
         AudioManager audio=(AudioManager)getSystemService(AUDIO_SERVICE);
         focus=new android.media.AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN).setAudioAttributes(new android.media.AudioAttributes.Builder().setUsage(android.media.AudioAttributes.USAGE_GAME).setContentType(android.media.AudioAttributes.CONTENT_TYPE_MUSIC).build()).setOnAudioFocusChangeListener(change->{if(change<0){queueSuspend();surface.requestRender();}}).build();audio.requestAudioFocus(focus);
     }
-    @Override protected void onPause(){inputs.unregisterInputDeviceListener(inputListener);
+    @Override protected void onPause(){volumeCombo.reset();inputs.unregisterInputDeviceListener(inputListener);
         screenWentOff=!((android.os.PowerManager)getSystemService(POWER_SERVICE)).isInteractive();
         if(screenWentOff){wakeIntoGame();android.util.Log.i("PocketMvp","player: the screen went off");}
         // GLSurfaceView.onPause waits for the GL thread: the queued save completes before its context is parked.

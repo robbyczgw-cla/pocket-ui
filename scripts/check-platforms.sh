@@ -10,6 +10,8 @@ set -u
 cd "$(dirname "$0")/.." || exit 2
 export PATH=$HOME/.cargo/bin:$PATH
 parts=${*:-android}
+# cargo through scripts/build-scripts-fresh.py when the tree has it: fresh TARGET CRATE... -- COMMAND...
+fresh() { if [ -f scripts/build-scripts-fresh.py ]; then python3 -I scripts/build-scripts-fresh.py "$@"; else while [ "$1" != -- ]; do shift; done; shift; "$@"; fi; }
 
 for part in $parts; do
     start=$(date +%s)
@@ -34,8 +36,12 @@ for part in $parts; do
         for m in android/Cargo.toml android/player/Cargo.toml android/handheld/Cargo.toml; do
             [ -f "$m" ] || continue
             what=; [ "$m" = android/handheld/Cargo.toml ] && what=--examples
-            out=$(CARGO_TARGET_DIR=${GATE_ANDROID_TARGET_DIR:-${CARGO_TARGET_DIR:-$PWD/target}} \
-                cargo check --locked --target aarch64-linux-android --manifest-path "$m" $what -q 2>&1) || {
+            tdir=${GATE_ANDROID_TARGET_DIR:-${CARGO_TARGET_DIR:-$PWD/target}}
+            # The root crate's build script (launcher and player build the root crate too) and android/handheld's, which
+            # takes the root build.rs in (#[path]): fresh by content, not by file time (27.11.2026: an old one wrote no
+            # screenscraper_dev.txt; scripts/build-scripts-fresh.py).
+            out=$(CARGO_TARGET_DIR=$tdir \
+                fresh "$tdir" . "$(dirname "$m")" -- cargo check --locked --target aarch64-linux-android --manifest-path "$m" $what -q 2>&1) || {
                 echo "check-platforms: android ($m) FAILED"; echo "$out" | grep -E -A6 '^error' | head -40
                 # A crate added to the root Cargo.toml: the Android crates' own lock files need it too.
                 echo "$out" | grep -q 'needs to be updated' && echo "check-platforms: run \`cargo update -w --manifest-path $m\` and commit its Cargo.lock"

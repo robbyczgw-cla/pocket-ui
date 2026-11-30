@@ -40,7 +40,7 @@ PRIVATE=${ANDROID_SIGNING_DIR:-$HOME/.local/share/pocket-ui/android-signing}
 [ -f "$PRIVATE/release.jks" ] && [ -f "$PRIVATE/store-password" ] || { echo "release-apk: the release key is not in $PRIVATE (a new one would be another app); stopping" >&2; exit 1; }
 mkdir -p "$OUT"
 unset ANDROID_QA_VERSION
-export ANDROID_VERSION="$VERSION" ANDROID_RELEASE_SOURCES=1
+export ANDROID_VERSION="$VERSION" ANDROID_RELEASE_SOURCES=1 POCKETUI_ANDROID_RELEASE=1
 [ -n "$BUILD" ] && export ANDROID_BUILD="$BUILD"
 scripts/android/build-apk.sh
 B=android/build

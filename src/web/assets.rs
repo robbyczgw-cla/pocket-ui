@@ -16,6 +16,15 @@ pub const MANIFEST: &str = include_str!("page/manifest.webmanifest");
 pub const FONT_BODY: &[u8] = include_bytes!("../../assets/fonts/Barlow-Medium.ttf");
 pub const FONT_TITLE: &[u8] = include_bytes!("../../assets/fonts/BarlowCondensed-SemiBold.ttf");
 
+pub fn index(version: &str) -> String {
+    let upload_tab = if crate::device::darkos_port() {
+        ""
+    } else {
+        r##"<a href="#/upload" data-tab="upload">Upload</a>"##
+    };
+    INDEX_HTML.replace("{{v}}", version).replace("{{upload_tab}}", upload_tab)
+}
+
 /// A file of the page by its path: (content type, bytes, may be kept by the browser).
 pub fn find(path: &str) -> Option<(&'static str, &'static [u8], bool)> {
     Some(match path {

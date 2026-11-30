@@ -273,6 +273,8 @@ output {s} enable power on transform {s}
 output {s} enable power on
 sway refused the subscription
 not sway's IPC
+# src/device_model.rs: the device tree's `model` of AURKNIX's MiniLoong Pocket 1 tree, matched and written to the installers' lists, never painted.
+MINILOONG Pocket1
 # src/dsv.rs
 {s} bytes is not the size of a DS save (512 bytes to 8 MiB, a power of two)
 it ends like a DeSmuME save but its footer is damaged
@@ -753,6 +755,8 @@ The save that is there could not be backed up, so nothing was changed. {s}
 The save that is there could not be read, so nothing was changed.
 
 # src/web/assets.rs
+# The browser translates the tab label through frameTexts in app.js.
+<a href="#/upload" data-tab="upload">Upload</a>
 text/html; charset=utf-8
 text/css; charset=utf-8
 text/javascript; charset=utf-8
@@ -1095,6 +1099,8 @@ start: {s}
 # src/shutdown_log.rs (how a command ended, for shutdown.log)
 exit {s}
 not started: {s}
+no answer in {s}s, stopped
+not waited for: {s}
 
 # src/system_ctl.rs (shutdown.log lines)
 {s}: systemctl ended: exit 0
@@ -1142,6 +1148,8 @@ hakux_render_scale = "{s}"\nhakux_crop_overscan = "enabled"\nhakux_screen_format
 SAVE_STATE_SLOT {s}
 LOAD_STATE_SLOT {s}
 hakuX has no settings pocket-ui reads (Pixel Path)
+PPSSPP has no settings pocket-ui reads (Pixel Path)
+{s} has no settings pocket-ui reads (Pixel Path)
 [pid={s}] kill
 Sony - PlayStation Vita
 Valve
@@ -1491,7 +1499,8 @@ invalid BIOS data release
 # 0.3.1 release check: log/report and command-line texts, never painted
 TrimUI Smart Pro (NextUI)
 usage: pocket-fb --wayland <socket> --ipc <socket> [--fb /dev/fb0] [--mode 1024x768x32] [--no-vsync] [--bgr] [--gl] [--gl-trust] [--gl-window null]
-usage: pocket-fb --wayland <socket> --ipc <socket> [--fb /dev/fb0] [--mode 1024x768x32] [--no-vsync] [--bgr] [--gl] [--gl-trust] [--gl-window null] [--take]
+usage: pocket-fb --wayland <socket> --ipc <socket> [--fb /dev/fb0] [--mode 1024x768x32] [--no-vsync] [--bgr] [--gl] [--gl-trust] [--gl-window null] [--take] [--turn cw|ccw] [--panel WxH]
+the screen is {s}x{s}, this board's panel is {s}x{s}
 
 # src/app_where.rs, app_curator.rs, app_kids.rs, game_card.rs: stable page/painter
 # identifiers for @where, /tmp/pocket-ui.status and navigation tests; never painted.
@@ -2335,3 +2344,72 @@ after a stop
 a game started
 an update needs the card
 a game or an update had the card meanwhile
+
+this game needs the GPU, and this device has no GPU driver yet
+software rendering (POCKET_CORE_SOFTWARE) cannot run a 3D core
+
+# src/save_history.rs (internal RestoreError detail strings; save_history_page maps them to user-facing text)
+too many history entries in one second
+could not create restore staging file
+missing index
+unsafe filename
+file missing
+clock file missing
+checksum mismatch
+path outside root
+symlink in root
+symlink in path
+unsafe path component
+not a regular file
+cross-directory restore move
+sram staging file missing and destination checksum does not match
+missing rtc checksum in journal
+rtc staging file missing and destination checksum does not match
+auto-state park move neither at source nor destination
+could not inspect restore journal: {s}
+unsafe restore journal path: {s}
+could not read restore journal: {s}
+corrupt restore journal: {s}
+unsupported restore journal version {s}
+restore replay failed: {s}
+could not remove finalized restore journal: {s}
+could not sync finalized restore journal: {s}
+active save is a symlink
+active save is not a regular file
+active clock is a symlink
+active clock is not a regular file
+pocket-sync record not saved: {s}
+open sync conflict on pending restore
+pocket-sync record damaged
+sram staging file checksum mismatch
+rtc staging file checksum mismatch
+could not lock save history: {s}
+manifest is not a regular file
+unsupported manifest version
+unsafe manifest entry
+save-history restore pending
+could not inspect Syncthing config: {s}
+could not read Syncthing config: {s}
+An older save restore is waiting to finish. Finish it on the device first.
+Syncthing folders answer was not a list
+Syncthing is running without a readable config
+Syncthing is running but did not answer
+could not save Syncthing pause to card: {s}
+could not save Syncthing pause to card
+could not verify Syncthing pause on card: {s}
+could not verify Syncthing pause on card
+could not read system.cfg: {s}
+auto-state candidate is a symlink
+auto-state candidate is not a regular file
+could not allocate parked auto-state path
+history folder belongs to another save
+could not read /proc/self/mountinfo: {s}
+could not parse /proc/self/mountinfo
+nested mount inside history root
+pocket-sync could not resolve restored save {s}
+pocket-sync could not read restored save {s}: {s}
+could not inspect save history folder: {s}
+could not sync save history folder: {s}
+could not finalize restore journal: {s}
+iShowStatusFlags
+CPUSpeed

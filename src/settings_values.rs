@@ -154,9 +154,11 @@ fn radio_of(net: &Arc<NetState>) -> Radio {
 pub fn read(hw: &dyn Hw, net: &Arc<NetState>, data_dir: &Path, connected: bool) -> Facts {
     let mock = std::env::var_os("POCKETUI_MOCK").is_some();
     let wifi = if connected {
-        Wifi::Connected(if mock { Some("Home".into()) } else { crate::wifi::connected_ssid() })
+        // ConnMan's Wi-Fi (`wifi::connman_only`, AURKNIX): no NetworkManager to name the network, so "Connected" alone.
+        Wifi::Connected(if mock { Some("Home".into()) } else if crate::wifi::connman_only() { None } else { crate::wifi::connected_ssid() })
     } else if crate::device::darkos_port() {
         // dArkOS's Wi-Fi, not connected: the radio is dArkOS's, not "none on this device" (its page, `setup::DARKOS_WIFI`).
+        // ConnMan's (AURKNIX) goes on below: rfkill tells Off there, as everywhere.
         Wifi::NotConnected
     } else if radio_of(net) == Radio::Absent {
         Wifi::Absent

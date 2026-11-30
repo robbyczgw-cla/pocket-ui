@@ -139,7 +139,11 @@ pub fn wanted(rel: &str) -> bool {
         return true;
     }
     // Beside the games. BIOS files and the 3DS's installed games have their own rule above, and nothing else of them counts.
-    if NEVER.contains(&top) || top == "bios" || top.starts_with('.') || rest.starts_with("3ds/azahar/") {
+    if NEVER.iter().any(|n| n.eq_ignore_ascii_case(top))
+        || top.eq_ignore_ascii_case("bios")
+        || top.starts_with('.')
+        || rest.starts_with("3ds/azahar/")
+    {
         return false;
     }
     is_save_name(Path::new(below).file_name().and_then(|n| n.to_str()).unwrap_or(""))
@@ -183,7 +187,7 @@ fn walk(storage: &Path) -> (Vec<Item>, usize) {
             let child = format!("{rel}/{name}");
             let Ok(kind) = e.file_type() else { continue };
             if kind.is_dir() {
-                if rel != "roms" || !(NEVER.contains(&name) || name.starts_with('.')) {
+                if rel != "roms" || !(NEVER.iter().any(|n| n.eq_ignore_ascii_case(name)) || name.starts_with('.')) {
                     stack.push(child);
                 }
             } else if kind.is_file() && wanted(&child) {
@@ -953,10 +957,16 @@ mod tests {
         std::fs::write(&ignore, "// Written by pocket-ui\n!**/*.srm\n*\n").unwrap();
         let items = measure(&storage, &root, false).items;
         create(&storage, &root, &items, Reason::Manual, WHEN, "1", &Progress::default()).unwrap();
-        assert!(std::fs::read_to_string(&ignore).unwrap().lines().any(|l| l == "/backup"));
+        assert!(std::fs::read_to_string(&ignore).unwrap().lines().any(|l| l == "(?i)/backup"));
         std::fs::write(&ignore, "mine\n").unwrap();
         create(&storage, &root, &items, Reason::Manual, WHEN + 1, "1", &Progress::default()).unwrap();
         assert_eq!(std::fs::read_to_string(&ignore).unwrap(), "mine\n");
+
+        // An existing `Backup` folder (e.g. FAT32 casing) must never be picked up by `wanted()` or `on_card()`.
+        put(&storage, "roms/Backup/pocket-ui-history/saves/gba/A-0123456789abcdef0123456789abcdef/1000-0.srm", "old", WHEN);
+        assert!(!wanted("roms/Backup/pocket-ui-history/saves/gba/A-0123456789abcdef0123456789abcdef/1000-0.srm"));
+        let (card, _) = on_card(&storage);
+        assert!(card.iter().all(|i| !i.path.to_ascii_lowercase().contains("pocket-ui-history")), "{card:?}");
     }
 
     #[test]

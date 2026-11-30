@@ -234,6 +234,7 @@ struct App {
     core_run: Option<core_downloads::Run>,
 
     update_receiver: Option<mpsc::Receiver<Result<pocket_ui::update_channel::Manifest, String>>>,
+    usage_allowed: std::sync::Arc<std::sync::atomic::AtomicBool>,
     update_url: String,
     update_after: Instant,
     update_idle: Instant,
@@ -381,6 +382,7 @@ impl App {
             self.last_persist = json;
             self.ui.save_preferences(&data_dir(), self.ui.prefs.onboarding_done);
         }
+        pocket_ui::update_hint::flush_saves();
     }
     /// Frozen games: which started games stand open, read on a thread (it looks at their files), newest start first.
     fn frozen_refresh(&mut self) {
@@ -644,9 +646,15 @@ impl App {
             Command::UpdateInstall => { self.persist(); pocket_ui::fsutil::settle(); self.update_install(); }
             Command::UpdateCancel => { bridge("updateCancel", &[]); }
             Command::UpdateAuto => {
-                self.ui.updates.hint.save(&data_dir());
+                let on = !self.ui.updates.hint.off;
+                pocket_ui::update_hint::save_field_soon(&data_dir(), move |s| s.set_auto(on));
                 self.update_after = Instant::now() + pocket_ui::update_hint::AGAIN;
                 self.update_failures = 0;
+            }
+            Command::UpdateUsage => {
+                let on = !self.ui.updates.hint.usage_off;
+                self.usage_allowed.store(on, std::sync::atomic::Ordering::Release);
+                pocket_ui::update_hint::save_field_soon(&data_dir(), move |s| s.set_usage(on));
             }
             Command::None => (),
         }
@@ -2068,6 +2076,7 @@ fn android_main(android: AndroidApp) {
         copy_manual: false,
         core_run: None,
         update_receiver: None,
+        usage_allowed: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
         update_url: bridge("updateChannel", &[]),
         update_after: Instant::now() + pocket_ui::update_hint::FIRST_LOOK,
         update_idle: Instant::now(),
@@ -2091,6 +2100,7 @@ fn android_main(android: AndroidApp) {
     }
     app.ui.updates.version = bridge("updateVersion", &[]);
     app.ui.updates.hint = pocket_ui::update_hint::State::load(&data_dir());
+    app.usage_allowed.store(!app.ui.updates.hint.usage_off, std::sync::atomic::Ordering::Release);
     log::info!("android_main: shared launcher starting");
     if let Err(e) = event_loop.run_app(&mut app) {
         log::error!("event loop: {e}");

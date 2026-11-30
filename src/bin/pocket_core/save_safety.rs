@@ -12,7 +12,7 @@ pub(super) fn app(root: &Path) -> App {
         status: pocket_ui::core_status::Publisher::new(root.join("pocket-core.status")),
         core,
         window: None,
-        gfx: None, #[cfg(feature = "brick")] soft: None, #[cfg(feature = "brick")] brick_gles: None, #[cfg(feature = "brick")] brick_picture: BrickPicture::default(),
+        gfx: None, soft: None, #[cfg(feature = "brick")] brick_gles: None, #[cfg(feature = "brick")] brick_picture: BrickPicture::default(),
         audio: None,
         audio_opening: None,
         shown_at: None,

@@ -68,9 +68,10 @@ real back first, with the description and facts below it.
 | D-pad Up / Down, L1 / R1 | Scroll the back of the box; Down also steps into linked developer, publisher, series and genre pills. |
 | R2 | On a real box back: zoom in to read it. The D-pad moves around; B or R2 zooms back out. |
 | A | Play the game, or follow a highlighted fact into [Connections](#connections). |
-| B, Y, X | Back, status & rating, personal note. |
+| B, Y | Back, status & rating. |
+| X | **More**: a short list with **Details** (the full page, as SELECT), **Note**, **Hide from the shelf** and **Delete from the card** (the last two where the card offers them). Delete opens the same sheet as on the card and asks twice ([Hide or delete a game](#hide-or-delete-a-game)). |
 | START | Open [This game](options.md#this-game). |
-| SELECT | Switch to the full Details page (Echoes, Screenshots, Delete from the card…); SELECT flips back to the box, and pocket-ui remembers which view you prefer. |
+| SELECT | Switch to the full Details page (Echoes, Screenshots, Delete from the card…); SELECT flips back to the box, and pocket-ui remembers which view you prefer. The hint bar shows X More in its place; SELECT still works. |
 
 Pressing L1/R1 leaves any highlighted fact so A plays the game again.
 
@@ -245,7 +246,8 @@ saves; clear text + START removes it).
 ## Hide or delete a game
 
 The last two rows of a game's card (press SELECT to view card rows; right after Stickers and Screenshots, above the
-description) are **Delete from the card** and **Hide from the shelf**:
+description) are **Delete from the card** and **Hide from the shelf**. The quick way: press X on the game box for
+**More** and pick either one there:
 
 - **Hide from the shelf:** hides the game everywhere (Home, lists, Favourites, Search, Curator, On start,
   [web companion](web-companion.md)) without deleting a single byte, great for BIOS tests, demos or spare discs. Restore

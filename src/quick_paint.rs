@@ -335,6 +335,10 @@ impl Sys {
         let sel = *sel;
         self.header(c, text, "Quick settings");
         let rows = self.rows();
+        // No row at all (Android before it answers for either level): the header only, never a row that isn't there.
+        if rows.is_empty() {
+            return;
+        }
         let sel = sel.min(rows.len() - 1);
         let mut views = Vec::new();
         for (i, row) in rows.iter().enumerate() {
@@ -418,8 +422,10 @@ impl Sys {
     /// written under the list instead.
     fn paint_power(&mut self, c: &mut Canvas, text: &mut Text) {
         let Some(menu) = self.power_menu() else { return };
-        let (choices, ctx, battery) = (menu.choices.clone(), menu.ctx, menu.battery.clone());
+        let (choices, ctx, battery, armed) = (menu.choices.clone(), menu.ctx, menu.battery.clone(), menu.armed);
         let sel = menu.sel.min(choices.len().saturating_sub(1));
+        // The power key held in the menu: the selected entry's line says what letting go does (`Sys::power_key`).
+        let line = |i: usize, ch: Choice| if armed && i == sel { power_menu::HELD_HINT } else { ch.hint(ctx) };
         c.fade(200);
 
         const HINT_SIZE: u32 = 26;
@@ -510,10 +516,10 @@ impl Sys {
             // A line a little too long for the row (a wide face, a long translation) steps down up to 4 px before it is cut.
             let room = rx + rw - BTN_PAD / 2 - label_x;
             let mut hint_px = HINT_SIZE;
-            while hint_px > HINT_SIZE - 4 && text.width(Face::Body, hint_px, choice.hint(ctx)) > room {
+            while hint_px > HINT_SIZE - 4 && text.width(Face::Body, hint_px, line(i, *choice)) > room {
                 hint_px -= 1;
             }
-            let hint = text.fit(Face::Body, hint_px, choice.hint(ctx), room);
+            let hint = text.fit(Face::Body, hint_px, line(i, *choice), room);
             let hint_base = ry + top_h + hint_h / 2 + crate::type_scale::mid(HINT_SIZE) - 4;
             // On Retro's selection bar the line is its ink, as the name.
             let hint_fg = match (selected, crate::retro::on()) {
@@ -539,7 +545,12 @@ impl Sys {
         // The hints of what is underneath (the shelf's, the pause menu's) would peek out beside ours.
         let band = PAD + PILL + 12;
         c.rect(0, c.h - band, c.w, band, VOID);
-        self.hints(c, text, &[("B", "Back"), ("A", "OK")]);
+        // Where the power key is ours it steps through the menu too: the way left when the pad gives nothing.
+        if self.power_key_steps {
+            self.hints(c, text, &[("B", "Back"), ("A", "OK"), ("POWER", power_menu::KEY_HINT)]);
+        } else {
+            self.hints(c, text, &[("B", "Back"), ("A", "OK")]);
+        }
     }
 
     // ---- time -------------------------------------------------------------------------------------------------------
@@ -858,12 +869,13 @@ fn paint_mark(c: &mut Canvas, cx: i32, cy: i32, mark: power_menu::Mark, fg: u32,
 
 
 /// The line under Brightness and Volume. Linux's keys are START with Vol+ or Vol-; on Android the device's own volume buttons work
-/// as everywhere, and brightness has no key of ours (the Odin 2 Mini's panel said "START + Vol+ or Vol-", 13.11.).
+/// as everywhere, and START with one of them is the brightness on the shelf (`quick`) and in the player (`volume_steps::key_moves`,
+/// since 29.11.2026), said without Linux's "Vol+" (the Odin 2 Mini's panel named keys it didn't have, 13.11.).
 pub fn level_line(row: Row, android: bool) -> &'static str {
     match (row, android) {
         (Row::Volume, true) => "Left and right change it. The device's volume buttons work too.",
         (Row::Volume, false) => "Left and right change it. Vol+ and Vol- work everywhere.",
-        (_, true) => "Left and right change it.",
+        (_, true) => "Left and right change it. On the shelf and in games: hold START and press a volume button.",
         (_, false) => "Left and right change it. On the shelf and in games: START + Vol+ or Vol-.",
     }
 }
@@ -871,6 +883,32 @@ pub fn level_line(row: Row, android: bool) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "brick")]
+    #[test]
+    fn the_sleep_failure_message_fits_the_brick_in_each_language() {
+        use crate::i18n::{self, Lang};
+        use crate::type_scale::{self, TextSize};
+        let dir = crate::testutil::TestDir::new("sleep-failure-message");
+        let mut sys = Sys::for_test(std::sync::Arc::new(crate::system_ctl::MockHw::default()), dir.to_path_buf());
+        sys.show_sleep_failure(Instant::now());
+        let mut text = Text::new();
+        let mut pixels = vec![0; 1024 * 768];
+        let original_size = type_scale::get();
+        type_scale::set(TextSize::Large);
+        for lang in Lang::ALL {
+            let _language = i18n::for_this_thread(lang);
+            let (message, _) = sys.message.as_ref().unwrap();
+            if lang != Lang::En {
+                assert_ne!(i18n::tr(message), *message, "missing translation for {lang:?}");
+            }
+            assert!(text.width(Face::Body, SMALL, message) + 2 * BTN_PAD <= 1024, "clipped in {lang:?}");
+            pixels.fill(0);
+            sys.paint(&mut Canvas::new(&mut pixels, 1024, 768), &mut text, false);
+            assert!(pixels.contains(&0x262626), "message did not paint in {lang:?}");
+        }
+        type_scale::set(original_size);
+    }
 
     #[test]
     fn the_volume_row_says_where_the_sound_goes() {

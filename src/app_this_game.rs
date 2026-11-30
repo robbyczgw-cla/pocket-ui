@@ -33,7 +33,8 @@ impl App {
             hosted,
             runs_on: pocket_ui::consoles::runner_text(&runner.emulator, &runner.core).unwrap_or_default(),
             on_pocket_core: runner.emulator == pocket_ui::emu_choice::POCKET_CORE,
-            emu: pocket_ui::standalone::Emu::detect(&sys.name, &runner.emulator, &runner.core),
+            // PPSSPP on its own has the Options rows too (`emu_settings::options_emu`).
+            emu: pocket_ui::emu_settings::options_emu(&sys.name, &runner.emulator, &runner.core),
         })
     }
 
@@ -85,8 +86,7 @@ impl App {
         // "Runs on" may have been changed since the page last painted.
         if let Some(open) = self.card.as_ref() {
             if let Some(s) = self.this_game_subject(&open.system, &open.name, &open.path) {
-                page.subject.runs_on = s.runs_on;
-                page.subject.on_pocket_core = s.on_pocket_core;
+                page.set_runner(s.runs_on, s.on_pocket_core, s.emu);
             }
         }
         c.clear(pal().void);
@@ -248,7 +248,7 @@ impl App {
         let Some(mut subject) = self.this_game_subject(&system, &name, &path) else { return false };
         // "emu=hakux": the standalone emulator the snapshot library's EmulationStation file doesn't list.
         if let Some((_, e)) = sets.iter().find(|(k, _)| k == "emu") {
-            subject.emu = pocket_ui::standalone::Emu::detect(&system, e, "");
+            subject.emu = pocket_ui::emu_settings::options_emu(&system, e, "");
         }
         let mut page = ThisGamePage::new(subject, &self.data_dir, Files::default());
         for (k, v) in sets.into_iter().filter(|(k, _)| k != "emu") {

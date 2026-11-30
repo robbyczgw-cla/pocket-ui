@@ -588,3 +588,354 @@ fn an_android_pocket_keeps_saves_where_its_player_reads_them_both_ways() {
     assert_eq!(plus.read("gba/Pokemon Emerald (USA).srm").as_deref(), Some(&b"plus plays"[..]));
     assert_eq!(mini.read("GBA/Emerald.srm").as_deref(), Some(&b"plus plays"[..]));
 }
+
+#[test]
+fn local_restore_commits_version_vector_and_pushes_restored_save_to_peers() {
+    let a = Pocket::new("restore-a");
+    let b = Pocket::new("restore-b");
+    a.pair_with(&b);
+    a.write("gba/Zelda.gba", b"rom");
+    b.write("gba/Zelda.gba", b"rom");
+    a.write("gba/Zelda.srm", b"OLD-GOOD");
+    let r = a.sync(&b).unwrap();
+    assert_eq!(r.sent, ["gba/Zelda.srm"]);
+
+    // Newer play on A syncs to B.
+    a.write("gba/Zelda.srm", b"OVERWRITTEN");
+    let r = a.sync(&b).unwrap();
+    assert_eq!(r.sent, ["gba/Zelda.srm"]);
+    assert_eq!(b.read("gba/Zelda.srm").as_deref(), Some(&b"OVERWRITTEN"[..]));
+
+    // Local save-history restore puts OLD-GOOD back on A inside Store::run_local_restore:
+    // its version vector increments so B receives OLD-GOOD instead of rolling A back to OVERWRITTEN.
+    let sram_path = a.roms.join("gba/Zelda.srm");
+    a.store
+        .run_local_restore(
+            &[sram_path.as_path()],
+            || "conflict".to_string(),
+            |e| e,
+            || false,
+            |commit| {
+                std::fs::write(&sram_path, b"OLD-GOOD").unwrap();
+                commit()?;
+                Ok::<(), String>(())
+            },
+        )
+        .unwrap();
+    let r = a.sync(&b).unwrap();
+    assert_eq!(r.sent, ["gba/Zelda.srm"], "restored save pushes forward to peer instead of being reverted");
+    assert!(r.asked.is_empty());
+    assert_eq!(b.read("gba/Zelda.srm").as_deref(), Some(&b"OLD-GOOD"[..]));
+
+    // Open conflict blocks run_local_restore cleanly.
+    a.write("gba/Zelda.srm", b"A-BRANCH");
+    b.write("gba/Zelda.srm", b"B-BRANCH");
+    assert_eq!(a.sync(&b).unwrap().asked, ["gba/Zelda.srm"]);
+    let blocked = a
+        .store
+        .run_local_restore(&[sram_path.as_path()], || "open-conflict".to_string(), |e| e, || false, |_| Ok::<(), String>(()));
+    assert_eq!(blocked, Err("open-conflict".to_string()));
+}
+
+#[test]
+fn partial_local_restore_blocks_pocket_sync_until_recovery_clears_journal() {
+    let a = Pocket::new("partial-a");
+    let b = Pocket::new("partial-b");
+    a.pair_with(&b);
+    a.write("gba/Zelda.gba", b"rom");
+    b.write("gba/Zelda.gba", b"rom");
+    a.write("gba/Zelda.srm", b"CURRENT");
+    assert_eq!(a.sync(&b).unwrap().sent, ["gba/Zelda.srm"]);
+
+    // Simulate a partial restore that wrote new bytes on disk and left a pending journal.
+    let sram_path = a.roms.join("gba/Zelda.srm");
+    let err = a.store.run_local_restore(
+        &[sram_path.as_path()],
+        || "conflict".to_string(),
+        |e| e,
+        || true,
+        |_| {
+            std::fs::write(&sram_path, b"HALF-RESTORED").unwrap();
+            Err::<(), String>("rtc rename failed".into())
+        },
+    );
+    assert!(err.is_err());
+
+    // While the journal is pending, both outgoing and incoming Pocket Sync are blocked as Busy,
+    // and Store::replace itself refuses overwrites under the lock so an in-flight pull cannot
+    // overwrite half-restored files before journal replay.
+    assert!(matches!(a.sync(&b), Err(SyncError::Busy)));
+    assert!(matches!(b.sync(&a), Err(SyncError::Busy)));
+    assert!(a.store.replace("gba/Zelda.srm", b"FROM-PULL", 100).is_err());
+    assert_eq!(a.read("gba/Zelda.srm").as_deref(), Some(&b"HALF-RESTORED"[..]));
+    assert_eq!(b.read("gba/Zelda.srm").as_deref(), Some(&b"CURRENT"[..]));
+
+    // Once recovery finishes and clears the journal, sync resumes and pushes the recovered save.
+    a.store
+        .run_local_restore(
+            &[sram_path.as_path()],
+            || "conflict".to_string(),
+            |e| e,
+            || false,
+            |commit| {
+                std::fs::write(&sram_path, b"RECOVERED").unwrap();
+                commit()?;
+                Ok::<(), String>(())
+            },
+        )
+        .unwrap();
+    let r = a.sync(&b).unwrap();
+    assert_eq!(r.sent, ["gba/Zelda.srm"]);
+    assert_eq!(b.read("gba/Zelda.srm").as_deref(), Some(&b"RECOVERED"[..]));
+
+    // Stopping Pocket Sync immediately blocks lingering workers (`set_stopped(true)`), and
+    // `run_under_lock` still records a pending journal so re-enabling stays blocked until recovery.
+    a.store.set_stopped(true);
+    assert!(matches!(a.sync(&b), Err(SyncError::Busy)));
+    assert!(a.store.replace("gba/Zelda.srm", b"STRAY", 100).is_err());
+    let _ = a.store.run_under_lock(|| true, || Err::<(), &str>("partial"));
+    a.store.set_stopped(false);
+    assert!(matches!(a.sync(&b), Err(SyncError::Busy)), "pending journal keeps sync blocked after restart");
+    a.store.run_under_lock(|| false, || Ok::<(), &str>(())).unwrap();
+    assert!(a.sync(&b).is_ok());
+}
+
+#[test]
+fn restoring_back_to_previously_synced_bytes_never_lets_peer_silently_overwrite() {
+    let a = Pocket::new("restore-vv-a");
+    let b = Pocket::new("restore-vv-b");
+    a.pair_with(&b);
+    a.write("gba/Zelda.gba", b"rom");
+    b.write("gba/Zelda.gba", b"rom");
+    // Both devices sync version A.
+    a.write("gba/Zelda.srm", b"VERSION-A");
+    assert_eq!(a.sync(&b).unwrap().sent, ["gba/Zelda.srm"]);
+
+    // Local device plays to B (not yet bookkept in versions.json), peer plays to C.
+    a.write("gba/Zelda.srm", b"VERSION-B");
+    b.write("gba/Zelda.srm", b"VERSION-C");
+
+    // Capture a planned step BEFORE the restore (simulating an in-flight sync that saw A on A
+    // and C on B and planned to Pull C over A / Push C over A with `expect = sha(A)`).
+    let b_entries = b.store.index();
+    let b_entry_c = b_entries.into_iter().find(|e| e.rel == "gba/Zelda.srm").unwrap();
+    let a_sha = sha256_hex(b"VERSION-A");
+    let a_vv_before = a.store.versions(|vs| vs.0.get("gba/Zelda.srm").unwrap().vv.clone()).unwrap();
+    let stale_local = Entry {
+        rel: "gba/Zelda.srm".into(),
+        system: "gba".into(),
+        stem: "Zelda".into(),
+        ext: "srm".into(),
+        crc: None,
+        size: b"VERSION-A".len() as u64,
+        mtime: 0,
+        sha: a_sha.clone(),
+        vv: a_vv_before,
+        asking: None,
+        marks: Vec::new(),
+        open_copy: false,
+    };
+
+    // Local device restores back from B to A: version vector MUST advance BEFORE journal removal
+    // even though A's hash equals the last recorded hash in versions.json.
+    let sram_path = a.roms.join("gba/Zelda.srm");
+    let hist = a.roms.join("backup/pocket-ui-history");
+    let states = a.roms.join("savestates");
+    let lim = crate::save_history::Limits { min_free_bytes: 0, ..Default::default() };
+    let crate::save_history::CaptureOutcome::Saved(entry_a) = crate::save_history::capture(
+        &hist,
+        &a.roms,
+        &sram_path,
+        b"VERSION-A",
+        None,
+        None,
+        crate::save_history::Reason::BeforeOverwrite,
+        1000,
+        lim,
+    )
+    .unwrap() else {
+        panic!();
+    };
+    a.store
+        .run_local_restore(
+            &[sram_path.as_path()],
+            || crate::save_history::RestoreError::OpenConflict,
+            crate::save_history::RestoreError::PartialCommit,
+            || crate::save_history::pending_restore_paths(&hist).map_or(true, |p| p.is_some()),
+            |commit| {
+                // Verify the journal is STILL on disk when `commit()` saves `versions.json`.
+                let mut wrapped = || {
+                    assert!(hist.join(crate::save_history::RESTORE_TX).is_file(), "journal must remain on disk until versions.json is durable");
+                    commit()
+                };
+                crate::save_history::restore_battery_with_hook(
+                    &hist,
+                    &a.roms,
+                    &states,
+                    "gba",
+                    "Zelda",
+                    &sram_path,
+                    None,
+                    &entry_a.id,
+                    2000,
+                    lim,
+                    &mut wrapped,
+                )
+            },
+        )
+        .unwrap();
+    assert!(!hist.join(crate::save_history::RESTORE_TX).exists());
+
+    // 1. An in-flight Push (`put_one`) from peer B expecting `sha(A)` MUST return 409 because A's
+    //    recorded vector advanced past B's planned vector!
+    let put_res = a.store.versions(|vs| put_one(&a.store, vs, &b_entry_c, "gba/Zelda.srm", &a_sha, b"VERSION-C")).unwrap();
+    assert_eq!(put_res, Err(409), "in-flight push must not overwrite restored A");
+    assert_eq!(a.read("gba/Zelda.srm").as_deref(), Some(&b"VERSION-A"[..]));
+
+    // 2. An in-flight Pull (`apply(Action::Pull)` / `pull_many`) planned before the restore MUST
+    //    also fail instead of overwriting restored A!
+    let peer_b = a.peer(&b);
+    let conn = Conn { peer: &peer_b, me: &a.store.me.id };
+    let stale_step = super::super::Step {
+        local: Some(stale_local),
+        remote: Some(b_entry_c.clone()),
+        action: Action::Pull,
+    };
+    assert!(apply(&a.store, &conn, &stale_step).is_err(), "in-flight single pull must not overwrite restored A");
+    assert_eq!(a.read("gba/Zelda.srm").as_deref(), Some(&b"VERSION-A"[..]));
+    let mut rep = Report::default();
+    pull_many(&a.store, &conn, &[stale_step], &mut rep, &|| false).unwrap();
+    assert!(rep.fetched.is_empty() && rep.failed == ["gba/Zelda.srm"], "in-flight batch pull must not overwrite restored A: {rep:?}");
+    assert_eq!(a.read("gba/Zelda.srm").as_deref(), Some(&b"VERSION-A"[..]));
+
+    // 3. Normal subsequent sync sees concurrent vectors and raises Two versions (never silent overwrite).
+    let r = a.sync(&b).unwrap();
+    assert!(r.fetched.is_empty(), "peer's C must NOT silently overwrite restored A: {r:?}");
+    assert_eq!(r.asked, ["gba/Zelda.srm"], "must ask in Two versions instead of overwriting A");
+    assert_eq!(a.read("gba/Zelda.srm").as_deref(), Some(&b"VERSION-A"[..]));
+}
+
+#[test]
+fn local_restore_propagates_save_read_error_and_keeps_journal() {
+    let a = Pocket::new("a-read-err");
+    a.write("gba/Zelda.srm", b"VERSION-A");
+    let before = a.store.index();
+    let before_vv = before[0].vv.clone();
+
+    let sram_path = a.roms.join("gba/Zelda.srm");
+    let hist = a.roms.join("backup/pocket-ui-history");
+    std::fs::create_dir_all(&hist).unwrap();
+    let tx_path = hist.join(crate::save_history::RESTORE_TX);
+    std::fs::write(&tx_path, b"pending").unwrap();
+
+    // If hashing the restored save fails (here `std::fs::read` returns EISDIR/ENOENT),
+    // `commit()` MUST fail so the restore keeps its journal on disk and blocks sync for retry.
+    std::fs::remove_file(&sram_path).unwrap();
+    std::fs::create_dir(&sram_path).unwrap();
+    let err = a
+        .store
+        .run_local_restore(
+            &[sram_path.as_path()],
+            || "open-conflict".to_string(),
+            |e| e,
+            || tx_path.exists(),
+            |commit| -> Result<(), String> {
+                commit()?;
+                std::fs::remove_file(&tx_path).map_err(|e| e.to_string())?;
+                Ok(())
+            },
+        )
+        .unwrap_err();
+    assert!(err.contains("could not read restored save"), "expected read error, got: {err}");
+    assert!(tx_path.exists(), "journal must stay on disk when bookkeeping cannot hash the save");
+    assert!(a.store.sync_blocked(), "sync must remain blocked while journal is pending");
+
+    // Once the save file is readable again, replay commits the bumped vector and clears the journal.
+    std::fs::remove_dir(&sram_path).unwrap();
+    a.write("gba/Zelda.srm", b"VERSION-A");
+    a.store
+        .run_local_restore(
+            &[sram_path.as_path()],
+            || "open-conflict".to_string(),
+            |e| e,
+            || tx_path.exists(),
+            |commit| -> Result<(), String> {
+                commit()?;
+                std::fs::remove_file(&tx_path).map_err(|e| e.to_string())?;
+                Ok(())
+            },
+        )
+        .unwrap();
+    assert!(!tx_path.exists());
+    assert!(!a.store.sync_blocked());
+    let after = a.store.index();
+    assert_ne!(after[0].vv, before_vv, "version vector must advance on retry even for identical bytes");
+}
+
+#[test]
+fn legacy_v2_rtc_remove_journal_clears_rtc_and_blocks_stale_peer_resurrection() {
+    let a = Pocket::new("a-rtc-rm");
+    let b = Pocket::new("b-rtc-rm");
+    a.pair_with(&b);
+    a.write("gba/Pokemon.srm", b"VERSION-A");
+    a.write("gba/Pokemon.rtc", b"STALE-RTC");
+    a.sync(&b).unwrap();
+    assert_eq!(b.read("gba/Pokemon.rtc").as_deref(), Some(&b"STALE-RTC"[..]));
+    let before = a.store.index();
+    let before_srm_vv = before.iter().find(|e| e.rel == "gba/Pokemon.srm").unwrap().vv.clone();
+
+    let sram_path = a.roms.join("gba/Pokemon.srm");
+    let rtc_path = a.roms.join("gba/Pokemon.rtc");
+    let staged_sram = a.roms.join("gba/.Pokemon.srm.restore-tmp-1");
+    std::fs::write(&staged_sram, b"VERSION-A").unwrap();
+    let hist = a.roms.join("backup/pocket-ui-history");
+    let states = a.roms.join("savestates");
+    std::fs::create_dir_all(&hist).unwrap();
+    std::fs::create_dir_all(&states).unwrap();
+
+    // Hand-craft a legacy v2 restore journal with `rtc_remove` (as written prior to 0-byte RTC staging).
+    let tx_json = serde_json::json!({
+        "version": 2,
+        "now": 2000,
+        "sram": { "from": staged_sram, "to": sram_path },
+        "sram_sha256": sha256_hex(b"VERSION-A"),
+        "rtc": null,
+        "rtc_sha256": null,
+        "rtc_remove": rtc_path,
+        "park_auto": []
+    });
+    let tx_path = hist.join(crate::save_history::RESTORE_TX);
+    std::fs::write(&tx_path, serde_json::to_vec(&tx_json).unwrap()).unwrap();
+
+    let pending = crate::save_history::pending_restore_paths(&hist).unwrap().unwrap();
+    assert_eq!(pending, vec![sram_path.clone(), rtc_path.clone()]);
+    let refs: Vec<&Path> = pending.iter().map(PathBuf::as_path).collect();
+
+    // Recovery replaces `rtc_remove` with a versioned 0-byte cleared `.rtc` and advances both
+    // SRAM's and RTC's version vectors under strict bookkeeping.
+    let replayed = a
+        .store
+        .run_local_restore(
+            &refs,
+            || "open-conflict".to_string(),
+            |e| e,
+            || crate::save_history::pending_restore_paths(&hist).map_or(true, |p| p.is_some()),
+            |commit| crate::save_history::recover_pending_restore_with_hook(&hist, &a.roms, &states, commit),
+        )
+        .unwrap();
+    assert!(replayed);
+    assert!(!tx_path.exists());
+    assert_eq!(a.read("gba/Pokemon.srm").as_deref(), Some(&b"VERSION-A"[..]));
+    assert_eq!(a.read("gba/Pokemon.rtc").as_deref(), Some(&b""[..]), "legacy rtc_remove must write a 0-byte cleared RTC");
+    assert!(!a.store.sync_blocked());
+    let after = a.store.index();
+    let after_srm_vv = after.iter().find(|e| e.rel == "gba/Pokemon.srm").unwrap().vv.clone();
+    assert_ne!(after_srm_vv, before_srm_vv, "SRAM version vector must advance even when bytes match");
+
+    // Syncing against peer B (which still holds `STALE-RTC`) MUST push the 0-byte cleared `.rtc`
+    // forward and NEVER silently pull B's stale `.rtc` back onto A!
+    let r = a.sync(&b).unwrap();
+    assert!(r.fetched.is_empty(), "peer's stale RTC must not be pulled back: {r:?}");
+    assert_eq!(a.read("gba/Pokemon.rtc").as_deref(), Some(&b""[..]));
+    assert_eq!(b.read("gba/Pokemon.rtc").as_deref(), Some(&b""[..]));
+}

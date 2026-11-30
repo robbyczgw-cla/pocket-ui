@@ -332,6 +332,7 @@ pub enum Command {
     UpdateInstall,
     UpdateCancel,
     UpdateAuto,
+    UpdateUsage,
     /// Settings → Report a problem: write the report and hand it to Android's share sheet, or to the clipboard.
     ReportShare,
     ReportCopy,

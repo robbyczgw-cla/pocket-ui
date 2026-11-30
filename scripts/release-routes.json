@@ -24,7 +24,7 @@
     },
     "rocknix-small-3d": {
       "n64": ["retroarch", "mupen64plus_next", "base"],
-      "psp": ["ppsspp", "ppsspp-sa", "base"],
+      "psp": ["pocket-core", "ppsspp", "base"],
       "dreamcast": ["retroarch", "flycast2021", "base"]
     },
     "rocknix-standalone": {
@@ -169,7 +169,8 @@
       "use": ["rocknix-2d", "rocknix-small-3d", "rocknix-more"],
       "routes": {
         "gba": ["pocket-core", "gpsp", "payload"],
-        "nds": ["pocket-core", "dsperate", "payload"]
+        "nds": ["pocket-core", "dsperate", "payload"],
+        "psp": ["ppsspp", "ppsspp-sa", "base"]
       },
       "use_variants": ["saturn-bios", "pico8-official"]
     },

@@ -4,7 +4,8 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-const KEEP: usize = 20;
+/// How many games the list keeps.
+pub const KEEP: usize = 20;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Recent {
@@ -22,6 +23,9 @@ pub struct Recent {
 pub struct Recents {
     file: PathBuf,
     pub list: Vec<Recent>,
+    /// Notes of interrupted games this list has and the card doesn't yet (`android_handheld::files::startup_recents`):
+    /// they go with the first save that works.
+    notes: std::sync::Mutex<Vec<PathBuf>>,
 }
 
 pub use crate::play_time::now_secs;
@@ -35,7 +39,7 @@ impl Recents {
         for r in &mut list {
             r.name = plain_name(r);
         }
-        Self { file, list }
+        Self { file, list, notes: Default::default() }
     }
 
     /// Gives every entry the name its game has in `systems` (the library), which tells games of one system with the
@@ -135,12 +139,31 @@ impl Recents {
     }
 
     pub fn save(&self) {
-        let _ = crate::fsutil::write_json(&self.file, &self.list);
+        let _ = self.write();
+    }
+
+    /// `save` that says whether the list reached the card.
+    pub fn write(&self) -> std::io::Result<()> {
+        crate::fsutil::write_json(&self.file, &self.list)?;
+        for note in std::mem::take(&mut *self.notes.lock().unwrap_or_else(|p| p.into_inner())) {
+            let _ = std::fs::remove_file(note);
+        }
+        Ok(())
     }
 
     /// `save` on the card writer (`fsutil::write_json_soon`): after a game, so the shelf doesn't wait for the card.
     pub fn save_soon(&self) {
+        // Rare (a full data partition at start): this save is the one that lets the notes go, so it is waited for.
+        if !self.notes.lock().unwrap_or_else(|p| p.into_inner()).is_empty() {
+            let _ = self.write();
+            return;
+        }
         crate::fsutil::write_json_soon(&self.file, &self.list);
+    }
+
+    /// Files to remove once this list is on the card (`notes`).
+    pub fn forget_after_save(&self, files: Vec<PathBuf>) {
+        self.notes.lock().unwrap_or_else(|p| p.into_inner()).extend(files);
     }
 }
 

@@ -24,18 +24,21 @@ pub enum Row {
     /// What the pause menu's Earlier keeps (`timeline`), with its caps; read-only (its states go with Save states'
     /// clean-up).
     Earlier,
+    /// Automatic older versions of in-game battery saves (`save_history`), read-only (never deleted by Storage clean-ups).
+    SaveHistory,
     Hidden,
     /// Does the system say anything is wrong with the card's file system (`card_health`); read-only.
     Health,
 }
 
 /// The main list, in order.
-pub const ROWS: [Row; 12] = [
+pub const ROWS: [Row; 13] = [
     Row::Free,
     Row::Kind(Kind::Games),
     Row::Kind(Kind::States),
     Row::Earlier,
     Row::Kind(Kind::Saves),
+    Row::SaveHistory,
     Row::Kind(Kind::Screenshots),
     Row::Kind(Kind::Pictures),
     Row::Kind(Kind::Logs),
@@ -300,7 +303,7 @@ impl StoragePage {
             Event::Cleaned(c, result) => {
                 self.busy = None;
                 self.message = Some(match result {
-                    Ok(bytes) => (format!("{} freed.", storage::size(bytes)), false),
+                    Ok(bytes) => (format!("{} freed.", storage::size_localized(bytes)), false),
                     Err(e) => (e, true),
                 });
                 // Nothing of it is left to delete; the next measurement says what is.
@@ -336,10 +339,11 @@ impl StoragePage {
         }
         let Some(u) = &self.usage else { return "…".into() };
         match row {
-            Row::Free => u.free.map_or_else(|| "unknown".to_string(), |(free, total)| format!("{} of {}", storage::size(free), storage::size(total))),
-            Row::Kind(Kind::Games) => format!("{} >", storage::size(u.bytes(Kind::Games))),
-            Row::Kind(k) => storage::size(u.bytes(k)),
-            Row::Earlier => storage::size(u.earlier),
+            Row::Free => u.free.map_or_else(|| "unknown".to_string(), |(free, total)| format!("{} of {}", storage::size_localized(free), storage::size_localized(total))),
+            Row::Kind(Kind::Games) => format!("{} >", storage::size_localized(u.bytes(Kind::Games))),
+            Row::Kind(k) => storage::size_localized(u.bytes(k)),
+            Row::Earlier => storage::size_localized(u.earlier),
+            Row::SaveHistory => storage::size_localized(u.save_history),
             Row::Hidden => format!("{} >", self.hidden.len()),
             Row::Health => unreachable!("answered above"),
         }
@@ -367,6 +371,7 @@ impl StoragePage {
             Row::Free => "Free on the SD card".to_string(),
             Row::Kind(k) => k.label().to_string(),
             Row::Earlier => "Earlier states".to_string(),
+            Row::SaveHistory => "Older saves".to_string(),
             Row::Hidden => "Hidden games".to_string(),
             Row::Health => unreachable!("answered above"),
         };
@@ -399,19 +404,31 @@ impl StoragePage {
                     lines.push(format!("No automatic states of games not played for {} months.", self.months));
                 } else {
                     lines.push(match sel.count {
-                        1 => format!("A deletes the automatic states of 1 game not played for {} months: {}.", self.months, storage::size(sel.bytes)),
-                        n => format!("A deletes the automatic states of {n} games not played for {} months: {}.", self.months, storage::size(sel.bytes)),
+                        1 => format!("A deletes the automatic states of 1 game not played for {} months: {}.", self.months, storage::size_localized(sel.bytes)),
+                        n => format!("A deletes the automatic states of {n} games not played for {} months: {}.", self.months, storage::size_localized(sel.bytes)),
                     });
                 }
                 lines.push("Manual slots and in-game saves stay safe. Left/right: 3, 6 or 12 months.".into());
             }
             Row::Kind(Kind::Saves) => lines.push("In-game saves and memory cards. Never deleted here.".into()),
+            Row::SaveHistory => {
+                lines.push(format!(
+                    "Automatic copies of older in-game saves: at most {} in all, {} per game. The oldest go first.",
+                    storage::size_localized(crate::save_history::GLOBAL_CAP_BYTES),
+                    crate::save_history::MAX_VERSIONS_PER_GAME
+                ));
+                lines.push(if u.save_history == 0 {
+                    "None yet. Kept automatically when a game overwrites its save.".into()
+                } else {
+                    "Restore from a game's card: X on a game, then Older saves. Never deleted here.".into()
+                });
+            }
             // Earlier (`timeline`): the most its states may take; nothing to delete here.
             Row::Earlier => {
                 lines.push(format!(
                     "Kept by the pause menu's Earlier: at most {} in all, {} a game. The oldest go first.",
-                    storage::size(crate::timeline::ALL_CAP),
-                    storage::size(crate::timeline::GAME_CAP)
+                    storage::size_localized(crate::timeline::ALL_CAP),
+                    storage::size_localized(crate::timeline::GAME_CAP)
                 ));
                 lines.push(if u.earlier == 0 { "None yet: one every 5 min of play.".into() } else { "The Save states row above deletes those of old games.".into() });
             }
@@ -424,7 +441,7 @@ impl StoragePage {
                 if sel.paths.is_empty() {
                     lines.push("Only this start's logs. pocket-ui keeps those of three starts at most.".into());
                 } else {
-                    lines.push(format!("A deletes the logs of earlier starts: {}. This start's logs stay.", storage::size(sel.bytes)));
+                    lines.push(format!("A deletes the logs of earlier starts: {}. This start's logs stay.", storage::size_localized(sel.bytes)));
                 }
             }
             Row::Kind(Kind::Backups) => {
@@ -433,8 +450,8 @@ impl StoragePage {
                     lines.push("Nothing old to delete: one backup of pocket-ui's settings or none.".into());
                 } else {
                     lines.push(match sel.count {
-                        1 => format!("A deletes 1 older backup of pocket-ui's settings: {}. The newest stays.", storage::size(sel.bytes)),
-                        n => format!("A deletes {n} older backups of pocket-ui's settings: {}. The newest stays.", storage::size(sel.bytes)),
+                        1 => format!("A deletes 1 older backup of pocket-ui's settings: {}. The newest stays.", storage::size_localized(sel.bytes)),
+                        n => format!("A deletes {n} older backups of pocket-ui's settings: {}. The newest stays.", storage::size_localized(sel.bytes)),
                     });
                 }
             }
@@ -489,7 +506,7 @@ pub fn health_details(h: Option<Health>) -> (String, Vec<String>, bool) {
 
 /// What the second A of a clean-up deletes, in words.
 pub fn confirm_text(c: Cleanup, sel: &Selection) -> (String, Vec<String>, bool) {
-    let size = storage::size(sel.bytes);
+    let size = storage::size_localized(sel.bytes);
     let (head, line) = match c {
         Cleanup::OldStates(months) => (
             format!("Delete {size} of automatic states?"),
@@ -530,7 +547,12 @@ mod tests {
     }
 
     fn roots() -> Roots {
-        Roots { roms: "/r".into(), data: "/d".into(), backups: "/r/backup/pocket-ui".into() }
+        Roots {
+            roms: "/r".into(),
+            data: "/d".into(),
+            backups: "/r/backup/pocket-ui".into(),
+            history: "/r/backup/pocket-ui-history".into(),
+        }
     }
 
     fn usage() -> Usage {
@@ -633,6 +655,24 @@ mod tests {
     }
 
     #[test]
+    fn the_save_history_row_is_read_only_and_shows_cap_and_usage() {
+        let mut p = page();
+        at(&mut p, Row::SaveHistory);
+        assert_eq!(p.value(Row::SaveHistory), "0 MB");
+        let (head, lines, warn) = p.details();
+        assert_eq!((head.as_str(), warn), ("Older saves", false));
+        assert!(lines[0].contains("64 MB") && lines[0].contains("10 per game"));
+        assert!(lines[1].contains("None yet"));
+        assert_eq!((p.a_hint(), p.press(A, A, B)), (None, Action::Nothing), "never deleted from Storage");
+
+        let mut u = usage();
+        u.save_history = 12_000_000;
+        p.event(Event::Measured(Box::new(u)));
+        assert_eq!(p.value(Row::SaveHistory), "12 MB");
+        assert!(p.details().1[1].contains("Older saves"));
+    }
+
+    #[test]
     fn moving_or_changing_the_months_takes_the_question_back() {
         let mut p = page();
         at(&mut p, Row::Kind(Kind::States));
@@ -706,5 +746,44 @@ mod tests {
         assert_eq!(p.view, View::Systems);
         p.press(Button::Down, A, B);
         assert_eq!(p.sub_sel, 1);
+    }
+
+    #[test]
+    fn storage_sizes_use_localized_decimal_separator_for_de_fr_and_en() {
+        let mut u = usage();
+        u.free = Some((41_200_000_000, 63_900_000_000));
+        u.set_bytes(Kind::Games, 38_400_000_000);
+        u.set_bytes(Kind::States, 3_100_000_000);
+        u.set_bytes(Kind::Other, 2_900_000_000);
+        u.earlier = 1_500_000_000;
+        u.save_history = 1_200_000_000;
+        u.auto_states = vec![AutoState { path: PathBuf::from("/r/savestates/ps2/A.p2s"), system: "ps2".into(), base: "A".into(), bytes: 3_100_000_000, modified: 100 }];
+
+        for (lang, sep, free_tr) in [
+            (crate::i18n::Lang::De, ',', "41,2 GB von 63,9 GB"),
+            (crate::i18n::Lang::Fr, ',', "41,2 GB sur 63,9 GB"),
+            (crate::i18n::Lang::En, '.', "41.2 GB of 63.9 GB"),
+        ] {
+            let _guard = crate::i18n::for_this_thread(lang);
+            let mut p = StoragePage::new(roots(), Vec::new(), Vec::new(), storage::now());
+            p.event(Event::Measured(Box::new(u.clone())));
+
+            assert_eq!(crate::i18n::tr_in(lang, &p.value(Row::Free)), free_tr, "{lang:?} free row");
+            assert_eq!(p.value(Row::Kind(Kind::Games)), format!("38{sep}4 GB >"), "{lang:?} games");
+            assert_eq!(p.value(Row::Kind(Kind::States)), format!("3{sep}1 GB"), "{lang:?} states");
+            assert_eq!(p.value(Row::Kind(Kind::Other)), format!("2{sep}9 GB"), "{lang:?} other");
+            assert_eq!(p.value(Row::Earlier), format!("1{sep}5 GB"), "{lang:?} earlier");
+            assert_eq!(p.value(Row::SaveHistory), format!("1{sep}2 GB"), "{lang:?} save history");
+            assert_eq!(storage::size_localized(24_100_000_000), format!("24{sep}1 GB"), "{lang:?} systems view");
+
+            at(&mut p, Row::Kind(Kind::States));
+            let (_, lines, _) = p.details();
+            assert!(lines[0].contains(&format!("3{sep}1 GB")), "{lang:?} details: {:?}", lines);
+            p.press(A, A, B);
+            let (head, _, _) = p.details();
+            assert!(head.contains(&format!("3{sep}1 GB")), "{lang:?} confirm: {head}");
+            p.event(Event::Cleaned(Cleanup::OldStates(6), Ok(3_100_000_000)));
+            assert_eq!(p.message.as_ref().map(|m| m.0.as_str()), Some(format!("3{sep}1 GB freed.").as_str()));
+        }
     }
 }

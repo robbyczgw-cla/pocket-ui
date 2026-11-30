@@ -199,6 +199,90 @@ fn mixed_card_metadata_and_the_no_match_choice_still_translate_our_words() {
 }
 
 #[test]
+fn card_and_info_meta_translate_experimental_note_in_all_nine_languages() {
+    use pocket_ui::{game_box::{BoxView, Inputs}, game_card::Card, game_info::InfoView};
+    let source = "Sega Dreamcast (experimental)";
+    let look = Look { color: 0x555555, band: 0x777777, plastic: 0xaaaaaa, tape: false };
+    let inputs = Inputs { medium: Medium::of("dreamcast"), look, front: None, game: None, cover: None, console: None, back: None, back_zoom: None, moving: &[] };
+    let nine = Lang::ALL.into_iter().filter(|&l| l != Lang::En);
+    for lang in nine {
+        // Per-iteration thread guard ignores POCKETUI_LANG; CJK fonts in assets/fonts are required for pixel checks.
+        assert!(lang.paintable(), "{lang:?}: CJK fonts required in assets/fonts for pixel comparison");
+        let _lang = i18n::for_this_thread(lang);
+        lang.table().unwrap();
+        let expected = i18n::tr_system_in(lang, source);
+        let paint_card_label = |system: &str, translate: bool| {
+            let mut card = Card::new(CardData {
+                title: "Virtua Tennis 2".into(),
+                system: system.into(),
+                year: Some(2001),
+                ..Default::default()
+            });
+            let mut text = Text::builtin();
+            text.set_translate(translate);
+            let mut pixels = vec![0; 1280 * 800];
+            card.paint(&mut Canvas::new(&mut pixels, 1280, 800), &mut text, None, None);
+            // Isolate the paper-label meta line (meta_y = 258 on 1280x800, clear of title at 208 and foot at 364).
+            pixels[225 * 1280..280 * 1280].to_vec()
+        };
+        let paint_info_meta = |system: &str, translate: bool| {
+            let data = CardData {
+                title: "Virtua Tennis 2".into(),
+                system: system.into(),
+                year: Some(2001),
+                ..Default::default()
+            };
+            let mut view = InfoView::default();
+            let mut text = Text::builtin();
+            text.set_translate(translate);
+            let mut pixels = vec![0; 1280 * 800];
+            view.paint(&mut Canvas::new(&mut pixels, 1280, 800), &mut text, &data, None, None);
+            // Isolate the title + metadata header band (top 260 rows, excluding facts/hints).
+            pixels[0..260 * 1280].to_vec()
+        };
+        let paint_box_back = |system: &str, translate: bool| {
+            let mut card = Card::new(CardData {
+                title: "Virtua Tennis 2".into(),
+                system: system.into(),
+                year: Some(2001),
+                ..Default::default()
+            });
+            let mut bx = BoxView::new();
+            bx.back = true;
+            card.boxed = Some(bx);
+            let mut text = Text::builtin();
+            text.set_translate(translate);
+            let mut pixels = vec![0; 1280 * 800];
+            card.paint_box(&mut Canvas::new(&mut pixels, 1280, 800), &mut text, &inputs, None);
+            // Return (box top header band, box back body+footer excluding hints).
+            (pixels[0..100 * 1280].to_vec(), pixels[100 * 1280..720 * 1280].to_vec())
+        };
+        // With translation on, passing the English "(experimental)" system name must paint the
+        // exact same pixels as passing the already-translated system name in all 9 languages.
+        assert!(paint_card_label(source, true) == paint_card_label(&expected, true), "{lang:?}: card label meta left (experimental) untranslated (expected {expected})");
+        assert!(paint_info_meta(source, true) == paint_info_meta(&expected, true), "{lang:?}: info meta left (experimental) untranslated (expected {expected})");
+        let (box_head_src, box_body_src) = paint_box_back(source, true);
+        let (box_head_exp, box_body_exp) = paint_box_back(&expected, true);
+        assert!(box_head_src == box_head_exp, "{lang:?}: box top bar left (experimental) untranslated (expected {expected})");
+        assert!(box_body_src == box_body_exp, "{lang:?}: box back footer left (experimental) untranslated (expected {expected})");
+        // In every language where "(experimental)" differs from English, it must actually change the painted pixels.
+        if expected != source {
+            assert!(paint_card_label(source, true) != paint_card_label(source, false), "{lang:?}: card label meta painted English {source}");
+            assert!(paint_info_meta(source, true) != paint_info_meta(source, false), "{lang:?}: info meta painted English {source}");
+            let (box_head_raw, box_body_raw) = paint_box_back(source, false);
+            assert!(box_head_src != box_head_raw, "{lang:?}: box top bar painted English {source}");
+            assert!(box_body_src != box_body_raw, "{lang:?}: box back footer painted English {source}");
+        }
+        // A console name without "(experimental)" stays literal even when the word is in the UI table ("Arcade" in ja/ko/zh).
+        let arcade_ui = i18n::tr_in(lang, "Arcade");
+        if arcade_ui != "Arcade" {
+            assert!(paint_card_label("Arcade", true) != paint_card_label(&arcade_ui, true), "{lang:?}: card label translated plain console name Arcade -> {arcade_ui}");
+            assert!(paint_info_meta("Arcade", true) != paint_info_meta(&arcade_ui, true), "{lang:?}: info meta translated plain console name Arcade -> {arcade_ui}");
+        }
+    }
+}
+
+#[test]
 fn printed_card_lines_fit_at_the_uniform_size_returned_to_the_painter() {
     use pocket_ui::{font_style::FontStyle, type_scale::{self, TextSize}};
     let _language = i18n::for_this_thread(Lang::En);

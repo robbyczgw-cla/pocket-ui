@@ -21,7 +21,7 @@ Path(sys.argv[1]).write_text('\n'.join(sources) + '\n')
 PYTHON
 javac --release 8 -d "$reader_test_dir/classes" "@$reader_test_dir/java-sources" \
   android/java/xyz/pocketui/app/{GameCopy,GameDirect,SaveBackup,SaveCopy,UpdateInstaller,Views,NetworkRule}.java \
-  android/java/xyz/pocketui/app/{PadChord,PadMenu,EmulatorKeys,PressGate,TargetKey,LaunchNote,PressSlot}.java \
+  android/java/xyz/pocketui/app/{PadChord,PadMenu,EmulatorKeys,PressGate,TargetKey,LaunchNote,PressSlot,ExtrasJournal,RunningGame,RootMark,FileAccess}.java \
   scripts/android/test/{GameDirectTest,JavaReaderRule,ViewsTest,ExtrasKeysTest}.java
 java -Xmx128m -cp "$reader_test_dir/classes" xyz.pocketui.app.JavaReaderRule --seeds "$reader_test_dir/seeds"
 "$reader_test_dir/corpus" "$reader_test_dir/faults" "$reader_test_dir/seeds"

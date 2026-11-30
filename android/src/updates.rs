@@ -22,6 +22,33 @@ impl App {
         std::thread::spawn(move || { let _ = send.send(fetch(&url)); });
         self.redraw();
     }
+    pub(crate) fn maybe_dispatch_usage_ping(&self) {
+        let built = update_hint::built_unix();
+        let now_unix = update_hint::unix_now();
+        let mock = std::env::var_os("POCKETUI_MOCK").is_some();
+        let target = update_hint::current_usage_target();
+        let Some(ping_url) = update_hint::usage_request(
+            &self.update_url,
+            update_hint::current_expected_public_channel(),
+            false,
+            update_channel::android_is_release_apk(),
+            mock,
+            &self.ui.updates.version,
+            &target,
+            &self.ui.updates.hint,
+            now_unix,
+            built,
+        ) else {
+            return;
+        };
+        update_hint::dispatch_usage_ping(
+            data_dir(),
+            std::sync::Arc::clone(&self.usage_allowed),
+            ping_url,
+            built,
+            update_channel::android_usage_ping,
+        );
+    }
     pub(crate) fn update_install(&mut self) {
         let Some(release) = self.ui.updates.available() else { self.ui.updates.phase.clear(); return; };
         let request = serde_json::json!({ "urls": release.download_urls(&self.update_url), "version": release.version, "sha256": release.sha256, "size": release.size });
@@ -32,10 +59,12 @@ impl App {
     pub(crate) fn updates_tick(&mut self) {
         if let Some(result) = self.update_receiver.as_ref().and_then(|r| r.try_recv().ok()) {
             self.update_receiver = None;
+            let ok = result.is_ok();
             if !self.update_automatic || !self.ui.updates.hint.off {
-                self.update_failures = if result.is_ok() { 0 } else { self.update_failures.saturating_add(1) };
-                self.update_after = Instant::now() + if result.is_ok() { update_hint::EVERY } else { update_hint::retry_after(self.update_failures) };
+                self.update_failures = if ok { 0 } else { self.update_failures.saturating_add(1) };
+                self.update_after = Instant::now() + if ok { update_hint::EVERY } else { update_hint::retry_after(self.update_failures) };
                 self.ui.updates_checked(result);
+                if ok { self.maybe_dispatch_usage_ping(); }
             } else { self.ui.updates.checking = false; }
             self.redraw();
         }

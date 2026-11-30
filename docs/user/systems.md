@@ -37,7 +37,7 @@ Most consoles also have a [console page](console-pages.md) (press X on the syste
 | Virtual Boy | `virtualboy` | Beetle VB |
 | PlayStation | `psx` | PCSX ReARMed |
 | Nintendo 64 | `n64` | Mupen64Plus-Next; [RetroArch on H700, RK3566 and RK3326](#on-standalone-emulators) |
-| PSP | `psp` | PPSSPP; [standalone PPSSPP on H700, RK3566 and RK3326](#on-standalone-emulators) |
+| PSP | `psp` | PPSSPP; [standalone PPSSPP on RK3326](#on-standalone-emulators) |
 | Dreamcast | `dreamcast` | Flycast; [RetroArch Flycast 2021 on H700, RK3566 and RK3326](#on-standalone-emulators) |
 | Nintendo DS | `nds` | melonDS DS; **DSperate** on H700, RK3566, RK3326, TrimUI Brick/Smart Pro and dArkOS |
 | Sega Saturn | `saturn` | YabaSanshiro (needs a Saturn BIOS, see below); Yabause on TrimUI Brick/Smart Pro |
@@ -176,7 +176,8 @@ retries pocket-core unless you lock another emulator under [Runs on](options.md#
 Crashes *after* the first frame, or games that already have pocket-core save states (Auto, slots, Before load, Earlier),
 never automatically change emulators so your saved moments stay accessible. Updating pocket-ui clears older automatic fallbacks
 so previously failed games get a fresh shot. Missing BIOS errors never fall back either (RetroArch needs the same BIOS,
-except Saturn which defaults to standalone YabaSanshiro without a BIOS).
+except Saturn which defaults to standalone YabaSanshiro without a BIOS), and neither does a game that pocket-core
+reports cannot start because the device has no graphics driver for it yet.
 
 ### When a game plays on another emulator
 
@@ -302,9 +303,12 @@ key `.txt`, or `.zip`). They appear on your shelf in blue-topped Vita cases.
 Nintendo 64, PSP, Dreamcast, DS and Saturn (with BIOS) run in pocket-core on supported hardware after matching or
 beating stock ROCKNIX emulators ([HOST.md](../HOST.md)), with automatic fallback if a title won't start. On the smaller
 chips (Anbernic H700, RK3566 such as the RG353M and RG DS Plus, RK3326 such as the R36S), **Nintendo DS runs on DSperate
-in pocket-core** with pocket-ui's full pause menu, while N64, PSP and Dreamcast stay on ROCKNIX's emulators (RetroArch
-Mupen64Plus-Next for N64, standalone PPSSPP for PSP, RetroArch Flycast 2021 for Dreamcast) with the D-pad automatically
-mapped to the left stick on stickless units ([Runs on › D-pad](options.md#runs-on)).
+in pocket-core** with pocket-ui's full pause menu, while N64 and Dreamcast stay on ROCKNIX's emulators (RetroArch
+Mupen64Plus-Next for N64, RetroArch Flycast 2021 for Dreamcast) with the D-pad automatically mapped to the left stick on
+stickless units ([Runs on › D-pad](options.md#runs-on)). **PSP runs on PPSSPP in pocket-core** on H700 and RK3566, and
+starts in standalone PPSSPP with pocket-ui's [Options](options.md) on RK3326 handhelds such as the R36S (except in Kids
+Mode, which plays it in pocket-core). The other one is always a choice in [Runs on](options.md#runs-on), for one game or
+the whole console.
 
 ## Folder names
 

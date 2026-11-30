@@ -1499,6 +1499,9 @@ Version	バージョン
 Free space	空き容量
 Network	ネットワーク
 Not connected	未接続
+Connected · {s}	接続済み · {s}
+Set up Wi-Fi in EmulationStation's network settings. pocket-ui uses that connection.	Wi-Fi は EmulationStation のネットワーク設定で設定します。pocket-ui はその接続を使用します。
+Set up in EmulationStation. Shows whether it is connected.	EmulationStation 側で設定します。接続状態を表示します。
 Connected, {s}	接続済み、{s}
 Logs	ログ
 Open EmulationStation…	EmulationStation を開く…
@@ -1625,6 +1628,12 @@ Check again	再確認
 Install now	今すぐインストール
 Check for updates automatically	アップデートを自動確認
 Check automatically	自動確認
+Send anonymous device model and version	端末モデルとバージョンを匿名で送信
+Device model & version	端末モデルとバージョン
+Sends only your device model and pocket-ui version once a day. No ID, no game data.	端末モデルと pocket-ui のバージョンのみを 1 日 1 回送信します。ID やゲームデータは送信しません。
+Send anonymous chip class, memory and version	チップ種別・メモリ容量とバージョンを匿名で送信
+Chip, memory & version	チップ・メモリとバージョン
+Sends only your chip class, memory size and pocket-ui version once a day. No ID, no game data.	チップ種別、メモリ容量、pocket-ui のバージョンのみを 1 日 1 回送信します。ID やゲームデータは送信しません。
 The battery is at {n}%. Plug in the charger first, so it cannot run out during the update.	バッテリー残量が {n}% です。アップデート中に電池切れにならないよう、先に充電器を接続してください。
 Install pocket-ui {s}	pocket-ui {s} をインストール
 pocket-ui {s} is ready. Your games and settings stay.	pocket-ui {s} の準備ができました。ゲームと設定はそのまま残ります。
@@ -3062,6 +3071,7 @@ Wi-Fi, Bluetooth, USB file transfer, web companion.	Wi-Fi、Bluetooth、USB フ�
 Time, updates, backup and reset, the Tour, the manual, about.	時刻、アップデート、バックアップと初期化、ツアー、マニュアル、情報。
 Web companion	Web コンパニオン
 Browse games, stats and uploads in any browser.	ブラウザからゲーム、プレイ記録、アップロードを確認できます。
+Browse games and stats in any browser.	ブラウザからゲームとプレイ記録を確認できます。
 Lens, smart shelves, labels, Echoes, versions and play history.	Lens、スマートシェルフ、ラベル、Echoes、バージョン、プレイ履歴。
 !{t} › {t2}	{t} › {t2}
 Motion (R1)	モーション (R1)
@@ -3896,6 +3906,7 @@ Community rating	コミュニティ評価
 
 # --- Screenshots (Settings > Games, the game card's row; gallery.rs, app_gallery.rs)
 The pictures you took with HOME + A, newest first.	HOME + A で撮影した画像を新しい順に表示します。
+Screenshots from the pause menu (Options › Screenshot), newest first.	一時停止メニュー（オプション › スクリーンショット）で撮影した画像を新しい順に表示します。
 Screenshots ({n})	スクリーンショット ({n})
 Newest: {t}	最新：{t}
 Today	今日
@@ -3906,9 +3917,11 @@ Looking for screenshots…	スクリーンショットを探しています…
 No screenshots yet	スクリーンショットはまだありません
 No screenshots of this game	このゲームのスクリーンショットはありません
 Press HOME + A while playing to snap a screenshot. It lands here.	プレイ中に HOME + A を押すとスクリーンショットを撮影でき、ここに表示されます。
+While playing, open the pause menu and pick Options › Screenshot. It lands here.	プレイ中に一時停止メニューを開き、「オプション › スクリーンショット」を選ぶとここに表示されます。
 Shelf picture	棚の画像
 Delete this screenshot?	このスクリーンショットを削除しますか？
 Deleted permanently from the SD card.	SD カードから完全に削除されます。
+This can't be undone.	元に戻せません。
 This screenshot can't be opened	このスクリーンショットを開けません
 The file may be damaged. You can still delete it with X.	ファイルが破損している可能性があります。X で削除することはできます。
 Screenshot deleted	スクリーンショットを削除しました
@@ -4012,6 +4025,8 @@ This game has its own settings.	このゲームには固有の設定がありま
 Using this console's settings. Changing a row gives this game its own.	この機種の設定を使用しています。項目を変更すると、このゲーム固有の設定になります。
 Using the defaults. Changing a row gives this game its own settings.	デフォルト設定を使用しています。項目を変更すると、このゲーム固有の設定になります。
 This game plays on another emulator now. These settings apply when it runs on pocket-core.	このゲームは現在別のエミュレーターで動作しています。これらの設定は pocket-core で実行する場合に適用されます。
+This game plays on {s} now: the emulator's rows apply the next time the game starts, the others when it runs on pocket-core.	このゲームは現在 {s} で動作しています。その項目は次回ゲームを起動したときに適用され、ほかの設定は pocket-core で実行する場合に適用されます。
+These settings apply the next time the game starts on {s}.	これらの設定は、次回 {s} でゲームを起動したときに適用されます。
 This game plays in another app now. These settings apply when pocket-ui's own player runs it.	このゲームは現在別のアプリで動作しています。これらの設定は pocket-ui 内蔵プレイヤーで実行する場合に適用されます。
 This emulator has no picture settings here. Its own menu has them.	このエミュレーターの映像設定はここにはありません。エミュレーター側のメニューで設定してください。
 This game starts like the others on this console now.	このゲームは同じ機種のほかのゲームと同じ設定で起動するようになりました。
@@ -5269,6 +5284,7 @@ Brightness and volume in one quick overlay.	明るさと音量を 1 つのクイ
 Drop games in a ROMs folder, one per system, on device storage or memory card. Add games lists folders and BIOS.	本体ストレージかメモリーカードの ROMs フォルダに、機種別フォルダでゲームを入れてください。「ゲームを追加」にフォルダ名と BIOS 一覧があります。
 Bigger text and gentle fades. Sets Text size and Motion together.	文字を大きくし、動きを控えめにします。「文字サイズ」と「モーション」を一括設定します。
 Left and right change it.	左右で変更します。
+Left and right change it. On the shelf and in games: hold START and press a volume button.	左右で変更します。棚やゲーム中では START を押しながら音量ボタンを押します。
 Left and right change it. The device's volume buttons work too.	左右で変更します。本体の音量ボタンでも操作できます。
 Unlock achievements live in pocket-ui's player and track progress on retroachievements.org.	pocket-ui 内蔵プレイヤーでリアルタイムに実績を解除し、retroachievements.org で進捗を記録します。
 Hardcore off: save states work. Hardcore on: states are disabled, games boot from in-game saves, and unlocks count as hardcore. Offline unlocks sync next time you launch online.	ハードコアオフ：ステートセーブが使えます。ハードコアオン：ステートは無効になり、ゲーム内セーブから起動し、実績はハードコア扱いになります。オフライン時の解除は次回オンライン起動時に同期します。
@@ -5305,7 +5321,7 @@ Super FX speed (Star Fox)	Super FX 速度（Star Fox）
 Save states, rewind and cheats work. Offline unlocks queue up and sync next time you play online.	ステートセーブ、巻き戻し、チートが使えます。オフライン時の解除は保持され、次回オンラインプレイ時に同期します。
 Save states work normally. Offline unlocks queue up and sync next time you play online.	ステートセーブは通常どおり使えます。オフライン時の解除は保持され、次回オンラインプレイ時に同期します。
 Settings at once	設定をすぐ開く
-Press START for Settings; L1/R1 switch tabs. Tailscale, SSH and Sync live in Connections.	START で設定をすぐ開き、L1/R1 でタブを切り替えます。Tailscale、SSH、同期は「接続」にあります。
+Press START for Settings. Use L1 and R1 to switch tabs.	START で設定をすぐ開き、L1/R1 でタブを切り替えます。
 START, then L1 / R1	START、次に L1 / R1
 Category	カテゴリー
 No PC paired >	PC 未ペアリング >
@@ -5744,6 +5760,7 @@ Forget this browser? You will need a new code from the Pocket.	このブラウ�
 Search all games	すべてのゲームを検索
 Your shelf as a picture	棚を画像で保存
 No games on the Pocket yet. Add some under Upload.	Pocket にゲームはまだありません。「アップロード」から追加できます。
+No games on the Pocket yet.	Pocket にゲームはまだありません。
 first {n}	最初の {n} 件
 No game matches “{s}”.	「{s}」に一致するゲームはありません。
 Play status	プレイ状況
@@ -6018,6 +6035,12 @@ Without a computer: Android's Developer options › Wireless debugging on, then 
 Once, from a computer with adb: USB debugging on, the cable in, then type this line:	1 回だけ、adb のあるパソコンから：USB デバッグをオンにしてケーブルをつなぎ、この行を入力します：
 Root is ready: pocket-ui uses Magisk for what Shizuku would do.	root の準備ができました：pocket-ui は Shizuku の役目を Magisk で行います。
 Magisk said no, or this device has no root. Press A to ask again.	Magisk が拒否したか、この端末に root がありません。A でもう一度確認します。
+Not taken back: Android refused a step, so the grant stays.	取り消せませんでした: Android が一部を拒否したため、許可はそのままです。
+Android did not give the grant.	Android が許可を与えませんでした。
+Not taken back: pocket-ui could not read or save its list of Android's old settings, so the grant stays.	取り消せませんでした: pocket-ui が Android の以前の設定の一覧を読み書きできなかったため、許可はそのままです。
+Press A to try again.	A でもう一度試します。
+To try again, Shizuku or root has to run first. A checks again.	もう一度試すには、先に Shizuku か root を動かしてください。A で再確認します。
+Not fully done: Android refused a step, or pocket-ui could not save its notes. The value shows Android's setting now.	完了していません: Android が一部を拒否したか、pocket-ui がメモを保存できませんでした。値は今の Android の設定です。
 Only with Magisk. A asks Magisk once; allow pocket-ui there.	Magisk がある場合のみ。A で Magisk に 1 回確認します。そこで pocket-ui を許可してください。
 HOME, or SELECT + START, opens pocket-ui's pause menu over games that pocket-ui started in other emulator apps.	HOME、または SELECT + START で、pocket-ui がほかのエミュレーターアプリで起動したゲームの上に pocket-ui の一時停止メニューが開きます。
 A opens Android's accessibility page: turn on pocket-ui pause menu there. Android 13 and newer may first ask you to allow restricted settings in pocket-ui's app info.	A で Android のユーザー補助ページが開きます：そこで pocket-ui pause menu をオンにしてください。Android 13 以降では、先に pocket-ui のアプリ情報で制限付き設定を許可するよう求められることがあります。
@@ -6230,3 +6253,93 @@ Home groups your games by series, from every console, in release order.	ホー�
 Settings › Look › Layout › Order	設定 › 見た目 › レイアウト › 並び順
 Example: {s}	例：{s}
 Nothing is sent before START.	START を押すまで何も送信されません。
+
+# --- Game rumble for every game (0.8.1)
+Game rumble	ゲームの振動
+Off: no game rumbles, whatever its own Rumble says.	オフ：各ゲームの振動設定に関係なく、どのゲームも振動しません。
+Off: no game rumbles, even if its own Rumble is on.	オフ：ゲームごとの振動がオンでも、どのゲームも振動しません。
+Off: no game rumbles, this one and all others. Also in Settings › Controls.	オフ：このゲームも他のゲームも振動しません。「設定 › 操作」にもあります。
+Game rumble is off for every game (Settings › Controls). This choice counts once it is on.	ゲームの振動はすべてのゲームでオフです（「設定 › 操作」）。オンにするとこの設定が使われます。
+Start Android	Androidを起動
+Restarts into Android. pocket-ui starts again from a computer.	Androidで再起動します。pocket-uiはパソコンから再び起動します。
+{s} didn't start. This device has no graphics driver for it yet. The game itself is fine.	{s} を起動できませんでした。この端末にはまだこのゲーム用のグラフィックドライバーがありません。ゲーム自体に問題はありません。
+{s} can't start yet: this device has no graphics driver for it. Your game is fine.	{s} はまだ起動できません：この端末にはこのゲーム用のグラフィックドライバーがありません。ゲームに問題はありません。
+{s} didn't start: this RetroArch can't open games from your folders. Allow it All files access in Android's settings, or install RetroArch from retroarch.com.	{s} を起動できませんでした：この RetroArch はフォルダーのゲームを開けません。Android の設定ですべてのファイルへのアクセスを許可するか、retroarch.com から RetroArch をインストールしてください。
+Next, hold: OK	次へ、長押し：OK
+Let go to confirm	離すと決定
+Older saves	以前のセーブ
+Restore an earlier in-game save	以前のセーブを復元
+In-game save	セーブ
+There are two synced versions of this save. Choose one in Two versions first.	このセーブには同期された 2 つのバージョンがあります。先に「2 つのバージョン」で選んでください。
+Restoring…	復元中…
+Press A again to restore this save. Your current save is backed up here first, and the next start loads from this save.	もう一度 A を押すとこのセーブを復元します。現在のセーブは先にここへ保存され、次回起動時にこのセーブを読み込みます。
+Press A to restore the selected save. Your current save is kept here first.	A を押して選択中のセーブを復元します。現在のセーブは先にここへ残されます。
+Checking saved versions for this game.	このゲームの保存バージョンを確認しています。
+No older saves yet	以前のセーブはまだありません
+Older in-game saves are kept here automatically when a game overwrites them.	ゲームがセーブを上書きすると、以前のセーブが自動的にここへ残されます。
+Restored. Your previous save is kept at the top of this list.	復元しました。直前のセーブはこの一覧の一番上に残っています。
+Restored. The next start loads from this save.	復元しました。次回起動時にこのセーブを読み込みます。
+There are two versions of this save. Choose one in Two versions first.	このセーブには 2 つのバージョンがあります。先に「2 つのバージョン」で選んでください。
+Restore did not finish cleanly. Restart or try again to finish recovery.	復元が最後まで完了しませんでした。再起動するかもう一度試して復旧を完了してください。
+Could not finish restoring an older save. Check the SD card before starting.	以前のセーブの復元を完了できませんでした。起動前に SD カードを確認してください。
+This older save could not be read. Nothing was changed.	この以前のセーブを読み込めませんでした。何も変更されていません。
+Your current save could not be backed up first. Nothing was changed.	現在のセーブを先に保存できませんでした。何も変更されていません。
+Could not restore the save. Nothing was changed.	セーブを復元できませんでした。何も変更されていません。
+Automatic copies of older in-game saves: at most {s} in all, {n} per game. The oldest go first.	以前のセーブの自動コピー：合計最大 {s}、1 ゲームあたり {n} 件。古いものから順に消えます。
+None yet. Kept automatically when a game overwrites its save.	まだありません。ゲームがセーブを上書きすると自動的に残されます。
+Restore from a game's card: X on a game, then Older saves. Never deleted here.	ゲームカードから復元：ゲーム上で X を押し「以前のセーブ」へ。ここでは削除されません。
+Not while a save restore is waiting.	セーブの復元待ち中は実行できません。
+Another game has this file name and shares its saves or states. Rename one before restoring.	同じファイル名の別ゲームがセーブまたはステートを共有しています。復元前にどちらかの名前を変更してください。
+Another game has this file name. Rename one before restoring.	同じファイル名の別ゲームがあります。復元前にどちらかの名前を変更してください。
+{s} on its own, with its own saves and pocket-ui's Options. Save in the game before you quit: pocket-ui can't continue it.	{s} 単体で動作し、独自のセーブと pocket-ui のオプションを使用します。pocket-ui から再開できないため、終了前にゲーム内でセーブしてください。
+Internal resolution. 1x is the PSP's own 480x272; 2x and up look sharper but are harder to run and use more battery.	内部解像度。1x は PSP 本来の 480x272 です。2x 以上はより鮮明ですが、負荷とバッテリー消費が増えます。
+When slow: skips up to two frames when the game lags, to keep its speed. Skip 1 and Skip 2 always skip that many frames.	重いとき: ゲームが遅れると最大 2 フレームまで描画を省き、速度を保ちます。1 枚省略と 2 枚省略は常にその枚数を省きます。
+Aspect: as large as fits, in the PSP's wide shape.	比率維持: PSP 本来の横長の形のまま最大サイズに表示します。
+Integer: sharp whole-number steps, smaller, with borders.	整数倍: くっきりした整数倍率。小さめで縁が付きます。
+The emulated PSP's CPU. Auto: as the game asks. 333 MHz can smooth out a game's own slowdowns, using more of this device's CPU and battery.	エミュレートする PSP の CPU。Auto: ゲームの指定どおり。333 MHz にするとゲーム自体の処理落ちが滑らかになることがありますが、この端末の CPU とバッテリーをより使います。
+Skip 1	1 枚省略
+Skip 2	2 枚省略
+Shape of the picture. 16:9 only for games made for it.	画面の形。16:9 は対応ゲームのみ。
+Video plugin	ビデオプラグイン
+Internal resolution. 1x is the Dreamcast's own 480 lines; higher looks sharper but is harder to run.	内部解像度。1x は Dreamcast 本来の 480 ラインです。上げるほど鮮明ですが、負荷が増えます。
+Super wide	超ワイド
+Shape of the picture. Fullscreen fills the screen's width.	画面の形。フルスクリーンは画面の横幅いっぱいに表示します。
+Frames per second on screen. With Rice some handhelds can't show it.	画面にフレームレートを表示します。Rice では表示できない携帯機もあります。
+Software (default): most accurate, always at 1x. OpenGL: uses the GPU and allows higher resolutions.	Software (既定): 最も正確で、常に 1x。OpenGL: GPU を使い、より高い解像度にできます。
+OpenGL only: set Renderer above to OpenGL. Software always runs at 1x.	OpenGL のみ: 上のレンダラーで OpenGL を選んでください。Software は常に 1x です。
+Rice (default): fastest and lightest. GLideN64: more accurate in most games and allows higher resolutions.	Rice (既定): 最も速く軽量。GLideN64: 多くのゲームでより正確で、高い解像度にできます。
+GLideN64 only (Video plugin above). Screen: matches this screen. 1x: the N64's own 240p; 2x and up are sharper.	GLideN64 のみ (上のビデオプラグイン)。画面: この画面に合わせます。1x: N64 本来の 240p、2x 以上はより鮮明です。
+Flycast's widescreen hack: shows more on the sides in 3D games. On: 16:9. Super wide: fills the whole screen.	Flycast のワイドスクリーンハック: 3D ゲームで左右をより広く表示します。オン: 16:9。超ワイド: 画面全体を使います。
+Normal: skips frames when the game slows down, to keep its speed. Max: skips more.	標準: ゲームが重いとき速度を保つためにフレームを省きます。最大: より多く省きます。
+Screen sizes	画面サイズ
+How big each DS screen is. The bottom one is the touch screen.	DS の各画面の大きさ。下画面がタッチスクリーンです。
+Even	均等
+Top bigger	上を大きく
+Bottom bigger	下を大きく
+Bottom only	下画面のみ
+Side by side	横並び
+Hybrid	ハイブリッド
+Swap screens	画面を入れ替え
+Puts the bottom screen first.	下画面を先に表示します。
+Scales by whole numbers: sharp pixels, a smaller picture with borders.	整数倍で拡大: くっきりしたドット、小さめで縁が付きます。
+CRT filter	CRT フィルター
+A CRT TV look with scanlines.	走査線付きのブラウン管テレビ風の見た目。
+Runs the N64's CPU faster: smoother in some games that slow down, can break others.	N64 の CPU を速く動かします。自然に重くなるゲームが滑らかになることがありますが、他のゲームが壊れることもあります。
+Internal resolution. 1x is the Xbox's own 480p; higher looks sharper but is harder to run.	内部解像度。1x は Xbox 本来の 480p です。上げるほど鮮明ですが、負荷が増えます。
+Shape of the picture. Native follows the game.	画面の形。ネイティブはゲームに合わせます。
+Native	ネイティブ
+Screen fit	画面フィット
+Center	中央
+How the two DS screens are arranged. Hybrid: one large screen with both small screens beside it.	DS の 2 画面の配置。ハイブリッド: 大きな画面 1 つと、横に小さな 2 画面。
+Internal resolution. 1x: the N64's own. Higher: sharper, harder to run.	内部解像度。1x: N64 本来の解像度。上げるほど鮮明ですが負荷が増えます。
+On: stretches the picture to 16:9, for games with a 16:9 mode or widescreen patches.	オン: 画面を 16:9 に引き伸ばします。16:9 モードのあるゲームやワイドパッチ向けです。
+Integer: whole-number steps, sharp. Scale: fits the screen, keeps the shape. Stretch: fills the screen. Center: unscaled.	整数倍: 整数倍率でくっきり。拡大: 形を保ったまま画面に収めます。画面いっぱい: 画面を埋めます。中央: 拡大なし。
+N64 overclock	N64 オーバークロック
+Letterbox	レターボックス
+Crop	クロップ
+Smooth scaling	スムーズスケーリング
+Softens the pixels when scaled up.	拡大時にピクセルを滑らかにします。
+Anti-aliasing	アンチエイリアス
+Smooths the edges of 3D, as the DS does. Off costs less.	DS と同じように 3D の輪郭を滑らかにします。オフの方が軽量です。
+When the game runs slow, DSperate skips drawing frames to keep its speed. Higher skips more.	ゲームが重いとき、DSperate は速度を保つためにフレームの描画を省きます。数値が大きいほど多く省きます。
+Sharp pixels, no uneven scaling. Letterbox: smaller, shows everything. Crop: larger, trims the edges.	くっきりしたドット、不均一な拡大なし。レターボックス: 小さめで全体が見えます。クロップ: 大きめで端を切ります。

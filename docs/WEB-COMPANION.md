@@ -35,6 +35,7 @@ a second only while the pairing code is shown.
 
 `net::plan` takes, on port 80, (1) the addresses of interfaces whose name starts with `tailscale` and whose address
 is in Tailscale's ranges (100.64.0.0/10, fd7a:115c:a1e0::/48), and (2) since 0.5 the Wi-Fi's IPv4 address (`wlan0`,
+the USB adapter found at the start on a handheld without a Wi-Fi chip (`net::wifi_iface`, as the Wi-Fi page),
 `POCKETUI_WIFI_IFACE` in the virtual device) when it is a home network's (`net::is_home`: 10/8, 172.16/12, 192.168/16,
 169.254/16, and 100.64/10, which phone hotspots hand out). Never `0.0.0.0`/`::`, never loopback, never IPv6 on the
 Wi-Fi (a global IPv6 address may be reachable from the internet), never a public Wi-Fi address, never another

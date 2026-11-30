@@ -60,7 +60,28 @@ pub fn has_moments(base: &Path) -> bool {
 pub fn should_retry(exit_ok: bool, start: StartOutcome, quit_requested: bool, reason: Option<&str>) -> bool {
     let missing_bios = reason.is_some_and(|r| r.to_lowercase().contains("bios"));
     let refused = reason.is_some_and(|r| crate::archive::is_refusal(r) || crate::softpatch::is_refusal(r));
-    !exit_ok && start == StartOutcome::NoFrame && !quit_requested && !missing_bios && !refused
+    // No GPU driver: the system's emulator needs the GPU just the same, fails at once, and its "damaged file" notice would
+    // hide why (the RG556, 27.11.2026).
+    let no_gpu = reason.is_some_and(needs_gpu_in);
+    !exit_ok && start == StartOutcome::NoFrame && !quit_requested && !missing_bios && !refused && !no_gpu
+}
+
+/// pocket-core's reason when a game's core draws with the GPU and the device has no GPU driver (`soft_screen::no_gpu_driver`,
+/// the RG556 while its kernel has no render node). pocket-core says it after "The graphics couldn't start: ".
+pub const NO_GPU: &str = "this game needs the GPU, and this device has no GPU driver yet";
+
+/// The exact diagnostic pocket-core writes to `ERROR_FILE` when [`NO_GPU`] stops a 3D core.
+pub const NO_GPU_DIAGNOSTIC: &str = "The graphics couldn't start: this game needs the GPU, and this device has no GPU driver yet";
+
+/// Whether a notice is pocket-core's exact [`NO_GPU_DIAGNOSTIC`] (not a ROM path or another error that happens to contain it).
+pub fn needs_gpu_in(reason: &str) -> bool {
+    reason.trim() == NO_GPU_DIAGNOSTIC
+}
+
+/// What pocket-ui says when a game couldn't start because pocket-core reported [`NO_GPU_DIAGNOSTIC`].
+/// Not "the file may be damaged": the game is fine (27.11.2026, RG556: a 3D game and RetroArch's failed screen were told as a corrupt ROM).
+pub fn no_gpu_notice(name: &str) -> String {
+    format!("{name} didn't start. This device has no graphics driver for it yet. The game itself is fine.")
 }
 
 /// Whether a failed pocket-core start may retry with `next`, the route's next choice: only a real other emulator. pocket-core
@@ -180,6 +201,25 @@ mod tests {
         assert!(!said.contains("may not be installed") && !said.contains("RetroArch"), "{said}");
         assert_eq!(said, core_crashed_notice("Metroid"));
         assert_eq!(no_retry_notice("gb", "Tetris", ""), not_started_notice_on("gb", "Tetris", None), "the Brick: no other emulator at all");
+    }
+
+    /// 27.11.2026, RG556 without a GPU driver: pocket-core refused a 3D game, the retry went to RetroArch, which couldn't
+    /// open its screen either, and the shelf said the ROM may be corrupt. No retry, and the reason is the graphics.
+    #[test]
+    fn a_game_that_needs_the_gpu_on_a_device_without_its_driver_is_not_called_damaged() {
+        let reason = format!("The graphics couldn't start: {NO_GPU}");
+        assert_eq!(reason, NO_GPU_DIAGNOSTIC);
+        assert!(needs_gpu_in(&reason));
+        assert!(!should_retry(false, StartOutcome::NoFrame, false, Some(&reason)), "RetroArch needs the GPU just the same");
+        let in_path = format!("cannot open /roms/n64/{NO_GPU}.z64");
+        assert!(!needs_gpu_in(&in_path), "the phrase inside a ROM path is not pocket-core's graphics diagnostic");
+        assert!(should_retry(false, StartOutcome::NoFrame, false, Some(&in_path)));
+        let soft_override = "The graphics couldn't start: software rendering (POCKET_CORE_SOFTWARE) cannot run a 3D core";
+        assert!(!needs_gpu_in(soft_override), "forced software mode is distinct from a missing driver");
+        assert!(should_retry(false, StartOutcome::NoFrame, false, Some(soft_override)), "a viable retry stays allowed");
+        assert!(should_retry(false, StartOutcome::NoFrame, false, Some("The graphics couldn't start: no EGL configuration.")), "other graphics trouble may still retry");
+        let said = no_gpu_notice("Mario Kart 64");
+        assert!(said.starts_with("Mario Kart 64 didn't start.") && said.contains("graphics driver") && !said.contains("damaged"), "{said}");
     }
 
     #[test]

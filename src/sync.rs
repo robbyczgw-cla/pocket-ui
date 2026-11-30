@@ -75,7 +75,7 @@ const SAVES: Dir = Dir {
     ignore: &[
         "/3ds/azahar",
         "/sync-backups",
-        "/backup",
+        "(?i)/backup",
         "!**/*.srm",
         // The cartridge clock beside the battery save (pocket-core and RetroArch: Pokémon Gold, Silver, Crystal).
         "!**/*.rtc",
@@ -670,6 +670,11 @@ pub fn hold_plan(want: &[&str], held: &[String], cfg: &Config) -> HoldPlan {
 
 /// The folders wanted paused now (set when a game starts and ends, on the UI thread).
 static WANT_HELD: std::sync::Mutex<Vec<&'static str>> = std::sync::Mutex::new(Vec::new());
+/// Extra folders paused while a local save-history restore or recovery is in progress.
+static RESTORE_HELD: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+/// Count of active save-history restores/recoveries (blocks `enable`/`apply_share`/`apply_folders`/`resume`
+/// for the entire restore even when Syncthing was stopped or had no overlapping folders at start).
+static RESTORE_IN_PROGRESS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 /// One `apply_holds` at a time: each takes the latest wish, so a quick end and start come out right.
 static APPLYING: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
@@ -725,9 +730,24 @@ fn write_held(path: &Path, held: &[String]) -> Result<(), String> {
 /// Pauses and resumes our folders as `want_held` asked, keeping `cfg` in step and `held_path` up to date.
 pub fn apply_holds(api: &mut dyn Api, cfg: &mut Config, held_path: &Path) -> Result<(), String> {
     let _one = APPLYING.lock();
-    let want = WANT_HELD.lock().map(|w| w.clone()).unwrap_or_default();
+    if let Some(live) = api.live_folders() {
+        cfg.folders = live?;
+    }
+    apply_holds_locked(api, cfg, held_path)
+}
+
+fn apply_holds_locked(api: &mut dyn Api, cfg: &mut Config, held_path: &Path) -> Result<(), String> {
+    let mut want: Vec<String> = WANT_HELD.lock().map(|w| w.iter().map(|s| (*s).to_string()).collect()).unwrap_or_default();
+    if let Ok(rh) = RESTORE_HELD.lock() {
+        for id in rh.iter() {
+            if !want.contains(id) {
+                want.push(id.clone());
+            }
+        }
+    }
+    let want_refs: Vec<&str> = want.iter().map(String::as_str).collect();
     let before = read_held(held_path);
-    let plan = hold_plan(&want, &before, cfg);
+    let plan = hold_plan(&want_refs, &before, cfg);
     let mut held: Vec<String> = plan.held.iter().filter(|id| !plan.pause.contains(id)).cloned().collect();
     let mut error = None;
     for id in &plan.pause {
@@ -761,15 +781,46 @@ pub fn apply_holds(api: &mut dyn Api, cfg: &mut Config, held_path: &Path) -> Res
 
 /// Why Resume did nothing: a game runs, and its folders stay as its holds want them.
 pub const PLAYING: &str = "Not while a game runs.";
+/// Why Resume did nothing: a local save-history restore or crash recovery still holds folders paused.
+pub const RESTORE_BUSY: &str = "Not while a save restore is waiting.";
+
+/// Whether a save-history restore hold, in-flight restore, or unresolved restore journal is currently active.
+fn restore_hold_active() -> bool {
+    RESTORE_IN_PROGRESS.load(std::sync::atomic::Ordering::Acquire) > 0
+        || RESTORE_HELD.lock().is_ok_and(|rh| !rh.is_empty())
+        || (!crate::proc::mock()
+            && crate::save_history::pending_restore_paths(&crate::save_history::default_root())
+                .map_or(true, |p| p.is_some()))
+}
 
 /// The player chose Resume on a row of Settings › Sync: every paused folder of `share` is resumed, whoever paused it. The only
 /// way pocket-ui resumes a pause it can't prove is its own (docs/SYNC-OWNERSHIP.md); nothing calls it but that choice.
 /// `playing` is asked under the same lock as the game's holds: while a game runs nothing is sent. Returns how many folders
 /// were resumed; they leave `held` too, a refused one stays paused (and ours, if it was).
 pub fn resume_share(api: &mut dyn Api, cfg: &mut Config, share: Share, held_path: &Path, playing: impl FnOnce() -> bool) -> Result<usize, String> {
+    resume_share_checked(api, cfg, share, held_path, playing, || {
+        RESTORE_IN_PROGRESS.load(std::sync::atomic::Ordering::Acquire) > 0
+            || RESTORE_HELD.lock().is_ok_and(|rh| !rh.is_empty())
+    })
+}
+
+fn resume_share_checked(
+    api: &mut dyn Api,
+    cfg: &mut Config,
+    share: Share,
+    held_path: &Path,
+    playing: impl FnOnce() -> bool,
+    restore_busy: impl FnOnce() -> bool,
+) -> Result<usize, String> {
     let _one = APPLYING.lock();
+    if restore_busy() {
+        return Err(RESTORE_BUSY.into());
+    }
     if playing() {
         return Err(PLAYING.into());
+    }
+    if let Some(live) = api.live_folders() {
+        cfg.folders = live?;
     }
     let before = read_held(held_path);
     let mut held = before.clone();
@@ -824,6 +875,11 @@ pub trait Api: Send {
     fn set_paused(&mut self, folder: &str, paused: bool) -> Result<(), String>;
     /// Adds one of our folders, offered to the devices the others are offered to.
     fn add_folder(&mut self, dir: &'static Dir) -> Result<(), String>;
+    /// Optional live folder list from Syncthing's REST API, refreshed under `APPLYING` so pause
+    /// and resume never act on a stale snapshot or Brick's delayed config copy.
+    fn live_folders(&mut self) -> Option<Result<Vec<Folder>, String>> {
+        None
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -993,6 +1049,27 @@ impl CurlApi {
         matches!(self.call("GET", "/rest/noauth/health", None, Duration::from_secs(2)), Ok((200, _)))
     }
 
+    /// Live folder list directly from Syncthing's REST API (`GET /rest/config/folders`), avoiding
+    /// any lag in on-disk config copies (e.g. Brick's periodic RAM→card copy).
+    pub fn live_folders(&self) -> Result<Vec<Folder>, String> {
+        let v = self.get_json("/rest/config/folders")?;
+        let arr = v.as_array().ok_or_else(|| "Syncthing folders answer was not a list".to_string())?;
+        let mut out = Vec::with_capacity(arr.len());
+        for f in arr {
+            let id = f["id"].as_str().unwrap_or_default().to_string();
+            if id.is_empty() {
+                continue;
+            }
+            out.push(Folder {
+                id,
+                label: f["label"].as_str().unwrap_or_default().to_string(),
+                path: f["path"].as_str().unwrap_or_default().to_string(),
+                paused: f["paused"].as_bool().unwrap_or(false),
+            });
+        }
+        Ok(out)
+    }
+
     pub fn snapshot(&mut self, folders: &[String]) -> Snapshot {
         if !self.health() {
             return Snapshot::default();
@@ -1116,6 +1193,10 @@ impl Api for CurlApi {
     fn add_folder(&mut self, dir: &'static Dir) -> Result<(), String> {
         let others = self.other_devices()?;
         self.put_folder(dir, &others)
+    }
+
+    fn live_folders(&mut self) -> Option<Result<Vec<Folder>, String>> {
+        Some(CurlApi::live_folders(self))
     }
 }
 
@@ -1303,6 +1384,10 @@ mod imp {
     /// Writes our script and drop-in, sets ROCKNIX's `syncthing.enabled` (so that it starts at boot too) and
     /// (re)starts the service. Returns the web interface password.
     pub fn enable() -> Result<String, String> {
+        let _one = APPLYING.lock();
+        if restore_hold_active() {
+            return Err(RESTORE_BUSY.into());
+        }
         let pw = crate::secret::load_or_create(Path::new(PASSWORD_PATH)).map_err(|e| e.to_string())?;
         crate::fsutil::write_atomic(Path::new(SCRIPT_PATH), start_script().as_bytes()).map_err(|e| e.to_string())?;
         {
@@ -1366,6 +1451,10 @@ pub fn apply_folders(prefs: &Prefs) -> Result<(), String> {
         }
         std::thread::sleep(Duration::from_millis(500));
     };
+    let _one = APPLYING.lock();
+    if restore_hold_active() {
+        return Err(RESTORE_BUSY.into());
+    }
     let mut api = CurlApi::new(&cfg);
     let others = api.other_devices()?;
     for share in Share::ALL {
@@ -1396,6 +1485,10 @@ fn put_dir(api: &mut CurlApi, dir: &Dir, others: &[String]) -> Result<(), String
 
 /// Switches one share on or off while Syncthing runs.
 pub fn apply_share(share: Share, on: bool) -> Result<(), String> {
+    let _one = APPLYING.lock();
+    if restore_hold_active() {
+        return Err(RESTORE_BUSY.into());
+    }
     let cfg = Config::read()?;
     let mut api = CurlApi::new(&cfg);
     let others = if on { api.other_devices()? } else { Vec::new() };
@@ -1429,10 +1522,15 @@ pub fn resume(share: Share) -> Result<usize, String> {
     if !api.health() {
         return Err("Syncthing isn't answering.".into());
     }
-    // A game's holds wanted (pocket-core, RetroArch), or a standalone emulator still running after a restart. The explorer's
-    // made-up card (`POCKETUI_MOCK`) asks only the first: other tests' emulators may run on the same computer.
+    // Checked inside `resume_share` under `APPLYING.lock()` alongside live folder refresh so a
+    // racing `hold_for_restore` or pending restore journal can never be bypassed.
     let playing = || WANT_HELD.lock().is_ok_and(|w| !w.is_empty()) || (!crate::proc::mock() && crate::standalone::emulator_running());
-    resume_share(&mut api, &mut cfg, share, &on_card(HELD_PATH), playing)
+    let resumed = resume_share_checked(&mut api, &mut cfg, share, &on_card(HELD_PATH), playing, restore_hold_active)?;
+    #[cfg(feature = "brick")]
+    if resumed > 0 && !crate::proc::mock() {
+        let _ = flush_brick_syncthing_config(&[]);
+    }
+    Ok(resumed)
 }
 
 /// A game of `system` starts: pauses the folders it writes (its battery saves and states, and a standalone
@@ -1452,6 +1550,29 @@ pub fn hold_for_game(prefs: &Prefs, system: &str) {
     });
 }
 
+/// Whether a Syncthing process or service is currently alive (covers systemd on ROCKNIX,
+/// `brick-syncthing` on TrimUI Brick, and any directly-launched `syncthing` daemon).
+fn syncthing_process_alive() -> bool {
+    if running() {
+        return true;
+    }
+    #[cfg(target_os = "linux")]
+    if let Ok(rd) = std::fs::read_dir("/proc") {
+        for entry in rd.flatten() {
+            let name = entry.file_name();
+            if !name.to_str().is_some_and(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())) {
+                continue;
+            }
+            if let Ok(comm) = std::fs::read_to_string(entry.path().join("comm")) {
+                if comm.trim() == "syncthing" {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
 /// At start: folders still paused from a game pocket-ui never saw end are resumed once that emulator has ended
 /// (it outlives a pocket-ui that stopped) and Syncthing answers.
 pub fn release_leftover_holds() {
@@ -1459,16 +1580,330 @@ pub fn release_leftover_holds() {
         return;
     }
     std::thread::spawn(|| recover_leftover_holds(|| {
-        if !crate::standalone::emulator_running() {
+        let pending_restore = crate::save_history::pending_restore_paths(&crate::save_history::default_root())
+            .map_or(true, |p| p.is_some());
+        if !crate::standalone::emulator_running() && !pending_restore {
             if let Ok(mut cfg) = Config::read() {
                 let mut api = CurlApi::new(&cfg);
                 if api.health() {
-                    return Some(apply_holds(&mut api, &mut cfg, Path::new(HELD_PATH)));
+                    let res = apply_holds(&mut api, &mut cfg, Path::new(HELD_PATH));
+                    #[cfg(feature = "brick")]
+                    if res.is_ok() {
+                        let _ = flush_brick_syncthing_config(&[]);
+                    }
+                    return Some(res);
                 }
             }
         }
         None
     }, || std::thread::sleep(Duration::from_secs(5))));
+}
+
+/// Normalize a path (expanding leading `~/` and canonicalizing its deepest existing ancestor)
+/// so Syncthing folder paths and save/state targets can be compared across symlinks.
+fn resolve_overlap_path(raw: &Path) -> PathBuf {
+    let expanded = match raw.to_str().and_then(|s| s.strip_prefix("~/")) {
+        Some(rest) => {
+            let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/storage"));
+            home.join(rest)
+        }
+        None if raw == Path::new("~") => {
+            std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/storage"))
+        }
+        None => raw.to_path_buf(),
+    };
+    let mut cur = expanded.as_path();
+    let mut tail = Vec::new();
+    loop {
+        if let Ok(canon) = std::fs::canonicalize(cur) {
+            let mut out = canon;
+            for part in tail.into_iter().rev() {
+                out.push(part);
+            }
+            return out;
+        }
+        match (cur.parent(), cur.file_name()) {
+            (Some(p), Some(name)) => {
+                tail.push(name.to_os_string());
+                cur = p;
+            }
+            _ => return expanded,
+        }
+    }
+}
+
+/// Resolved paths of all folders currently configured in Syncthing's `config.xml` (empty if
+/// Syncthing is not configured or under mock; `Err` if `config.xml` exists but cannot be read, or
+/// if Syncthing is alive/boot-enabled without a readable config).
+/// Used by `save_history::check_sync_isolation` so Syncthing folders with a custom `markerName`
+/// (no `.stfolder` on disk) are still verified for `.stignore` isolation.
+pub fn configured_folder_roots() -> Result<Vec<PathBuf>, String> {
+    if crate::proc::mock() {
+        return Ok(Vec::new());
+    }
+    let alive = syncthing_process_alive();
+    let boot_enabled = syncthing_boot_enabled()?;
+    let must_read = alive || boot_enabled;
+    match std::fs::symlink_metadata(CONFIG_XML) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            if must_read {
+                return Err("Syncthing is running without a readable config".into());
+            }
+            return Ok(Vec::new());
+        }
+        Err(e) => return Err(format!("could not inspect Syncthing config: {e}")),
+        Ok(_) => {}
+    }
+    let mut cfg = Config::read().map_err(|e| format!("could not read Syncthing config: {e}"))?;
+    let api = CurlApi::new(&cfg);
+    if api.health() {
+        cfg.folders = api.live_folders()?;
+    } else if alive {
+        return Err("Syncthing is running but did not answer".into());
+    }
+    Ok(cfg
+        .folders
+        .into_iter()
+        .filter(|f| !f.path.trim().is_empty())
+        .map(|f| resolve_overlap_path(Path::new(&f.path)))
+        .collect())
+}
+
+/// Every Syncthing folder in `cfg` whose root overlaps any of `targets` (accounting for symlinks,
+/// Linux bind-mounts, FAT32 case variants, and parent directories above mountpoints via
+/// `save_history::rel_under_on_mounts`).
+fn overlapping_folders_with_mounts(
+    cfg: &Config,
+    targets: &[&Path],
+    mounts: &[crate::save_history::MountEntry],
+) -> Vec<String> {
+    let resolved_targets: Vec<PathBuf> = targets.iter().map(|p| resolve_overlap_path(p)).collect();
+    let mut ids = Vec::new();
+    for f in &cfg.folders {
+        if f.path.trim().is_empty() {
+            continue;
+        }
+        let fp = resolve_overlap_path(Path::new(&f.path));
+        let overlaps = resolved_targets.iter().any(|t| {
+            crate::save_history::rel_under_on_mounts(t, &fp, mounts).is_some()
+                || crate::save_history::rel_under_on_mounts(&fp, t, mounts).is_some()
+        });
+        if overlaps && !ids.contains(&f.id) {
+            ids.push(f.id.clone());
+        }
+    }
+    ids
+}
+
+fn overlapping_folders(cfg: &Config, targets: &[&Path]) -> Result<Vec<String>, String> {
+    if cfg.folders.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mounts = crate::save_history::read_mountinfo()?;
+    Ok(overlapping_folders_with_mounts(cfg, targets, &mounts))
+}
+
+/// On TrimUI Brick, flush Syncthing's live RAM `config.xml` synchronously to the SD card via
+/// `brick-syncthing sync` (serialized via `flock` against the periodic watcher), `fsync` both the
+/// file and its parent directory, and verify every folder in `expected_paused` is persisted as
+/// `paused=true` on the card so a power cut cannot reboot Syncthing with unpaused folders.
+#[cfg(feature = "brick")]
+fn flush_brick_syncthing_config(expected_paused: &[String]) -> Result<(), String> {
+    let st = crate::proc::status_with_timeout(
+        std::process::Command::new("brick-syncthing").arg("sync"),
+        Duration::from_secs(10),
+    )
+    .map_err(|e| format!("could not save Syncthing pause to card: {e}"))?;
+    if !st.success() {
+        return Err("could not save Syncthing pause to card".into());
+    }
+    let cfg_path = Path::new(CONFIG_XML);
+    if let Ok(f) = std::fs::File::open(cfg_path) {
+        f.sync_all().map_err(|e| format!("could not save Syncthing pause to card: {e}"))?;
+    } else if !expected_paused.is_empty() {
+        return Err("could not verify Syncthing pause on card".into());
+    }
+    if let Some(dir) = cfg_path.parent() {
+        if let Ok(d) = std::fs::File::open(dir) {
+            d.sync_all().map_err(|e| format!("could not save Syncthing pause to card: {e}"))?;
+        }
+    }
+    if !expected_paused.is_empty() {
+        let on_disk = Config::read().map_err(|e| format!("could not verify Syncthing pause on card: {e}"))?;
+        if !expected_paused.iter().all(|id| on_disk.folder(id).is_some_and(|f| f.paused)) {
+            return Err("could not verify Syncthing pause on card".into());
+        }
+    }
+    Ok(())
+}
+
+fn hold_for_restore_with(
+    api: &mut dyn Api,
+    cfg: &mut Config,
+    targets: &[&Path],
+    held_path: &Path,
+    had_pending_journal: bool,
+    after_pause: impl FnOnce(&[String]) -> Result<(), String>,
+) -> Result<bool, String> {
+    let _one = APPLYING.lock();
+    if let Some(live) = api.live_folders() {
+        cfg.folders = live?;
+    }
+    let ids = overlapping_folders(cfg, targets)?;
+    if ids.is_empty() {
+        return Ok(false);
+    }
+    let before = read_held(held_path);
+    let prev_rh = RESTORE_HELD.lock().map(|rh| rh.clone()).unwrap_or_default();
+    if let Ok(mut rh) = RESTORE_HELD.lock() {
+        for id in &ids {
+            if !rh.contains(id) {
+                rh.push(id.clone());
+            }
+        }
+    }
+    if let Err(e) = apply_holds_locked(api, cfg, held_path).and_then(|()| after_pause(&ids)) {
+        // Restore only what was already held before this failed call: never resume folders that
+        // were already held for an existing pending restore journal.
+        let mut keep = prev_rh;
+        if had_pending_journal {
+            for id in before {
+                if !keep.contains(&id) {
+                    keep.push(id);
+                }
+            }
+        }
+        if let Ok(mut rh) = RESTORE_HELD.lock() {
+            *rh = keep;
+        }
+        let _ = apply_holds_locked(api, cfg, held_path);
+        return Err(e);
+    }
+    Ok(true)
+}
+
+fn release_restore_hold_with(api: &mut dyn Api, cfg: &mut Config, held_path: &Path) -> Result<(), String> {
+    if let Ok(mut rh) = RESTORE_HELD.lock() {
+        rh.clear();
+    }
+    apply_holds(api, cfg, held_path)
+}
+
+/// Active Syncthing folder hold acquired for a local save-history restore or recovery.
+/// Keeps `RESTORE_IN_PROGRESS` armed for the entire restore even when Syncthing was stopped or had
+/// no overlapping folders at start. Call [`RestoreHold::finish`] once done (`keep_held = true`
+/// when a restore journal remains pending on disk so Syncthing stays paused until recovery succeeds).
+pub struct RestoreHold {
+    active: bool,
+    in_progress: bool,
+}
+
+impl RestoreHold {
+    fn release_now(&mut self) {
+        if let Ok(mut cfg) = Config::read() {
+            let mut api = CurlApi::new(&cfg);
+            if api.health() {
+                if let Err(e) = release_restore_hold_with(&mut api, &mut cfg, Path::new(HELD_PATH)) {
+                    eprintln!("sync: could not resume folders after restore: {e}");
+                } else {
+                    #[cfg(feature = "brick")]
+                    let _ = flush_brick_syncthing_config(&[]);
+                }
+                return;
+            }
+        }
+        // Live Syncthing state unavailable right now: drop the in-memory wish, leave HELD_PATH
+        // intact so `release_leftover_holds` / next game end resumes the paused folders cleanly.
+        if let Ok(mut rh) = RESTORE_HELD.lock() {
+            rh.clear();
+        }
+    }
+
+    fn end_in_progress(&mut self) {
+        if self.in_progress {
+            self.in_progress = false;
+            RESTORE_IN_PROGRESS.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+        }
+    }
+
+    pub fn finish(mut self, keep_held: bool) {
+        if self.active && !keep_held {
+            self.active = false;
+            self.release_now();
+        } else {
+            self.active = false;
+        }
+        self.end_in_progress();
+    }
+}
+
+impl Drop for RestoreHold {
+    fn drop(&mut self) {
+        if self.active {
+            self.active = false;
+            self.release_now();
+        }
+        self.end_in_progress();
+    }
+}
+
+/// Whether Syncthing is enabled to autostart at boot (`syncthing.enabled=1` in `system.cfg`,
+/// matching both ROCKNIX's `system_cfg::value` and Brick's `start.sh` `grep '^syncthing.enabled=1'`,
+/// including lines with trailing whitespace). Fails closed if `system.cfg` exists but cannot be read.
+fn syncthing_boot_enabled() -> Result<bool, String> {
+    match std::fs::read_to_string("/storage/.config/system/configs/system.cfg") {
+        Ok(text) => Ok(
+            crate::system_cfg::value(&text, "syncthing.enabled").is_some_and(|v| v.trim() == "1")
+                || text.lines().any(|l| l.trim_start().starts_with("syncthing.enabled=1")),
+        ),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(format!("could not read system.cfg: {e}")),
+    }
+}
+
+/// Pause any running Syncthing folder overlapping `targets` before a save-history restore so
+/// Syncthing cannot replace active saves between `BeforeRestore` backup and journal commit.
+/// Arms `RESTORE_IN_PROGRESS` under `APPLYING` before inspecting Syncthing (blocking `enable`,
+/// `apply_share`, `apply_folders`, and `resume` for the entire restore even if Syncthing was off),
+/// uses Syncthing's live REST folder list under `APPLYING`, flushes and verifies Brick's card
+/// config before returning, and fails closed if Syncthing is alive or boot-enabled and cannot be
+/// queried or paused.
+pub fn hold_for_restore(targets: &[&Path], had_pending_journal: bool) -> Result<RestoreHold, String> {
+    if crate::proc::mock() {
+        return Ok(RestoreHold { active: false, in_progress: false });
+    }
+    {
+        let _one = APPLYING.lock();
+        RESTORE_IN_PROGRESS.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+    }
+    let mut guard = RestoreHold { active: false, in_progress: true };
+    let alive = syncthing_process_alive();
+    let boot_enabled = syncthing_boot_enabled()?;
+    let must_pause = alive || boot_enabled;
+    match std::fs::symlink_metadata(CONFIG_XML) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            if must_pause {
+                return Err("Syncthing is running without a readable config".into());
+            }
+            return Ok(guard);
+        }
+        Err(e) => return Err(format!("could not inspect Syncthing config: {e}")),
+        Ok(_) => {}
+    }
+    let mut cfg = Config::read().map_err(|e| format!("could not read Syncthing config: {e}"))?;
+    let mut api = CurlApi::new(&cfg);
+    if !api.health() {
+        if must_pause {
+            return Err("Syncthing is running but did not answer".into());
+        }
+        return Ok(guard);
+    }
+    #[cfg(feature = "brick")]
+    let after_pause = flush_brick_syncthing_config;
+    #[cfg(not(feature = "brick"))]
+    let after_pause = |_: &[String]| Ok(());
+    guard.active = hold_for_restore_with(&mut api, &mut cfg, targets, Path::new(HELD_PATH), had_pending_journal, after_pause)?;
+    Ok(guard)
 }
 
 // Keep the startup worker's retry rule separate from system discovery, so interruption and
@@ -1967,14 +2402,43 @@ mod tests {
             }
         }
         for line in stignore.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with("//")) {
-            let (share, pat) = line.strip_prefix('!').map_or((false, line), |p| (true, p));
+            let mut pat = line;
+            let mut share = false;
+            let mut ci = false;
+            let mut deletable = false;
+            loop {
+                if !ci {
+                    if let Some(rest) = pat.strip_prefix("(?i)") {
+                        ci = true;
+                        pat = rest;
+                        continue;
+                    }
+                }
+                if !deletable {
+                    if let Some(rest) = pat.strip_prefix("(?d)") {
+                        deletable = true;
+                        pat = rest;
+                        continue;
+                    }
+                }
+                if !share {
+                    if let Some(rest) = pat.strip_prefix('!') {
+                        share = true;
+                        pat = rest;
+                        continue;
+                    }
+                }
+                break;
+            }
+            let target = if ci { path.to_ascii_lowercase() } else { path.to_string() };
+            let pat = if ci { pat.to_ascii_lowercase() } else { pat.to_string() };
             let pats = match pat.strip_prefix('/') {
                 Some(rooted) => vec![rooted.to_string()],
-                None => vec![pat.to_string(), format!("**/{pat}")],
+                None => vec![pat.clone(), format!("**/{pat}")],
             };
             if pats
                 .iter()
-                .any(|p| glob(p.as_bytes(), path.as_bytes()) || glob(format!("{p}/**").as_bytes(), path.as_bytes()))
+                .any(|p| glob(p.as_bytes(), target.as_bytes()) || glob(format!("{p}/**").as_bytes(), target.as_bytes()))
             {
                 return !share;
             }
@@ -2102,6 +2566,8 @@ mod tests {
                 ("sync-backups/2026-10-25/gba/Pokemon Emerald.srm", false),
                 ("sync-backups/2026-10-25/ps2/Mcd001.ps2", false),
                 ("backup/pocket-ui-saves/2026-10-25_1200/files/roms/gba/Pokemon Emerald.srm", false),
+                ("backup/pocket-ui-history/saves/gba/Pokemon Emerald.srm", false),
+                ("Backup/pocket-ui-history/saves/gba/Pokemon Emerald.srm", false),
                 ("3ds/azahar/sdmc/Nintendo 3DS/0/0/title/00040000/1/data/00000001/game.sav", false),
                 ("ps2/Mcd001.ps2", false),
                 ("bios/GC/MemoryCardA.USA.raw", false),
@@ -2333,8 +2799,12 @@ mod tests {
         }
     }
 
+    /// Serialize tests that inspect or mutate process-global `RESTORE_HELD` / `RESTORE_IN_PROGRESS`.
+    static TEST_RESTORE_LOCK: Mutex<()> = Mutex::new(());
+
     #[test]
     fn resume_on_a_row_resumes_every_paused_folder_of_it_ours_or_not() {
+        let _guard = TEST_RESTORE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let dir = TestDir::new("sync-resume");
         let held = dir.join("held");
         // GameCube cards paused by us (a crash before the game's end), Wii saves paused by someone else or in the gap before
@@ -2355,6 +2825,7 @@ mod tests {
 
     #[test]
     fn resume_is_refused_while_a_game_runs_and_a_refusal_keeps_what_failed_paused_and_ours() {
+        let _guard = TEST_RESTORE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let dir = TestDir::new("sync-resume-refused");
         let held = dir.join("held");
         std::fs::write(&held, "pocket-gc-cards\npocket-wii-saves\n").unwrap();
@@ -2369,6 +2840,121 @@ mod tests {
         assert_eq!(r, Err("pause pocket-wii-saves: HTTP 500".to_string()));
         assert_eq!(std::fs::read_to_string(&held).unwrap(), "pocket-wii-saves\n");
         assert!(!c.folder("pocket-gc-cards").unwrap().paused && c.folder("pocket-wii-saves").unwrap().paused);
+    }
+
+    #[test]
+    fn hold_for_restore_pauses_overlapping_folders_fails_closed_and_preserves_manual_pauses() {
+        let _guard = TEST_RESTORE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = TestDir::new("sync-restore-hold");
+        let saves_dir = dir.join("roms");
+        let states_dir = dir.join("states");
+        let manual_dir = dir.join("roms/gba");
+        let other_dir = dir.join("bios");
+        std::fs::create_dir_all(&manual_dir).unwrap();
+        std::fs::create_dir_all(&states_dir).unwrap();
+        std::fs::create_dir_all(&other_dir).unwrap();
+        let held = dir.join("held");
+        let make_cfg = || Config {
+            api_key: String::new(),
+            gui_address: String::new(),
+            gui_tls: false,
+            gui_user: String::new(),
+            gui_password_set: false,
+            device_id: String::new(),
+            devices: Vec::new(),
+            folders: vec![
+                Folder { id: "restore-saves".into(), label: "Saves".into(), path: saves_dir.display().to_string(), paused: false },
+                Folder { id: "restore-states".into(), label: "States".into(), path: states_dir.display().to_string(), paused: false },
+                Folder { id: "restore-manual".into(), label: "Manual".into(), path: manual_dir.display().to_string(), paused: true },
+                Folder { id: "restore-bios".into(), label: "BIOS".into(), path: other_dir.display().to_string(), paused: false },
+            ],
+        };
+        let target_sram = manual_dir.join("Zelda.srm");
+        let targets = [saves_dir.as_path(), states_dir.as_path(), target_sram.as_path()];
+
+        // Fail closed when pausing any overlapping folder fails, undoing partial pauses.
+        let mut cfg = make_cfg();
+        let mut failing_api = Resumer { refuse: vec!["restore-states"], ..Resumer::default() };
+        assert!(hold_for_restore_with(&mut failing_api, &mut cfg, &targets, &held, false, |_| Ok(())).is_err());
+        assert!(!cfg.folder("restore-saves").unwrap().paused, "partial pause rolled back on error");
+        assert!(cfg.folder("restore-manual").unwrap().paused, "manual pause untouched");
+        assert!(!holds_left(&held));
+
+        // Fail closed if persisting the paused config to card (Brick) fails: rolls back newly paused folders.
+        let mut cfg = make_cfg();
+        let mut api = Resumer::default();
+        assert!(hold_for_restore_with(&mut api, &mut cfg, &targets, &held, false, |_| Err("flush failed".into())).is_err());
+        assert!(!cfg.folder("restore-saves").unwrap().paused);
+        assert!(!cfg.folder("restore-states").unwrap().paused);
+        assert!(!holds_left(&held));
+
+        // When a restore journal was ALREADY pending and `restore-saves` was already held on disk,
+        // a failed pause of `restore-states` must NOT release `restore-saves`.
+        let mut cfg = make_cfg();
+        cfg.set_paused("restore-saves", true);
+        std::fs::write(&held, "restore-saves\n").unwrap();
+        let mut failing_api = Resumer { refuse: vec!["restore-states"], ..Resumer::default() };
+        assert!(hold_for_restore_with(&mut failing_api, &mut cfg, &targets, &held, true, |_| Ok(())).is_err());
+        assert!(cfg.folder("restore-saves").unwrap().paused, "pre-existing hold kept paused while journal pending");
+        assert_eq!(read_held(&held), vec!["restore-saves"]);
+        release_restore_hold_with(&mut Resumer::default(), &mut cfg, &held).unwrap();
+        assert!(!holds_left(&held));
+
+        // Happy path: overlapping unpaused folders are paused; BIOS is untouched; manual pause stays manual.
+        let mut cfg = make_cfg();
+        let mut api = Resumer::default();
+        assert_eq!(hold_for_restore_with(&mut api, &mut cfg, &targets, &held, false, |_| Ok(())), Ok(true));
+        assert!(cfg.folder("restore-saves").unwrap().paused);
+        assert!(cfg.folder("restore-states").unwrap().paused);
+        assert!(cfg.folder("restore-manual").unwrap().paused);
+        assert!(!cfg.folder("restore-bios").unwrap().paused);
+
+        // Settings > Sync Resume is refused while a restore hold is active.
+        let mut share_cfg = with_folders(&[("pocket-saves", true)]);
+        assert_eq!(
+            resume_share(&mut Resumer::default(), &mut share_cfg, Share::Saves, &held, || false),
+            Err(RESTORE_BUSY.into())
+        );
+
+        // Release resumes only the folders we paused, never the manually-paused one.
+        release_restore_hold_with(&mut api, &mut cfg, &held).unwrap();
+        assert!(!cfg.folder("restore-saves").unwrap().paused);
+        assert!(!cfg.folder("restore-states").unwrap().paused);
+        assert!(cfg.folder("restore-manual").unwrap().paused, "manual pause never resumed");
+        assert!(!holds_left(&held));
+
+        // Even with no folders paused (e.g. Syncthing stopped at start), `RestoreHold` keeps
+        // `RESTORE_IN_PROGRESS` armed so `enable`/`apply_share`/`resume` stay blocked until finish.
+        RESTORE_IN_PROGRESS.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        let in_flight = RestoreHold { active: false, in_progress: true };
+        assert_eq!(
+            resume_share(&mut Resumer::default(), &mut share_cfg, Share::Saves, &held, || false),
+            Err(RESTORE_BUSY.into())
+        );
+        in_flight.finish(false);
+        assert_eq!(RESTORE_IN_PROGRESS.load(std::sync::atomic::Ordering::Acquire), 0);
+
+        // Brick FAT32 bind-mount case variants (`/mnt/SDCARD/roms` vs `/storage/roms/gba/Zelda.srm`)
+        // and parent shares above the mountpoint (`/mnt`) must be detected even if another mount
+        // line in `/proc/self/mountinfo` contains invalid UTF-8 bytes.
+        let mut raw_mi = Vec::new();
+        raw_mi.extend_from_slice(b"20 1 8:1 / /mnt/bad\xffmount rw - ext4 /dev/sda1 rw\n");
+        raw_mi.extend_from_slice(
+            b"21 1 179:1 / /mnt/SDCARD rw,sync - vfat /dev/mmcblk1p1 rw\n22 1 179:1 /Roms /storage/roms rw,sync - vfat /dev/mmcblk1p1 rw\n",
+        );
+        let mounts = crate::save_history::parse_mountinfo(&raw_mi).unwrap();
+        let fat_cfg = Config {
+            folders: vec![
+                Folder { id: "lower-roms".into(), label: "Lower".into(), path: "/mnt/SDCARD/roms".into(), paused: false },
+                Folder { id: "mnt-root".into(), label: "Mnt".into(), path: "/mnt".into(), paused: false },
+                Folder { id: "other".into(), label: "Other".into(), path: "/mnt/SDCARD/Bios".into(), paused: false },
+            ],
+            ..make_cfg()
+        };
+        let ids = overlapping_folders_with_mounts(&fat_cfg, &[Path::new("/storage/roms/gba/Zelda.srm")], &mounts);
+        assert!(ids.contains(&"lower-roms".to_string()), "FAT32 case-variant bind-mount overlapped: {ids:?}");
+        assert!(ids.contains(&"mnt-root".to_string()), "parent-of-mountpoint overlapped: {ids:?}");
+        assert!(!ids.contains(&"other".to_string()), "unrelated BIOS folder untouched: {ids:?}");
     }
 
     mod ownership {

@@ -1966,7 +1966,7 @@ fn the_updates_page_in_android_s_handheld_view_by_the_pad_in_every_language() {
         assert_eq!(page.at, "settings:Updates", "{lang}: A on {row} opens the page");
         assert_eq!(page.focused().as_deref(), Some(install), "{lang}: the offer first:\n{}", page.text());
         let rows = walk_rows(&mut ui, &page);
-        assert_eq!(rows.len(), 3, "{lang}: the offer, Check again and the switch, no card row on Android: {rows:?}");
+        assert_eq!(rows.len(), 4, "{lang}: the offer, Check again and both switches, no card row on Android: {rows:?}");
         let ask = ui.settled(&["a"]).unwrap();
         assert_eq!(ask.focused().as_deref(), Some(now), "{lang}: A asks first:\n{}", ask.text());
         assert!(ask.text().contains(closes), "{lang}: the question says pocket-ui closes and how to come back:\n{}", ask.text());
@@ -2540,6 +2540,12 @@ fn paused_syncthing(card: &Card) -> PathBuf {
 for a; do url=$a; done
 case "$url" in
   */rest/noauth/health) printf '{{"status":"OK"}}\n200' ;;
+  */rest/config/folders)
+    p_saves=false; p_gc=false; p_wii=false
+    grep -q 'id="pocket-saves".*<paused>true<' '{cfg}' && p_saves=true
+    grep -q 'id="pocket-gc-cards".*<paused>true<' '{cfg}' && p_gc=true
+    grep -q 'id="pocket-wii-saves".*<paused>true<' '{cfg}' && p_wii=true
+    printf '[{{"id":"pocket-saves","label":"pocket-saves","path":"/storage/pocket-saves","paused":%s}},{{"id":"pocket-gc-cards","label":"pocket-gc-cards","path":"/storage/pocket-gc-cards","paused":%s}},{{"id":"pocket-wii-saves","label":"pocket-wii-saves","path":"/storage/pocket-wii-saves","paused":%s}}]\n200' "$p_saves" "$p_gc" "$p_wii" ;;
   */rest/config/folders/*)
     id=${{url##*/}}
     case "$*" in *'"paused":false'*) ;; *) printf '\n400'; exit 0 ;; esac

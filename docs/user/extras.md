@@ -199,7 +199,9 @@ On the standalone TrimUI card, accept the one-time **Get PortMaster (~300 MB, on
 and at least 700 MiB free; B cancels while keeping checkpoints; pauses during games; survives pocket-ui updates and offers
 **Update PortMaster** when updated). On the original TrimUI Brick, staging writes gently to protect the SD card (~2.5
 minutes for 277 MB; **Preparing PortMaster…** shows live MB progress, B still cancels). Controls belong to each port
-(original Brick has no sticks; MENU opens the pause menu).
+(original Brick has no sticks; MENU opens the pause menu). Installing a game also fetches a few small helper libraries the Brick's own
+system lacks (about 6 MB, once), so Love2D and GameMaker games start; a port installed earlier that won't start gets them
+when you install any game, or install it again.
 
 Port saves live in `Roms/ports/<game>` or `pocket-ui/storage/home` on TrimUI. Back up both folders when backing up ports
 (ports use in-game saving rather than universal save states). On TrimUI, press **X** on the PortMaster row (then A) to

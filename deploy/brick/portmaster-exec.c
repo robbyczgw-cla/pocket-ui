@@ -27,6 +27,83 @@ static void forward(int sig) { stopping = 1; if (child_pid > 0) kill(child_pid, 
 static int removed(const char *p, const struct stat *st, int kind, struct FTW *ftw) {
     (void)st; (void)kind; (void)ftw; return remove(p);
 }
+/* The kernel's mount table; a test points it at a fixture file. */
+static const char *mount_table = "/proc/self/mounts";
+
+/* Mount points in /proc/self/mounts escape space, tab, newline and backslash as \ooo. */
+static void unescape_mount(char *text) {
+    char *out = text;
+    for (char *in = text; *in; ++in) {
+        if (in[0] == '\\' && in[1] >= '0' && in[1] <= '3' && in[2] >= '0' && in[2] <= '7' && in[3] >= '0' && in[3] <= '7') {
+            *out++ = (char)((in[1] - '0') * 64 + (in[2] - '0') * 8 + (in[3] - '0'));
+            in += 3;
+        } else {
+            *out++ = *in;
+        }
+    }
+    *out = 0;
+}
+
+/* The `skip`-th most recent mount (the table lists them in mount order) at or below the private root: 1 found,
+ * 0 none, -1 when the table can't be read completely. Split on spaces only: Linux escapes space, tab, newline and
+ * backslash in mount points but leaves other characters as they are, so a scanf field would cut a name. */
+static int latest_below(const char *root, int skip, char *found) {
+    FILE *table = fopen(mount_table, "r");
+    if (!table) return -1;
+    char line[4 * PATH_MAX], seen[8][PATH_MAX];
+    size_t base = strlen(root);
+    int count = 0, result = 0;
+    if (skip < 0 || skip >= 8) { fclose(table); return -1; }
+    while (fgets(line, sizeof line, table)) {
+        size_t n = strlen(line);
+        if (!n || line[n - 1] != '\n') { result = -1; break; }  // a cut record: never read as "nothing left"
+        line[n - 1] = 0;
+        char *point = strchr(line, ' ');
+        char *end = point ? strchr(point + 1, ' ') : NULL;
+        if (!end) { result = -1; break; }
+        *end = 0;
+        unescape_mount(++point);
+        size_t len = strlen(point);
+        if (len < base || strncmp(point, root, base) || (point[base] && point[base] != '/')) continue;
+        if (len >= PATH_MAX) { result = -1; break; }
+        strcpy(seen[count++ % 8], point);  // the last eight, newest at (count - 1) % 8
+    }
+    if (ferror(table)) result = -1;
+    fclose(table);
+    if (result < 0) return -1;
+    if (skip >= count) return count ? 2 : 0;
+    strcpy(found, seen[(count - 1 - skip) % 8]);
+    return 1;
+}
+
+/* Undo the private root. Our binds are detached, and so is anything the port's own script mounted inside it (a
+ * runtime squashfs on the private /tmp, Rockbox's `bind_directories /tmp/rockbox $GAMEDIR`): only those are not in
+ * `mounts`. Newest first, so a mount that covers another goes before it, without following a symlink at the last
+ * step, lazily, as a port may still hold files open. The tree is removed only when no mount is left below the root and
+ * the root is still the folder made on the run directory's filesystem; the walk never crosses into another filesystem.
+ * So a failed unmount never turns into deleting card data through a live bind. */
+static int undo_root(const char *root) {
+    char point[PATH_MAX];
+    int left = 1, skip = 0;
+    // Newest first; one that can't be reached (a moved mount hides it) is passed over until an older one is detached.
+    for (int tries = 0; tries < 4096 && (left = latest_below(root, skip, point)) == 1; ++tries) {
+        if (umount2(point, MNT_DETACH | UMOUNT_NOFOLLOW)) skip++; else skip = 0;
+    }
+    if (left != 0) {
+        perror("port root unmount");
+        // Without a complete, empty table only our own binds go, and nothing is deleted.
+        while (mounted) umount2(mounts[--mounted], MNT_DETACH | UMOUNT_NOFOLLOW);
+        fputs("PortMaster: a mount is still inside the port root; it is kept\n", stderr);
+        return -1;
+    }
+    mounted = 0;
+    char up[PATH_MAX];
+    struct stat folder, parent;
+    if (snprintf(up, sizeof up, "%s/..", root) >= (int)sizeof up || lstat(root, &folder) || stat(up, &parent)
+        || !S_ISDIR(folder.st_mode) || folder.st_dev != parent.st_dev) return -1;
+    nftw(root, removed, 16, FTW_DEPTH | FTW_PHYS | FTW_MOUNT);
+    return 0;
+}
 static int path(char *out, const char *base, const char *name) {
     if (snprintf(out, PATH_MAX, "%s/%s", base, name) >= PATH_MAX) { errno = ENAMETOOLONG; return -1; }
     return 0;
@@ -40,6 +117,24 @@ static int link_path(const char *root, const char *name, const char *target) {
     char to[PATH_MAX]; if (path(to, root, name)) return -1;
     return symlink(target, to);
 }
+/* The firmware's ALSA config, replaced inside the private root only; a test points it at a fixture. */
+static const char *firmware_asound = "/etc/asound.conf";
+/* `out` = the firmware's ALSA config, then ours (later definitions win, `pcm.!default` replaces the firmware's). */
+static int merge_alsa(const char *out, const char *firmware, const char *ours) {
+    FILE *to = fopen(out, "w"); if (!to) return -1;
+    const char *parts[] = {firmware, ours};
+    char buffer[8192]; int failed = 0;
+    for (int i = 0; i < 2 && !failed; ++i) {
+        FILE *from = fopen(parts[i], "r"); if (!from) { failed = 1; break; }
+        size_t n;
+        while ((n = fread(buffer, 1, sizeof buffer, from)) > 0) if (fwrite(buffer, 1, n, to) != n) { failed = 1; break; }
+        if (ferror(from)) failed = 1;
+        fclose(from);
+        if (fputc('\n', to) == EOF) failed = 1;
+    }
+    return fclose(to) || failed ? -1 : 0;
+}
+
 static int setup(const char *root, const char *app) {
     char dest[PATH_MAX], source[PATH_MAX], bin[PATH_MAX];
     const char *dirs[] = {"usr", "lib", "etc", "dev", "proc", "sys", "host-bin", "bin", "tmp", "tmp/shm", "opt", "mnt", "storage", NULL};
@@ -49,6 +144,17 @@ static int setup(const char *root, const char *app) {
     const char *shared[] = {"usr", "lib", "etc", "dev", "proc", "sys", NULL};
     for (int i = 0; shared[i]; ++i) {
         if (path(source, "", shared[i]) || path(dest, root, shared[i]) || bind(source, dest)) return -1;
+    }
+    // Ports open ALSA's "default"; the firmware's is a second mixer on the chip pocket-ui already holds, so it fails
+    // busy and the port is silent. Inside this root only, /etc/asound.conf is ours (portmaster/asound.conf): HOME-
+    // independent, since some port scripts point HOME at their own folder and never read the card's .asoundrc.
+    // The firmware file comes first, so its other PCMs (capture, named devices) stay; only a regular file is used.
+    if (path(source, app, "portmaster/asound.conf")) return -1;
+    struct stat firmware;
+    if (access(source, R_OK) == 0 && lstat(firmware_asound, &firmware) == 0 && S_ISREG(firmware.st_mode)) {
+        char merged[PATH_MAX];
+        if (path(merged, root, "tmp/asound.conf") || merge_alsa(merged, firmware_asound, source)) return -1;
+        if (path(dest, root, firmware_asound + 1) || bind(merged, dest)) return -1;
     }
     // Legacy launchers chmod/write tty0 even after control.txt chose /dev/null.
     // Their console belongs to this launch, so it cannot draw over the UI or
@@ -200,17 +306,27 @@ static void stop_guardian(void) {
     while (waitpid(guardian_pid, NULL, 0) < 0 && errno == EINTR) {}
     guardian_pid = 0;
 }
-static void cleanup_children(int sig) {
-    DIR *dir = opendir("/proc"); if (!dir) return;
-    struct dirent *entry;
+/* One pass over our descendants (this supervisor is their subreaper); returns how many were signalled. */
+static int cleanup_children(int sig) {
+    DIR *dir = opendir("/proc"); if (!dir) return 0;
+    struct dirent *entry; int found = 0;
     while ((entry = readdir(dir))) {
         char *end; long value = strtol(entry->d_name, &end, 10);
         if (*end || value <= 1 || value == getpid()) continue;
         int parent = parent_of((pid_t)value), steps = 0;
         while (parent > 1 && parent != getpid() && steps++ < 64) parent = parent_of(parent);
-        if (parent == getpid()) kill((pid_t)value, sig);
+        if (parent == getpid() && !kill((pid_t)value, sig)) ++found;
     }
     closedir(dir);
+    while (waitpid(-1, NULL, WNOHANG) > 0) {}
+    return found;
+}
+/* Repeated until a pass finds none: a helper forked during one pass must not outlive the cleanup, which then undoes
+ * the root it could still be writing in. */
+static void kill_children(void) {
+    // Short: the UI's own Quit escalates to SIGKILL for the whole session after a few seconds.
+    const struct timespec nap = {0, 10000000};
+    for (int pass = 0; pass < 10 && cleanup_children(SIGKILL); ++pass) nanosleep(&nap, NULL);
     while (waitpid(-1, NULL, WNOHANG) > 0) {}
 }
 
@@ -231,6 +347,12 @@ int main(int argc, char **argv) {
     char root[PATH_MAX], bash[PATH_MAX];
     if (path(bash, app, "bin/bash") || access(bash, X_OK)) { perror("PortMaster Bash"); return 125; }
     if (path(root, run, "portmaster-root-XXXXXX") || !mkdtemp(root)) { perror("port root"); return 125; }
+    // The kernel lists mount points resolved ("/tmp/pocket-ui//x" as "/tmp/pocket-ui/x"); so must undo_root.
+    {
+        char resolved[PATH_MAX];
+        if (!realpath(root, resolved)) { perror("port root"); rmdir(root); return 125; }
+        strcpy(root, resolved);
+    }
     int result = 125;
     prctl(PR_SET_CHILD_SUBREAPER, 1);
     signal(SIGTERM, forward); signal(SIGINT, forward); signal(SIGHUP, forward);
@@ -266,14 +388,10 @@ int main(int argc, char **argv) {
     stop_guardian();
     cleanup_children(SIGTERM);
     nanosleep(&nap, NULL);
-    cleanup_children(SIGKILL);
+    kill_children();
 cleanup:
     stop_guardian();
-    {
-        int safe = 1;
-        while (mounted) if (umount2(mounts[--mounted], MNT_DETACH)) { perror("port root unmount"); safe = 0; }
-        // Never walk a tree if a bind might still point at the firmware or card.
-        if (safe) nftw(root, removed, 16, FTW_DEPTH | FTW_PHYS);
-    }
+    // Never walk a tree if a bind might still point at the firmware or card (`undo_root`).
+    undo_root(root);
     return result;
 }

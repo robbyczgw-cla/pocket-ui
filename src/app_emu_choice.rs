@@ -44,9 +44,16 @@ pub(crate) struct Inputs<'a> {
     pub(crate) file_ok: bool,
     pub(crate) fell_back: bool,
     pub(crate) default_override: Option<(&'static str, &'static str)>,
+    /// `emu_choice::Ctx::rocknix_first` (`hostsys::rocknix_first`: PSP on the R36S); off inside Kids Mode (`App::runner_inputs`).
+    pub(crate) rocknix_first: bool,
 }
 
 /// What `resolve_runner` needs besides system.cfg, without the app: also on a thread (`App::core_prewarm_start`).
+/// `inputs` for a game inside Kids Mode (`kids`): no `rocknix_first`, so an unset R36S PSP game plays in pocket-core.
+pub(crate) fn kids_inputs(inputs: Inputs<'_>, kids: bool) -> Inputs<'_> {
+    Inputs { rocknix_first: inputs.rocknix_first && !kids, ..inputs }
+}
+
 /// dArkOS's port: pocket-core plays what es_systems.cfg gives its `pocket-core` emulator, with its first core.
 fn darkos_inputs<'a>(sys: &'a System, path: Option<&Path>, host_bin: bool, fell_back: bool) -> Inputs<'a> {
     Inputs {
@@ -56,6 +63,7 @@ fn darkos_inputs<'a>(sys: &'a System, path: Option<&Path>, host_bin: bool, fell_
         file_ok: path.is_none_or(|p| hostsys::hosts_file(&sys.name, p)),
         fell_back,
         default_override: None,
+        rocknix_first: false,
     }
 }
 
@@ -66,7 +74,7 @@ pub(crate) fn inputs_for<'a>(sys: &'a System, path: Option<&Path>, host_bin: boo
             pocket_core:host_bin.then(pocket_ui::ds::default_core),
             pocket_cores:pocket_ui::ds::CORES,
             file_ok:true,
-            fell_back,default_override:None,
+            fell_back,default_override:None,rocknix_first:false,
         };
     }
     if pocket_ui::device::darkos_port() {
@@ -95,6 +103,7 @@ pub(crate) fn inputs_for<'a>(sys: &'a System, path: Option<&Path>, host_bin: boo
         fell_back,
         // PICO-8 without the official binary: RetroArch's fake08 instead of start_pico8.sh (`hostsys`).
         default_override: hostsys::default_emulator(system, bios),
+        rocknix_first: hostsys::rocknix_first(system),
     }
 }
 
@@ -125,6 +134,7 @@ pub(crate) fn inputs_for<'a>(sys: &'a System, path: Option<&Path>, host_bin: boo
         fell_back,
         // PICO-8 without the official binary: RetroArch's fake08 instead of start_pico8.sh (`hostsys`).
         default_override: hostsys::default_emulator(system, bios),
+        rocknix_first: hostsys::rocknix_first(system),
     }
 }
 
@@ -157,6 +167,7 @@ pub(crate) fn resolve_noting_with(sys: &System, path: Option<&Path>, i: Inputs<'
         file_ok: i.file_ok,
         fell_back: i.fell_back,
         default_override: i.default_override,
+        rocknix_first: i.rocknix_first,
     };
     let file = path.and_then(|p| p.file_name()).and_then(|n| n.to_str());
     let cfg = emu_choice::cached();
@@ -252,15 +263,27 @@ impl App {
     /// `inputs_for` with the phone's own ways first (Android's handheld view, `app_runs_on_android`) and this game's
     /// failed start (`fallback.json`).
     fn runner_inputs<'a>(&self, sys: &'a System, path: Option<&Path>, host_bin: bool) -> Inputs<'a> {
+        self.runner_inputs_for(sys, path, host_bin, self.kids_live())
+    }
+
+    /// `runner_inputs`, for a Kids Mode's game when `kids`: ROCKNIX's emulator first by default (`hostsys::rocknix_first`,
+    /// PSP on the R36S) gives way to pocket-core, whose moments the mode keeps; standalone PPSSPP can't be offered there
+    /// (`kids::route_keeps_moment`; Sol P1 30.11.2026). A saved choice still wins.
+    pub(crate) fn runner_inputs_for<'a>(&self, sys: &'a System, path: Option<&Path>, host_bin: bool, kids: bool) -> Inputs<'a> {
         if let Some(phone) = pocket_ui::play_route::phone() {
             return self.phone_inputs(sys, &phone);
         }
-        inputs_for(sys, path, host_bin, path.is_some_and(|p| self.fallback.contains(p)))
+        kids_inputs(inputs_for(sys, path, host_bin, path.is_some_and(|p| self.fallback.contains(p))), kids)
     }
 
     /// The emulator and core `sys`'s game at `path` (None: the system as a whole) starts with, and why: the game's
     /// choice, the console's, or the default (`emu_choice::resolve`). `host_bin`: pocket-core is installed.
     pub(crate) fn resolve_runner(&self, sys: &System, path: Option<&Path>, host_bin: bool) -> Resolved {
+        self.resolve_runner_for(sys, path, host_bin, self.kids_live())
+    }
+
+    /// `resolve_runner` as inside Kids Mode (`kids`) or outside it: the mode's picker asks before the mode is on.
+    pub(crate) fn resolve_runner_for(&self, sys: &System, path: Option<&Path>, host_bin: bool, kids: bool) -> Resolved {
         // A game in another folder of a merged shelf (`genesis/` on the Mega Drive's) starts as that folder's system.
         let own = path.map(|p| sys.for_game(p));
         let sys = own.as_deref().unwrap_or(sys);
@@ -272,7 +295,7 @@ impl App {
         if let Some(resolved) = self.phone_resolve(sys, path) {
             return resolved;
         }
-        resolve_with(sys, path, self.runner_inputs(sys, path, host_bin))
+        resolve_with(sys, path, self.runner_inputs_for(sys, path, host_bin, kids))
     }
 
     /// [`Self::resolve_runner`] for a start, with the saved choice it passed over (`swap_note`). Android's own ways
@@ -785,6 +808,26 @@ mod tests {
 
     /// A 7z game goes to pocket-core as a zip does (`seven_zip`; the R36S's card has every GBA game as a 7z). Red before:
     /// every 7z stayed with RetroArch.
+    /// 30.11.2026 (Sol P1): on the R36S an unset PSP game defaults to standalone PPSSPP (`hostsys::rocknix_first`), which
+    /// Kids Mode can't offer (its menus stay open): the mode's picker left every PSP game out and the child's shelf
+    /// stopped at the start. Inside the mode the default is pocket-core again, which keeps the mode's moments.
+    #[test]
+    fn kids_mode_plays_an_unset_r36s_psp_game_built_in() {
+        let emulators = vec![
+            pocket_ui::emu_choice::EsEmulator { name: "ppsspp".into(), cores: vec!["ppsspp-sa".into()], default_core: Some(0) },
+            pocket_ui::emu_choice::EsEmulator { name: "retroarch".into(), cores: vec!["ppsspp".into()], default_core: None },
+        ];
+        let sys = System { name: "psp".into(), fullname: String::new(), emulator: None, core: None, emulators, games: Vec::new(), parts: Vec::new() };
+        let rom = Path::new("/nonexistent/roms/psp/Lumines (USA).iso");
+        let inputs = || Inputs { pocket_core: Some("ppsspp"), pocket_cores: &[], file_ok: true, fell_back: false, default_override: None, rocknix_first: true };
+        let hosted = pocket_ui::hostsys::find("psp").is_some_and(|h| h.no_states.is_none());
+        let shelf = resolve_with(&sys, Some(rom), kids_inputs(inputs(), false)).runner;
+        assert_eq!((shelf.emulator.as_str(), shelf.core.as_str()), ("ppsspp", "ppsspp-sa"), "the normal shelf: standalone first");
+        let kids = resolve_with(&sys, Some(rom), kids_inputs(inputs(), true)).runner;
+        assert_eq!((kids.emulator.as_str(), kids.core.as_str()), ("pocket-core", "ppsspp"), "inside Kids Mode: built in");
+        assert!(pocket_ui::kids::route_keeps_moment("psp", &kids.emulator, &kids.core, rom, hosted).is_some(), "the mode offers it");
+    }
+
     #[test]
     fn a_7z_game_is_pocket_cores_as_a_zip_is() {
         let system = |name: &str| System { name: name.into(), fullname: String::new(), emulator: None, core: None, emulators: Vec::new(), games: Vec::new(), parts: Vec::new() };

@@ -90,7 +90,26 @@ No new checks, durable states, or changes to sync/rename order are introduced by
 The quiet hint also has one in-memory phase: stopped (with reason and any retained candidate), waiting (deadline and
 candidate), or checking (with the schedule to resume). Switching automatic checks off during a request still ignores its
 answer; toggling back on never starts a second request. Kids Mode's existing stopped schedule remains stopped until
-automatic checks are toggled or the app restarts. `update-hint.json` keeps its existing `said`/`off` format.
+automatic checks are toggled or the app restarts. `update-hint.json` keeps its `said`/`off` fields and adds optional
+`usage_off` (default false = On) and `usage_at` (Unix seconds of the last anonymous daily count).
+
+### Anonymous device-model and version count
+
+After a successful public-channel manifest fetch on a release build (Linux/ROCKNIX, TrimUI Brick/Smart Pro, dArkOS, or
+an official release Android APK built with `POCKETUI_ANDROID_RELEASE=1`), and only when `usage_off` is false, there is
+no `update_url` or env channel override, the wall clock is plausible (`>= 2026-01-01` and `>= built_unix`), and at least
+24 hours have passed since `usage_at` (clock rollbacks stay blocked; lock or write errors fail closed), pocket-ui dispatches a detached background worker that rechecks
+live consent, atomically reserves `usage_at` on disk under `update-hint.lock` (`flock`) before sending, and quietly
+fetches `https://github.com/robbyczgw-cla/pocket-ui/releases/download/v<base_version>/update-check-<target>.json`
+(`curl -q` strictly HTTPS, 5 s connect / 10 s max, 4 KB cap, silent failure; `UpdateInstaller.read` on Android). This
+never delays the Updates page or shelf notice. Targets (`USAGE_TARGETS` in `src/update_hint.rs`, generated from the
+single table in `scripts/usage-check-assets.py`) count one asset per known handheld model (from which chip and RAM
+follow), `<family>-other` for unknown models, and `android-<soc_class>-<ram_bucket>` (6 chip classes by 3 RAM buckets
+plus `android-other`) on Android (73 tiny JSON files total). No device ID, machine-id or game data is sent. Turning
+Settings → System → Updates → "Send anonymous device model and version" (on Android, "Send anonymous chip class, memory
+and version") Off prevents any request beyond the normal update check. Each GitHub release `v<X.Y.Z>` ships the
+`update-check-*.json` assets so GitHub's per-asset `download_count` gives daily checks per model/class and version via
+`stats/<date>-releases.json`.
 
 `src/app_update_status.rs` appends update fields to the UI's single `/tmp/pocket-ui.status` projection
 ([schema](DEVICE-TESTS.md#where-the-ui-is-tmppocket-uistatus)): job identity, typed phase, current-file byte scope,

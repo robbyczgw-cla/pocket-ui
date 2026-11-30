@@ -148,6 +148,9 @@ First start skips long feature tours and lets features introduce themselves natu
 presets or explore everything, open Settings → Help & tools → **How you like to play** (The shelf, Easy, Enthusiast or
 card by card) and [Tour](tour.md).
 
+When pocket-ui starts inside another system, on a TrimUI handheld's other card or on dArkOS, set up Wi-Fi and time there.
+The first-start welcome then leads straight to your games.
+
 ### Time zone
 
 The time zone is guessed while the Wi-Fi page is up and shown on its last row with the time it is there now.
@@ -316,7 +319,8 @@ many.
    password made for this Pocket.
 3. On your computer, open the address shown on the screen and log in with that user and password:
    - macOS: Finder → Go → Connect to Server, `smb://<address>/games-roms`, "Registered User".
-   - Windows: `\\<address>\games-roms` in Explorer's address bar.
+   - Windows: `\\<address>\games-roms` in Explorer's address bar. Your handheld doesn't show up by itself under Network in
+     Explorer: type the address.
    - Linux: `smb://<address>/games-roms` in the file manager.
 
    The share opens the `roms` folder. Only that folder is shared: pocket-ui's settings, system

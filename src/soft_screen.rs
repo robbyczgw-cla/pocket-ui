@@ -1,6 +1,6 @@
 //! pocket-core without a GPU: the core's picture, copied by the CPU into a wl_shm window (`pocket-fb` shows it on the
 //! framebuffer). The Brick's first test and the fallback if its GL blob won't share the screen (docs/TRIMUI-BRICK.md).
-//! No shaders or screen frames: square pixels, whole-number scale. Only behind the `brick` feature. What the GL overlay
+//! No shaders or screen frames: square pixels, whole-number scale. On the Brick, and where `wanted` says so (no GPU driver). What the GL overlay
 //! draws over a game (FPS, badge, messages, the volume/brightness bar) is blended into the copy by `soft_hud` when the
 //! caller passes it (dArkOS, a Brick without the GPU path; with the bridge's GPU path the bridge draws it).
 //!
@@ -17,12 +17,22 @@ use winit::window::{Fullscreen, Window};
 use crate::display::Look;
 use crate::libretro::{Frame, PIXEL_RGB565, PIXEL_XRGB8888};
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum CrtOverlay {
+    Off,
+    /// Before the game's first frame is shown while switch-on is enabled: keep the picture area dark (matching GL).
+    Dark,
+    At(std::time::Duration, crate::crt_on::Screen),
+}
+
 pub struct SoftScreen {
     window: Rc<Window>,
     surface: softbuffer::Surface<Rc<Window>, Rc<Window>>,
     size: (u32, u32),
     /// The picture goes out at the core's own size, for the bridge's shaders (`brick_picture`), not scaled here.
+    #[cfg(feature = "brick")]
     native: bool,
+    #[cfg(feature = "brick")]
     scratch: Vec<u8>,
     /// The look the tables below were made from (rebuilt only when it changes; a fade step is a change).
     look: Look,
@@ -30,9 +40,48 @@ pub struct SoftScreen {
     tables: Option<[[u8; 256]; 3]>,
     /// FPS, messages and the level bar in the copy (`show`'s `over`).
     hud: crate::soft_hud::SoftHud,
-    /// The old-TV switch-on over the next picture (`crt_on::plan_for`, `set_crt`): how long since the game's first
-    /// picture, and on what screen; None once it is over.
-    crt: Option<(std::time::Duration, crate::crt_on::Screen)>,
+    /// The old-TV switch-on over the next picture (`crt_on::plan_for`, `set_crt`).
+    crt: CrtOverlay,
+    /// Core display aspect ratio (0: the frame's own square pixels). Non-Brick CPU path only; Brick keeps integer placement.
+    #[cfg(not(feature = "brick"))]
+    aspect: f32,
+    #[cfg(not(feature = "brick"))]
+    scaling: crate::video::Scaling,
+    #[cfg(not(feature = "brick"))]
+    core_rot: u32,
+    #[cfg(not(feature = "brick"))]
+    user_rot: u32,
+}
+
+/// Whether `POCKET_CORE_SOFTWARE` explicitly forced CPU rendering.
+pub fn forced_by_env() -> bool {
+    std::env::var_os("POCKET_CORE_SOFTWARE").is_some()
+}
+
+/// Whether this device has no GPU render node (`/dev/dri/renderD*`), currently the RG556 on a kernel without a GPU driver.
+pub fn no_gpu_driver() -> bool {
+    crate::device::current().model == Some(crate::device::Model::Rg556) && !has_render_node(std::path::Path::new("/dev/dri"))
+}
+
+/// Whether pocket-core draws with the CPU outside the Brick: `POCKET_CORE_SOFTWARE` asks for it, and the RG556 takes it
+/// while its kernel has no GPU render node (`/dev/dri/renderD*`): Mesa there is softpipe only (3 fps for a full-screen
+/// picture, measured 27.11.2026) and ROCKNIX lays Mali's libraries over it, so EGL does not even start.
+pub fn wanted() -> bool {
+    forced_by_env() || no_gpu_driver()
+}
+
+/// Whether `dri` (`/dev/dri`) has a GPU render character device (`renderD<digits>`).
+pub fn has_render_node(dri: &std::path::Path) -> bool {
+    use std::os::unix::fs::FileTypeExt;
+    std::fs::read_dir(dri).is_ok_and(|d| {
+        d.flatten().any(|e| {
+            let name = e.file_name();
+            let Some(rest) = name.to_str().and_then(|s| s.strip_prefix("renderD")) else { return false };
+            !rest.is_empty()
+                && rest.bytes().all(|b| b.is_ascii_digit())
+                && std::fs::metadata(e.path()).is_ok_and(|m| m.file_type().is_char_device())
+        })
+    })
 }
 
 impl SoftScreen {
@@ -41,16 +90,54 @@ impl SoftScreen {
         let window = Rc::new(el.create_window(attrs).map_err(|e| format!("window: {e}"))?);
         let context = softbuffer::Context::new(window.clone()).map_err(|e| format!("context: {e}"))?;
         let surface = softbuffer::Surface::new(&context, window.clone()).map_err(|e| format!("surface: {e}"))?;
-        Ok(SoftScreen { window, surface, size: (0, 0), native: false, scratch: Vec::new(), look: Look::default(), tables: None, hud: crate::soft_hud::SoftHud::new(), crt: None })
+        Ok(SoftScreen {
+            window,
+            surface,
+            size: (0, 0),
+            #[cfg(feature = "brick")]
+            native: false,
+            #[cfg(feature = "brick")]
+            scratch: Vec::new(),
+            look: Look::default(),
+            tables: None,
+            hud: crate::soft_hud::SoftHud::new(),
+            crt: CrtOverlay::Off,
+            #[cfg(not(feature = "brick"))]
+            aspect: 0.0,
+            #[cfg(not(feature = "brick"))]
+            scaling: crate::video::Scaling::Native,
+            #[cfg(not(feature = "brick"))]
+            core_rot: 0,
+            #[cfg(not(feature = "brick"))]
+            user_rot: 0,
+        })
+    }
+
+    /// Sets the picture geometry (display aspect ratio, scaling mode, core SET_ROTATION and user orientation turns).
+    #[cfg(not(feature = "brick"))]
+    pub fn set_geometry(&mut self, aspect: f32, scaling: crate::video::Scaling, core_rot: u32, user_rot: u32) {
+        self.aspect = aspect;
+        self.scaling = scaling;
+        self.core_rot = core_rot & 3;
+        self.user_rot = user_rot & 3;
     }
 
     /// The old-TV switch-on at `since` the game's first picture for the next `show` (None: none). True while it lasts.
     pub fn set_crt(&mut self, at: Option<(std::time::Duration, crate::crt_on::Screen)>) -> bool {
-        self.crt = at.filter(|(since, screen)| *since < crate::lcd_on::switch_on_len(*screen));
-        self.crt.is_some()
+        self.crt = match at.filter(|(since, screen)| *since < crate::lcd_on::switch_on_len(*screen)) {
+            Some((since, screen)) => CrtOverlay::At(since, screen),
+            None => CrtOverlay::Off,
+        };
+        matches!(self.crt, CrtOverlay::At(_, _))
+    }
+
+    /// Keeps the picture area dark before the first shown frame when switch-on is active.
+    pub fn set_crt_dark(&mut self) {
+        self.crt = CrtOverlay::Dark;
     }
 
     /// On: the next pictures go to the bridge at their own size (it draws them with shaders and frames). Off: scaled here.
+    #[cfg(feature = "brick")]
     pub fn set_native(&mut self, on: bool) {
         self.native = on;
     }
@@ -65,36 +152,57 @@ impl SoftScreen {
         self.tables = tinted(look).then(|| look.tables());
     }
 
-    /// Draws the picture and hands it over, with `over` (`Hud::texts`) blended in when given. The window's size, for
-    /// the previews. At the core's own size (`set_native`) the bridge draws those itself.
-    pub fn show(&mut self, frame: &Frame, over: Option<&[String; 4]>) -> (u32, u32) {
+    /// Draws the picture and hands it over, with `over` (`Hud::texts`) blended in when given.
+    /// Returns `Some((w, h))` only when the buffer was actually acquired and presented; `None` on failure.
+    /// At the core's own size (`set_native`) the bridge draws those itself.
+    pub fn show(&mut self, frame: &Frame, over: Option<&[String; 4]>) -> Option<(u32, u32)> {
+        #[cfg(feature = "brick")]
         if self.native {
             return self.show_native(frame);
         }
         let size = self.window.inner_size();
-        let (Some(w), Some(h)) = (NonZeroU32::new(size.width), NonZeroU32::new(size.height)) else { return self.size };
+        let (w, h) = (NonZeroU32::new(size.width)?, NonZeroU32::new(size.height)?);
         if self.size != (size.width, size.height) {
-            if self.surface.resize(w, h).is_err() {
-                return self.size;
-            }
+            self.surface.resize(w, h).ok()?;
             self.size = (size.width, size.height);
         }
-        if let Ok(mut buffer) = self.surface.buffer_mut() {
+        let mut buffer = self.surface.buffer_mut().ok()?;
+        #[cfg(not(feature = "brick"))]
+        let rect = {
+            let rect = placement_for((frame.width, frame.height), (size.width, size.height), self.aspect, self.scaling, self.core_rot, self.user_rot);
+            let turns = (self.core_rot + self.user_rot) & 3;
+            match &self.tables {
+                Some(t) => blit_placed_tinted(frame, &mut buffer, size.width as usize, size.height as usize, rect, turns, t),
+                None => blit_placed(frame, &mut buffer, size.width as usize, size.height as usize, rect, turns),
+            }
+            rect
+        };
+        #[cfg(feature = "brick")]
+        let rect = {
             match &self.tables {
                 Some(t) => blit_tinted(frame, &mut buffer, size.width as usize, size.height as usize, t),
                 None => blit(frame, &mut buffer, size.width as usize, size.height as usize),
             }
-            if let Some((since, screen)) = self.crt {
-                let (x, y, pw, ph) = placement((frame.width, frame.height), (size.width, size.height));
+            placement((frame.width, frame.height), (size.width, size.height))
+        };
+        let (x, y, pw, ph) = rect;
+        match self.crt {
+            CrtOverlay::Off => {}
+            CrtOverlay::Dark => {
+                let area = (x as f32, y as f32, pw as f32, ph as f32);
+                fill_quads(&mut buffer, size.width as usize, size.height as usize, &[crate::crt_on::Quad::new(area, false, 1.0)]);
+            }
+            CrtOverlay::At(since, screen) => {
                 let quads = crate::lcd_on::switch_on(screen, since, (x as f32, y as f32, pw as f32, ph as f32));
                 fill_quads(&mut buffer, size.width as usize, size.height as usize, &quads);
             }
-            if let Some(texts) = over {
-                self.hud.paint(texts, &mut buffer, size.width as usize, size.height as usize);
-            }
-            let _ = buffer.present();
         }
-        self.size
+        if let Some(texts) = over {
+            self.hud.paint(texts, &mut buffer, size.width as usize, size.height as usize);
+        }
+        crate::fast_switch::presenting_frame();
+        buffer.present().ok()?;
+        Some(self.size)
     }
 }
 
@@ -132,9 +240,11 @@ fn tint(p: u32, t: &[[u8; 256]; 3]) -> u32 {
     (t[0][(p >> 16 & 0xff) as usize] as u32) << 16 | (t[1][(p >> 8 & 0xff) as usize] as u32) << 8 | t[2][(p & 0xff) as usize] as u32
 }
 
+#[cfg(feature = "brick")]
 impl SoftScreen {
-    /// The picture as it is (XRGB8888, its own size) in a buffer of that size; the window's size is returned, as `show` does.
-    fn show_native(&mut self, frame: &Frame) -> (u32, u32) {
+    /// The picture as it is (XRGB8888, its own size) in a buffer of that size; returns `Some` of the window's size only
+    /// when presented.
+    fn show_native(&mut self, frame: &Frame) -> Option<(u32, u32)> {
         let window = self.window.inner_size();
         let (w, h) = (frame.width, frame.height);
         // An XRGB8888 picture without padding (a 3D core's read-back) is copied from where it is, not through `scratch` first.
@@ -145,31 +255,36 @@ impl SoftScreen {
                 &self.scratch
             }
         };
-        if let (Some(nw), Some(nh)) = (NonZeroU32::new(w), NonZeroU32::new(h)) {
-            if self.size != (w, h) && self.surface.resize(nw, nh).is_ok() {
-                self.size = (w, h);
+        let (nw, nh) = (NonZeroU32::new(w)?, NonZeroU32::new(h)?);
+        if self.size != (w, h) {
+            self.surface.resize(nw, nh).ok()?;
+            self.size = (w, h);
+        }
+        let mut buffer = self.surface.buffer_mut().ok()?;
+        // The night light and the colour temperature go through the tables here too: the bridge's shaders draw the
+        // picture as it comes.
+        for (d, s) in buffer.iter_mut().zip(pixels.as_chunks::<4>().0) {
+            let p = u32::from_le_bytes([s[0], s[1], s[2], 0]);
+            *d = match &self.tables { Some(t) => tint(p, t), None => p };
+        }
+        match self.crt {
+            CrtOverlay::Off => {}
+            CrtOverlay::Dark => {
+                fill_quads(&mut buffer, w as usize, h as usize, &[crate::crt_on::Quad::new((0.0, 0.0, w as f32, h as f32), false, 1.0)]);
             }
-            if self.size == (w, h) {
-                if let Ok(mut buffer) = self.surface.buffer_mut() {
-                    // The night light and the colour temperature go through the tables here too: the bridge's shaders draw the
-                    // picture as it comes.
-                    for (d, s) in buffer.iter_mut().zip(pixels.as_chunks::<4>().0) {
-                        let p = u32::from_le_bytes([s[0], s[1], s[2], 0]);
-                        *d = match &self.tables { Some(t) => tint(p, t), None => p };
-                    }
-                    if let Some((since, screen)) = self.crt {
-                        let quads = crate::lcd_on::switch_on(screen, since, (0.0, 0.0, w as f32, h as f32));
-                        fill_quads(&mut buffer, w as usize, h as usize, &quads);
-                    }
-                    let _ = buffer.present();
-                }
+            CrtOverlay::At(since, screen) => {
+                let quads = crate::lcd_on::switch_on(screen, since, (0.0, 0.0, w as f32, h as f32));
+                fill_quads(&mut buffer, w as usize, h as usize, &quads);
             }
         }
-        (window.width, window.height)
+        crate::fast_switch::presenting_frame();
+        buffer.present().ok()?;
+        Some((window.width, window.height))
     }
 }
 
 /// The frame's bytes when they already are the native window's: XRGB8888, rows without padding, all of them there.
+#[cfg(feature = "brick")]
 fn as_is(frame: &Frame) -> Option<&[u8]> {
     let len = frame.width as usize * frame.height as usize * 4;
     (frame.format == PIXEL_XRGB8888 && frame.pitch == frame.width as usize * 4).then(|| frame.data.get(..len)).flatten()
@@ -203,6 +318,24 @@ fn pixel(format: u32, row: &[u8], x: usize) -> u32 {
             (c((v >> 10) & 0x1f, 5) << 16) | (c((v >> 5) & 0x1f, 5) << 8) | c(v & 0x1f, 5)
         }
     }
+}
+
+/// Where the picture goes with aspect ratio, scaling mode, core SET_ROTATION and user orientation (`video::turned_shape`
+/// + `video::dest_rect`). Shared by live CPU rendering, pause-menu shots, Zoom rects, and Picture previews.
+pub fn placement_for(src: (u32, u32), dst: (u32, u32), aspect: f32, scaling: crate::video::Scaling, core_rot: u32, user_rot: u32) -> (u32, u32, u32, u32) {
+    let (dw, dh, aspect) = crate::video::turned_shape(src.0.max(1), src.1.max(1), aspect, core_rot, user_rot);
+    let r = crate::video::dest_rect(scaling, dst.0.max(1), dst.1.max(1), dw, dh, aspect);
+    (r.x, r.y, r.w, r.h)
+}
+
+/// The frame into `dst` (0RGB, `dw` by `dh`) inside `rect`, turned `turns` quarter turns counter-clockwise.
+pub fn blit_placed(frame: &Frame, dst: &mut [u32], dw: usize, dh: usize, rect: (u32, u32, u32, u32), turns: u32) {
+    blit_map_placed(&Src::of(frame), dst, dw, dh, rect, turns, |p| p);
+}
+
+/// `blit_placed` through the look's colour tables (`Look::tables`).
+pub fn blit_placed_tinted(frame: &Frame, dst: &mut [u32], dw: usize, dh: usize, rect: (u32, u32, u32, u32), turns: u32, t: &[[u8; 256]; 3]) {
+    blit_map_placed(&Src::of(frame), dst, dw, dh, rect, turns, |p| tint(p, t));
 }
 
 /// The frame into `dst` (0RGB, `dw` by `dh`), black around it. A row that repeats is copied, not converted again.
@@ -250,46 +383,89 @@ fn clear_around(dst: &mut [u32], dw: usize, dh: usize, (px, py, pw, ph): (usize,
 // once before repeating it horizontally; repeated rows copy the finished colours. In particular a GBA
 // picture at 4x needs 240*160 table lookups, rather than another pass over all 1024*768 display pixels.
 fn blit_map(frame: &Src, dst: &mut [u32], dw: usize, dh: usize, map: impl Fn(u32) -> u32) {
-    let (px, py, pw, ph) = placement((frame.width, frame.height), (dw as u32, dh as u32));
-    let (px, py, pw, ph) = (px as usize, py as usize, pw as usize, ph as usize);
+    let rect = placement((frame.width, frame.height), (dw as u32, dh as u32));
+    blit_map_placed(frame, dst, dw, dh, rect, 0, map);
+}
+
+fn blit_map_placed(frame: &Src, dst: &mut [u32], dw: usize, dh: usize, rect: (u32, u32, u32, u32), turns: u32, map: impl Fn(u32) -> u32) {
+    let (px, py, pw, ph) = (rect.0 as usize, rect.1 as usize, rect.2 as usize, rect.3 as usize);
     let (fw, fh) = (frame.width as usize, frame.height as usize);
-    if fw == 0 || fh == 0 || frame.pitch == 0 || dw == 0 || dh == 0 || dst.len() < dw * dh || px + pw > dw || py + ph > dh {
+    if fw == 0 || fh == 0 || pw == 0 || ph == 0 || frame.pitch == 0 || dw == 0 || dh == 0 || dst.len() < dw * dh || px + pw > dw || py + ph > dh {
         dst.fill(0);
         return;
     }
     clear_around(dst, dw, dh, (px, py, pw, ph));
-    let mut last = None;
-    for y in 0..ph {
-        let sy = y * fh / ph;
-        let at = (py + y) * dw + px;
-        match last {
-            Some(prev) if prev == sy => {
-                let from = at - dw;
-                dst.copy_within(from..from + pw, at);
-            }
-            _ => {
-                let Some(row) = frame.data.get(sy * frame.pitch..) else {
-                    // A picture cut short: its missing rows stay black, as the whole-screen clear before left them.
-                    for row in dst[(py + y) * dw..(py + ph) * dw].chunks_exact_mut(dw) {
-                        row[px..px + pw].fill(0);
-                    }
-                    return;
-                };
-                if pw >= fw && pw % fw == 0 {
-                    let scale = pw / fw;
-                    for x in 0..fw {
-                        let p = map(pixel(frame.format, row, x));
-                        dst[at + x * scale..at + (x + 1) * scale].fill(p);
-                    }
-                } else {
-                    // Fitted/downscaled pictures keep the original nearest-neighbour sampling and rounding.
-                    for x in 0..pw {
-                        dst[at + x] = map(pixel(frame.format, row, x * fw / pw));
+    let turns = turns & 3;
+    if turns == 0 {
+        let mut last = None;
+        for y in 0..ph {
+            let sy = y * fh / ph;
+            let at = (py + y) * dw + px;
+            match last {
+                Some(prev) if prev == sy => {
+                    let from = at - dw;
+                    dst.copy_within(from..from + pw, at);
+                }
+                _ => {
+                    let Some(row) = frame.data.get(sy * frame.pitch..) else {
+                        // A picture cut short: its missing rows stay black, as the whole-screen clear before left them.
+                        for row in dst[(py + y) * dw..(py + ph) * dw].chunks_exact_mut(dw) {
+                            row[px..px + pw].fill(0);
+                        }
+                        return;
+                    };
+                    if pw >= fw && pw % fw == 0 {
+                        let scale = pw / fw;
+                        for x in 0..fw {
+                            let p = map(pixel(frame.format, row, x));
+                            dst[at + x * scale..at + (x + 1) * scale].fill(p);
+                        }
+                    } else {
+                        // Fitted/downscaled pictures keep the original nearest-neighbour sampling and rounding.
+                        for x in 0..pw {
+                            dst[at + x] = map(pixel(frame.format, row, x * fw / pw));
+                        }
                     }
                 }
             }
+            last = Some(sy);
         }
-        last = Some(sy);
+        return;
+    }
+    // Rotated picture (90/180/270 CCW, matching `video::frame_point`).
+    let mut last_key = None;
+    for y in 0..ph {
+        let at = (py + y) * dw + px;
+        let key = match turns {
+            1 => fw - 1 - (y * fw / ph).min(fw - 1),
+            2 => fh - 1 - (y * fh / ph).min(fh - 1),
+            _ => (y * fw / ph).min(fw - 1),
+        };
+        if last_key == Some(key) {
+            let from = at - dw;
+            dst.copy_within(from..from + pw, at);
+            continue;
+        }
+        if turns == 2 {
+            if let Some(row) = frame.data.get(key * frame.pitch..) {
+                for x in 0..pw {
+                    let sx = fw - 1 - (x * fw / pw).min(fw - 1);
+                    dst[at + x] = map(pixel(frame.format, row, sx));
+                }
+            } else {
+                dst[at..at + pw].fill(0);
+            }
+        } else {
+            let sx = key;
+            for x in 0..pw {
+                let sy = if turns == 1 { (x * fh / pw).min(fh - 1) } else { fh - 1 - (x * fh / pw).min(fh - 1) };
+                dst[at + x] = match frame.data.get(sy * frame.pitch..) {
+                    Some(row) => map(pixel(frame.format, row, sx)),
+                    None => 0,
+                };
+            }
+        }
+        last_key = Some(key);
     }
 }
 
@@ -299,6 +475,7 @@ mod tests {
     use crate::libretro::PIXEL_0RGB1555;
 
     #[test]
+    #[cfg(feature = "brick")]
     fn a_tight_xrgb_picture_goes_out_as_it_is_and_others_through_the_copy() {
         let data: Vec<u8> = (0..2 * 2 * 4 + 8).map(|i| i as u8).collect();
         let tight = Frame { width: 2, height: 2, pitch: 8, format: PIXEL_XRGB8888, data: data.clone() };
@@ -385,5 +562,40 @@ mod tests {
         let mut d = vec![7u32; 4];
         blit(&f, &mut d, 2, 2);
         assert_eq!(d, vec![0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn render_node_requires_a_numeric_char_device() {
+        let dir = crate::testutil::TestDir::new("soft-render-node");
+        assert!(!has_render_node(&dir));
+        // A plain file or non-numeric name is not a DRM render character device.
+        std::fs::write(dir.join("renderD128"), b"").unwrap();
+        std::fs::write(dir.join("renderDfoo"), b"").unwrap();
+        assert!(!has_render_node(&dir));
+    }
+
+    #[test]
+    fn placement_for_respects_aspect_ratio_and_rotation() {
+        use crate::video::Scaling;
+        // SNES 256x224 at 4:3 on 1920x1080: 4x height = 896, width = round(896 * 4/3) = 1195 (not square 1024).
+        let (x, y, w, h) = placement_for((256, 224), (1920, 1080), 4.0 / 3.0, Scaling::Native, 0, 0);
+        assert_eq!((w, h), (1195, 896));
+        assert_eq!((x, y), ((1920 - 1195) / 2, (1080 - 896) / 2));
+        // Rotated 90 deg (vertical arcade 320x240 with core rotation 1, aspect 3/4): taller than wide.
+        let (_, _, rw, rh) = placement_for((320, 240), (1920, 1080), 3.0 / 4.0, Scaling::Aspect, 1, 0);
+        assert_eq!((rw, rh), (810, 1080));
+    }
+
+    #[test]
+    fn blit_placed_matches_video_turn_pixels_for_every_quarter_turn() {
+        let src_px: Vec<u32> = vec![0x0011_0001, 0x0022_0002, 0x0033_0003, 0x0044_0004, 0x0055_0005, 0x0066_0006];
+        let data: Vec<u8> = src_px.iter().flat_map(|p| [(*p & 0xff) as u8, ((*p >> 8) & 0xff) as u8, ((*p >> 16) & 0xff) as u8, 0]).collect();
+        let frame = Frame { width: 2, height: 3, pitch: 8, format: PIXEL_XRGB8888, data };
+        for turns in 0..4 {
+            let (tw, th, want) = crate::video::turn_pixels(2, 3, &src_px, turns);
+            let mut got = vec![0u32; (tw * th) as usize];
+            blit_placed(&frame, &mut got, tw as usize, th as usize, (0, 0, tw, th), turns);
+            assert_eq!(got, want, "turns={turns}");
+        }
     }
 }

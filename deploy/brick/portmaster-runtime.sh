@@ -7,6 +7,9 @@ BRICK_CARD=${BRICK_CARD:-/mnt/SDCARD}
 DATA=${BRICK_PORTMASTER_DATA:-$BRICK_CARD/pocket-ui/portmaster}
 ASSETS=$BRICK_APP/portmaster
 MANIFEST=${BRICK_PORTMASTER_MANIFEST:-$ASSETS/portmaster-manifest.txt}
+# Additive libraries and tools (`extras`). They never decide whether the runtime is ready, so an app update that adds
+# one never stops installed ports from starting.
+EXTRAS=${BRICK_PORTMASTER_EXTRAS:-$ASSETS/portmaster-extras.txt}
 export BRICK_APP BRICK_CARD
 export BRICK_PORTMASTER_HOME=$DATA/current/PortMaster
 export BRICK_PORTMASTER_RUNTIME=$DATA/current/runtime
@@ -45,6 +48,15 @@ acquire_lock() {
   echo $$ >"$DATA/.lock/pid"
 }
 release_lock() { rm -f "$DATA/.lock/pid"; rmdir "$DATA/.lock" 2>/dev/null || :; }
+# One pinned line: kind, SHA-256 and size are checked before anything is fetched.
+valid_pin() {
+  case "$2" in *[!0-9a-f]*|'') die 'invalid pinned checksum';; esac
+  [ ${#2} = 64 ] || die 'invalid pinned checksum'
+  case "$3" in ''|*[!0-9]*) die 'invalid pinned size';; esac
+  [ "$3" -gt 0 ] || die 'invalid pinned size'
+  case "$1" in lib/*|bin/*) name=${1#*/}; case "$name" in ''|*/*|*..*) die 'invalid component name';; esac;; esac
+}
+pinned_ok() { [ -f "$2" ] && echo "$1  $2" | sha256sum -c - >/dev/null 2>&1; }
 # Move on the same card, including hidden entries, without duplicating large engine
 # runtimes. A retry can merge a partially completed preservation step safely.
 preserve_move() {
@@ -132,18 +144,22 @@ install_runtime() {
       return "$python_status"
     fi
   }
-  while IFS='|' read -r kind checksum size url; do
-    case "$kind" in ''|'#'*) continue;; esac
-    case "$checksum" in *[!0-9a-f]*|'') die 'invalid pinned checksum';; esac
-    [ ${#checksum} = 64 ] || die 'invalid pinned checksum'
-    case "$size" in ''|*[!0-9]*) die 'invalid pinned size';; esac
-    [ "$size" -gt 0 ] || die 'invalid pinned size'
+  # $5 = optional: an extra that can't be fetched is left out (warned, retried by the next store install), never fatal.
+  install_component() {
+    kind=$1 checksum=$2 size=$3 url=$4
+    valid_pin "$kind" "$checksum" "$size"
     file=$DATA/cache/$checksum
     progress downloading 0 "$size"
     if ! { [ -f "$file" ] && echo "$checksum  $file" | sha256sum -c - >/dev/null 2>&1; }; then
-      install_child "$BRICK_APP/bin/pocket-ui" --download-asset "$url" "$checksum" "$size" "$file" "${BRICK_PORTMASTER_PROGRESS:-}" || die 'download stopped; retry continues the partial download'
+      if ! install_child "$BRICK_APP/bin/pocket-ui" --download-asset "$url" "$checksum" "$size" "$file" "${BRICK_PORTMASTER_PROGRESS:-}"; then
+        [ -z "${5:-}" ] || { echo "PortMaster: $kind could not be fetched; it follows with the next install" >&2; extras_incomplete=1; return 0; }
+        die 'download stopped; retry continues the partial download'
+      fi
     fi
-    echo "$checksum  $file" | sha256sum -c - >/dev/null || die 'download checksum failed'
+    if ! echo "$checksum  $file" | sha256sum -c - >/dev/null; then
+      [ -z "${5:-}" ] || { rm -f "$file"; extras_incomplete=1; return 0; }
+      die 'download checksum failed'
+    fi
     progress unpacking
     case "$kind" in
       python)
@@ -156,12 +172,32 @@ install_runtime() {
         rm -rf "$stage/runtime/include" "$stage/runtime/share" "$stage/runtime/lib/python3.11/site-packages"
         ;;
       portmaster) pm_archive=$file; pm_revision=${url##*/};;
-      lib/*) name=${kind#lib/}; case "$name" in */*|*..*) die 'invalid library name';; esac; runtime_python "$ASSETS/portmaster-extract.py" --copy "$file" "$stage/runtime/lib/$name";;
+      lib/*|bin/*)
+        if ! runtime_python "$ASSETS/portmaster-extract.py" --copy "$file" "$stage/runtime/$kind"; then
+          [ -n "${5:-}" ] || die 'could not copy a runtime library'
+          rm -f "$stage/runtime/$kind"; extras_incomplete=1; return 0
+        fi
+        [ "${kind%%/*}" != bin ] || chmod +x "$stage/runtime/$kind" 2>/dev/null || :;;
       *) die 'unknown runtime component';;
     esac
     # Finish unzip/copy writeback before starting the next Wi-Fi transfer.
     install_child sync
+  }
+  while IFS='|' read -r kind checksum size url; do
+    case "$kind" in ''|'#'*) continue;; esac
+    install_component "$kind" "$checksum" "$size" "$url"
   done <"$MANIFEST"
+  # A fresh generation carries the extras too; Python is already staged for the paced copy.
+  extras_incomplete=
+  if [ -f "$EXTRAS" ]; then
+    while IFS='|' read -r kind checksum size url; do
+      case "$kind" in ''|'#'*) continue;; lib/*|bin/*) ;; *) die 'unknown extra component';; esac
+      install_component "$kind" "$checksum" "$size" "$url" optional
+      # Offline after the base arrived: the runtime activates now, the rest follows with the next store install.
+      [ -z "$extras_incomplete" ] || break
+    done <"$EXTRAS"
+    [ -n "$extras_incomplete" ] || cp "$EXTRAS" "$stage/EXTRAS.txt"
+  fi
   [ -n "${pm_archive:-}" ] || die 'PortMaster archive missing'
   runtime_python "$ASSETS/portmaster-extract.py" "$pm_archive" "$stage"
   # Generated release metadata is absent from a source archive. Prepare the
@@ -195,6 +231,66 @@ install_runtime() {
   [ ! -d "$DATA/preserved" ] || rmdir "$DATA/preserved" 2>/dev/null || :
   progress ready
 }
+# Brings a ready runtime up to the pinned extras. First every missing or changed file is fetched into the cache and
+# checked; only when all of them are there are they written, synced and renamed into place together, so a library is
+# never published without the newer one it needs (libpng16 and zlib 1.2.9). Never required: when another installer
+# holds the lock, the runtime went away, or a download fails (offline: it stops at the first one), it returns non-zero
+# and leaves the runtime as it was for the next store install. Runs in the caller's shell so the UI's cancellation
+# reaches the download.
+install_extras() {
+  ready && [ -f "$EXTRAS" ] || return 0
+  if cmp -s "$EXTRAS" "$DATA/current/EXTRAS.txt"; then
+    # Marked complete: only a file lost or cut since (a card repair) brings the step back. Size only: no hashing each time.
+    lost=
+    while IFS='|' read -r kind checksum size url; do
+      case "$kind" in lib/*|bin/*) [ -f "$BRICK_PORTMASTER_RUNTIME/$kind" ] && [ "$(wc -c <"$BRICK_PORTMASTER_RUNTIME/$kind")" -eq "$size" ] || lost=1;; esac
+    done <"$EXTRAS"
+    [ -n "$lost" ] || return 0
+  fi
+  extras_locked= extras_pid=
+  trap 'if [ -n "$extras_pid" ]; then kill -TERM "$extras_pid" 2>/dev/null || :; wait "$extras_pid" || :; fi; [ -z "$extras_locked" ] || release_lock; exit 143' HUP INT TERM
+  [ ! -L "$DATA" ] && mkdir "$DATA/.lock" 2>/dev/null || { trap - HUP INT TERM; return 1; }
+  extras_locked=1
+  echo $$ >"$DATA/.lock/pid"
+  missing=0 todo=
+  # Re-checked under the lock: a removal that finished meanwhile must not get a runtime of extras alone.
+  if ! ready; then missing=1; fi
+  while [ "$missing" = 0 ] && IFS='|' read -r kind checksum size url; do
+    case "$kind" in ''|'#'*) continue;; lib/*|bin/*) ;; *) missing=1; break;; esac
+    valid_pin "$kind" "$checksum" "$size"
+    pinned_ok "$checksum" "$BRICK_PORTMASTER_RUNTIME/$kind" && continue
+    file=$DATA/cache/$checksum
+    mkdir -p "$DATA/cache"
+    if ! pinned_ok "$checksum" "$file"; then
+      # No progress file: the store shows its own install, never a second counter for these small files.
+      "$BRICK_APP/bin/pocket-ui" --download-asset "$url" "$checksum" "$size" "$file" "" </dev/null &
+      extras_pid=$!
+      wait "$extras_pid" || :
+      extras_pid=
+      pinned_ok "$checksum" "$file" || { missing=1; break; }
+    fi
+    todo="$todo $kind:$checksum"
+  done <"$EXTRAS"
+  if [ "$missing" = 0 ] && [ -n "$todo" ]; then
+    for item in $todo; do
+      kind=${item%%:*} dest=$BRICK_PORTMASTER_RUNTIME/${item%%:*}
+      mkdir -p "${dest%/*}"
+      cp "$DATA/cache/${item#*:}" "$dest.new" || { missing=1; break; }
+      [ "${kind%%/*}" != bin ] || chmod +x "$dest.new" 2>/dev/null || :
+    done
+    sync
+    if [ "$missing" = 0 ]; then
+      # In dependency order, and never past a failed rename: a library must not go live without the one before it.
+      for item in $todo; do mv -f "$BRICK_PORTMASTER_RUNTIME/${item%%:*}.new" "$BRICK_PORTMASTER_RUNTIME/${item%%:*}" || { missing=1; break; }; done
+    fi
+    for item in $todo; do rm -f "$BRICK_PORTMASTER_RUNTIME/${item%%:*}.new"; [ "$missing" = 1 ] || rm -f "$DATA/cache/${item#*:}"; done
+  fi
+  if [ "$missing" = 0 ]; then cp "$EXTRAS" "$DATA/current/EXTRAS.txt"; fi
+  sync
+  trap - HUP INT TERM
+  release_lock
+  [ "$missing" = 0 ]
+}
 command=${1:-ensure}; [ $# = 0 ] || shift
 case "$command" in
   space) available_space; printf 'needed_kib=%s available_kib=%s\n' "$needed_kib" "$free_kb";;
@@ -202,8 +298,13 @@ case "$command" in
   status)
     if ready; then echo ready; elif [ -d "$DATA/current" ]; then echo outdated; exit 1; else echo missing; exit 1; fi;;
   ensure|update) install_runtime "$command";;
+  extras) install_extras;;
   harbourmaster)
     sh "$BRICK_APP/bin/portmaster" ensure
+    # Only a catalogue install is online anyway; a card install (a path) or a removal never waits on the network.
+    extras_wanted=
+    for arg do case "$arg" in /*) extras_wanted=; break;; install) extras_wanted=1;; esac; done
+    [ -z "$extras_wanted" ] || install_extras || echo 'PortMaster: some helper libraries are not here yet; installed games are unchanged' >&2
     env_runtime
     [ ! -f "$ASSETS/device-env.sh" ] || . "$ASSETS/device-env.sh"
     exec "$BRICK_PORTMASTER_RUNTIME/bin/python3" "$ASSETS/portmaster-bridge.py" "$@";;
@@ -211,5 +312,5 @@ case "$command" in
     ready || die 'Get PortMaster from the Ports page first'
     env_runtime
     exec sh "$BRICK_APP/bin/portmaster-run" "$@";;
-  *) die 'usage: portmaster status|space|ensure|update|remove-runtime|harbourmaster ARGS|run PORT';;
+  *) die 'usage: portmaster status|space|ensure|update|extras|remove-runtime|harbourmaster ARGS|run PORT';;
 esac

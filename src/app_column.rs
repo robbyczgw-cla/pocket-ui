@@ -51,9 +51,14 @@ pub fn page_column_width(w: i32, h: i32) -> i32 {
 }
 
 /// The Shelf look across the whole screen instead of in the column: Android's handheld view (the host read a phone,
-/// `play_route::phone`). Linux keeps the column (docs/DEVICES.md "Layouts").
+/// `play_route::phone`) and the Anbernic RG556 on pocket-ui OS for RG556 (its 1920x1080 in the column left 240 px black
+/// on each side, Alex 27.11.2026: "super annoying"). Other Linux handhelds keep the column (docs/DEVICES.md "Layouts").
 pub fn shelf_fills_width() -> bool {
-    pocket_ui::play_route::phone().is_some()
+    fills_width(pocket_ui::play_route::phone().is_some(), pocket_ui::device::current().model)
+}
+
+fn fills_width(phone: bool, model: Option<pocket_ui::device::Model>) -> bool {
+    phone || model == Some(pocket_ui::device::Model::Rg556)
 }
 
 impl App {
@@ -126,5 +131,14 @@ mod tests {
         assert_eq!(page_column_width(1024, 768), 1024);
         assert_eq!(page_column_width(1920, 1080), 1800, "16:9: a slim margin");
         assert_eq!(page_column_width(2400, 1080), 2160, "20:9: at most twice the height");
+    }
+
+    #[test]
+    fn the_rg556_shelf_fills_the_whole_width() {
+        use pocket_ui::device::Model;
+        assert!(fills_width(false, Some(Model::Rg556)), "the RG556's 1920x1080: no black sides beside the shelf");
+        assert!(fills_width(true, None), "Android's handheld view");
+        assert!(!fills_width(false, Some(Model::Pocket5)), "the Pocket 5 on Linux keeps the column");
+        assert!(!fills_width(false, None));
     }
 }

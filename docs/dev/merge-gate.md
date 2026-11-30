@@ -331,11 +331,11 @@ build machine and the device, MAC and private IP addresses, mail addresses, logi
 leak stops the gate with `GATE: leak scan FAILED` and one `FINDING<TAB>category<TAB>file:line` per place (the matched text is
 never printed: open the line). Fix it where it stands: documentation values in tests and examples (IPv4 `192.0.2.0/24`,
 `198.51.100.0/24`, `203.0.113.0/24`; IPv6 `2001:db8::/32`; MAC `00:00:5E:00:53:xx`, RFC 7042), neutral words in docs ("the
-build machine", "the device", `/home/you/...`), and a login in a URL built at test time (`format!("http://user{}pw@...", ':')`).
+build machine", "the device", `/home/you/...`), and a login in a URL built at test time (`format!("http://user{}pw@...", ':')`). The scrub step also refuses a replacement that would rewrite a file or folder name a scrubbed file names (`include_str!`, `mod`, `#[path]`, a script's path; `scrub-renames-a-path`): the export would change the reference but not the name, and the public tree would not build (27.11.2026, a fixture named after the device). Rename the file in the dev repo.
 Only a made-up value that has to look private, because the test is about the private-range logic (`192.168.x`, `10.x`,
 `100.64/10` told apart from public addresses), gets a rule in `scripts/public-allow.txt` with a reason; never a key, token,
 password or source name. APKs are unpacked before scanning, and reviewed public contacts/credits in required upstream licence and NOTICE texts use explicit `*.apk!assets/licences/FILE` rules (known native contacts use the exact library member); names require an exact member, while rules without `!` retain their outer-file meaning.
-Unknown values and other members remain findings, keys/tokens/passwords/serials cannot be allowed, and required upstream notices stay intact.
+A reviewed address in a native library, where it runs together with the string bytes beside it (a new neighbour with every build, 0.8.0), gets an `email-glued` rule for that exact APK member: it also covers the address with letters glued before it and letters, or a full stop and the next word, after it; a longer domain (`.label`, also `.PT`) stays a finding, and text keeps the exact match. Unknown values and other members remain findings, keys/tokens/passwords/serials cannot be allowed, and required upstream notices stay intact.
 `--fast` finds the lines worth a look with one regular-expression pass per pattern over each file and scans only
 those; the export itself scans every line and gives the same findings (`scripts/test-export-public.sh` compares the two).
 

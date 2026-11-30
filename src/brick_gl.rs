@@ -258,8 +258,12 @@ impl Egl {
 impl Drop for Egl {
     fn drop(&mut self) {
         let null: Handle = std::ptr::null_mut();
-        // SAFETY: what `open` made, once, in the order EGL wants.
+        // SAFETY: what `open` made, once, in the order EGL wants; drain pending GPU work
+        // (including anything submitted during core unload) before detaching and destroying.
         unsafe {
+            if self.on_window(false).is_ok() {
+                self.gl.finish();
+            }
             (self.make_current)(self.display, null, null, null);
             if !self.pbuffer.is_null() {
                 (self.destroy_surface)(self.display, self.pbuffer);

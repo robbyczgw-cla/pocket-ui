@@ -146,8 +146,17 @@ fn suspend_command(command: &str, origin: SuspendOrigin) -> String {
     }
 }
 
+/// How long the suspend command may run before it counts as hung. `systemctl suspend` returns at once and a test
+/// command blocks for seconds; the time the device sleeps doesn't count (a monotonic clock). A logind stuck behind
+/// a hung bus would otherwise hold the deep-sleep worker, and with it every later sleep, for good.
+const SUSPEND_CMD_LIMIT: Duration = Duration::from_secs(60);
+
 fn run_suspend(command: &str) -> bool {
-    match Command::new("sh").arg("-c").arg(command).env("LC_ALL", "C").output() {
+    run_suspend_within(command, SUSPEND_CMD_LIMIT)
+}
+
+fn run_suspend_within(command: &str, limit: Duration) -> bool {
+    match crate::proc::run_with_timeout(Command::new("sh").arg("-c").arg(command).env("LC_ALL", "C"), limit) {
         Ok(output) => {
             print!("{}", String::from_utf8_lossy(&output.stdout));
             let error = String::from_utf8_lossy(&output.stderr);
@@ -156,6 +165,10 @@ fn run_suspend(command: &str) -> bool {
                 eprintln!("sleep: suspend blocked by a logind sleep inhibitor; staying in light sleep");
             }
             output.status.success()
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::TimedOut => {
+            eprintln!("sleep: suspend command gave no answer in {limit:?}; stopped it, staying awake");
+            false
         }
         Err(error) => {
             eprintln!("sleep: couldn't run suspend: {error}");
@@ -395,7 +408,7 @@ pub struct Ctx {
     pub menu_open: bool,
     /// Something must not be interrupted (a game quitting, an update installing): no idle sleep.
     pub busy: bool,
-    /// The power menu is open: a power press closes it instead of starting a press of its own.
+    /// The power menu is open: a power press steps through it (`powerkey::MenuKey`) instead of sleeping or opening it.
     pub power_menu: bool,
 }
 
@@ -906,7 +919,16 @@ impl InhibitorSlot {
         if !cfg!(target_os = "linux") {
             return InhibitorSlot::Have(None);
         }
-        match std::thread::Builder::new().name("inhibit".into()).spawn(Inhibitor::take) {
+        // Holding the power key, pocket-ui switches ROCKNIX's fake standby off: it would grab every input device at each
+        // press where `system.suspendmode=off` (`fn_keys::fake_suspend_off`; RG556 freeze 29.11.2026).
+        let take = || {
+            let inhibitor = Inhibitor::take();
+            if inhibitor.is_some() {
+                crate::fn_keys::fake_suspend_off();
+            }
+            inhibitor
+        };
+        match std::thread::Builder::new().name("inhibit".into()).spawn(take) {
             Ok(h) => InhibitorSlot::Taking(h),
             Err(_) => InhibitorSlot::Have(Inhibitor::take()),
         }
@@ -1285,6 +1307,10 @@ impl DeepSteps for DeepWorker {
     }
 
     fn done(&mut self, slept: bool) {
+        #[cfg(feature = "brick")]
+        if !slept && self.brick_card && self.game.is_some() {
+            clear_resume(&self.data_dir);
+        }
         self.own.store(false, Ordering::SeqCst);
         let _ = self.tx.send(Msg::Woke {
             seq: self.seq,
@@ -1394,11 +1420,15 @@ pub struct Sleep {
     /// Back from the Brick's real sleep with the game paused: the app opens the pause menu (`take_menu_after_wake`).
     #[cfg(feature = "brick")]
     menu_after_wake: bool,
+    #[cfg(feature = "brick")]
+    suspend_failed: bool,
     inhibitor: InhibitorSlot,
     force_power_key: bool,
     /// The power button: short press sleeps, long press asks for the power menu (`take_menu_request`).
     power_key: PowerKey,
     menu_requested: bool,
+    /// What the power key last did in the open power menu, for the app to take (`take_menu_key`).
+    menu_key: Option<crate::powerkey::MenuKey>,
     tx: Sender<Msg>,
     rx: Receiver<Msg>,
     notify: Arc<dyn Fn() + Send + Sync>,
@@ -1570,10 +1600,13 @@ impl Sleep {
             brick_card: crate::device::brick() && crate::brick_profile::standalone(),
             #[cfg(feature = "brick")]
             menu_after_wake: false,
+            #[cfg(feature = "brick")]
+            suspend_failed: false,
             inhibitor,
             force_power_key: std::env::var_os("POCKETUI_POWER_KEY").is_some(),
             power_key: PowerKey::default(),
             menu_requested: false,
+            menu_key: None,
             tx,
             rx,
             notify,
@@ -1743,7 +1776,7 @@ impl Sleep {
     }
 
     /// pocket-ui handles the power key: logind's handling is inhibited (or forced for tests).
-    fn power_key_ours(&mut self) -> bool {
+    pub fn power_key_ours(&mut self) -> bool {
         self.force_power_key || { #[cfg(feature = "brick")] { crate::darkos::host() } #[cfg(not(feature = "brick"))] { false } } || self.inhibitor.get().is_some_and(Inhibitor::held)
     }
 
@@ -1869,6 +1902,18 @@ impl Sleep {
         match (step, self.config.short_press, self.config.hold) {
             (Step::Pass, ..) => false,
             (Step::Swallow, ..) => true,
+            // The open power menu's own steps, whatever the settings say (the pad may be gone: `powerkey`).
+            (Step::MenuNext | Step::MenuHeld | Step::MenuRun | Step::MenuRunLate, ..) => {
+                let key = match step {
+                    Step::MenuNext => crate::powerkey::MenuKey::Next,
+                    Step::MenuHeld => crate::powerkey::MenuKey::Held,
+                    Step::MenuRunLate => crate::powerkey::MenuKey::RunLate,
+                    _ => crate::powerkey::MenuKey::Run,
+                };
+                println!("sleep: power key in the power menu: {key:?}");
+                self.menu_key = Some(key);
+                true
+            }
             (Step::Short, ShortPress::Sleep, _) => {
                 println!("sleep: power key");
                 self.sleep_for(ctx, SuspendOrigin::PowerKey);
@@ -1898,6 +1943,42 @@ impl Sleep {
     /// The power button was held (or the menu was asked for): true once, then the app opens the power menu.
     pub fn take_menu_request(&mut self) -> bool {
         std::mem::take(&mut self.menu_requested)
+    }
+
+    /// The power menu is closed: a power press that began in it is dropped (`PowerKey::forget_menu_press`).
+    pub fn power_menu_closed(&mut self) {
+        self.power_key.forget_menu_press();
+        if matches!(self.menu_key, Some(crate::powerkey::MenuKey::Held | crate::powerkey::MenuKey::Run | crate::powerkey::MenuKey::RunLate)) {
+            self.menu_key = None;
+        }
+    }
+
+    /// The input device that held the power key went away (`app_players` sees the release `pad::Mux` makes up for it):
+    /// the press is forgotten, never ended as one (it confirmed a held power menu entry, or slept).
+    pub fn power_key_lost(&mut self) {
+        println!("sleep: the device holding the power key went away; press forgotten");
+        self.power_key.cancel();
+        self.menu_key = None;
+    }
+
+    /// Whether the power key is ours, without waiting: false while the logind inhibitor is still being taken (the
+    /// first moments). For the power menu's hint, asked from the event loop (`power_key_ours` may join a thread).
+    pub fn power_key_ours_now(&mut self) -> bool {
+        // A taking thread that is done is harvested here (no wait), so the hint shows once the inhibitor is held.
+        if matches!(&self.inhibitor, InhibitorSlot::Taking(h) if h.is_finished()) {
+            let _ = self.inhibitor.get();
+        }
+        self.force_power_key
+            || { #[cfg(feature = "brick")] { crate::darkos::host() } #[cfg(not(feature = "brick"))] { false } }
+            || match &mut self.inhibitor {
+                InhibitorSlot::Have(Some(i)) => i.held(),
+                _ => false,
+            }
+    }
+
+    /// What the power key did in the open power menu since the last look (`powerkey::MenuKey`), once.
+    pub fn take_menu_key(&mut self) -> Option<crate::powerkey::MenuKey> {
+        self.menu_key.take()
     }
 
     /// A finger on the touch screen. It counts as activity while awake, but never wakes the screen (a touch in
@@ -2282,6 +2363,12 @@ impl Sleep {
         std::mem::take(&mut self.menu_after_wake)
     }
 
+    /// The Brick's suspend failed and the screen came back on: true once for the on-screen message.
+    #[cfg(feature = "brick")]
+    pub fn take_suspend_failed(&mut self) -> bool {
+        std::mem::take(&mut self.suspend_failed)
+    }
+
     /// Deep sleep right away (power key, the quick settings' Sleep).
     pub fn sleep_now(&mut self, ctx: Ctx) {
         self.sleep_for(ctx, SuspendOrigin::Other);
@@ -2530,6 +2617,10 @@ impl Sleep {
         // On its own thread (three reads 100 ms apart and a file write): the screen comes on without waiting for it.
         // Asked before `wake_light`, so it is taken in the sleep's generation and counts for no game.
         crate::battery::sample_soon(&self.data_dir);
+        self.wake_after_suspend("back from deep sleep");
+    }
+
+    fn wake_after_suspend(&mut self, by: &str) {
         // The Brick: the game stays paused and its pause menu comes up, so nobody is dropped into the middle of play by a
         // press in a bag. pocket-core hears "pause" before "wake": it never runs a frame in between ("awake (still paused)").
         #[cfg(feature = "brick")]
@@ -2541,12 +2632,20 @@ impl Sleep {
                 self.menu_after_wake = true;
             }
         }
-        self.wake_light("back from deep sleep");
+        self.wake_light(by);
     }
 
     /// The deep sleep's worker is done: after a suspend, ROCKNIX's wake hooks are over and the volume is set again.
     fn woke(&mut self, slept: bool, hooks_us: Option<u64>, volume_us: Option<u64>) {
         if !slept {
+            #[cfg(feature = "brick")]
+            if self.brick_card {
+                if self.state == State::Deep {
+                    self.suspend_failed = true;
+                    self.wake_after_suspend("suspend failed");
+                }
+                return;
+            }
             // Stay dark and paused; try again after a longer while each time (`Timers::deep_wait`).
             self.timers.failures += 1;
             self.state = State::Light;
@@ -3093,6 +3192,17 @@ mod tests {
         assert_eq!(default_command(PowerAction::PowerOff), "systemctl poweroff");
         assert_eq!(default_command(PowerAction::Reboot), "systemctl reboot");
         assert_eq!(default_command(PowerAction::RebootBootloader), "systemctl reboot --reboot-argument=bootloader");
+    }
+
+    /// A suspend command that never returns (logind behind a hung bus) held the deep-sleep worker for good: the device
+    /// never came back to the menu. It is stopped after its limit and counts as "didn't suspend".
+    #[test]
+    fn a_suspend_command_that_hangs_is_stopped() {
+        let t = Instant::now();
+        assert!(!run_suspend_within("sleep 20", Duration::from_millis(200)));
+        assert!(t.elapsed() < Duration::from_secs(5), "waited {:?}", t.elapsed());
+        assert!(run_suspend_within("true", Duration::from_secs(5)));
+        assert!(!run_suspend_within("false", Duration::from_secs(5)));
     }
 
     #[test]
@@ -4404,9 +4514,37 @@ mod tests {
         assert_eq!((s.state(), level(&file).as_str()), (State::Awake, "120"), "the screen is back");
         assert!(s.take_menu_after_wake(), "the pause menu opens");
         assert!(!s.take_menu_after_wake(), "once");
+        assert!(!s.take_suspend_failed());
         // The long press is unchanged: the power menu.
         assert!(s.power_step(Step::Long, false, Ctx::default()));
         assert!(s.take_menu_request());
+    }
+
+    #[cfg(feature = "brick")]
+    #[test]
+    fn on_the_brick_a_failed_suspend_restores_the_screen_and_reports_the_failure() {
+        for (playing, menu_open) in [(false, false), (true, false), (true, true)] {
+            let (dir, mut s, file) = test_sleep("brick-suspend-failed");
+            s.brick_card = true;
+            s.screen_only = true;
+            with_buttons(&mut s, ShortPress::Sleep, Hold::Menu);
+            s.sys.suspend_cmd = "false".into();
+            if playing {
+                s.game_started(some_game());
+            }
+            let ctx = Ctx { menu_open, ..Ctx::default() };
+            assert!(s.power_step(Step::Short, true, ctx));
+            assert_eq!((s.state(), level(&file).as_str()), (State::Deep, "0"));
+
+            wake_up(&mut s, ctx);
+            s.screen_job.take().unwrap().join().unwrap();
+            assert_eq!(level(&file), "120");
+            assert!(s.take_suspend_failed() && !s.take_suspend_failed(), "show the failure once");
+            assert_eq!(s.take_menu_after_wake(), playing && !menu_open);
+            assert_eq!(take_resume(&dir), None, "the game is still here, with no stale resume note");
+            assert!(s.power_step(Step::Long, false, ctx));
+            assert!(s.take_menu_request(), "the first hold opens the power menu");
+        }
     }
 
     #[cfg(feature = "brick")]
@@ -4425,6 +4563,7 @@ mod tests {
         assert_eq!(s.state(), State::Light);
         assert!(!suspended.exists());
         assert!(!s.take_menu_after_wake());
+        assert!(!s.take_suspend_failed());
     }
 
     /// The pause menu that was open before the sleep stays open: no second one is asked for.
@@ -4516,6 +4655,48 @@ mod tests {
     /// The Flip 2's lid as pocket-ui's pad reader passes it on (`pad::linux::switch`), in a stream with other input.
     fn lid(closed: bool) -> PadEvent {
         PadEvent::Lid { source: 3, closed }
+    }
+
+    /// RG556 29.11.2026: in the open power menu the power key was all that still worked. Whatever Short press and Hold
+    /// say, a press there is the menu's: a short one is Next and never sleeps or turns the screen off, a held one runs
+    /// the entry; nothing reopens the menu.
+    #[test]
+    fn in_the_open_power_menu_the_power_key_steps_through_it_whatever_the_settings() {
+        use crate::powerkey::MenuKey;
+        let menu = Ctx { power_menu: true, ..Ctx::default() };
+        for (short, hold) in [(ShortPress::Sleep, Hold::Menu), (ShortPress::ScreenOff, Hold::Menu), (ShortPress::Sleep, Hold::Sleep), (ShortPress::ScreenOff, Hold::Sleep)] {
+            let (_dir, mut s, _) = test_sleep("power-menu-key");
+            s.force_power_key = true;
+            with_buttons(&mut s, short, hold);
+            assert!(s.on_pad(&PadEvent::Button { button: Button::Power, pressed: true, source: 0 }, menu), "{short:?}/{hold:?}");
+            assert!(s.on_pad(&PadEvent::Button { button: Button::Power, pressed: false, source: 0 }, menu));
+            assert_eq!(s.take_menu_key(), Some(MenuKey::Next), "{short:?}/{hold:?}");
+            assert_eq!(s.take_menu_key(), None, "once");
+            assert_eq!((s.state(), s.dark_game()), (State::Awake, false), "{short:?}/{hold:?}: no sleep, no dark screen");
+            assert!(!s.take_menu_request(), "the menu is not opened again");
+            // The held press's two steps, as `powerkey` tells them (its own tests time them).
+            assert!(s.power_step(Step::MenuHeld, false, menu));
+            assert_eq!(s.take_menu_key(), Some(MenuKey::Held));
+            assert!(s.power_step(Step::MenuRun, true, menu));
+            assert_eq!(s.take_menu_key(), Some(MenuKey::Run));
+            assert_eq!(s.state(), State::Awake, "{short:?}/{hold:?}: the menu runs the entry, not the settings");
+        }
+        // The device holding the key went away (`app_players` drops `Mux`'s made-up release): nothing runs, nothing sleeps.
+        let (_dir, mut s, _) = test_sleep("power-menu-key-lost");
+        s.force_power_key = true;
+        s.on_pad(&PadEvent::Button { button: Button::Power, pressed: true, source: 0 }, menu);
+        assert!(s.power_step(Step::MenuHeld, false, menu));
+        s.power_key_lost();
+        assert_eq!(s.take_menu_key(), None, "the held prompt is gone");
+        s.on_pad(&PadEvent::Button { button: Button::Power, pressed: false, source: 0 }, menu);
+        assert_eq!((s.take_menu_key(), s.state()), (None, State::Awake), "a later release has no press to end");
+        // Without the menu the settings hold as before: the short press sleeps.
+        let (_dir, mut s, _) = test_sleep("power-menu-key-closed");
+        s.force_power_key = true;
+        s.on_pad(&PadEvent::Button { button: Button::Power, pressed: true, source: 0 }, Ctx::default());
+        s.on_pad(&PadEvent::Button { button: Button::Power, pressed: false, source: 0 }, Ctx::default());
+        assert_eq!(s.take_menu_key(), None);
+        assert_ne!(s.state(), State::Awake, "a short press outside the menu sleeps");
     }
 
     #[test]

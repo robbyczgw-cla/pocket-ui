@@ -845,6 +845,16 @@ pub struct Core {
     rtc_written: Vec<u8>,
     /// Writes the 10 s flushes off the game thread, and keeps what became of every write (`save_trouble`).
     saver: crate::save_writer::SaveWriter,
+    /// Battery-save history (`save_history`): immutable pre-session SRAM+RTC snapshot and dedicated non-coalescing
+    /// background worker so history writes never block `SaveWriter` or Quit.
+    history_root: Option<PathBuf>,
+    history_save_root: PathBuf,
+    history_limits: crate::save_history::Limits,
+    initial_sram: Option<Vec<u8>>,
+    initial_rtc: Option<Vec<u8>>,
+    history_pre_captured: bool,
+    history_last_periodic: Option<std::time::Instant>,
+    history_worker: Option<crate::save_history::HistoryWorker>,
     // Kept alive while the core may read it.
     _game_data: Vec<u8>,
     _game_path: CString,
@@ -1083,6 +1093,14 @@ impl Core {
                 rtc_path: save_dir.join(format!("{stem}.rtc")),
                 rtc_written: Vec::new(),
                 saver: crate::save_writer::SaveWriter::new(),
+                history_root: if cfg!(target_os = "android") { None } else { Some(crate::save_history::default_root()) },
+                history_save_root: crate::save_history::default_save_root(),
+                history_limits: crate::save_history::Limits::default(),
+                initial_sram: None,
+                initial_rtc: None,
+                history_pre_captured: false,
+                history_last_periodic: None,
+                history_worker: None,
                 _game_data: game_data,
                 _game_path: game_path,
                 patches: patch_names,
@@ -1117,6 +1135,9 @@ impl Core {
             Ok(saved) => {
                 let n = mem.len().min(saved.len());
                 mem[..n].copy_from_slice(&saved[..n]);
+                if !self.history_pre_captured && !saved.is_empty() {
+                    self.initial_sram = Some(saved.clone());
+                }
                 self.sram_written = saved;
                 self.sram_time = std::fs::metadata(&self.sram_path).and_then(|m| m.modified()).ok();
             }
@@ -1137,6 +1158,9 @@ impl Core {
         if let (Some(mem), Ok(saved)) = (memory_of(&mut self.lib, MEMORY_RTC), std::fs::read(&self.rtc_path)) {
             let n = mem.len().min(saved.len());
             mem[..n].copy_from_slice(&saved[..n]);
+            if !self.history_pre_captured && !saved.is_empty() {
+                self.initial_rtc = Some(saved.clone());
+            }
             self.rtc_written = saved;
         }
     }
@@ -1184,6 +1208,82 @@ impl Core {
         self.saves_blocked
     }
 
+    /// Configures history roots/limits (tests).
+    #[cfg(test)]
+    pub fn set_history_roots(&mut self, history_root: PathBuf, save_root: PathBuf, limits: crate::save_history::Limits) {
+        self.history_root = Some(history_root);
+        self.history_save_root = save_root;
+        self.history_limits = limits;
+    }
+
+    /// Waits for any queued background history capture to finish (tests).
+    #[cfg(test)]
+    pub fn wait_history(&self) {
+        if let Some(w) = &self.history_worker {
+            w.wait();
+        }
+    }
+
+    /// Submits a non-coalescing background history capture of the save about to be overwritten:
+    /// - first destructive write of the session: immutable pre-session snapshot (`BeforeOverwrite`)
+    /// - subsequent writes after `periodic_cooldown_secs`: previous written save (`Periodic`).
+    /// Never blocks `SaveWriter` or Quit, and respects `saves_blocked` / `sram_unreadable`.
+    fn capture_history_before_write(&mut self) {
+        if self.saves_blocked || self.sram_unreadable {
+            return;
+        }
+        let Some(history_root) = self.history_root.clone() else { return };
+        if !crate::save_history::is_under_save_root(&self.history_save_root, &self.sram_path) {
+            return;
+        }
+        let (reason, sram_bytes, rtc_bytes) = if !self.history_pre_captured {
+            self.history_pre_captured = true;
+            self.history_last_periodic = Some(std::time::Instant::now());
+            let Some(init) = self.initial_sram.clone().filter(|b| !b.is_empty()) else { return };
+            (crate::save_history::Reason::BeforeOverwrite, init, self.initial_rtc.clone().filter(|b| !b.is_empty()))
+        } else {
+            let cooldown = std::time::Duration::from_secs(self.history_limits.periodic_cooldown_secs);
+            if self.history_last_periodic.is_some_and(|t| t.elapsed() < cooldown) {
+                return;
+            }
+            if self.sram_written.is_empty() {
+                return;
+            }
+            self.history_last_periodic = Some(std::time::Instant::now());
+            let rtc = (!self.rtc_written.is_empty()).then(|| self.rtc_written.clone());
+            (crate::save_history::Reason::Periodic, self.sram_written.clone(), rtc)
+        };
+        let rtc_path = rtc_bytes.as_ref().map(|_| self.rtc_path.clone());
+        let job = crate::save_history::CaptureJob {
+            history_root,
+            save_root: self.history_save_root.clone(),
+            sram_path: self.sram_path.clone(),
+            sram_bytes,
+            rtc_path,
+            rtc_bytes,
+            reason,
+            now: crate::save_history::now_secs(),
+            limits: self.history_limits,
+        };
+        self.history_worker
+            .get_or_insert_with(|| {
+                #[cfg(all(target_os = "linux", not(test)))]
+                let spool = Some(crate::save_history::default_spool_dir());
+                #[cfg(not(all(target_os = "linux", not(test))))]
+                let spool = None;
+                crate::save_history::HistoryWorker::start_with_spool(spool)
+            })
+            .submit(job);
+    }
+
+    /// Flush any pending or in-flight history capture jobs to the tmpfs spool right away without
+    /// waiting for SD-card I/O (called before Fast Switch announces handoff).
+    pub fn spool_pending_history(&mut self) {
+        if let Some(w) = self.history_worker.as_mut() {
+            w.flush_to_spool();
+        }
+    }
+
     /// Writes the game's battery save and its cartridge clock (each if the game has one and it changed, or its last
     /// write failed) next to RetroArch's, now and on this thread (quit, sleep), through `fsutil::write_atomic`: a power
     /// cut can't leave half a save behind, and a failed write leaves the last good file in place. A background write
@@ -1196,13 +1296,20 @@ impl Core {
             if id == MEMORY_SAVE_RAM && self.sram_unreadable {
                 continue;
             }
-            let (path, written) = if id == MEMORY_RTC { (&self.rtc_path, &mut self.rtc_written) } else { (&self.sram_path, &mut self.sram_written) };
+            let (path, written) = if id == MEMORY_RTC { (&self.rtc_path, &self.rtc_written) } else { (&self.sram_path, &self.sram_written) };
             let Some(mem) = memory_of(&mut self.lib, id) else { continue };
             if !self.saver.failed(path) && mem == written.as_slice() {
                 continue;
             }
-            if self.saver.write_now(path, mem).is_ok() {
-                *written = mem.to_vec();
+            let bytes = mem.to_vec();
+            self.capture_history_before_write();
+            let path_owned = if id == MEMORY_RTC { self.rtc_path.clone() } else { self.sram_path.clone() };
+            if self.saver.write_now(&path_owned, &bytes).is_ok() {
+                if id == MEMORY_RTC {
+                    self.rtc_written = bytes;
+                } else {
+                    self.sram_written = bytes;
+                }
             }
         }
         self.saver.trouble().map_or(Ok(()), Err)
@@ -1218,17 +1325,27 @@ impl Core {
             if id == MEMORY_SAVE_RAM && self.sram_unreadable {
                 continue;
             }
-            let (path, written) = if id == MEMORY_RTC { (&self.rtc_path, &mut self.rtc_written) } else { (&self.sram_path, &mut self.sram_written) };
-            if self.saver.failed(path) {
-                written.clear();
+            let failed = {
+                let path = if id == MEMORY_RTC { &self.rtc_path } else { &self.sram_path };
+                self.saver.failed(path)
+            };
+            if failed {
+                if id == MEMORY_RTC { self.rtc_written.clear(); } else { self.sram_written.clear(); }
             }
             let Some(mem) = memory_of(&mut self.lib, id) else { continue };
-            if mem == written.as_slice() {
+            let prev = if id == MEMORY_RTC { self.rtc_written.as_slice() } else { self.sram_written.as_slice() };
+            if mem == prev {
                 continue;
             }
             let bytes = mem.to_vec();
-            self.saver.submit(path.clone(), bytes.clone());
-            *written = bytes;
+            self.capture_history_before_write();
+            let path = if id == MEMORY_RTC { self.rtc_path.clone() } else { self.sram_path.clone() };
+            self.saver.submit(path, bytes.clone());
+            if id == MEMORY_RTC {
+                self.rtc_written = bytes;
+            } else {
+                self.sram_written = bytes;
+            }
             changed |= id == MEMORY_SAVE_RAM;
         }
         changed
@@ -3427,6 +3544,80 @@ with zipfile.ZipFile(sys.argv[1], 'w', zipfile.ZIP_DEFLATED) as z:
             core.write_sram().unwrap();
             assert_eq!(g.saved(), on_card, "cut at {step}: the start never puts an older battery save back");
         }
+    }
+
+    #[test]
+    fn save_history_captures_before_overwrite_and_restore_starts_from_restored_battery_save() {
+        let _l = globals();
+        let g = Game::new("save-history-roundtrip", "srm");
+        let hist = g.dir.join("backup/pocket-ui-history");
+        let states_root = g.dir.join("savestates");
+        let gb_states = states_root.join("gb");
+        std::fs::create_dir_all(&gb_states).unwrap();
+        let auto = crate::slots::auto_path(&gb_states.join("Game"));
+        let limits = crate::save_history::Limits { min_free_bytes: 0, ..Default::default() };
+
+        // Session 1: write SAVE-A to disk.
+        let (mut c1, r1) = g.start();
+        assert_eq!(r1, Resume::NoState);
+        c1.set_history_roots(hist.clone(), g.dir.to_path_buf(), limits);
+        set_sram(&mut c1, b"SAVE-A");
+        c1.write_sram().unwrap();
+        c1.wait_history();
+        drop(c1);
+        assert_eq!(g.saved(), "SAVE-A");
+        assert!(crate::save_history::list_entries(&hist, &g.dir, &g.battery_save()).is_empty(), "brand-new save had nothing to overwrite");
+
+        // Session 2: overwrite with SAVE-B via background flush + write an Auto-State at SAVE-B.
+        let (mut c2, _) = g.start();
+        c2.set_history_roots(hist.clone(), g.dir.to_path_buf(), limits);
+        set_sram(&mut c2, b"SAVE-B");
+        assert!(c2.write_sram_in_background());
+        c2.wait_history();
+        c2.write_sram().unwrap();
+        crate::state_file::write(&auto, &c2.save_state().unwrap()).unwrap();
+        drop(c2);
+        assert_eq!(g.saved(), "SAVE-B");
+
+        let entries = crate::save_history::list_entries(&hist, &g.dir, &g.battery_save());
+        assert_eq!(entries.len(), 1, "pre-session SAVE-A was captured before overwrite");
+        assert_eq!(entries[0].reason, crate::save_history::Reason::BeforeOverwrite);
+
+        // Restore SAVE-A from history: SAVE-B becomes BeforeRestore and auto-state is parked to .retry (never deleted).
+        let restored = crate::save_history::restore_battery(
+            &hist,
+            &g.dir,
+            &states_root,
+            "gb",
+            "Game",
+            &g.battery_save(),
+            None,
+            &entries[0].id,
+            crate::save_history::now_secs() + 10,
+            limits,
+        )
+        .unwrap();
+        assert!(restored.before_id.is_some());
+        assert_eq!(restored.parked_auto, 1);
+        assert!(!auto.exists(), "active auto-state parked so next start boots fresh from restored save");
+        let parked = std::fs::read_dir(auto.parent().unwrap())
+            .unwrap()
+            .flatten()
+            .any(|e| e.file_name().to_string_lossy().contains(".parked-"));
+        assert!(parked, "old auto-state kept under unique .parked-* file, never deleted");
+
+        // Session 3: starting the game loads SAVE-A cleanly without resuming the older SAVE-B auto-state!
+        let mut c3 = Core::load(&g.core, &g.rom, &g.dir, &g.dir, &[]).unwrap();
+        assert_eq!(c3.resume(&auto), Resume::NoState);
+        assert_eq!(sram(&mut c3), "SAVE-A");
+        // saves_blocked prevents history capture.
+        c3.set_history_roots(hist.clone(), g.dir.to_path_buf(), limits);
+        c3.block_saves(true);
+        set_sram(&mut c3, b"SAVE-C");
+        assert!(!c3.write_sram_in_background());
+        assert!(c3.write_sram().is_err());
+        c3.wait_history();
+        assert_eq!(crate::save_history::list_entries(&hist, &g.dir, &g.battery_save()).len(), 2, "blocked session wrote no new history");
     }
 }
 

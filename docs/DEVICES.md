@@ -47,7 +47,7 @@ ROCKNIX: `projects/ROCKNIX/devices/SM8550/linux/dts/qcom/qcs8550-{ayn-odin2mini,
 
 ### Allwinner H700: ROCKNIX H700 image
 
-**Plays, by console release:** NES, Master System, PC Engine, Mega Drive, Game Boy, SNES, PlayStation, Nintendo 64, Game Boy Color, Dreamcast, Game Boy Advance, Nintendo DS, PSP. Nintendo 64, Dreamcast, PSP and Nintendo DS start with ROCKNIX's own emulators here. The RG35XX Plus plays Game Boy to PlayStation games smoothly. Four small cores, 1 GB of memory, no fan, Nintendo button labels.
+**Plays, by console release:** NES, Master System, PC Engine, Mega Drive, Game Boy, SNES, PlayStation, Nintendo 64, Game Boy Color, Dreamcast, Game Boy Advance, Nintendo DS, PSP. Nintendo 64 and Dreamcast start with ROCKNIX's own emulators here; PSP starts with pocket-ui's own player (PPSSPP in pocket-core, since 0.8.1) and Nintendo DS with DSperate in pocket-core. The RG35XX Plus plays Game Boy to PlayStation games smoothly. Four small cores, 1 GB of memory, no fan, Nintendo button labels.
 
 | | Device | Screen | Sticks | Wi-Fi |
 |---|---|---|---|---|
@@ -84,7 +84,7 @@ The Smart Pro S (TG5050, an Allwinner A523 with a Mali GPU) is not supported: th
 Parked since 2026-11-05: no image and no release offers it, and it is not a supported device. The profile and the
 two-screen code stay in the source for later.
 
-**Plays, by console release:** NES, Master System, PC Engine, Mega Drive, Game Boy, SNES, PlayStation, Nintendo 64, Game Boy Color, Dreamcast, Game Boy Advance, Nintendo DS, PSP. Nintendo 64, Dreamcast, PSP and Nintendo DS start with ROCKNIX's own emulators here (DraStic puts a DS game on both screens). Four Cortex-A55, 1 GB of memory, no fan, Nintendo button labels. Not played on yet.
+**Plays, by console release:** NES, Master System, PC Engine, Mega Drive, Game Boy, SNES, PlayStation, Nintendo 64, Game Boy Color, Dreamcast, Game Boy Advance, Nintendo DS, PSP. Nintendo 64 and Dreamcast start with ROCKNIX's own emulators here; Nintendo DS starts with DSperate and PSP with PPSSPP (since 0.8.1), both in pocket-ui's own player. Four Cortex-A55, 1 GB of memory, no fan, Nintendo button labels. Not played on yet.
 
 | | Device | Screen | Sticks | Wi-Fi |
 |---|---|---|---|---|
@@ -99,8 +99,8 @@ Profiles since 2026-11-15 (`Model::Rk3566`, one row per model in `device::RK3566
 built from ROCKNIX's **Generic** RK3566 image (`scripts/make-image-family.sh --family RK3566 --models rk3566`): its U-Boot
 tells these handhelds apart by an ADC value and picks the tree itself. Not started on any of them yet.
 
-**Plays:** as the RG DS Plus above (four Cortex-A55; Nintendo 64, Dreamcast, PSP and DS start with ROCKNIX's own emulators,
-`Model::small_chip`). No fan, Nintendo button labels, plain letters.
+**Plays:** as the RG DS Plus above (four Cortex-A55; Nintendo 64 and Dreamcast start with ROCKNIX's own emulators,
+`Model::small_chip`; DS and PSP with pocket-ui's own player). No fan, Nintendo button labels, plain letters.
 
 | | Device | Screen | Sticks | Wi-Fi | HOME |
 |---|---|---|---|---|---|
@@ -109,6 +109,7 @@ tells these handhelds apart by an ADC value and picks the tree itself. Not start
 | beta | Anbernic RG503 | 960 × 544 (canvas 1694 × 960, reduced) | 2 | yes | F key |
 | beta | Powkiddy RGB30, RGB20SX | 720 × 720 (laid out on 1440 × 1440, halved) | 2 | yes | right stick click |
 | beta | Powkiddy RK2023 | 640 × 480 | 2 | optional chip | right stick click |
+| beta | MiniLoong Pocket 1 (on AURKNIX, below) | 960 × 720 (720 × 960 panel turned by sway; laid out on 1280 × 960, reduced by 3:4) | 1 | yes | F key |
 
 ROCKNIX: the mainline trees `rk3566-anbernic-rg353*.dts`, `rk3566-anbernic-rg503.dts`, `rk3566-powkiddy-rgb30.dts`,
 `-rgb20sx.dts`, `-rk2023.dts` (20261101's `device_trees/`). The RG353M has no tree of its own: U-Boot boots the RG353P's
@@ -124,11 +125,33 @@ Anbernics; the RGB30, RGB20SX and RK2023 have no menu key, so there the right st
 (`device_model::rk3566_home`, `pad::linux::rk3566_home_key`). Battery: ROCKNIX renames the rk817's supply to `battery`
 (`devices/RK3566/patches/linux/0002-...`), the path pocket-ui reads.
 
+**MiniLoong Pocket 1 on AURKNIX** (since 2026-11-30, install package only, no card of ours). ROCKNIX has no tree for it;
+AURKNIX, a ROCKNIX fork (`AveyondFly/distribution_rocknix`, branched from ROCKNIX in March 2026), has one and ships it on its RK3566
+Specific image (release 20261125; read from that image, nothing run on a device). Its `/etc/os-release` says `OS_NAME="ROCKNIX"`,
+`HW_DEVICE="RK3566"` and its own date, so `install.sh` takes it as a newer ROCKNIX and its compatibility check
+(`--check-os-update`) decides as everywhere; the two-file card hook only checks the tree's model against its list. The tree `rk3566-miniloong.dts` says `model = "MINILOONG Pocket1"` and keeps the Powkiddy X55's `compatible`, so
+the row is found by `model` only (`device_model::RK3566_TREE_MODELS`; the installers' lists hold that string) and the X55 stays
+unknown. The panel is 720 × 960 with `rotation = <270>`: the kernel sets fbcon's rotation and AURKNIX's `111-sway-init` gives
+the output `transform 270`, so pocket-ui sees 960 × 720 as on the dArkOS port. Its differences from ROCKNIX 20261101 that
+pocket-ui notices:
+- **Pad:** `rocknix-joypad` ("retrogame_joypad", 484b:1101), no InputPlumber. F is its own BTN_MODE (HOME), one stick (L3, no
+  R3). The Guide-echo filter above is only for InputPlumber's DualSense (`pad_linux_decode::guide_echo_for`: USB, 054c:0ce6), so
+  F right after SELECT stays HOME here.
+- **Wi-Fi:** ConnMan, no NetworkManager (`connmanctl`, no `nmcli`; `wifi::connman_only`). pocket-ui's Wi-Fi page can't scan or
+  join there: as on the dArkOS port it shows whether the system is connected and says to set Wi-Fi up in EmulationStation's
+  network settings (`setup::SYSTEM_WIFI`, `wifi::system_wifi`). The radio row's switch still goes through `wifictl`.
+- **Games:** AURKNIX's first start ends STORAGE at 10 GiB and makes the rest an exFAT `GAMES` partition (`/flash/resize_storage_10G`),
+  which its automount binds as `/storage/roms`.
+- **Boot:** AURKNIX's U-Boot has its `005-rk817-not-save-power-en` patch, without which the stock LoongOS on the eMMC restarts by
+  itself after every shutdown (AURKNIX issue #6); ROCKNIX 20261101's U-Boot lacks it, one more reason for AURKNIX here.
+
 **eMMC.** The RG353M, P and V have Android on a 32 GB eMMC whose loader runs before the card: a ROCKNIX card starts there
-only after Android is wiped (ROCKNIX's RG353 page). The card never writes to the eMMC. The others have none.
+only after Android is wiped (ROCKNIX's RG353 page). The card never writes to the eMMC. The MiniLoong Pocket 1 keeps its
+LoongOS on an 8 GB eMMC and starts the card in TF1 next to it (AURKNIX's way, no wiping); pocket-ui's install writes nothing
+there either (AURKNIX also has a tool that copies its card to the eMMC: not part of this way). The others have none.
 
 **Not checked on a device:** the buttons (above, read from ROCKNIX's files), sleep, sound, the RG503's speed with the
-reduced canvas, the RK2023 without Wi-Fi chip.
+reduced canvas, the RK2023 without Wi-Fi chip; on the MiniLoong Pocket 1 everything (the turn, F, the stick, sound, shutdown).
 
 ### Rockchip RK3326: ROCKNIX RK3326 image, the R36S (beta, no card offered yet)
 
@@ -159,6 +182,40 @@ screen size stays 640 × 480, so the profile is the same (docs/SD-IMAGE-RK3326.m
 
 **Not checked on a device:** everything above (read from ROCKNIX's files), sleep, sound (ROCKNIX swaps the speaker and
 headphone paths on this board), speed.
+
+### Unisoc T820: pocket-ui OS for RG556 (experimental, private test image)
+
+Profile since 2026-11-26 (`Model::Rg556`, `POCKETUI_DEVICE=rg556`). Not a ROCKNIX image: Anbernic's stock bootloader starts
+our Linux 6.18 kernel from the boot slot Android isn't on (`boot_b`), its ramdisk finds the SD card and hands over to ROCKNIX's
+own init, and the card is ROCKNIX's 20261101 RK3566 userland with pocket-ui on STORAGE (private study repo
+pocketui-linux-platforms, `platforms/unisoc/ums9620/image/RG556-TEST-IMAGE.md`). Android stays in slot a.
+
+| | Device | Screen | Sticks | Wi-Fi | HOME |
+|---|---|---|---|---|---|
+| experimental | Anbernic RG556 (stock tree, model "Spreadtrum UMS9620 SoC" or "… 2H10 Board" + panel node `lcds/lcd_ch13721b_gvo548_truly_mipi_fhd`) | 1920 × 1080 (1080 × 1920 portrait panel, turned by sway) | 2 | chip, no Linux driver yet | not decided |
+
+**Told apart:** the stock device tree only names the chip or the board family (`sprd,ums9620`, `sprd,ums9620-2h10`, shared
+with the RG Cube, RG406H/V, RG476H and RG Slide); the CH13721B panel node is the RG556's alone among the stock overlays (`device::rg556_on_stock_tree`).
+A tree of our own with model "Anbernic RG556" is recognised as well.
+
+**Chip class** `render_scale::Class::T820` (4× Cortex-A76 + 4× Cortex-A55, Mali-G57 on Panfrost): not measured, so no
+Resolution or Mode 7 HD rows and no "not every game runs smoothly" note yet. Not a small chip: the big systems stay with
+pocket-core's cores.
+
+**Sound.** Volume presses go through finer levels (`system_ctl::volume_step`, `Device::fine_volume_steps`): 5 % steps from
+50 % up, below that about 3 dB a press (45, 40, 36, 32, 28, 25, 22, 20 … 10, then whole percents to 5 %), on PipeWire's
+one software volume with a fixed codec gain (the card's UCM). Games' native audio runs at the long 1024-frame cycle and the
+64 ms ring as on H700 (`Model::large_audio_quantum`): at 256 the speaker crackled on the four A55 cores. Unlike H700, neither
+the shelf nor a game changes PipeWire's quantum (`Model::fixed_audio_quantum`): the card's 1024 stays throughout (ROCKNIX sets none there; the card's `pipewire.conf.d/10-rg556-quantum.conf` does), and no
+restore runs after a game, since every change was a candidate for odd sounds at the pause menu and between shelf and game.
+
+**Sleep is the screen off** (`screen_off_only`, like the SM8550 handhelds): our 6.18 kernel has no suspend for the T820
+yet, and the first picture is the bootloader's framebuffer through simpledrm (connector `Unknown-1`, no backlight), so
+the screen goes dark through sway (`output * power off`; simpledrm clears the picture to black). Brightness waits for
+the native display driver (a backlight device). Until then, the Linux build leaves Brightness out of Settings and Quick settings. START + Volume can still dim the picture itself.
+
+**Not checked or not yet ported:** native GPU/display driver (backlight brightness, hardware 3D rendering), touch driver,
+deep suspend, and measured T820 performance tiers (`render_scale::Class::T820`).
 
 ## USB Wi-Fi on ROCKNIX
 
@@ -244,7 +301,8 @@ the hints, text cut by an edge, strings cut short), and every page was looked at
   (Settings and the manual, the Shelf look, the search, the first start) are painted into a **column of 1440 px in the
   middle** (`src/app_column.rs`: the page paints into a buffer of the column's size, which is copied into the frame;
   touch areas and the text records move with it; one copy per frame, only on such a screen). Android's handheld view
-  keeps the column for those pages but gives the Shelf look the whole width (the Odin 2 Mini, 20:9 phones turned).
+  keeps the column for those pages but gives the Shelf look the whole width (the Odin 2 Mini, 20:9 phones turned), as does the Anbernic RG556
+  on pocket-ui OS for RG556 (`app_column::shelf_fills_width`, 27.11.2026).
   Since 15.11.2026 Settings, the manual and the first start take a wider column (`app_column::page_column_width`: 1800
   of 1920, 2160 of a 20:9 2400) and are painted larger with the rows and lines (`type_scale::wide_page`, 1.3 at 1080
   lines; quick settings and the pause menu's pages too, across the whole width): on the Odin a category's rows filled a
@@ -453,8 +511,8 @@ ROCKNIX's **RK3566 image** ("Specific" build, 20261101 and newer; the chip is an
 Built from ROCKNIX's sources before the device arrived; RG-DS-PLUS-FIRST-BOOT.md (outside the repo) is the first boot's
 checklist. `Model::RgDsPlus`: `anbernic,rg-ds-plus` / `Anbernic RG DS Plus`, 1024×768 (the upper panel; `panel_size` is
 landscape, the Goodix's `touchscreen-size`), lid, one stick, touch, two card slots, no fan, 1 GB, Nintendo labels and
-plain letters. `Model::small_chip` puts it with the H700 handhelds where the chip matters: N64, PSP, Dreamcast and DS stay
-on ROCKNIX (`hostsys::H700_STAYS_ON_ROCKNIX`), the game check's stray folders, `ram_mb`. The installer takes
+plain letters. `Model::small_chip` puts it with the H700 handhelds where the chip matters: N64 and Dreamcast stay
+on ROCKNIX (`hostsys::H700_STAYS_ON_ROCKNIX`; DS plays on DSperate, PSP in pocket-core since 0.8.1), the game check's stray folders, `ram_mb`. The installer takes
 `HW_DEVICE=RK3566` with this model and the one-screen ones below (`MODELS_RK3566`); the first RG DS and every other RK3566 handheld are refused.
 Not checked yet: ROCKNIX's contract on the RK3566 image (`scripts/rocknix-contract.sh --host` on the device), the
 buttons (F is `BTN_MODE`, the HOME key), sleep on the RK3568, the charge current (ROCKNIX PR #3539).
@@ -521,10 +579,23 @@ What pocket-ui does about what is missing (`Device::has_fan`, `has_touch`, `has_
   `set_setting system.timezone`, restarts `tz-data.service` and calls `timedatectl set-timezone` (the helper's own
   steps). The service restart is unverified on hardware.
 - **`/usr/sbin/quantum`** missing is tolerated (`audio::restore_quantum` falls back to `pw-metadata`).
-- **Heavy systems:** `hostsys::H700_STAYS_ON_ROCKNIX` (n64, psp, dreamcast, nds): `hostsys::route` returns None on an
-  H700 handheld, so those games stay on ROCKNIX's emulators (as an unverified system does). The cores they would use
-  (mupen64plus_next, ppsspp, flycast, melondsds) are in ROCKNIX's H700 image, so the contract check still lists them.
-  PS2, GameCube, Wii and 3DS have no emulators in the H700 image: those systems have no entries, nothing to hide.
+- **Heavy systems:** `hostsys::H700_STAYS_ON_ROCKNIX` (n64, dreamcast): `hostsys::route` returns None on an
+  H700 handheld, so those games stay on ROCKNIX's emulators (as an unverified system does); DS plays on the bundled
+  DSperate. The cores they would use (mupen64plus_next, flycast, melondsds) are in ROCKNIX's H700 image, so the contract
+  check still lists them.
+- **PSP starts with pocket-core** (0.8.1, 29.11.2026; on every small chip but the RK3326, next point): PPSSPP's libretro core, the
+  same PPSSPP as the standalone one, is in every pinned ROCKNIX image (H700, RK3566, RK3326, SM4450, SM8250, SM8550;
+  `scripts/release-routes.json`). On the TrimUI Brick's A133P, the same four Cortex-A53 class at 1.8 GHz instead of 1.5,
+  it holds GTA: Chinatown Wars at full 30 fps with 8.9 ms core time a frame (TRIMUI-BRICK-CORES.md). PPSSPP draws with
+  OpenGL ES there (`core_options::PPSSPP_GL`): the RK3566 image's RetroArch options ask for Vulkan, which pocket-core
+  doesn't give a core. Standalone PPSSPP stays in Runs on; a game or console set to it keeps it. Not measured on an
+  H700, RK3566 or RK3326 handheld yet against standalone PPSSPP.
+- **RK3326 (R36S) starts PSP with standalone PPSSPP** (0.8.1, 30.11.2026): its four Cortex-A35 are slower than the
+  A133P where built in is measured, so `hostsys::RK3326_STAYS_ON_ROCKNIX` (psp) makes ROCKNIX's default come first
+  (`emu_choice::Ctx::rocknix_first`). pocket-core · PPSSPP stays in Runs on, and a game or console set to it plays built
+  in, as does an unset game inside Kids Mode (`App::runner_inputs_for`), which can't offer standalone PPSSPP.
+  Measured at least as good built in on an R36S: drop `psp` from that list.
+- PS2, GameCube, Wii and 3DS have no emulators in the H700 image: those systems have no entries, nothing to hide.
 
 **Installing (2026-10-29).** `deploy/package/install.sh` (SSH), the Ports installer and the card hook
 `deploy/fat/mount-storage.sh.in` accept ROCKNIX `HW_DEVICE=H700` and exactly the models of the table above:

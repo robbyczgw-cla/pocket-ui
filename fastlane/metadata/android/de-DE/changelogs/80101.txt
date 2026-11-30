@@ -1,0 +1,4 @@
+• Fortsetzen behält Spiel und echte Spielzeit, auch wenn Android pocket-ui im Spiel schließt (Update, Absturz oder leerer Akku)
+• Pausenmenü über anderen Emulatoren: „Eigenes Menü des Emulators“ öffnet wieder zuverlässig
+• Android-Extras: Zurücknehmen der ADB-Freigabe setzt nur zurück, was pocket-ui geändert hat; eigene Android-Einstellungen bleiben unberührt
+• Erster Start per Touch: Tippen auf Schlicht, Gemütlich oder Alles wählt deine Stufe direkt aus

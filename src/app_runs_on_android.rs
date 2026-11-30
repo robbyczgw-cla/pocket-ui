@@ -55,7 +55,7 @@ impl App {
 
     /// What `sys` runs with where there is a phone: pocket-ui's own core (when the player has one), nothing from ES's list.
     pub(crate) fn phone_inputs(&self, sys: &System, phone: &Phone) -> Inputs<'static> {
-        Inputs { pocket_core: play_route::own_core(&sys.name, phone.gambatte), pocket_cores: if sys.name=="nds" {pocket_ui::ds::CORES} else {&[]}, file_ok: true, fell_back: false, default_override: None }
+        Inputs { pocket_core: play_route::own_core(&sys.name, phone.gambatte), pocket_cores: if sys.name=="nds" {pocket_ui::ds::CORES} else {&[]}, file_ok: true, fell_back: false, default_override: None, rocknix_first: false }
     }
 
     /// The apps that take the system, as the page's emulator list: no cores, the first one is the default where our own

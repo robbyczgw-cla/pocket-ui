@@ -1,9 +1,7 @@
 # Japanese lines the Brick build says instead (see brick-it.tsv).
-Back to NextUI	NextUI に戻る
 Back to NextUI?	NextUI に戻りますか？
 Back to NextUI. Your games, saves and settings stay as they are.	NextUI に戻ります。ゲーム、セーブデータ、設定はそのまま残ります。
 Couldn't reach the update server over Tailscale. Is Tailscale on and connected?	Tailscale 経由で更新サーバーに接続できませんでした。Tailscale がオンで接続中か確認してください。
-The SD card is too full for this update: it needs {n} MB more. Nothing was changed.	このアップデートには SD カードの空き容量が {n} MB 不足しています。変更は行っていません。
 The update list names no usable version. Nothing was changed.	更新一覧に利用可能なバージョンがありません。変更は行っていません。
 The update is missing {s}. Nothing was changed.	アップデートに {s} が不足しています。変更は行っていません。
 The update is not version {s} inside. Nothing was changed.	アップデートの中身がバージョン {s} ではありません。変更は行っていません。
@@ -31,7 +29,7 @@ F2 button	F2 ボタン
 Mute slider	消音スライダー
 The Brick's lights, the F1 and F2 keys and the mute slider.	Brick のライト、F1・F2 キー、消音スライダーを設定します。
 Lights off	ライトオフ
-Light tactile clicks as you browse, and their strength. Game rumble is set in Options.	メニュー操作時の軽い振動と強さを設定します。ゲームの振動はオプションで設定します。
+Light tactile clicks as you browse, and their strength. Game rumble is the next row.	メニュー操作時の軽い振動と強さを設定します。ゲームの振動は次の行です。
 Left grip	左グリップ
 Right grip	右グリップ
 Middle	中央
@@ -40,7 +38,6 @@ F2 key	F2 キー
 Nothing	なし
 Quick save	クイックセーブ
 Quick load	クイックロード
-Pause menu	一時停止メニュー
 Mutes	消音する
 Does nothing	何もしない
 Steady	常時点灯
@@ -76,7 +73,6 @@ The emulator choice couldn't be saved on the card. Nothing was changed.	エミ�
 Wireless pads and headphones. Connected headphones take all audio and hand it back to the speaker on disconnect.	ワイヤレスコントローラーやヘッドホン。ヘッドホン接続中はすべての音声が出力され、切断するとスピーカーに戻ります。
 Restart pocket-ui?	pocket-ui を再起動しますか？
 Restarts pocket-ui in seconds. Your games, saves and settings stay untouched.	数秒で pocket-ui を再起動します。ゲーム、セーブ、設定はそのまま残ります。
-New versions of pocket-ui.	pocket-ui の新しいバージョンを確認します。
 User	ユーザー
 (unchanged)	（変更なし）
 CPU speed limits for games and menus.	ゲームやメニューでの CPU 速度上限を設定します。
@@ -87,12 +83,10 @@ Saves your game and puts the Brick to sleep. Power wakes it straight to the paus
 Turns off only the screen while pausing your game. Power turns it back on.	ゲームを一時停止して画面だけ消します。電源ボタンで再点灯します。
 Saves the game. The power button wakes it.	ゲームを保存します。電源ボタンで復帰します。
 The power button wakes it.	電源ボタンで復帰します。
-Back to EmulationStation	EmulationStation に戻る
 Back to EmulationStation?	EmulationStation に戻りますか？
 pocket-ui closes and EmulationStation comes back. Your games, saves and settings stay as they are.	pocket-ui を終了して EmulationStation に戻ります。ゲーム、セーブ、設定はそのまま残ります。
 The starter pack isn't available on dArkOS (pocket-ui only reads dArkOS's folders). Copy games into EASYROMS instead.	dArkOS ではスターターパックを利用できません（pocket-ui は dArkOS のフォルダを読み取るのみです）。ゲームは EASYROMS にコピーしてください。
 Set up Wi-Fi in dArkOS. pocket-ui uses the connection dArkOS makes.	Wi-Fi は dArkOS 側で設定します。pocket-ui は dArkOS の接続を使用します。
-Connected · {s}	接続済み · {s}
 Set up in dArkOS. Shows whether it is connected.	dArkOS 側で設定します。接続状態を表示します。
 The clock looks wrong. Play history and the dates on saves will be off until it is set. Set it in dArkOS.	時計がずれているようです。合わせるまでプレイ履歴やセーブの日時が正しくなりません。dArkOS で設定してください。
 The clock looks wrong, so the update server can't be checked. Set it in dArkOS, or wait for network time over Wi-Fi.	時計がずれているため更新サーバーを確認できません。dArkOS で設定するか、Wi-Fi 経由の時刻同期を待ってください。
@@ -100,3 +94,4 @@ It listens on your Wi-Fi. Set up Wi-Fi in dArkOS; Settings › Connections › W
 Turn on to browse your library in any browser on your Wi-Fi. The URL appears here.	オンにすると、同じ Wi-Fi のブラウザからライブラリを閲覧できます。URL がここに表示されます。
 Pair one in dArkOS, or plug one into the USB-C port. This handheld's own buttons show up here too.	dArkOS でペアリングするか、USB-C ポートに接続してください。この携帯機本体のボタンも表示されます。
 Copy games into dArkOS's EASYROMS folders (one per system), then restart pocket-ui.	dArkOS の EASYROMS フォルダ（機種ごとに 1 つ）にゲームをコピーして、pocket-ui を再起動してください。
+Sleep failed. Still on.	スリープに失敗しました。電源は入ったままです。

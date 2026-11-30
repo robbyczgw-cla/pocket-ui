@@ -247,6 +247,10 @@ function systemName(system) {
   return s ? s.name : system;
 }
 
+function canUploadGames() {
+  return document.querySelector('#tabs [data-tab="upload"]') !== null;
+}
+
 function tab(name) {
   for (const a of document.querySelectorAll("#tabs a")) a.classList.toggle("on", a.dataset.tab === name);
 }
@@ -279,7 +283,9 @@ async function route() {
       case "sticker": tab("shelves"); return await listView({ sticker: arg });
       case "shelf": tab("shelves"); return await listView({ shelf: arg });
       case "shelves": tab("shelves"); return shelvesView();
-      case "upload": tab("upload"); return await uploadView();
+      case "upload":
+        if (!canUploadGames()) { tab("library"); return libraryView(); }
+        tab("upload"); return await uploadView();
       case "saves": tab("saves"); return await savesView();
       case "stats": tab("stats"); if (["week", "month", "year"].includes(arg)) S.period = arg; return await statsView();
       case "diagnostics": tab(""); return await diagnosticsView();
@@ -362,7 +368,7 @@ function libraryView() {
           const src = "/api/shot?shelf=1&at=" + encodeURIComponent(at);
           return h("a", { href: src, target: "_blank", rel: "noopener", download: "pocket-ui shelf " + at + ".png", title: at.replace(/^(\d+-\d+-\d+ \d+)-(\d+)-(\d+)/, "$1:$2:$3") }, h("img", { src, alt: t("Shelf picture") + " " + at, loading: "lazy" }));
         }))] : null);
-  view(searchBox(), lib.systems.length ? list : h("p", { class: "quiet" }, t("No games on the Pocket yet. Add some under Upload.")), pics);
+  view(searchBox(), lib.systems.length ? list : h("p", { class: "quiet" }, canUploadGames() ? t("No games on the Pocket yet. Add some under Upload.") : t("No games on the Pocket yet.")), pics);
 }
 
 function gameSpine(g) {

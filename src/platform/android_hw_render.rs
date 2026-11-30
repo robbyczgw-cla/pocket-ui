@@ -607,15 +607,26 @@ impl HwContext {
     }
     pub fn destroy_callback(&mut self) {
         if self.initialized && self.activate_for_cleanup() {
-            if let Some(destroy) = self.request.destroy {
-                unsafe {
-                    destroy();
-                }
-            }
+            // SAFETY: `activate_for_cleanup` made the core's GL context current on this thread.
+            unsafe { finish_and_destroy(&self.gl, self.request.destroy) };
             self.initialized = false;
         }
     }
 }
+
+/// Drains pending GPU work (`glFinish`) before the core's `context_destroy` frees its GL objects,
+/// and again once `context_destroy` returns.
+///
+/// # Safety
+/// The core's GL context is current on this thread.
+unsafe fn finish_and_destroy(gl: &glow::Context, destroy: Option<Callback>) {
+    gl.finish();
+    if let Some(destroy) = destroy {
+        destroy();
+        gl.finish();
+    }
+}
+
 impl Drop for HwContext {
     fn drop(&mut self) {
         if !self.activate_for_cleanup() {
@@ -623,8 +634,12 @@ impl Drop for HwContext {
             FBO.store(0, Ordering::Relaxed);
             return;
         }
+        let had_callback = self.initialized;
         self.destroy_callback();
         unsafe {
+            if !had_callback || self.initialized {
+                self.gl.finish();
+            }
             self.gl.delete_framebuffer(self.fbo);
             self.gl.delete_texture(self.render_color);
             if let Some((texture, fbo)) = self.held {
@@ -669,5 +684,41 @@ mod shared_tests {
         }));
         assert!(created_fence(Ok(glow::NativeFence(ptr::null_mut()))).is_none());
         assert!(created_fence(Ok(glow::NativeFence(non_null.cast()))).is_some());
+    }
+
+    #[test]
+    fn android_teardown_finishes_gpu_before_and_after_context_destroy() {
+        static EVENTS: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
+        unsafe extern "C" fn mock_gl_finish() {
+            EVENTS.lock().unwrap_or_else(|e| e.into_inner()).push("glFinish");
+        }
+        unsafe extern "C" fn mock_context_destroy() {
+            EVENTS.lock().unwrap_or_else(|e| e.into_inner()).push("context_destroy");
+        }
+        let take = || std::mem::take(&mut *EVENTS.lock().unwrap_or_else(|e| e.into_inner()));
+        unsafe extern "C" fn mock_gl_get_string(name: u32) -> *const u8 {
+            match name {
+                glow::VERSION => c"OpenGL ES 3.0".as_ptr().cast(),
+                _ => c"".as_ptr().cast(),
+            }
+        }
+        unsafe extern "C" fn mock_gl_get_integerv(_name: u32, data: *mut i32) {
+            if !data.is_null() {
+                *data = 0;
+            }
+        }
+        let gl = unsafe {
+            glow::Context::from_loader_function(|name| match name {
+                "glFinish" => mock_gl_finish as *const c_void,
+                "glGetString" => mock_gl_get_string as *const c_void,
+                "glGetIntegerv" => mock_gl_get_integerv as *const c_void,
+                _ => ptr::null(),
+            })
+        };
+        take();
+        unsafe { finish_and_destroy(&gl, Some(mock_context_destroy)) };
+        assert_eq!(take(), ["glFinish", "context_destroy", "glFinish"]);
+        unsafe { finish_and_destroy(&gl, None) };
+        assert_eq!(take(), ["glFinish"]);
     }
 }

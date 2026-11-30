@@ -32,14 +32,8 @@ final class Extras {
     private static final String TAG = "PocketExtras";
     static final String WRITE_SECURE = "android.permission.WRITE_SECURE_SETTINGS";
 
-    /** A switch: the global settings it writes and their values while it is on. */
-    private static final String[][] SWITCHES = {
-        {"heads_up", "heads_up_notifications_enabled", "0"},
-        {"animations", "window_animation_scale", "0", "transition_animation_scale", "0", "animator_duration_scale", "0"},
-        {"awake", "stay_on_while_plugged_in", "7"},
-        // policy_control: hidden bars for every app; Android 11 (API 30) removed it.
-        {"bars", "policy_control", "immersive.full=*"},
-    };
+    /** The switches and the global settings they write (`ExtrasJournal`). */
+    private static final String[][] SWITCHES = ExtrasJournal.SWITCHES;
 
     private Extras() { }
 
@@ -153,7 +147,14 @@ final class Extras {
         if (out != null || !"yes".equals(root(c))) return out;
         StringBuilder line = new StringBuilder();
         for (String part : cmd) line.append(line.length() == 0 ? "" : " ").append(quote(part));
-        return su(line.toString(), timeoutMs, token);
+        String viaSu = su(line.toString(), timeoutMs, token);
+        // No su at all any more (root removed): the kept "yes" goes, so the menu stops offering presses (RootMark).
+        String kept = root(c), now = RootMark.after(kept, viaSu);
+        if (!now.equals(kept)) {
+            write(file(c, "root"), now);
+            android.util.Log.i(TAG, "root: su is gone, asked again next time");
+        }
+        return viaSu;
     }
 
     /** Each press's `su` under its own token (a late one never displaces another's; each removes only its own entry). */
@@ -222,11 +223,19 @@ final class Extras {
 
     /**
      * The ADB grant given (`on`) or taken back through Shizuku or root, only when the player presses A on its row (Sol's review
-     * 26.11.2026: nothing permanent behind their back). Taking it back first puts every switch back to Android's value: without
-     * the grant pocket-ui could no longer undo them.
+     * 26.11.2026: nothing permanent behind their back). Taking it back first puts every setting pocket-ui changed back to
+     * Android's value from before (without the grant pocket-ui could no longer undo them); the player's own stay as they are.
      */
     static String grant(Context c, boolean on) {
-        if (!on) for (String[] sw : SWITCHES) if ("on".equals(switchState(c, sw[0]))) setSwitch(c, sw[0], false);
+        if (!on && has(c, WRITE_SECURE)) {
+            // Any setting not put back (or a journal not read or saved): the grant stays, so the player can try again.
+            File keep = file(c, "before.properties");
+            String why = ExtrasJournal.takeBack(SWITCHES, loadProps(keep), global(c), p -> saveProps(keep, p));
+            if (!why.isEmpty()) {
+                android.util.Log.w(TAG, "revoke held: " + why);
+                return why + ". The grant stays";
+            }
+        }
         String out = privileged(c, new String[]{"pm", on ? "grant" : "revoke", "--user", user(), c.getPackageName(), WRITE_SECURE}, 15000);
         android.util.Log.i(TAG, (on ? "grant: " : "revoke: ") + (out == null ? "no Shizuku or root" : out.trim()));
         if (out == null) return "Needs Shizuku or root";
@@ -236,8 +245,29 @@ final class Extras {
     // --- Android's settings ------------------------------------------------------------------------------------------------
 
     private static String[] switchOf(String name) {
-        for (String[] s : SWITCHES) if (s[0].equals(name)) return s;
-        return null;
+        return ExtrasJournal.switchOf(name);
+    }
+
+    /** Android's global settings for `ExtrasJournal`. */
+    private static ExtrasJournal.Global global(Context c) {
+        ContentResolver cr = c.getContentResolver();
+        return new ExtrasJournal.Global() {
+            @Override public String get(String name) { return Settings.Global.getString(cr, name); }
+            @Override public boolean put(String name, String value) { return Settings.Global.putString(cr, name, value); }
+        };
+    }
+
+    /** The journal; empty when there is none yet, null when it is there but could not be read. */
+    private static java.util.Properties loadProps(File f) {
+        java.util.Properties p = new java.util.Properties();
+        if (!f.exists()) return p;
+        try (InputStream in = new java.io.FileInputStream(f)) {
+            p.load(in);
+            return p;
+        } catch (java.io.IOException | IllegalArgumentException e) {
+            android.util.Log.w(TAG, "journal not read: " + f, e);
+            return null;
+        }
     }
 
     static boolean barsPossible() {
@@ -248,57 +278,24 @@ final class Extras {
     static String switchState(Context c, String name) {
         String[] s = switchOf(name);
         if (s == null || (name.equals("bars") && !barsPossible())) return "";
-        ContentResolver cr = c.getContentResolver();
-        for (int i = 1; i < s.length; i += 2) {
-            String now = Settings.Global.getString(cr, s[i]);
-            if (now == null || !(now.equals(s[i + 1]) || (s[i + 1].equals("0") && now.matches("0(\\.0+)?")))) return "off";
-        }
-        return "on";
+        return ExtrasJournal.switchOn(s, global(c)) ? "on" : "off";
     }
 
-    /** A switch on (Android's values written, the old ones kept first) or off (the old ones back). "" or why not. */
+    /** A switch on or off (`ExtrasJournal.set`: Android's old values kept first, Off really off). "" or why not. */
     static String setSwitch(Context c, String name, boolean on) {
         String[] s = switchOf(name);
         if (s == null) return "Unknown switch " + name;
         if (name.equals("bars") && !barsPossible()) return "Android 11 and newer have no setting for this";
         if (!has(c, WRITE_SECURE)) return "Needs the ADB grant or Shizuku";
-        ContentResolver cr = c.getContentResolver();
         File keep = file(c, "before.properties");
-        java.util.Properties before = new java.util.Properties();
-        try (InputStream in = new java.io.FileInputStream(keep)) { before.load(in); } catch (java.io.IOException ignored) { }
+        String why;
         try {
-            for (int i = 1; i < s.length; i += 2) {
-                String key = "global/" + s[i];
-                if (on) {
-                    if (!before.containsKey(key)) {
-                        String now = Settings.Global.getString(cr, s[i]);
-                        before.setProperty(key, now == null ? "\u0000" : now);
-                        if (!saveProps(keep, before)) return "Could not keep Android's old setting";
-                    }
-                    Settings.Global.putString(cr, s[i], s[i + 1]);
-                } else {
-                    String old = before.getProperty(key);
-                    // Never changed by us: Android's own default. Not set before: the empty value (no policy, no override).
-                    String back = old == null ? defaultOf(s[i]) : old.equals("\u0000") ? defaultOf(s[i]) : old;
-                    Settings.Global.putString(cr, s[i], back);
-                    before.remove(key);
-                }
-            }
+            why = ExtrasJournal.set(s, on, loadProps(keep), global(c), p -> saveProps(keep, p));
         } catch (SecurityException e) {
             return "Android refused: " + e.getMessage();
         }
-        saveProps(keep, before);
-        android.util.Log.i(TAG, "switch " + name + (on ? " on" : " off"));
-        return "";
-    }
-
-    private static String defaultOf(String key) {
-        switch (key) {
-            case "heads_up_notifications_enabled": return "1";
-            case "stay_on_while_plugged_in": return "0";
-            case "policy_control": return "";
-            default: return "1";
-        }
+        if (why.isEmpty()) android.util.Log.i(TAG, "switch " + name + (on ? " on" : " off"));
+        return why;
     }
 
     private static boolean saveProps(File f, java.util.Properties p) {

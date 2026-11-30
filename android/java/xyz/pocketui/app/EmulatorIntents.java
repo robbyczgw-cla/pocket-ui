@@ -20,16 +20,24 @@ final class EmulatorIntents {
             // build is the same app under come.nanodata.armsx2 (2.9.7, same com.armsx2.Main, VIEW with content and file data;
             // RG556 26.11.2026): before this line PS2 fell through to NetherSX2, which said "no disc" for the game.
             // NetherSX2 (xyz.aethersx2.android) stays last: our content URI as bootPath gave "no disc" there (RG556 26.11.).
+            // After the builds checked on a device, those ES-DE 3.5 starts the same way (its es_find_rules/es_systems, 29.11.2026;
+            // not yet seen on a device here): ARMSX2's nightly (com.armsx2.MainActivity, VIEW with data) and the NetherSX2-Turnip
+            // builds (NetherSX2's activity and bootPath).
             case "ps2": return new String[][]{{"com.armsx2", "com.armsx2.Main", VIEW, null},
                 {"come.nanodata.armsx2", "com.armsx2.Main", VIEW, null},
-                {"xyz.aethersx2.android", "xyz.aethersx2.android.EmulationActivity", MAIN, "bootPath"}};
+                {"com.armsx2.nightly", "com.armsx2.MainActivity", VIEW, null},
+                {"xyz.aethersx2.android", "xyz.aethersx2.android.EmulationActivity", MAIN, "bootPath"},
+                {"xyz.aethersx2.tturnip", "xyz.aethersx2.android.EmulationActivity", MAIN, "bootPath"},
+                {"xyz.aethersx2.cturnip", "xyz.aethersx2.android.EmulationActivity", MAIN, "bootPath"}};
             // Dolphin 2603a: StartupHandler boots the ClipData's or the data's URI before AutoStartFile.
             case "dolphin": return new String[][]{{"org.dolphinemu.dolphinemu", "org.dolphinemu.dolphinemu.ui.main.MainActivity", MAIN, "AutoStartFile"}};
             case "psx": return new String[][]{{"com.github.stenzek.duckstation", "com.github.stenzek.duckstation.EmulationActivity", MAIN, "bootPath"}};
             case "psp": return new String[][]{{"org.ppsspp.ppsspp", "org.ppsspp.ppsspp.PpssppActivity", VIEW, null}, {"org.ppsspp.ppssppgold", "org.ppsspp.ppsspp.PpssppActivity", VIEW, null}};
             case "3ds": return new String[][]{{"org.azahar_emu.azahar", "org.citra.citra_emu.activities.EmulationActivity", VIEW, null},
                 {"io.github.lime3ds.android", "org.citra.citra_emu.activities.EmulationActivity", VIEW, null},
-                {"io.github.lime3ds.android", "io.github.lime3ds.android.activities.EmulationActivity", VIEW, null}};
+                {"io.github.lime3ds.android", "io.github.lime3ds.android.activities.EmulationActivity", VIEW, null},
+                // AzaharPlus: Azahar's activity and VIEW with data, as ES-DE 3.5 starts it (not yet seen on a device here).
+                {"io.github.azaharplus.android", "org.citra.citra_emu.activities.EmulationActivity", VIEW, null}};
             // hakuX 1.3.0: LauncherActivity starts the core with the data's URI once a games folder is chosen in it.
             case "xbox": return new String[][]{{"com.rfandango.haku_x", "com.rfandango.haku_x.LauncherActivity", VIEW, null}};
             default: return new String[0][];
@@ -159,6 +167,28 @@ final class EmulatorIntents {
         intent.setClipData(ClipData.newRawUri("ROM access", uri));
         intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_NEW_TASK);
         return intent;
+    }
+    /**
+     * Whether `pkg` can open a game by its plain path in shared storage, as `createForPath` hands it to RetroArch. RetroArch
+     * from the Google Play Store uses Android's Storage Access Framework since 2026 (ES-DE 3.5.0's changelog: its own "SAF
+     * mode"), so a path given to it opens nothing and the player looked at a black screen. Legacy storage (target SDK 29 or
+     * older) with the storage permission granted, or All files access, reads it.
+     * True whenever Android doesn't say (the start goes on as before); false only when it clearly can't.
+     */
+    static boolean readsSharedFiles(Context context, String pkg) {
+        try {
+            android.content.pm.PackageManager pm = context.getPackageManager();
+            android.content.pm.ApplicationInfo app = pm.getApplicationInfo(pkg, 0);
+            boolean read = pm.checkPermission(android.Manifest.permission.READ_EXTERNAL_STORAGE, pkg) == android.content.pm.PackageManager.PERMISSION_GRANTED;
+            android.app.AppOpsManager ops = (android.app.AppOpsManager) context.getSystemService(Context.APP_OPS_SERVICE);
+            if (ops == null) return true;
+            int all = android.os.Build.VERSION.SDK_INT >= 30 ? ops.unsafeCheckOpNoThrow("android:manage_external_storage", app.uid, pkg) : -1;
+            boolean manage = android.os.Build.VERSION.SDK_INT >= 30 && pm.checkPermission("android.permission.MANAGE_EXTERNAL_STORAGE", pkg) == android.content.pm.PackageManager.PERMISSION_GRANTED;
+            return FileAccess.readsPaths(android.os.Build.VERSION.SDK_INT, app.targetSdkVersion, read, all, manage);
+        } catch (Exception e) {
+            android.util.Log.w("PocketMvp", "readsSharedFiles " + pkg + ": " + e);
+            return true;
+        }
     }
     private static String installed(Context context, String[][] candidates, Intent intent) throws IOException {
         return chosen(context, candidates, intent)[0];

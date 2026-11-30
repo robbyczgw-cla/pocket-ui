@@ -430,6 +430,18 @@ fn tidy(mut r: Rec) -> Rec {
 /// pocket-ui looks at the saves after every game and before it applies a choice, so play is counted before a
 /// choice can hide it.
 pub fn bookkeep(me: &str, prev: Option<&Rec>, sha: &str, open_copy: bool) -> Rec {
+    bookkeep_inner(me, prev, sha, open_copy, false)
+}
+
+/// Record a deliberate local restore of `sha` onto this device: behaves like [`bookkeep`], except
+/// it ALWAYS increments this device's version-vector counter even when `sha` happens to equal the
+/// previously recorded hash (e.g. rolling back from unbooked local play B to previously synced A),
+/// so a peer that progressed to C cannot dominate this vector and silently overwrite the restore.
+pub fn bookkeep_restore(me: &str, prev: Option<&Rec>, sha: &str, open_copy: bool) -> Rec {
+    bookkeep_inner(me, prev, sha, open_copy, true)
+}
+
+fn bookkeep_inner(me: &str, prev: Option<&Rec>, sha: &str, open_copy: bool, force_advance: bool) -> Rec {
     let mut r = prev.cloned().unwrap_or_default();
     let changed = r.sha != sha;
     // Copies beside a save this record knows nothing of: a question a lost record no longer shows.
@@ -443,7 +455,7 @@ pub fn bookkeep(me: &str, prev: Option<&Rec>, sha: &str, open_copy: bool) -> Rec
         let a = r.asking.take().unwrap_or_default();
         r.vv = merge(&r.vv, &a);
     }
-    if changed || r.vv.is_empty() {
+    if changed || force_advance || r.vv.is_empty() {
         *r.vv.entry(me.to_string()).or_insert(0) += 1;
     }
     r.sha = sha.to_string();
@@ -785,10 +797,14 @@ impl Layout {
     }
 
     /// The path in the index of a save's file here: the inverse of [`file`](Layout::file) (the "Two versions" page has
-    /// the file, the record wants the path).
+    /// the file, the record wants the path). Resolves actual on-disk directory/file casing on case-insensitive
+    /// filesystems (FAT32/exFAT) so the returned key matches what [`scan`] records.
     pub fn rel_of(&self, file: &Path) -> Option<String> {
         let Some(k) = self.keyed() else {
-            let rel = file.strip_prefix(self.save_root()).ok()?.to_str()?.to_string();
+            let root = self.save_root();
+            let rel_path = file.strip_prefix(root).ok()?;
+            let resolved = resolve_on_disk_rel(root, rel_path);
+            let rel = resolved.to_str()?.to_string();
             return safe_rel(&rel).map(|_| rel);
         };
         let dir = file.parent()?;
@@ -800,6 +816,57 @@ impl Layout {
                 .then_some(rel)
         })
     }
+}
+
+/// Resolve each existing component of `rel` under `root` to its actual on-disk directory entry
+/// spelling (using `(dev, ino)` equality on Unix so FAT32/exFAT `gba/Game.srm` maps to `GBA/Game.srm`
+/// while never conflating distinct case-sensitive entries on ext4).
+fn resolve_on_disk_rel(root: &Path, rel: &Path) -> PathBuf {
+    let mut cur = root.to_path_buf();
+    let mut out = PathBuf::new();
+    let mut missing = false;
+    for comp in rel.components() {
+        let std::path::Component::Normal(part) = comp else { continue };
+        if missing {
+            out.push(part);
+            continue;
+        }
+        let candidate = cur.join(part);
+        let picked = match std::fs::read_dir(&cur) {
+            Ok(rd) => {
+                let entries: Vec<std::ffi::OsString> = rd.flatten().map(|e| e.file_name()).collect();
+                if entries.iter().any(|n| n == part) {
+                    Some(part.to_os_string())
+                } else {
+                    #[cfg(unix)]
+                    let found = {
+                        use std::os::unix::fs::MetadataExt;
+                        std::fs::symlink_metadata(&candidate).ok().and_then(|cm| {
+                            entries.into_iter().find(|n| {
+                                std::fs::symlink_metadata(cur.join(n))
+                                    .is_ok_and(|em| em.dev() == cm.dev() && em.ino() == cm.ino())
+                            })
+                        })
+                    };
+                    #[cfg(not(unix))]
+                    let found: Option<std::ffi::OsString> = None;
+                    found
+                }
+            }
+            Err(_) => None,
+        };
+        match picked {
+            Some(actual) => {
+                cur.push(&actual);
+                out.push(&actual);
+            }
+            None => {
+                missing = true;
+                out.push(part);
+            }
+        }
+    }
+    out
 }
 
 fn game_stem(p: &Path) -> Option<&str> {
@@ -981,7 +1048,7 @@ pub fn scan(layout: &Layout, crcs: &mut CrcCache) -> Vec<Entry> {
         .flatten()
         .filter_map(|e| {
             let n = e.file_name().to_str()?.to_string();
-            (e.file_type().ok()?.is_dir() && !n.starts_with('.') && !SKIP_DIRS.contains(&n.as_str()))
+            (e.file_type().ok()?.is_dir() && !n.starts_with('.') && !SKIP_DIRS.contains(&n.to_ascii_lowercase().as_str()))
                 .then(|| (e.path(), n.clone(), format!("{n}/")))
         })
         .collect();
@@ -998,7 +1065,7 @@ pub fn scan(layout: &Layout, crcs: &mut CrcCache) -> Vec<Entry> {
             let Ok(ft) = e.file_type() else { continue };
             if ft.is_dir() {
                 // One level of subfolders below a system (`psx/Final Fantasy VII/`), never more.
-                if prefix.matches('/').count() == 1 && !n.starts_with('.') && !SKIP_DIRS.contains(&n.as_str()) {
+                if prefix.matches('/').count() == 1 && !n.starts_with('.') && !SKIP_DIRS.contains(&n.to_ascii_lowercase().as_str()) {
                     dirs.push((e.path(), system.clone(), format!("{prefix}{n}/")));
                 }
             } else if ft.is_file() {
@@ -1093,7 +1160,7 @@ pub fn target(layout: &Layout, crcs: &mut CrcCache, system: &str, ext: &str, crc
         for e in rd.flatten() {
             let Some(n) = e.file_name().to_str().map(str::to_string) else { continue };
             let Ok(t) = e.file_type() else { continue };
-            if t.is_dir() && sub.is_empty() && !n.starts_with('.') && !SKIP_DIRS.contains(&n.as_str()) {
+            if t.is_dir() && sub.is_empty() && !n.starts_with('.') && !SKIP_DIRS.contains(&n.to_ascii_lowercase().as_str()) {
                 dirs.push((e.path(), format!("{n}/")));
             } else if t.is_file() && is_game(&n) {
                 games.push(format!("{sub}{n}"));

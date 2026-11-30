@@ -5,6 +5,10 @@
 #   sh scripts/pre-release.sh [--receipt FILE] [--logs DIR] [tree]                    the full step (first, on the release tree)
 #   sh scripts/pre-release.sh --since RECEIPT [--receipt FILE] [--logs DIR] [tree]    after a text-only fix
 #   sh scripts/pre-release.sh --only text-fit,nav [tree]       only these steps (to iterate on a fix; never a receipt)
+#   sh scripts/pre-release.sh --only text-fit --part FILE [tree]               a release PART on another host (30.11.2026):
+#                 the steps with the full run's test selection, result in FILE (kind=pre-release-part, commit, tree, steps)
+#   sh scripts/pre-release.sh --with-part text-fit:FILE --receipt R [tree]     the full run leaves those steps to the part and
+#                 waits for FILE at its end (PRE_PART_WAIT minutes, default 120): same commit and tree, result ok, else RED
 #
 # Steps (each prints "pre-release: <step> ok|RED|WARN|skipped (N s)"; a red step does not stop the others):
 #   docs          scripts/i18n-extract.py --check (every string has its German line) and scripts/doc-missing.py (note)
@@ -14,7 +18,7 @@
 #                 language complete, the German/Spanish snapshot words
 #   text-fit      the text-fit suites with their release matrices (--include-ignored): Large text on every panel size in
 #                 every language (text_size), long titles, spines, small screens, panel labels, info pages, pt/es suites
-#   brick         with the Brick feature: the Settings walk (Smart Pro 1280x720 text fit too), the Brick text-fit cases, the
+#   brick         with the Brick feature: its i18n unit tests (--lib i18n), the Settings walk (Smart Pro 1280x720 text fit too), the Brick text-fit cases, the
 #                 Brick and Smart Pro D-pad explorer
 #   nav           the D-pad explorer at every size and in Large text (tests/nav_explorer.rs, --ignored)
 #   bookkeeping   scripts/bookkeeping.sh: warnings only (doc lists, code-shape counts, page length)
@@ -29,13 +33,15 @@
 # scripts/export-public.sh --pre-release FILE checks that its tree is the exported one. Needs a clean git checkout.
 # Exit 0 green (warnings allowed), 1 a step red, 2 usage, not a clean checkout, or --since refused.
 set -u
-SINCE="" RECEIPT="" LOGS="" TREE="" ONLY=""
+SINCE="" RECEIPT="" LOGS="" TREE="" ONLY="" PART="" WITH=""
 while [ $# -gt 0 ]; do
     case $1 in
         --since) SINCE=${2:?--since needs a receipt}; shift ;;
         --receipt) RECEIPT=${2:?--receipt needs a file}; shift ;;
         --logs) LOGS=${2:?--logs needs a directory}; shift ;;
         --only) ONLY=",${2:?--only needs steps},"; shift ;;
+        --part) PART=${2:?--part needs a file}; shift ;;
+        --with-part) WITH="$WITH ${2:?--with-part needs STEP:FILE}"; shift ;;
         -h|--help) sed -n '2,28p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         -*) echo "pre-release: unknown option $1" >&2; exit 2 ;;
         *) TREE=$1 ;;
@@ -43,23 +49,32 @@ while [ $# -gt 0 ]; do
     shift
 done
 [ -z "$ONLY" ] || [ -z "$RECEIPT" ] || { echo "pre-release: --only runs a part, so it writes no receipt"; exit 2; }
+[ -z "$PART" ] || [ -n "$ONLY" ] || { echo "pre-release: --part needs --only STEPS"; exit 2; }
+[ -z "$PART" ] || [ -z "$SINCE" ] || { echo "pre-release: --part is for the full run only (no --since)"; exit 2; }
+case $ONLY in *,full-suite,*|*,nav,*) [ -z "$PART" ] || { echo "pre-release: full-suite and nav stay in the full run (the receipt's suite; nav evidence is host-bound)"; exit 2; } ;; esac
+[ -z "$WITH" ] || { [ -n "$RECEIPT" ] && [ -z "$ONLY" ] && [ -z "$SINCE" ]; } || { echo "pre-release: --with-part belongs to the full run with --receipt"; exit 2; }
+PARTSTEPS="" W2=""; for w in $WITH; do case $w in docs:?*|release-text:?*|text-fit:?*|brick:?*|bookkeeping:?*) PARTSTEPS="$PARTSTEPS ${w%%:*}"
+        f=${w#*:}; case $f in /*) ;; *) f=$(pwd)/$f ;; esac; W2="$W2 ${w%%:*}:$f" ;;
+    *) echo "pre-release: --with-part $w: STEP:FILE with STEP one of docs release-text text-fit brick bookkeeping"; exit 2 ;; esac; done
+WITH=$W2
+case $PART in /*|"") ;; *) PART=$(pwd)/$PART ;; esac
 case $SINCE in /*|"") ;; *) SINCE=$(pwd)/$SINCE ;; esac
 case $RECEIPT in /*|"") ;; *) RECEIPT=$(pwd)/$RECEIPT ;; esac
 cd "${TREE:-$(dirname "$0")/..}" || exit 2
 if git rev-parse --git-dir >/dev/null 2>&1; then
     dirty=$(git status --porcelain --untracked-files=no)
-    [ -z "$dirty" ] || [ -z "$RECEIPT" ] || { echo "pre-release: uncommitted changes; commit them first (a receipt must name the tree it checked):"; echo "$dirty" | head -5; exit 2; }
+    [ -z "$dirty" ] || { [ -z "$RECEIPT" ] && [ -z "$PART" ]; } || { echo "pre-release: uncommitted changes; commit them first (a receipt must name the tree it checked):"; echo "$dirty" | head -5; exit 2; }
     COMMIT=$(git rev-parse HEAD) TREEH=$(git rev-parse 'HEAD^{tree}')
 else
     # A copy without .git (the Air's build copy): the checks run, but nothing can be named, so no receipt and no --since.
-    [ -z "$RECEIPT" ] && [ -z "$SINCE" ] || { echo "pre-release: not a git checkout: --receipt and --since need the commit"; exit 2; }
+    [ -z "$RECEIPT" ] && [ -z "$SINCE" ] && [ -z "$PART" ] || { echo "pre-release: not a git checkout: --receipt, --since and --part need the commit"; exit 2; }
     COMMIT=no-git TREEH=no-git
 fi
 export PATH=$HOME/.cargo/bin:$PATH CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-2}
 # A caller's merge-gate sample/cache must not shorten the release-only matrices after the full-gate child exits.
 unset POCKETUI_TEST_QUICK POCKETUI_TEST_STATES POCKETUI_SNAPSHOT_CACHE_DIR
 # Keep the diagnostic logs outside the temporary test sandbox so red runs remain inspectable.
-LOGS=${LOGS:-${TMPDIR:-/tmp}/pre-release-$(printf %.12s "$COMMIT")}
+LOGS=${LOGS:-${TMPDIR:-/tmp}/pre-release-$(printf %.12s "$COMMIT")${PART:+-part}}
 # Inherit one temporary run directory across the gate and all extra release checks.
 [ ! -f scripts/run-tmp.sh ] || { . scripts/run-tmp.sh; run_tmp_begin pre; }
 P="--profile ${GATE_PROFILE:-gate}"
@@ -93,7 +108,10 @@ step_end() { # name rc start [warn]
     else echo "pre-release: $1 RED ($s s, $LOGS/$1.log)"; RED="$RED $1"; DONE="$DONE $1:red"; fi
 }
 skip() { echo "pre-release: $1 skipped ($2)"; DONE="$DONE $1:skipped"; }
-want() { [ -z "$ONLY" ] && return 0; case $ONLY in *",$1,"*) return 0 ;; esac; echo "pre-release: $1 not run (--only)"; return 1; }
+want() { case " $PARTSTEPS " in *" $1 "*) echo "pre-release: $1 left to its part (--with-part)"; return 1 ;; esac
+    [ -z "$ONLY" ] && return 0; case $ONLY in *",$1,"*) return 0 ;; esac; echo "pre-release: $1 not run (--only)"; return 1; }
+# The full run's test selection (only the release ignores after the full gate): the full run itself and a --part of it.
+fullsel() { [ "$MODE" = full ] && { [ -z "$ONLY" ] || [ -n "$PART" ]; }; }
 # ct LOG CARGO-ARGS... -- TEST-ARGS...: one cargo test run; a red test gets one more run alone in a process of its own (the
 # language/font tests share a global and fail only side by side, export-public.sh does the same). At most 15 retries.
 ct() {
@@ -158,7 +176,7 @@ else
     for s in $TEXT_SUITES; do [ -f "tests/$s.rs" ] && args+=(--test "$s"); done
     # Full gate ran every ordinary case. Only release ignores remain; text-only/--only still need both.
     ignored=--include-ignored
-    [ "$MODE" != full ] || [ -n "$ONLY" ] || ignored=--ignored
+    ! fullsel || ignored=--ignored
     ct "$LOGS/text-fit.log" "${args[@]}" -- "$ignored" || rc=1
     step_end text-fit $rc "$t0"
 fi
@@ -168,7 +186,7 @@ elif ! grep -Eq '^[[:space:]]*brick[[:space:]]*=' Cargo.toml; then skip brick "n
 elif [ $tr = 0 ] && [ $manual = 0 ]; then skip brick "no translation table or manual page changed since the full run"
 else
     t0=$(date +%s); : >"$LOGS/brick.log"; rc=0
-    if [ "$MODE" = full ] && [ -z "$ONLY" ]; then
+    if fullsel; then
         # Additional Brick Large-text cases, beyond the full gate's brick_031_ selection.
         ct "$LOGS/brick.log" --features brick --test text_size -- textfit_extras || rc=1
     else
@@ -177,6 +195,9 @@ else
         ct "$LOGS/brick.log" --features brick --test long_titles -- info_titles_031_ || rc=1
         ct "$LOGS/brick.log" --features brick --test nav_explorer -- brick on_the_smart_pro || rc=1
     fi
+    # 30.11.2026: the Brick build's own i18n unit tests (line table, Brick names); gate and full suite run --lib only without
+    # the feature, so 4 reds sat on main unseen (fix/brick-i18n-duplicate-lines)
+    ct "$LOGS/brick.log" --features brick --lib -- i18n || rc=1
     step_end brick $rc "$t0"
 fi
 
@@ -207,6 +228,26 @@ elif grep -q '^bookkeeping: WARNING' "$LOGS/bookkeeping.log"; then step_end book
 else step_end bookkeeping 0 "$t0"; fi
 fi
 
+# --with-part: wait for each part's result (another host ran those steps on this same commit and tree)
+for w in $WITH; do
+    st=${w%%:*} f=${w#*:} t0=$(date +%s) n=0
+    # a complete part of this commit (an old part of an earlier commit under the same name is waited past)
+    while ! { [ -s "$f" ] && grep -q '^steps=' "$f" && [ "$(rv "$f" commit)" = "$COMMIT" ]; } && [ $n -lt $(( ${PRE_PART_WAIT:-120} * 2 )) ]; do sleep 30; n=$((n+1)); done
+    ps=$( [ -s "$f" ] && rv "$f" steps | tr ' ' '\n' | sed -n "s/^$st://p" | head -1)
+    if [ ! -s "$f" ] || ! grep -q '^steps=' "$f"; then echo "pre-release: $st RED (its part $f never arrived)"; RED="$RED $st"; DONE="$DONE $st:red"
+    elif [ "$(rv "$f" kind)" != pre-release-part ] || [ "$(rv "$f" commit)" != "$COMMIT" ] || [ "$(rv "$f" tree)" != "$TREEH" ]; then
+        echo "pre-release: $st RED (its part $f is not a part of commit $(printf %.12s "$COMMIT") tree $(printf %.12s "$TREEH"))"; RED="$RED $st"; DONE="$DONE $st:red"
+    elif [ "$ps" != ok ] && [ "$ps" != warn ] && [ "$ps" != skipped ]; then
+        echo "pre-release: $st RED (part $f: $(rv "$f" steps); logs $(rv "$f" logs))"; RED="$RED $st"; DONE="$DONE $st:red"
+    else echo "pre-release: $st $ps from its part on $(rv "$f" host) ($(rv "$f" wall) s, waited $(( $(date +%s) - t0 )) s)"; DONE="$DONE $st:$ps@$(rv "$f" host)"
+        [ "$ps" != warn ] || WARN="$WARN $st"; fi
+done
+
+if [ -n "$PART" ]; then
+    { echo "kind=pre-release-part"; echo "result=$([ -z "$RED" ] && echo ok || echo red)"; echo "commit=$COMMIT"; echo "tree=$TREEH"
+      echo "host=$(hostname -s)"; echo "wall=$(( $(date +%s) - START ))"; echo "logs=$LOGS"; echo "steps=${DONE# }"; } >"$PART.tmp" && mv "$PART.tmp" "$PART"
+    echo "pre-release: part $PART"
+fi
 if [ -n "$RED" ]; then
     echo "PRE-RELEASE: RED:$RED (logs $LOGS). Fix on the release branch, then run this again; nothing is exported yet."
     exit 1

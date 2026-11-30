@@ -606,6 +606,8 @@ for f in bash portmaster-exec; do echo binary >"$BRICK_PORTMASTER_PARTS/bin/$f";
 echo GPL >"$BRICK_PORTMASTER_PARTS/licences/bash/LICENSE"
 echo source >"$BRICK_PORTMASTER_PARTS/sources/bash-5.2.37.tar.gz"
 echo provenance >"$BRICK_PORTMASTER_PARTS/PORTMASTER-PARTS.txt"
+printf 'source %s\nbinary %s\n' "$(sha256sum "$ROOT/deploy/brick/portmaster-exec.c" | cut -d' ' -f1)" \
+  "$(sha256sum "$BRICK_PORTMASTER_PARTS/bin/portmaster-exec" | cut -d' ' -f1)" >"$BRICK_PORTMASTER_PARTS/portmaster-exec.source.sha256"
 
 for f in libwayland-client.so.0 libwayland-cursor.so.0 libwayland-egl.so.1 libxkbcommon.so.0 libffi.so.8; do echo x >"$CZ/libs/$f"; done
 mkdir -p "$CZ/cores/assets/bios/scummvm/extra" "$CZ/cores/assets/bios/scummvm/theme"
@@ -631,6 +633,14 @@ mkdir -p "$CZ/parts/bin" "$CZ/parts/licences/tailscale" "$CZ/parts/licences/curl
 for f in tailscale tailscaled curl dropbearmulti syncthing; do echo x >"$CZ/parts/bin/$f"; done
 for d in tailscale curl dropbear syncthing; do echo licence >"$CZ/parts/licences/$d/LICENSE"; done
 echo where >"$CZ/parts/sources/SOURCES.txt"; echo "tailscale 1 00" >"$CZ/parts/PARTS.txt"
+# An older builder that overwrote the helper but not the stamp: the card is refused, nothing ships.
+cp -R "$BRICK_PORTMASTER_PARTS" "$CZ/stale-parts"; echo "older helper" >"$CZ/stale-parts/bin/portmaster-exec"
+if BRICK_PORTMASTER_PARTS=$CZ/stale-parts BRICK_PARTS=$CZ/parts BRICK_UPDATE_URL=https://example.test/brick-updates/beta/update.json BRICK_LICENCE_FILES=$CZ/lic.sh \
+   "$ROOT/scripts/brick-make-card.sh" "$CZ/stale-out" "$CZ/bins" "$CZ/libs" "$CZ/cores" test >"$CZ/stale.log" 2>&1; then
+  bad "a card was built with a port helper that is not the one built from this source"
+else
+  check "a replaced port helper stops the card build" "grep -q 'not the one built from this deploy/brick/portmaster-exec.c' $CZ/stale.log && [ ! -e $CZ/stale-out/pocket-ui-trimui-card-test.zip ]"
+fi
 if BRICK_PARTS=$CZ/parts BRICK_UPDATE_URL=https://example.test/brick-updates/beta/update.json BRICK_LICENCE_FILES=$CZ/lic.sh \
    "$ROOT/scripts/brick-make-card.sh" "$CZ/out" "$CZ/bins" "$CZ/libs" "$CZ/cores" test >"$CZ/make.log" 2>&1; then
   ok "brick-make-card builds a card from stand-in parts"
@@ -647,7 +657,7 @@ for f in [".tmp_update/updater", "pocket-ui/start.sh", "pocket-ui/app/start.sh",
 z.extractall(sys.argv[2])
 PY
   U=$CZ/unpacked
-  check "PortMaster launch helpers and identity ship, optional Python and sources do not" "[ -s $U/pocket-ui/app/bin/bash ] && [ -s $U/pocket-ui/app/bin/portmaster-exec ] && [ -s $U/pocket-ui/app/bin/portmaster-run ] && [ -s $U/pocket-ui/app/portmaster/device-env.sh ] && [ ! -d $U/pocket-ui/portmaster ] && [ ! -d $U/pocket-ui/sources/portmaster ] && [ -s $CZ/out/pocket-ui-trimui-sources-test.zip ]"
+  check "PortMaster launch helpers and identity ship, optional Python and sources do not" "[ -s $U/pocket-ui/app/bin/bash ] && [ -s $U/pocket-ui/app/bin/portmaster-exec ] && [ -s $U/pocket-ui/app/bin/portmaster-run ] && [ -s $U/pocket-ui/app/portmaster/device-env.sh ] && [ -s $U/pocket-ui/app/portmaster/asound.conf ] && [ ! -d $U/pocket-ui/portmaster ] && [ ! -d $U/pocket-ui/sources/portmaster ] && [ -s $CZ/out/pocket-ui-trimui-sources-test.zip ]"
   check "ScummVM engine data and themes are in the BIOS folder" "[ -s $U/Roms/bios/scummvm/extra/sky.cpt ] && [ -s $U/Roms/bios/scummvm/theme/scummmodern.zip ]"
   # Without them PPSSPP draws no system dialogs (20.11.2026); app/bios-data brings them with every update, Roms/bios is the system dir.
   check "PPSSPP's system files are in Roms/bios/PPSSPP and app/bios-data, without the web debugger" "( for d in $U/Roms/bios/PPSSPP $U/pocket-ui/app/bios-data/PPSSPP; do [ -s \$d/ppge_atlas.zim ] && [ -s \$d/flash0/font/ltn0.pgf ] && [ -s \$d/lang/en_US.ini ] && [ ! -e \$d/debugger ] || exit 1; done )"

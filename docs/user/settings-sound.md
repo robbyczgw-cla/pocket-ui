@@ -1,5 +1,7 @@
 # Settings: Screen & sound, Controls
 
+On the RG556's Linux card, Brightness appears when the system has a backlight driver.
+
 The **Screen & sound** and **Controls** categories from [Settings](settings.md). *(In earlier versions these lived under
 Controls & sound; Brightness and Volume were only in [quick settings](quick-settings.md), Screen colour and Night light
 were under Look, and Zoom in the pause menu has moved to [Playing](settings-playing.md#zoom-in-the-pause-menu).)*
@@ -39,6 +41,7 @@ Settings → **Controls** puts button layouts, controller remapping, diagnostics
 | **Controller setup** | Custom per-controller button mapping across menus and games. Pair wireless pads under Connections → [Bluetooth](bluetooth.md). See [Controller setup](#controller-setup) |
 | **Test buttons** | Live button, trigger and analogue stick tester showing what each input does in menus and games. See [Test buttons](#test-buttons) |
 | **Haptics** | Crisp, subtle tick as you move through menus (on every screen that clicks). Toggle with A; starts Off |
+| **Game rumble** | Rumble in every game, On or Off. Toggle with A; starts On. See [Game rumble](#game-rumble) |
 | **LEDs** | Analogue stick ring lights: Off, solid colour or battery colour (shown only on handhelds with sticks). On the TrimUI Brick this row is **Lights & buttons** for the Brick's LEDs, F1/F2 keys and mute slider. See [LEDs](#leds) |
 
 ### Buttons
@@ -108,7 +111,19 @@ or hold B + START together on one controller** (a progress bar fills), or tap th
 power keys work normally. Multiple controllers can be tested simultaneously; each lights independently while the readout
 shows the latest press.
 
+### Game rumble
+
+Settings → Controls → **Game rumble** is one switch for rumble in every game. **On** (the start value) lets each game
+shake as strongly as its own [Rumble](options.md) choice says. **Off** stops it everywhere, also in a game whose own
+Rumble says High. The Options of PlayStation 2, GameCube and Wii games have the same switch as well
+([Options for PlayStation 2, GameCube, Wii and 3DS](options-big.md)).
+It reaches every game pocket-ui runs itself and ARMSX2 and Dolphin games; 3DS (Azahar) and Xbox games keep their own
+rumble. Menu ticks stay under **Haptics**.
+
 ### LEDs
+
+On dArkOS the port leaves stick lights to the host.
+The R36S has a status LED. Settings and the Tour omit the stick-light controls on this device.
 
 Settings → Controls → **LEDs** manages analogue stick ring lights. ROCKNIX ships them at full blast; pocket-ui turns
 them **Off** automatically on first boot until you enable them here:

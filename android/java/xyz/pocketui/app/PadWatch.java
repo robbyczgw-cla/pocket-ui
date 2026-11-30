@@ -188,16 +188,34 @@ public class PadWatch extends AccessibilityService {
         final long now = android.os.SystemClock.uptimeMillis();
         // The game start this press belongs to: a new start of the same app (the playing note written again) stops it.
         final String since = Extras.playingLaunch(this);
+        final long wait = PadMenu.waitMs(what);
         switch (what) {
-            case PadMenu.SAVE: later(250, () -> press(what, k.save, pkg, mine, gen, since, now + 250 + PRESS_WINDOW_MS)); break;
-            case PadMenu.LOAD: later(250, () -> press(what, k.load, pkg, mine, gen, since, now + 250 + PRESS_WINDOW_MS)); break;
+            case PadMenu.SAVE: later(wait, () -> press(what, k.save, pkg, mine, gen, since, now + wait + PRESS_WINDOW_MS)); break;
+            case PadMenu.LOAD: later(wait, () -> press(what, k.load, pkg, mine, gen, since, now + wait + PRESS_WINDOW_MS)); break;
             case PadMenu.SHELF: shelf(); break;
-            case PadMenu.EMULATOR_MENU: performGlobalAction(GLOBAL_ACTION_BACK); break;
+            // Android's BACK goes to the focused window: once our overlay is gone, and only into the same game (`PressGate`).
+            case PadMenu.EMULATOR_MENU: later(wait, () -> emulatorMenu(pkg, mine, gen, since)); break;
             // The emulator's mapping page waits for a key: this is it.
-            case PadMenu.TEACH_SAVE: later(1500, () -> press(what, k.save, pkg, mine, gen, since, now + 1500 + PRESS_WINDOW_MS)); break;
-            case PadMenu.TEACH_LOAD: later(1500, () -> press(what, k.load, pkg, mine, gen, since, now + 1500 + PRESS_WINDOW_MS)); break;
+            case PadMenu.TEACH_SAVE: later(wait, () -> press(what, k.save, pkg, mine, gen, since, now + wait + PRESS_WINDOW_MS)); break;
+            case PadMenu.TEACH_LOAD: later(wait, () -> press(what, k.load, pkg, mine, gen, since, now + wait + PRESS_WINDOW_MS)); break;
             default: break;
         }
+    }
+
+    /**
+     * The emulator's own menu: Android's BACK (no Shizuku or root needed), sent a moment after our overlay went (`PadMenu.waitMs`;
+     * sent at once it landed in the overlay still being removed) and only while the same game of `pkg` is still in front
+     * with no new menu (the same checks as `press`). Android's BACK has no target and the service reads no window content
+     * (`canRetrieveWindowContent` false): the checks see the last window event, so a window that comes in front within the
+     * same moment can still get this BACK (Sol 28.11.2026; accepted, as for Android 13's key presses, see ANDROID-EXTRAS.md).
+     */
+    private void emulatorMenu(String pkg, int mine, int gen, String since) {
+        if (menu != null || gen != action.get() || !since.equals(Extras.playingLaunch(this)) || !gate.mayPress(mine, pkg, Extras.playing(this))) {
+            android.util.Log.i(TAG, "BACK not sent: something else came in front of " + pkg);
+            return;
+        }
+        boolean ok = performGlobalAction(GLOBAL_ACTION_BACK);
+        android.util.Log.i(TAG, "emulator's own menu: BACK into " + pkg + (ok ? "" : " refused"));
     }
 
     /**

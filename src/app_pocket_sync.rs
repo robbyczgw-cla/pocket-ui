@@ -120,7 +120,14 @@ impl PocketSyncUi {
             // Android's handheld view: the games in the ROMs folders, their saves in the player's folder by key.
             #[cfg(target_os = "android")]
             let layout = super::app_android::pocket_sync_layout();
-            self.store = Some(Arc::new(Store::new(self.dir.clone(), layout, me)));
+            let store = Arc::new(Store::new(self.dir.clone(), layout, me));
+            #[cfg(not(target_os = "android"))]
+            if !self.still {
+                let pending = pocket_ui::save_history::pending_restore_paths(&pocket_ui::save_history::default_root())
+                    .map_or(true, |p| p.is_some());
+                store.set_restore_blocked(pending);
+            }
+            self.store = Some(store);
         }
         self.store.clone()
     }
@@ -135,6 +142,15 @@ impl PocketSyncUi {
             return;
         }
         let Some(store) = self.store() else { return };
+        store.set_stopped(false);
+        // Re-check pending restore journals on every (re-)start: `stop()` keeps the cached `Store`,
+        // and a local restore could have left a pending journal while Pocket Sync was off.
+        #[cfg(not(target_os = "android"))]
+        {
+            let pending = pocket_ui::save_history::pending_restore_paths(&pocket_ui::save_history::default_root())
+                .map_or(true, |p| p.is_some());
+            store.set_restore_blocked(pending);
+        }
         let listener = match TcpListener::bind(("0.0.0.0", net::PORT)) {
             Ok(l) => l,
             Err(e) => {
@@ -162,6 +178,13 @@ impl PocketSyncUi {
     }
 
     fn stop(&mut self) {
+        // Only mark the cached Store stopped when Pocket Sync was actually switched off (not when
+        // Android pauses its TCP listener in the background before an after-game outgoing sync).
+        if !self.prefs.enabled {
+            if let Some(store) = &self.store {
+                store.set_stopped(true);
+            }
+        }
         if let Some(s) = self.stop.take() {
             s.store(true, Ordering::Relaxed);
         }
@@ -226,6 +249,12 @@ impl App {
             return None;
         }
         self.pocket_sync.store()
+    }
+
+    /// Cached `Store` even after Pocket Sync was turned off in this session, so local restores still
+    /// serialize under its lock against any lingering background sync worker.
+    pub(crate) fn pocket_sync_cached_store(&self) -> Option<Arc<Store>> {
+        self.pocket_sync.store.clone()
     }
 
     /// Android: the player's key of a game (`pocket_sync::Layout::android`), for the "Two versions" page to find a save's game
@@ -614,6 +643,7 @@ impl App {
             ui.all_running.store(false, Ordering::Release);
             return;
         };
+        store.set_stopped(false);
         if peers.is_empty() {
             ui.all_running.store(false, Ordering::Release);
             return;
@@ -980,6 +1010,9 @@ impl App {
 
     /// pocket-ui ends: the service stops (its sockets close at once).
     pub(crate) fn pocket_sync_exit(&mut self) {
+        if let Some(store) = &self.pocket_sync.store {
+            store.set_stopped(true);
+        }
         self.pocket_sync.stop();
     }
 }

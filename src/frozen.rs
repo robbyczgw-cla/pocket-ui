@@ -380,11 +380,36 @@ pub fn shared_moment_is_own(own: Option<(u64, bool)>, others: impl IntoIterator<
     own.is_some_and(|(last, marked)| marked && others.into_iter().all(|other| other.is_some_and(|other| last > other)))
 }
 
+/// Whether two ROM paths share a file stem (exact match on case-sensitive filesystems, or
+/// case-folded via both `to_uppercase()` and `to_lowercase()` on FAT32/exFAT so collisions like
+/// `A/Game.gba` vs `B/game.gba` and exFAT upcase pairs like `A/σ.gba` vs `B/ς.gba` → `Σ` match).
+pub fn stem_matches(a: &Path, b: &Path, case_insensitive: bool) -> bool {
+    if !case_insensitive {
+        return a.file_stem() == b.file_stem();
+    }
+    a.file_stem().zip(b.file_stem()).is_some_and(|(sa, sb)| {
+        sa == sb
+            || sa.to_str().zip(sb.to_str()).is_some_and(|(x, y)| {
+                x.eq_ignore_ascii_case(y) || x.to_uppercase() == y.to_uppercase() || x.to_lowercase() == y.to_lowercase()
+            })
+    })
+}
+
 /// The other installed games with the file name of `path`: those of the shelf, and hidden ones (`hidden`, with no system of
 /// their own to go by) that are still on the card and in this system (`in_system`). A hidden game keeps sharing its states.
 pub fn twins<'a>(path: &Path, shown: impl Iterator<Item = &'a Path>, hidden: impl Iterator<Item = &'a Path>, in_system: impl Fn(&Path) -> bool) -> Vec<PathBuf> {
-    let stem = path.file_stem();
-    let same = |p: &&Path| *p != path && p.file_stem() == stem;
+    twins_matching(path, shown, hidden, in_system, false)
+}
+
+/// Like [`twins`], matching stems case-insensitively when `case_insensitive` is true (FAT32/exFAT).
+pub fn twins_matching<'a>(
+    path: &Path,
+    shown: impl Iterator<Item = &'a Path>,
+    hidden: impl Iterator<Item = &'a Path>,
+    in_system: impl Fn(&Path) -> bool,
+    case_insensitive: bool,
+) -> Vec<PathBuf> {
+    let same = |p: &&Path| *p != path && stem_matches(p, path, case_insensitive);
     let mut out: Vec<PathBuf> = shown.filter(same).map(Path::to_path_buf).collect();
     for p in hidden.filter(same) {
         if !out.iter().any(|o| o == p) && p.exists() && in_system(p) {

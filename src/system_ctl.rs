@@ -21,7 +21,8 @@
 //! `POCKETUI_MOCK=1` forces the mock for everything (desktop preview).
 
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
+use std::time::Duration;
 use std::sync::mpsc::{channel, Sender};
 use std::sync::{Arc, Mutex};
 
@@ -105,6 +106,27 @@ impl PowerAction {
 /// Brightness never goes below this (ROCKNIX's own floor: a black screen cannot be undone without a display).
 pub const MIN_BRIGHTNESS: u8 = 5;
 pub const STEP: u8 = 5;
+
+/// The levels a fine-stepped device (`volume_step`) goes through above silence: 5 % steps from 50 % up (2.7 dB there,
+/// 1.3 dB at the top), below that about 3 dB a step (never more than 3.5 dB from 10 % up) on PipeWire's cubic curve
+/// (dB = 60 log10(volume)); under 10 % (-60 dB and quieter) whole percents, 5 % (-78 dB) the last level before silence.
+const FINE_LEVELS: [u8; 30] = [5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 16, 18, 20, 22, 25, 28, 32, 36, 40, 45, 50, 55, 60, 65, 70, 75, 80, 85, 90, 95];
+
+/// The volume one press moves `v` to (`dir` +1 louder, -1 quieter). Normally 5 %. With `fine` (the RG556: Alex, 27.11.2026,
+/// "+/- jumps much too far"), the next of `FINE_LEVELS` (or 100 or silence): never more than about 3 dB a press. The curve
+/// itself stays PipeWire's one software volume on the sink with a fixed codec gain (as on H700, docs/H700-VOLUME.md);
+/// only the presses get finer where 5 % is a big jump in dB.
+pub fn volume_step(v: u8, dir: i32, fine: bool) -> u8 {
+    let v = v.min(100);
+    if !fine {
+        return (v as i32 + dir * STEP as i32).clamp(0, 100) as u8;
+    }
+    match dir.signum() {
+        1 => FINE_LEVELS.iter().copied().find(|&l| l > v).unwrap_or(100),
+        -1 => FINE_LEVELS.iter().copied().rev().find(|&l| l < v).unwrap_or(0),
+        _ => v,
+    }
+}
 
 pub trait Hw: Send + Sync {
     /// 5..=100; `None` if the machine has no backlight.
@@ -201,20 +223,44 @@ fn read(p: &Path) -> Option<String> {
     std::fs::read_to_string(p).ok().map(|s| s.trim().to_string())
 }
 
-/// Runs a command, true if it started and exited with 0. Output is dropped.
-fn run(program: &str, args: &[&str]) -> bool {
-    Command::new(program)
-        .args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|s| s.success())
+/// How long a quick query or setter (`brightness`, `volume`, `pactl`, `iw`, `timedatectl show`, `systemctl is-active`)
+/// may take. They answer in milliseconds; a helper stuck on a hung bus (29.11.2026, RG556: a hung PMIC) costs this,
+/// not the caller's thread for good.
+const QUICK: Duration = crate::proc::HELPER;
+/// How long a service restart or the power-command fallback may take before it counts as failed.
+const SERVICE: Duration = Duration::from_secs(30);
+/// Each step of a time zone change. The setter runs on the UI thread (Quick settings, first start): three steps at
+/// most 30 s together, never a minute and a half.
+const ZONE_STEP: Duration = Duration::from_secs(10);
+/// `rocknix-bluetooth enable|disable` (a worker): it waits for BlueZ and then starts the pairing agent, so a slow
+/// BlueZ start must not be cut before the agent (Sol review 29.11.2026).
+const BLUETOOTH: Duration = Duration::from_secs(60);
+
+/// Runs a command under `timeout`, true if it started and exited with 0. Output is dropped. A helper that doesn't
+/// answer in time is killed (with its process group) and logged: false, never a hang.
+fn run(program: &str, args: &[&str], timeout: Duration) -> bool {
+    match crate::proc::status_with_timeout(Command::new(program).args(args), timeout) {
+        Ok(status) => status.success(),
+        Err(e) => {
+            if e.kind() == std::io::ErrorKind::TimedOut {
+                eprintln!("system: `{program} {}` gave no answer in {timeout:?}; stopped it", args.join(" "));
+            }
+            false
+        }
+    }
 }
 
-fn run_out(program: &str, args: &[&str]) -> Option<String> {
-    let out = Command::new(program).args(args).stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
-    out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+/// Runs a command under `timeout`, its stdout if it exited with 0. A timeout is logged like `run`'s.
+fn run_out(program: &str, args: &[&str], timeout: Duration) -> Option<String> {
+    match crate::proc::run_with_timeout(Command::new(program).args(args), timeout) {
+        Ok(out) => out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned()),
+        Err(e) => {
+            if e.kind() == std::io::ErrorKind::TimedOut {
+                eprintln!("system: `{program} {}` gave no answer in {timeout:?}; stopped it", args.join(" "));
+            }
+            None
+        }
+    }
 }
 
 /// Whether system.cfg has no GPU overclock choice. ROCKNIX's 400-set_gpu_overclock then passes an empty value to
@@ -241,7 +287,7 @@ fn cap_gpu_at(root: &Path, mocked: bool) {
         // Only a real sysfs clock is eligible, and a mock preview never changes the machine's GPU or system.cfg.
         let profile = root.join("etc/profile");
         let ok = run("bash", &["-c", r#". "$1" >/dev/null 2>&1; [ -n "${GPU_FREQ:-}" ] && [ -f "$GPU_FREQ/max_freq" ] && "$2" 0"#,
-            "gpu_overclock", &profile.to_string_lossy(), &script.to_string_lossy()]);
+            "gpu_overclock", &profile.to_string_lossy(), &script.to_string_lossy()], SERVICE);
         println!("gpu: no overclock chosen, stock clock (587 MHz): {}", if ok { "set" } else { "failed" });
     }
 }
@@ -298,6 +344,15 @@ pub fn no_bluetooth() -> bool {
     })
 }
 
+/// The RG556 Linux image uses the bootloader framebuffer until a native display driver supplies a backlight.
+pub fn brightness_available() -> bool {
+    if crate::device::current().model != Some(crate::device::Model::Rg556) || crate::device::android_profile() {
+        return true;
+    }
+    static BACKLIGHT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *BACKLIGHT.get_or_init(|| std::env::var_os("POCKETUI_MOCK").is_none() && RealHw::system().has_backlight())
+}
+
 pub fn reboot_modes_have_bootloader(text: &str) -> bool {
     text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '_'))
         .any(|word| word == "bootloader" || word == "mode-bootloader")
@@ -321,20 +376,14 @@ impl RealHw {
     /// `set_setting`, a shell function from /etc/profile.d/001-functions), `tz-data.service` writes the link, then
     /// `timedatectl`. Only the first step must work; the others are tried and logged.
     fn set_timezone_rocknix(&self, zone: &str) -> bool {
-        let stored = Command::new("bash")
-            .args(["-c", ". /etc/profile.d/001-functions && set_setting system.timezone \"$1\"", "set_setting", zone])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .is_ok_and(|s| s.success());
+        let stored = run("bash", &["-c", ". /etc/profile.d/001-functions && set_setting system.timezone \"$1\"", "set_setting", zone], ZONE_STEP);
         if !stored {
             return false;
         }
-        if !run("systemctl", &["restart", "tz-data.service"]) {
+        if !run("systemctl", &["restart", "tz-data.service"], ZONE_STEP) {
             eprintln!("time: tz-data.service did not restart; trying timedatectl alone");
         }
-        run("timedatectl", &["set-timezone", zone]) || self.timezone().as_deref() == Some(zone)
+        run("timedatectl", &["set-timezone", zone], ZONE_STEP) || self.timezone().as_deref() == Some(zone)
     }
 
     /// This root is the Brick standalone card's stand-in root (`POCKETUI_HW_ROOT`, `RealHw::system`): no ROCKNIX, no
@@ -438,6 +487,10 @@ impl RealHw {
     /// NetworkManager's own radio switch (`nmcli radio wifi`): `None` where nmcli isn't there or doesn't say. Kept for
     /// `NM_RADIO_KEPT` unless `fresh`.
     fn nm_radio_on(&self, fresh: bool) -> Option<bool> {
+        // No NetworkManager to ask (`wifi::connman_only`, AURKNIX): rfkill alone tells the radio (`radio_now`).
+        if crate::wifi::connman_only() {
+            return None;
+        }
         let now = std::time::Instant::now();
         if !fresh {
             if let Some((at, v)) = *self.nm_radio.lock().unwrap_or_else(|e| e.into_inner()) {
@@ -546,7 +599,7 @@ impl Hw for RealHw {
     }
 
     fn persist_brightness(&self, pct: u8) {
-        run("brightness", &["set", &pct.clamp(MIN_BRIGHTNESS, 100).to_string()]);
+        run("brightness", &["set", &pct.clamp(MIN_BRIGHTNESS, 100).to_string()], QUICK);
     }
 
     fn volume(&self) -> Option<u8> {
@@ -554,7 +607,7 @@ impl Hw for RealHw {
         if let Some((pct, _)) = self.brick_volume_state().and_then(|state| brick_sink(&state)) {
             return Some(pct as u8);
         }
-        run_out("pactl", &["get-sink-volume", "@DEFAULT_SINK@"]).as_deref().and_then(parse_pactl_volume)
+        run_out("pactl", &["get-sink-volume", "@DEFAULT_SINK@"], QUICK).as_deref().and_then(parse_pactl_volume)
     }
 
     fn muted(&self) -> Option<bool> {
@@ -562,11 +615,11 @@ impl Hw for RealHw {
         if let Some(state) = self.brick_volume_state() {
             return Some(brick_muted(&state));
         }
-        run_out("pactl", &["get-sink-mute", "@DEFAULT_SINK@"]).as_deref().and_then(parse_pactl_mute)
+        run_out("pactl", &["get-sink-mute", "@DEFAULT_SINK@"], QUICK).as_deref().and_then(parse_pactl_mute)
     }
 
     fn set_volume(&self, pct: u8) {
-        if run("volume", &[&pct.min(100).to_string()]) {
+        if run("volume", &[&pct.min(100).to_string()], QUICK) {
             crate::h700_volume::changed();
         }
     }
@@ -654,7 +707,7 @@ impl Hw for RealHw {
                 std::time::Duration::from_secs(3),
             ).is_ok_and(|out| out.status.success() && String::from_utf8_lossy(&out.stdout).trim() == "active"));
         }
-        run_out("systemctl", &["is-active", "bluetooth"]).map(|s| s.trim() == "active").or(Some(false))
+        run_out("systemctl", &["is-active", "bluetooth"], QUICK).map(|s| s.trim() == "active").or(Some(false))
     }
 
     fn set_bluetooth(&self, on: bool) {
@@ -666,7 +719,7 @@ impl Hw for RealHw {
             );
             return;
         }
-        run("rocknix-bluetooth", &[if on { "enable" } else { "disable" }]);
+        run("rocknix-bluetooth", &[if on { "enable" } else { "disable" }], BLUETOOTH);
     }
 
     fn battery(&self) -> Option<Battery> {
@@ -718,7 +771,7 @@ impl Hw for RealHw {
             return self.set_timezone_brick(zone);
         }
         let ok = if self.root.join(STEAMOS_TIMEZONE).exists() {
-            run(&format!("/{STEAMOS_TIMEZONE}"), &[zone])
+            run(&format!("/{STEAMOS_TIMEZONE}"), &[zone], ZONE_STEP)
         } else {
             self.set_timezone_rocknix(zone)
         };
@@ -738,7 +791,7 @@ impl Hw for RealHw {
     }
 
     fn regdomain(&self) -> Option<String> {
-        run_out("iw", &["reg", "get"])
+        run_out("iw", &["reg", "get"], QUICK)
     }
 
     fn zoneinfo_file(&self, name: &str) -> Option<String> {
@@ -746,11 +799,11 @@ impl Hw for RealHw {
     }
 
     fn ntp(&self) -> NtpState {
-        run_out("timedatectl", &["show", "-p", "NTP", "-p", "NTPSynchronized"]).map_or(NtpState::Unknown, |o| parse_ntp(&o))
+        run_out("timedatectl", &["show", "-p", "NTP", "-p", "NTPSynchronized"], QUICK).map_or(NtpState::Unknown, |o| parse_ntp(&o))
     }
 
     fn sync_time(&self) {
-        run("systemctl", &["restart", "systemd-timesyncd"]);
+        run("systemctl", &["restart", "systemd-timesyncd"], SERVICE);
     }
 
     #[cfg(not(feature = "brick"))]
@@ -820,7 +873,7 @@ impl Hw for RealHw {
         if action.argv().is_empty() {
             return Err("Only pocket-ui itself can restart pocket-ui.".into());
         }
-        power_via(action, &crate::auto_off::Rtc::from_env(), &crate::shutdown_log::default_dir(), &run)
+        power_via(action, &crate::auto_off::Rtc::from_env(), &crate::shutdown_log::default_dir(), &|p, a| run(p, a, SERVICE))
     }
 
     #[cfg(feature = "brick")]
@@ -831,7 +884,7 @@ impl Hw for RealHw {
         if action.argv().is_empty() {
             return Err("Only pocket-ui itself can restart pocket-ui.".into());
         }
-        power_via(action, &crate::auto_off::Rtc::from_env(), &crate::shutdown_log::default_dir(), &run)
+        power_via(action, &crate::auto_off::Rtc::from_env(), &crate::shutdown_log::default_dir(), &|p, a| run(p, a, SERVICE))
     }
 }
 
@@ -1561,9 +1614,51 @@ fn brick_muted(state: &Path) -> bool {
 
 #[cfg(test)]
 mod tests {
+    /// 27.11.2026, RG556: "+/- jumps much too far". Never more than about 3 dB a press on PipeWire's cubic curve, the same
+    /// levels down and up again, 5 % steps elsewhere as before.
+    #[test]
+    fn fine_volume_steps_stay_within_three_db_and_retrace_their_way() {
+        let db = |p: u8| 60.0 * (f64::from(p) / 100.0).log10();
+        let mut down = vec![100u8];
+        while *down.last().unwrap() > 0 {
+            down.push(volume_step(*down.last().unwrap(), -1, true));
+        }
+        assert_eq!(&down[..13], &[100, 95, 90, 85, 80, 75, 70, 65, 60, 55, 50, 45, 40]);
+        assert!(down.contains(&25) && down.contains(&10) && down.ends_with(&[5, 0]) && down.len() == 32, "{down:?}");
+        for w in down.windows(2).filter(|w| w[1] >= 10) {
+            assert!(db(w[0]) - db(w[1]) <= 3.5, "{} -> {}: {:.1} dB", w[0], w[1], db(w[0]) - db(w[1]));
+        }
+        let mut up = vec![0u8];
+        while *up.last().unwrap() < 100 {
+            up.push(volume_step(*up.last().unwrap(), 1, true));
+        }
+        up.reverse();
+        assert_eq!(up, down, "the way up is the way down");
+        assert_eq!((volume_step(50, 1, false), volume_step(50, -1, false), volume_step(3, -1, false)), (55, 45, 0), "other devices: 5 %");
+        assert_eq!(volume_step(100, 1, true), 100);
+        assert_eq!((volume_step(37, 1, true), volume_step(37, -1, true)), (40, 36), "a level between the steps goes to the next one");
+        assert_eq!(volume_step(4, -1, true), 0);
+    }
+
     use super::*;
     use crate::testutil::TestDir;
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// A system helper that never answers (brightness, volume, bluetooth, the time service behind a hung PMIC: RG556,
+    /// 29.11.2026) cost the calling thread for good; the power menu then could not restart the device. Every runner
+    /// has a limit now and says false/None in time.
+    #[test]
+    fn a_helper_that_hangs_gives_up_in_time() {
+        let t = std::time::Instant::now();
+        assert!(!run("sh", &["-c", "sleep 20"], Duration::from_millis(200)), "a hung helper is a failure");
+        assert_eq!(run_out("sh", &["-c", "echo late; sleep 20"], Duration::from_millis(200)), None);
+        assert!(t.elapsed() < Duration::from_secs(5), "waited {:?} for hung helpers", t.elapsed());
+        // Helpers that answer behave as before.
+        assert!(run("sh", &["-c", "exit 0"], QUICK));
+        assert!(!run("sh", &["-c", "exit 1"], QUICK));
+        assert_eq!(run_out("sh", &["-c", "echo Mute: no"], QUICK).as_deref().and_then(parse_pactl_mute), Some(false));
+        assert!(!run("pocket-ui-no-such-helper", &[], QUICK));
+    }
 
     /// Android's handheld view has no time service of ours: the mock's zone (New York) became the process's TZ and every
     /// local time there (Two versions, Pocket Sync's "3 min ago", the evening light, play days) was 5 h behind Vienna

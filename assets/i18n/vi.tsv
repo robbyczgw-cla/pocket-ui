@@ -1498,6 +1498,9 @@ Version	Phiên bản
 Free space	Dung lượng trống
 Network	Mạng
 Not connected	Chưa kết nối
+Connected · {s}	Đã kết nối · {s}
+Set up Wi-Fi in EmulationStation's network settings. pocket-ui uses that connection.	Thiết lập Wi-Fi trong phần cài đặt mạng của EmulationStation. pocket-ui dùng kết nối đó.
+Set up in EmulationStation. Shows whether it is connected.	Thiết lập trong EmulationStation. Hiển thị trạng thái kết nối.
 Connected, {s}	Đã kết nối, {s}
 Logs	Nhật ký
 Open EmulationStation…	Mở EmulationStation…
@@ -1624,6 +1627,12 @@ Check again	Kiểm tra lại
 Install now	Cài đặt ngay
 Check for updates automatically	Tự động kiểm tra cập nhật
 Check automatically	Kiểm tra tự động
+Send anonymous device model and version	Gửi ẩn danh mẫu thiết bị và phiên bản
+Device model & version	Mẫu thiết bị & phiên bản
+Sends only your device model and pocket-ui version once a day. No ID, no game data.	Chỉ gửi mẫu thiết bị và phiên bản pocket-ui tối đa mỗi ngày một lần. Không gửi ID hay dữ liệu game.
+Send anonymous chip class, memory and version	Gửi ẩn danh nhóm chip, bộ nhớ và phiên bản
+Chip, memory & version	Chip, bộ nhớ & phiên bản
+Sends only your chip class, memory size and pocket-ui version once a day. No ID, no game data.	Chỉ gửi nhóm chip, dung lượng bộ nhớ và phiên bản pocket-ui tối đa mỗi ngày một lần. Không gửi ID hay dữ liệu game.
 The battery is at {n}%. Plug in the charger first, so it cannot run out during the update.	Pin đang ở mức {n}%. Hãy cắm sạc trước để máy không bị sập nguồn khi cập nhật.
 Install pocket-ui {s}	Cài pocket-ui {s}
 pocket-ui {s} is ready. Your games and settings stay.	pocket-ui {s} đã sẵn sàng. Game và cài đặt của bạn vẫn được giữ nguyên.
@@ -3061,6 +3070,7 @@ Wi-Fi, Bluetooth, USB file transfer, web companion.	Wi-Fi, Bluetooth, truyền t
 Time, updates, backup and reset, the Tour, the manual, about.	Thời gian, cập nhật, sao lưu và đặt lại, giới thiệu, hướng dẫn, thông tin.
 Web companion	Web đồng hành
 Browse games, stats and uploads in any browser.	Xem game, thống kê và tải game lên từ mọi trình duyệt.
+Browse games and stats in any browser.	Xem game và thống kê từ mọi trình duyệt.
 Lens, smart shelves, labels, Echoes, versions and play history.	Lens, kệ thông minh, nhãn, Echoes, phiên bản và lịch sử chơi.
 !{t} › {t2}	{t} › {t2}
 Motion (R1)	Chuyển động (R1)
@@ -3895,6 +3905,7 @@ Community rating	Điểm cộng đồng
 
 # --- Screenshots (Settings > Games, the game card's row; gallery.rs, app_gallery.rs)
 The pictures you took with HOME + A, newest first.	Những ảnh bạn đã chụp bằng HOME + A, mới nhất lên đầu.
+Screenshots from the pause menu (Options › Screenshot), newest first.	Ảnh chụp từ menu tạm dừng (Tùy chọn › Chụp màn hình), mới nhất lên đầu.
 Screenshots ({n})	Ảnh chụp màn hình ({n})
 Newest: {t}	Mới nhất: {t}
 Today	Hôm nay
@@ -3905,9 +3916,11 @@ Looking for screenshots…	Đang tìm ảnh chụp màn hình…
 No screenshots yet	Chưa có ảnh chụp màn hình
 No screenshots of this game	Chưa có ảnh chụp màn hình của game này
 Press HOME + A while playing to snap a screenshot. It lands here.	Bấm HOME + A khi đang chơi để chụp màn hình. Ảnh sẽ lưu tại đây.
+While playing, open the pause menu and pick Options › Screenshot. It lands here.	Khi đang chơi, mở menu tạm dừng rồi chọn Tùy chọn › Chụp màn hình. Ảnh sẽ hiện ở đây.
 Shelf picture	Ảnh kệ game
 Delete this screenshot?	Xóa ảnh chụp màn hình này?
 Deleted permanently from the SD card.	Sẽ bị xóa vĩnh viễn khỏi thẻ SD.
+This can't be undone.	Không thể hoàn tác.
 This screenshot can't be opened	Không mở được ảnh chụp màn hình này
 The file may be damaged. You can still delete it with X.	Tệp có thể bị hỏng. Bạn vẫn có thể xóa bằng phím X.
 Screenshot deleted	Đã xóa ảnh chụp màn hình
@@ -4011,6 +4024,8 @@ This game has its own settings.	Game này đang dùng cài đặt riêng.
 Using this console's settings. Changing a row gives this game its own.	Đang dùng cài đặt của hệ máy này. Đổi một mục sẽ tạo cài đặt riêng cho game này.
 Using the defaults. Changing a row gives this game its own settings.	Đang dùng mặc định. Đổi một mục sẽ tạo cài đặt riêng cho game này.
 This game plays on another emulator now. These settings apply when it runs on pocket-core.	Game này hiện chạy bằng trình giả lập khác. Các cài đặt này chỉ áp dụng khi chạy bằng pocket-core.
+This game plays on {s} now: the emulator's rows apply the next time the game starts, the others when it runs on pocket-core.	Game này hiện chạy bằng {s}: các mục của nó áp dụng ở lần khởi động game tiếp theo, các mục còn lại khi chạy bằng pocket-core.
+These settings apply the next time the game starts on {s}.	Các cài đặt này áp dụng ở lần khởi động game tiếp theo bằng {s}.
 This game plays in another app now. These settings apply when pocket-ui's own player runs it.	Game này hiện chạy trong ứng dụng khác. Các cài đặt này chỉ áp dụng khi chạy bằng trình phát tích hợp của pocket-ui.
 This emulator has no picture settings here. Its own menu has them.	Trình giả lập này không có cài đặt hình ảnh tại đây. Hãy chỉnh trong menu riêng của nó.
 This game starts like the others on this console now.	Game này giờ sẽ khởi chạy giống các game khác trên hệ máy này.
@@ -5268,6 +5283,7 @@ Brightness and volume in one quick overlay.	Độ sáng và âm lượng trong m
 Drop games in a ROMs folder, one per system, on device storage or memory card. Add games lists folders and BIOS.	Chép game vào thư mục ROMs, mỗi hệ máy một thư mục, trên bộ nhớ máy hoặc thẻ nhớ. Thêm game liệt kê các thư mục và BIOS.
 Bigger text and gentle fades. Sets Text size and Motion together.	Chữ lớn hơn và hiệu ứng chuyển nhẹ nhàng. Thiết lập đồng thời Cỡ chữ và Chuyển động.
 Left and right change it.	Trái và phải để thay đổi.
+Left and right change it. On the shelf and in games: hold START and press a volume button.	Trái và phải để thay đổi. Trên kệ game và trong game: giữ START rồi bấm nút âm lượng.
 Left and right change it. The device's volume buttons work too.	Trái và phải để thay đổi. Nút âm lượng trên máy cũng dùng được.
 Unlock achievements live in pocket-ui's player and track progress on retroachievements.org.	Mở khóa thành tựu trực tiếp trong trình phát của pocket-ui và theo dõi tiến độ trên retroachievements.org.
 Hardcore off: save states work. Hardcore on: states are disabled, games boot from in-game saves, and unlocks count as hardcore. Offline unlocks sync next time you launch online.	Tắt Hardcore: dùng được lưu trạng thái. Bật Hardcore: tắt trạng thái lưu, game khởi động từ dữ liệu lưu trong game, và thành tựu tính là hardcore. Thành tựu mở ngoại tuyến sẽ đồng bộ ở lần mở game có mạng tiếp theo.
@@ -5304,7 +5320,7 @@ Super FX speed (Star Fox)	Tốc độ Super FX (Star Fox)
 Save states, rewind and cheats work. Offline unlocks queue up and sync next time you play online.	Dùng được lưu trạng thái, tua lại và mã gian lận. Thành tựu mở ngoại tuyến sẽ chờ và đồng bộ ở lần chơi có mạng tiếp theo.
 Save states work normally. Offline unlocks queue up and sync next time you play online.	Lưu trạng thái hoạt động bình thường. Thành tựu mở ngoại tuyến sẽ chờ và đồng bộ ở lần chơi có mạng tiếp theo.
 Settings at once	Mở cài đặt nhanh
-Press START for Settings; L1/R1 switch tabs. Tailscale, SSH and Sync live in Connections.	Nhấn START để mở Cài đặt; L1/R1 chuyển thẻ. Tailscale, SSH và Đồng bộ nằm trong Kết nối.
+Press START for Settings. Use L1 and R1 to switch tabs.	Nhấn START để mở Cài đặt. L1/R1 chuyển thẻ.
 START, then L1 / R1	START, rồi L1 / R1
 Category	Danh mục
 No PC paired >	Chưa ghép đôi PC >
@@ -5743,6 +5759,7 @@ Forget this browser? You will need a new code from the Pocket.	Quên trình duy�
 Search all games	Tìm tất cả game
 Your shelf as a picture	Ảnh chụp kệ game của bạn
 No games on the Pocket yet. Add some under Upload.	Chưa có game nào trên Pocket. Hãy thêm trong mục Tải lên.
+No games on the Pocket yet.	Chưa có game nào trên Pocket.
 first {n}	{n} mục đầu
 No game matches “{s}”.	Không có game nào khớp với “{s}”.
 Play status	Trạng thái chơi
@@ -6017,6 +6034,12 @@ Without a computer: Android's Developer options › Wireless debugging on, then 
 Once, from a computer with adb: USB debugging on, the cable in, then type this line:	Một lần, từ máy tính có adb: bật gỡ lỗi USB, cắm cáp, rồi gõ dòng này:
 Root is ready: pocket-ui uses Magisk for what Shizuku would do.	Root đã sẵn sàng: pocket-ui dùng Magisk cho những việc Shizuku sẽ làm.
 Magisk said no, or this device has no root. Press A to ask again.	Magisk đã từ chối, hoặc thiết bị này không có root. Bấm A để hỏi lại.
+Not taken back: Android refused a step, so the grant stays.	Chưa thu hồi: Android đã từ chối một bước, nên quyền vẫn còn.
+Android did not give the grant.	Android không cấp quyền.
+Not taken back: pocket-ui could not read or save its list of Android's old settings, so the grant stays.	Chưa thu hồi: pocket-ui không đọc hoặc lưu được danh sách cài đặt cũ của Android, nên quyền vẫn còn.
+Press A to try again.	Bấm A để thử lại.
+To try again, Shizuku or root has to run first. A checks again.	Để thử lại, Shizuku hoặc root phải chạy trước. A sẽ kiểm tra lại.
+Not fully done: Android refused a step, or pocket-ui could not save its notes. The value shows Android's setting now.	Chưa xong hẳn: Android đã từ chối một bước, hoặc pocket-ui không lưu được ghi chú của nó. Giá trị cho thấy cài đặt hiện tại của Android.
 Only with Magisk. A asks Magisk once; allow pocket-ui there.	Chỉ với Magisk. A sẽ hỏi Magisk một lần; hãy cho phép pocket-ui ở đó.
 HOME, or SELECT + START, opens pocket-ui's pause menu over games that pocket-ui started in other emulator apps.	HOME, hoặc SELECT + START, mở menu tạm dừng của pocket-ui trên các game mà pocket-ui đã chạy trong ứng dụng giả lập khác.
 A opens Android's accessibility page: turn on pocket-ui pause menu there. Android 13 and newer may first ask you to allow restricted settings in pocket-ui's app info.	A mở trang Hỗ trợ tiếp cận của Android: bật pocket-ui pause menu ở đó. Android 13 trở lên có thể yêu cầu bạn cho phép cài đặt bị hạn chế trong thông tin ứng dụng pocket-ui trước.
@@ -6229,3 +6252,93 @@ Home groups your games by series, from every console, in release order.	Home nh�
 Settings › Look › Layout › Order	Cài đặt › Hiển thị › Bố cục › Sắp xếp
 Example: {s}	Ví dụ: {s}
 Nothing is sent before START.	Không gửi gì trước khi bấm START.
+
+# --- Game rumble for every game (0.8.1)
+Game rumble	Rung trong game
+Off: no game rumbles, whatever its own Rumble says.	Tắt: không game nào rung, dù Rung của game đặt thế nào.
+Off: no game rumbles, even if its own Rumble is on.	Tắt: không game nào rung, ngay cả khi mục Rung của game đang bật.
+Off: no game rumbles, this one and all others. Also in Settings › Controls.	Tắt: game này và mọi game khác đều không rung. Cũng có trong Cài đặt › Điều khiển.
+Game rumble is off for every game (Settings › Controls). This choice counts once it is on.	Rung trong game đang tắt cho mọi game (Cài đặt › Điều khiển). Lựa chọn này có hiệu lực khi bật lại.
+Start Android	Khởi động Android
+Restarts into Android. pocket-ui starts again from a computer.	Khởi động lại vào Android. pocket-ui khởi động lại từ máy tính.
+{s} didn't start. This device has no graphics driver for it yet. The game itself is fine.	{s} không khởi động được. Máy này chưa có trình điều khiển đồ họa cho game này. Bản thân game vẫn ổn.
+{s} can't start yet: this device has no graphics driver for it. Your game is fine.	{s} chưa thể chạy: máy này chưa có trình điều khiển đồ họa cho game này. Game của bạn vẫn ổn.
+{s} didn't start: this RetroArch can't open games from your folders. Allow it All files access in Android's settings, or install RetroArch from retroarch.com.	{s} không khởi động được: RetroArch này không mở được trò chơi từ thư mục của bạn. Hãy cho phép nó truy cập tất cả tệp trong cài đặt Android, hoặc cài RetroArch từ retroarch.com.
+Next, hold: OK	Tiếp, giữ: OK
+Let go to confirm	Thả ra để xác nhận
+Older saves	Dữ liệu lưu cũ hơn
+Restore an earlier in-game save	Khôi phục dữ liệu lưu cũ hơn
+In-game save	Dữ liệu lưu
+There are two synced versions of this save. Choose one in Two versions first.	Có hai phiên bản đồng bộ của dữ liệu lưu này. Hãy chọn một bản trong Hai phiên bản trước.
+Restoring…	Đang khôi phục…
+Press A again to restore this save. Your current save is backed up here first, and the next start loads from this save.	Nhấn A lần nữa để khôi phục dữ liệu lưu này. Dữ liệu lưu hiện tại sẽ được sao lưu tại đây trước, và lần mở sau sẽ tải từ bản này.
+Press A to restore the selected save. Your current save is kept here first.	Nhấn A để khôi phục dữ liệu lưu đã chọn. Dữ liệu lưu hiện tại được giữ lại ở đây trước.
+Checking saved versions for this game.	Đang kiểm tra các phiên bản đã lưu cho trò chơi này.
+No older saves yet	Chưa có dữ liệu lưu cũ hơn
+Older in-game saves are kept here automatically when a game overwrites them.	Các bản dữ liệu lưu cũ hơn sẽ tự động được giữ lại ở đây khi trò chơi ghi đè chúng.
+Restored. Your previous save is kept at the top of this list.	Đã khôi phục. Dữ liệu lưu trước đó của bạn được giữ ở đầu danh sách này.
+Restored. The next start loads from this save.	Đã khôi phục. Lần khởi chạy tiếp theo sẽ tải từ dữ liệu lưu này.
+There are two versions of this save. Choose one in Two versions first.	Có hai phiên bản của dữ liệu lưu này. Hãy chọn một bản trong Hai phiên bản trước.
+Restore did not finish cleanly. Restart or try again to finish recovery.	Việc khôi phục chưa hoàn tất gọn gàng. Hãy khởi động lại hoặc thử lại để hoàn tất khôi phục.
+Could not finish restoring an older save. Check the SD card before starting.	Không thể hoàn tất khôi phục dữ liệu lưu cũ hơn. Hãy kiểm tra thẻ SD trước khi mở game.
+This older save could not be read. Nothing was changed.	Không thể đọc dữ liệu lưu cũ hơn này. Không có gì thay đổi.
+Your current save could not be backed up first. Nothing was changed.	Không thể sao lưu dữ liệu lưu hiện tại trước. Không có gì thay đổi.
+Could not restore the save. Nothing was changed.	Không thể khôi phục dữ liệu lưu. Không có gì thay đổi.
+Automatic copies of older in-game saves: at most {s} in all, {n} per game. The oldest go first.	Bản sao tự động của dữ liệu lưu cũ hơn: tối đa {s} tổng cộng, {n} bản mỗi game. Bản cũ nhất bị xóa trước.
+None yet. Kept automatically when a game overwrites its save.	Chưa có bản nào. Tự động giữ lại khi trò chơi ghi đè dữ liệu lưu.
+Restore from a game's card: X on a game, then Older saves. Never deleted here.	Khôi phục từ thẻ game: nhấn X trên game rồi chọn Dữ liệu lưu cũ hơn. Không bao giờ bị xóa ở đây.
+Not while a save restore is waiting.	Không thể thực hiện khi đang chờ khôi phục dữ liệu lưu.
+Another game has this file name and shares its saves or states. Rename one before restoring.	Một trò chơi khác có cùng tên tệp và dùng chung dữ liệu lưu hoặc trạng thái. Hãy đổi tên một trò chơi trước khi khôi phục.
+Another game has this file name. Rename one before restoring.	Một trò chơi khác có cùng tên tệp. Hãy đổi tên một trò chơi trước khi khôi phục.
+{s} on its own, with its own saves and pocket-ui's Options. Save in the game before you quit: pocket-ui can't continue it.	Chạy riêng {s}, dùng dữ liệu lưu riêng và Tùy chọn của pocket-ui. Hãy lưu trong game trước khi thoát: pocket-ui không thể tiếp tục chỗ dừng.
+Internal resolution. 1x is the PSP's own 480x272; 2x and up look sharper but are harder to run and use more battery.	Độ phân giải trong. 1x là 480x272 gốc của PSP; từ 2x trở lên nét hơn nhưng nặng hơn và tốn pin hơn.
+When slow: skips up to two frames when the game lags, to keep its speed. Skip 1 and Skip 2 always skip that many frames.	Khi chậm: bỏ qua tối đa hai khung hình khi game bị chậm, để giữ tốc độ. Bỏ 1 và Bỏ 2 luôn bỏ qua đúng số khung hình đó.
+Aspect: as large as fits, in the PSP's wide shape.	Đúng tỷ lệ: phóng lớn nhất có thể theo khung hình rộng của PSP.
+Integer: sharp whole-number steps, smaller, with borders.	Tỷ lệ nguyên: các bước nguyên sắc nét, nhỏ hơn, có viền.
+The emulated PSP's CPU. Auto: as the game asks. 333 MHz can smooth out a game's own slowdowns, using more of this device's CPU and battery.	CPU của PSP giả lập. Tự động: theo game yêu cầu. 333 MHz có thể làm mượt các đoạn game tự chậm lại, nhưng tốn CPU và pin của máy này hơn.
+Skip 1	Bỏ 1
+Skip 2	Bỏ 2
+Shape of the picture. 16:9 only for games made for it.	Hình dạng khung hình. 16:9 chỉ dành cho game được làm cho tỷ lệ đó.
+Video plugin	Plugin video
+Internal resolution. 1x is the Dreamcast's own 480 lines; higher looks sharper but is harder to run.	Độ phân giải trong. 1x là 480 dòng gốc của Dreamcast; cao hơn thì nét hơn nhưng nặng hơn.
+Super wide	Siêu rộng
+Shape of the picture. Fullscreen fills the screen's width.	Hình dạng khung hình. Toàn màn hình lấp đầy chiều ngang màn hình.
+Frames per second on screen. With Rice some handhelds can't show it.	Số khung hình mỗi giây trên màn hình. Với Rice, một số máy cầm tay không hiển thị được.
+Software (default): most accurate, always at 1x. OpenGL: uses the GPU and allows higher resolutions.	Software (mặc định): chính xác nhất, luôn ở 1x. OpenGL: dùng GPU và cho phép độ phân giải cao hơn.
+OpenGL only: set Renderer above to OpenGL. Software always runs at 1x.	Chỉ với OpenGL: chọn OpenGL ở mục Trình kết xuất phía trên. Software luôn chạy ở 1x.
+Rice (default): fastest and lightest. GLideN64: more accurate in most games and allows higher resolutions.	Rice (mặc định): nhanh và nhẹ nhất. GLideN64: chính xác hơn với hầu hết game và cho phép độ phân giải cao hơn.
+GLideN64 only (Video plugin above). Screen: matches this screen. 1x: the N64's own 240p; 2x and up are sharper.	Chỉ GLideN64 (Plugin video phía trên). Màn hình: theo màn hình này. 1x: 240p gốc của N64; từ 2x trở lên nét hơn.
+Flycast's widescreen hack: shows more on the sides in 3D games. On: 16:9. Super wide: fills the whole screen.	Mẹo màn hình rộng của Flycast: hiện thêm hai bên trong game 3D. Bật: 16:9. Siêu rộng: lấp đầy cả màn hình.
+Normal: skips frames when the game slows down, to keep its speed. Max: skips more.	Bình thường: bỏ qua khung hình khi game chậm lại, để giữ tốc độ. Tối đa: bỏ qua nhiều hơn.
+Screen sizes	Kích thước màn hình
+How big each DS screen is. The bottom one is the touch screen.	Mỗi màn hình DS lớn bao nhiêu. Màn hình dưới là màn cảm ứng.
+Even	Bằng nhau
+Top bigger	Trên lớn hơn
+Bottom bigger	Dưới lớn hơn
+Bottom only	Chỉ màn dưới
+Side by side	Cạnh nhau
+Hybrid	Lai
+Swap screens	Đổi màn hình
+Puts the bottom screen first.	Đưa màn hình dưới lên trước.
+Scales by whole numbers: sharp pixels, a smaller picture with borders.	Phóng theo số nguyên: điểm ảnh sắc nét, hình nhỏ hơn có viền.
+CRT filter	Bộ lọc CRT
+A CRT TV look with scanlines.	Kiểu TV CRT có đường quét.
+Runs the N64's CPU faster: smoother in some games that slow down, can break others.	Cho CPU của N64 chạy nhanh hơn: mượt hơn ở một số game tự chậm, có thể làm hỏng game khác.
+Internal resolution. 1x is the Xbox's own 480p; higher looks sharper but is harder to run.	Độ phân giải trong. 1x là 480p gốc của Xbox; cao hơn thì nét hơn nhưng nặng hơn.
+Shape of the picture. Native follows the game.	Hình dạng khung hình. Gốc theo game.
+Native	Gốc
+Screen fit	Vừa màn hình
+Center	Giữa
+How the two DS screens are arranged. Hybrid: one large screen with both small screens beside it.	Cách sắp xếp hai màn hình DS. Lai: một màn hình lớn, hai màn nhỏ bên cạnh.
+Internal resolution. 1x: the N64's own. Higher: sharper, harder to run.	Độ phân giải trong. 1x: của N64 gốc. Cao hơn: nét hơn, nặng hơn.
+On: stretches the picture to 16:9, for games with a 16:9 mode or widescreen patches.	Bật: kéo giãn hình về 16:9, cho game có chế độ 16:9 hoặc bản vá màn hình rộng.
+Integer: whole-number steps, sharp. Scale: fits the screen, keeps the shape. Stretch: fills the screen. Center: unscaled.	Tỷ lệ nguyên: bước nguyên, sắc nét. Tỷ lệ: vừa màn hình, giữ hình dạng. Kéo giãn: lấp đầy màn hình. Giữa: không phóng.
+N64 overclock	Ép xung N64
+Letterbox	Có viền
+Crop	Cắt
+Smooth scaling	Phóng mượt
+Softens the pixels when scaled up.	Làm mềm điểm ảnh khi phóng to.
+Anti-aliasing	Khử răng cưa
+Smooths the edges of 3D, as the DS does. Off costs less.	Làm mượt cạnh 3D như DS gốc. Tắt thì nhẹ hơn.
+When the game runs slow, DSperate skips drawing frames to keep its speed. Higher skips more.	Khi game chạy chậm, DSperate bỏ qua việc vẽ khung hình để giữ tốc độ. Cao hơn bỏ qua nhiều hơn.
+Sharp pixels, no uneven scaling. Letterbox: smaller, shows everything. Crop: larger, trims the edges.	Điểm ảnh sắc nét, không phóng không đều. Có viền: nhỏ hơn, thấy hết. Cắt: lớn hơn, cắt bớt mép.

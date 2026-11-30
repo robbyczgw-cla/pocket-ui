@@ -60,7 +60,7 @@ impl App {
         let game = frozen::Game { system: system.clone(), path: path.clone(), emulator: emulator.clone(), core: core.clone(),
             mark: self.recents.list.iter().find(|r| r.path == path).and_then(|r| r.frozen.clone()) };
         // Capture names in memory; hidden twins may need directory/config reads, which belong on the worker too.
-        let same_stem = |p: &std::path::Path| p != path && p.file_stem() == path.file_stem();
+        let same_stem = |p: &std::path::Path| p != path && frozen::stem_matches(p, &path, true);
         // Twins share a states folder: on a merged shelf only the games of the same folder's system are.
         let own: &str = &system;
         let shown_games: Vec<_> = self.systems.iter().filter(|s| pocket_ui::region_pairs::same_shelf(&s.name, own))
@@ -72,11 +72,14 @@ impl App {
         let (twin_path, twin_system, twin_emulator) = (path.clone(), system.clone(), emulator.clone());
         let shared = move || {
             if !matches!(twin_emulator.as_str(), "pocket-core" | "retroarch") { return false; }
-            let in_system = |p: &std::path::Path| {
-                let all = pocket_ui::library::all_systems(&es_systems).unwrap_or_default();
-                all.iter().find(|s| s.id == twin_system).is_none_or(|s| p.starts_with(&s.path))
-            };
-            let twins = frozen::twins(&twin_path, shown_games.iter().map(PathBuf::as_path), hidden_games.iter().map(PathBuf::as_path), in_system);
+            let system_dirs: Vec<PathBuf> = pocket_ui::library::read_sources(&es_systems)
+                .into_iter()
+                .filter(|(id, _)| id == &twin_system)
+                .map(|(_, dir)| dir)
+                .collect();
+            let in_system = |p: &std::path::Path| system_dirs.is_empty() || system_dirs.iter().any(|d| p.starts_with(d));
+            let states_ci = pocket_ui::save_history::path_may_be_case_insensitive(&pocket_ui::slots::states_dir());
+            let twins = frozen::twins_matching(&twin_path, shown_games.iter().map(PathBuf::as_path), hidden_games.iter().map(PathBuf::as_path), in_system, states_ci);
             if twins.is_empty() { return false; }
             let entry = |p: &std::path::Path| recent.iter().find(|r| r.path == p);
             !frozen::shared_moment_is_own(entry(&twin_path).map(|r| (r.last_played, r.frozen.is_some())), twins.iter().map(|p| entry(p).map(|r| r.last_played)))
@@ -284,7 +287,9 @@ fn prepare(name: &str, game: &frozen::Game, data: &std::path::Path, kids: bool, 
     // Phone games: Runs on › D-pad as RetroArch's remap for this game (`j2me_keys`).
     pocket_ui::j2me_keys::before_start(system, core, path);
     // N64, PSP, Dreamcast on ROCKNIX's emulators (H700): Runs on › D-pad, the left stick from the D-pad (`dpad_stick_rocknix`).
-    pocket_ui::dpad_stick_rocknix::before_start(system, core, path);
+    // Not for pocket-core: it has its own D-pad as left stick (Options › Controls), and its PPSSPP shares RetroArch's
+    // core name, so a hosted PSP start would write RetroArch's remap (Sol review 29.11.2026).
+    if !hosted { pocket_ui::dpad_stick_rocknix::before_start(system, core, path); }
     // Phone games at their own screen size, filling the screen (`j2me_size`).
     pocket_ui::j2me_size::before_start(system, core, path);
     // Saved controls of YabaSanshiro or Azahar for a controller this game won't get: ROCKNIX writes fresh ones (`stale_controls`).
@@ -295,7 +300,8 @@ fn prepare(name: &str, game: &frozen::Game, data: &std::path::Path, kids: bool, 
     standalone::set_kids(kids);
     standalone::launch(system, emulator, core, path, data);
     pocket_ui::trace::step("launch standalone prepared");
-    emu_settings::launch(standalone::session().map(|s| s.emu), system, path);
+    // With PPSSPP on its own, which has Options but no session (`emu_settings::launch_emu`).
+    emu_settings::launch(emu_settings::launch_emu(standalone::session().map(|s| s.emu), system, emulator, core), system, path);
     if pixel { pocket_ui::pixel_standalone::prefetch(); }
     let env = emu_settings::launch_env(system, path);
     pocket_ui::trace::step("launch environment ready");

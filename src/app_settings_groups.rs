@@ -90,17 +90,20 @@ pub(crate) fn span(g: usize) -> Range<usize> {
 /// sticks) is left out on a device without sticks (the H700 handhelds).
 #[cfg(not(feature = "brick"))]
 fn shown(opens: Opens) -> bool {
-    shown_on(opens, pocket_ui::device::current().has_sticks(), false)
+    shown_on(opens, pocket_ui::device::current().offers_stick_lights(), false)
 }
 
 #[cfg(feature = "brick")]
 fn shown(opens: Opens) -> bool {
-    shown_on(opens, pocket_ui::device::current().has_sticks(), { #[cfg(feature = "brick")] { pocket_ui::device::brick() } #[cfg(not(feature = "brick"))] { false } })
+    shown_on(opens, pocket_ui::device::current().offers_stick_lights(), { #[cfg(feature = "brick")] { pocket_ui::device::brick() } #[cfg(not(feature = "brick"))] { false } })
 }
 
 fn shown_on(opens: Opens, sticks: bool, nextui_owned: bool) -> bool {
     // No Bluetooth chip and no stick (the R36S, the RG28XX: `system_ctl::no_bluetooth`): no row that does nothing.
     if matches!(opens, Opens::Bluetooth) && pocket_ui::system_ctl::no_bluetooth() {
+        return false;
+    }
+    if matches!(opens, Opens::Brightness) && !pocket_ui::system_ctl::brightness_available() {
         return false;
     }
     shown_in(opens, sticks, nextui_owned, pocket_ui::device::android_profile())
@@ -124,7 +127,7 @@ fn shown_in(opens: Opens, sticks: bool, nextui_owned: bool, android: bool) -> bo
 fn brick_has(opens: Opens) -> bool {
     #[cfg(feature = "brick")]
     {
-        pocket_ui::device::brick() && (matches!(opens, Opens::Haptics) || matches!(opens, Opens::Leds) && pocket_ui::brick_profile::lights_page())
+        pocket_ui::device::brick() && (matches!(opens, Opens::Haptics | Opens::GameRumble) || matches!(opens, Opens::Leds) && pocket_ui::brick_profile::lights_page())
     }
     #[cfg(not(feature = "brick"))]
     {
@@ -157,6 +160,9 @@ fn device_key(opens: Opens) -> Option<&'static str> {
     Some(match opens {
         Opens::Leds => "leds",
         Opens::Haptics => "haptics",
+        // Where nothing can vibrate (a dArkOS handheld without a motor), Game rumble goes with Haptics; Android keeps it
+        // (`device::hides_in`).
+        Opens::GameRumble => "game_rumble",
         Opens::Sync => "sync",
         Opens::Pockets => "pocket_sync",
         Opens::Tailscale => "tailscale",
@@ -246,6 +252,10 @@ pub(crate) fn row_line_in(i: usize, android: bool) -> &'static str {
             Opens::About => return "Version, games, free space and battery.",
             Opens::Setup(Only::Games) => return "Where each system's games and BIOS files go.",
             Opens::Setup(Only::Extras) => return "Box art and starter pack.",
+            // Android's quick settings have no Rumble row (Alex 29.11.2026: Quick settings stay small).
+            Opens::GameRumble => return "Off: no game rumbles, even if its own Rumble is on.",
+            // Android's player has no HOME + A: its Screenshot is in the pause menu's Options (device test 29.11.2026).
+            Opens::Screenshots => return "Screenshots from the pause menu (Options › Screenshot), newest first.",
             _ => {}
         }
     }
@@ -258,9 +268,16 @@ pub(crate) fn row_line_in(i: usize, android: bool) -> &'static str {
     if matches!(SETTINGS[i].1, Opens::Controllers) && (android || !shown(Opens::Bluetooth)) {
         return CONTROLLERS_LINE_UNPAIRED;
     }
+    if matches!(SETTINGS[i].1, Opens::Web) {
+        return pocket_ui::web_page::companion_description();
+    }
     // The dArkOS port: Wi-Fi is dArkOS's, its page shows the connection (`setup::DARKOS_WIFI`).
     if matches!(SETTINGS[i].1, Opens::Setup(Only::Wifi)) && pocket_ui::device::darkos_port() {
         return "Set up in dArkOS. Shows whether it is connected.";
+    }
+    // ConnMan without NetworkManager (AURKNIX): the same, set up in its EmulationStation (`setup::SYSTEM_WIFI`).
+    if matches!(SETTINGS[i].1, Opens::Setup(Only::Wifi)) && pocket_ui::wifi::connman_only() {
+        return "Set up in EmulationStation. Shows whether it is connected.";
     }
     // A handheld without Wi-Fi of ours (`device::no_own_wifi`, also the dArkOS port): its first start has no Wi-Fi step, its Add games
     // no file sharing.
@@ -275,7 +292,7 @@ pub(crate) fn row_line_in(i: usize, android: bool) -> &'static str {
     if pocket_ui::device::brick() {
         match SETTINGS[i].1 {
             Opens::Leds => return "The Brick's lights, the F1 and F2 keys and the mute slider.",
-            Opens::Haptics => return "Light tactile clicks as you browse, and their strength. Game rumble is set in Options.",
+            Opens::Haptics => return "Light tactile clicks as you browse, and their strength. Game rumble is the next row.",
             // Nothing on the card updates TrimUI's system: "and the system" promised what the page can't do.
             Opens::Updates => return "New versions of pocket-ui.",
             Opens::PerfFan => return "CPU speed limits for games and menus.",
@@ -422,7 +439,7 @@ pub(crate) fn changes_in_place(opens: Opens) -> bool {
         opens,
         Opens::Appearance | Opens::Colours | Opens::Font | Opens::TextSize | Opens::Motion | Opens::Animations
             | Opens::Brightness | Opens::Volume | Opens::ScreenColour | Opens::Sounds | Opens::Extra(_)
-            | Opens::Haptics | Opens::OnStart | Opens::RememberQuit | Opens::BootScreen | Opens::MomentPhotos | Opens::RemindWhere
+            | Opens::Haptics | Opens::GameRumble | Opens::OnStart | Opens::RememberQuit | Opens::BootScreen | Opens::MomentPhotos | Opens::RemindWhere
             | Opens::Frames | Opens::OverGame | Opens::ZoomInPause | Opens::LivedIn | Opens::ShelfSpace | Opens::Language
     )
 }
@@ -489,6 +506,7 @@ impl App {
             #[cfg(feature = "brick")]
             Opens::Haptics if pocket_ui::device::brick() => self.brick_haptics_value(i == sel),
             Opens::Haptics => values::on_off(pocket_ui::rumble::menu_haptics()).to_string(),
+            Opens::GameRumble => values::on_off(pocket_ui::rumble::games_rumble()).to_string(),
             Opens::Extra(e) if i == sel => format!("‹ {} ›", values::on_off(pocket_ui::cozy_extras::on(e))),
             Opens::Extra(e) => values::on_off(pocket_ui::cozy_extras::on(e)).to_string(),
             Opens::OnStart if i == sel => format!("‹ {} ›", self.on_start.label()),
@@ -1098,7 +1116,7 @@ mod tests {
         // A category counts its rows as each platform shows them (`device::hides_in`): a Linux handheld (every row any of them
         // has), dArkOS (with Back to EmulationStation) and Android (its own rows, without the ones only Linux has). Until 19.11.
         // only View and Back to EmulationStation were told apart, and Games counted Android games beside From EmulationStation
-        // and Screenshots, which no platform shows together.
+        // (Screenshots too until 29.11.2026), which no platform shows together.
         for (platform, android, darkos) in [("Linux", false, false), ("dArkOS", false, true), ("Android", true, false)] {
             let shown = |k: &str| !pocket_ui::device::hides_in(k, true, false, android) || (darkos && k == "darkos_es");
             let seen = |c: &(&str, &[SettingsRow])| c.1.iter().filter(|r| device_key(r.1).is_none_or(shown)).count();
@@ -1162,7 +1180,7 @@ mod tests {
             ("Connections", &["Wi-Fi", "Bluetooth", "Tailscale", "Remote access (SSH)", "Sync", "Pocket Sync", "Web companion", "PC streaming"]),
             ("Look", &["Layout", "Appearance", "Colours", "Style", "Text size", "Motion", "Game start animation", "Cozy extras", "Lived-in shelf"]),
             ("Screen & sound", &["Brightness", "Volume", "Screen colour", "Night light", "Menu sounds", "Case sounds", "Photos of big moments"]),
-            ("Controls", &["Buttons", "Controller setup", "Test buttons", "Haptics", "LEDs"]),
+            ("Controls", &["Buttons", "Controller setup", "Test buttons", "Haptics", "Game rumble", "LEDs"]),
             // Zoom in the pause menu since 0.5.1 (too prominent in Look, under Text size; a hand walk).
             ("Playing", &["On start", "Continue where I quit", "Console boot screen", "Remind me where I was", "Screen frames", "Over the game", "Zoom in the pause menu", "Performance & fan", "RetroAchievements"]),
             ("Games", &["Add games", "Box art & downloads", "Game check", "Systems on the shelf", "Shelf space", "Curator", "Screenshots", "From EmulationStation", "Android games", "RomM"]),
@@ -1175,9 +1193,10 @@ mod tests {
         assert!(matches!(SETTINGS[settings_row("Game start animation")].1, Opens::Animations));
         assert!(matches!(SETTINGS[settings_row("Menu sounds")].1, Opens::Sounds));
         assert!(matches!(SETTINGS[settings_row("Controller setup")].1, Opens::Controllers));
-        // Android: Controls keeps Buttons and Controller setup, Screen & sound the levels and the sounds.
+        // Android: Controls keeps Buttons, Controller setup and Game rumble (the player's, 29.11.2026), Screen & sound the levels
+        // and the sounds.
         let android = |g: usize| rows_in(g, true, false, true).iter().map(|i| SETTINGS[*i].0).collect::<Vec<_>>();
-        assert_eq!(android(category("Controls")), ["Buttons", "Controller setup"]);
+        assert_eq!(android(category("Controls")), ["Buttons", "Controller setup", "Game rumble"]);
         assert_eq!(android(category("Screen & sound")), ["Brightness", "Volume", "Menu sounds", "Case sounds", "Photos of big moments"]);
         // Controller setup's line names where pairing is, only where that row is.
         let ctl = settings_row("Controller setup");
@@ -1244,6 +1263,7 @@ mod tests {
         ("Console boot screen", "the player: its switch from this view's settings, the BIOS from its private folder (`boot_screen`)"),
         ("Buttons", "the hints; the prompts are handed to the player"),
         ("Controller setup", "the menus' buttons per controller (`pad::bindings`), as from the pause menu's Controls"),
+        ("Game rumble", "the player: rumble in every game, handed over at the start (`android_handheld::launch_settings`, `rumble::player_games_rumble`)"),
         ("Screen frames", "the frame every game starts with (`options` globals, `GamePicture`)"),
         ("RetroAchievements", "the player scores into the shared tallies"),
         ("Add games", "Android's ROMs folders"),
@@ -1251,6 +1271,7 @@ mod tests {
         ("Box art & downloads", "box art and the starter pack"),
         ("Curator", "the shelf"),
         ("Photos of big moments", "the player's camera (`album::Camera` in android/src/player.rs) and the case's album; no Also in play there"),
+        ("Screenshots", "the player's Screenshot (Options) in the app's folder, which this view's gallery reads (`POCKETUI_SCREENSHOTS`, `screenshot_name`)"),
         ("Android games", "the Android shelf (app_android_games, launcher.json's marks)"),
         ("RomM", "the shelf's RomM games and their downloads (`app_romm`, `romm_net::AndroidNet`)"),
         ("Language", "every page; handed to the player"),
@@ -1283,9 +1304,17 @@ mod tests {
         for (name, _) in ANDROID_ROWS {
             assert!(shown.contains(name), "ANDROID_ROWS lists {name:?}, which Android does not show");
         }
-        for gone in ["Zoom in the pause menu", "Over the game", "Continue where I quit", "Screenshots"] {
+        for gone in ["Zoom in the pause menu", "Over the game", "Continue where I quit"] {
             assert!(!shown.contains(&gone), "{gone} on Android");
         }
+        // Game rumble is the player's (29.11.2026): it rumbles with the controller's or the handheld's vibrator; Haptics stays out.
+        assert!(shown.contains(&"Game rumble") && !shown.contains(&"Haptics"), "Game rumble without Haptics on Android: {shown:?}");
+        let line = (0..SETTINGS.len()).find(|i| matches!(SETTINGS[*i].1, Opens::GameRumble)).map(|i| row_line_in(i, true)).unwrap();
+        assert!(!line.contains("Quick settings"), "Android's quick settings have no Rumble row: {line}");
+        // Screenshots shows the player's (29.11.2026): it saves where this view's gallery reads (`POCKETUI_SCREENSHOTS`).
+        assert!(shown.contains(&"Screenshots"), "Screenshots on Android: {shown:?}");
+        let line = (0..SETTINGS.len()).find(|i| matches!(SETTINGS[*i].1, Opens::Screenshots)).map(|i| row_line_in(i, true)).unwrap();
+        assert!(!line.contains("HOME + A") && line.contains("Options"), "Android's Screenshots row names its own way: {line}");
         let linux: Vec<&str> = (0..SETTINGS_GROUPS.len()).flat_map(|g| rows_in(g, true, false, false)).map(|i| SETTINGS[i].0).collect();
         for kept in ["Zoom in the pause menu", "Over the game", "Continue where I quit", "Screenshots"] {
             assert!(linux.contains(&kept), "{kept} stays on Linux");
@@ -1562,9 +1591,9 @@ fn brick_hides(opens: Opens) -> bool {
     pocket_ui::device::brick() && (brick_hides_with(opens, pocket_ui::brick_profile::standalone()) || matches!(opens, Opens::Leds) && !pocket_ui::brick_profile::lights_page())
 }
 
-/// The Brick's own card has these of what NextUI's card leaves out (docs/TRIMUI-BRICK-REMOTE.md): Wi-Fi, Remote access (the card's
-/// dropbear), Tailscale (the card's), Updates (its private channel) and Sync (the card's Syncthing, docs/TRIMUI-BRICK-SYNC.md).
-/// Bluetooth uses the card service (docs/TRIMUI-BRICK-BLUETOOTH.md); the other firmware-owned rows stay out.
+/// The Brick's own card has these of what NextUI's card leaves out: the one list `device::brick_standalone_keeps` (Wi-Fi, Remote
+/// access, Bluetooth, Time, Tailscale, Updates, Sync, Kids mode, the fan page), shared with the Tour cards so the two cannot drift
+/// apart again (29.11.: Time was on the card's Tour list but not in its Settings). The other firmware-owned rows stay out.
 #[cfg(feature = "brick")]
 fn brick_keeps(opens: Opens) -> bool {
     pocket_ui::device::brick() && brick_keeps_with(opens, pocket_ui::brick_profile::standalone())
@@ -1572,7 +1601,7 @@ fn brick_keeps(opens: Opens) -> bool {
 
 #[cfg(feature = "brick")]
 fn brick_keeps_with(opens: Opens, standalone: bool) -> bool {
-    standalone && matches!(opens, Opens::Setup(Only::Wifi | Only::Remote) | Opens::Tailscale | Opens::Updates | Opens::Kids | Opens::Sync | Opens::PerfFan | Opens::Bluetooth)
+    device_key(opens).is_some_and(|k| pocket_ui::device::brick_standalone_keeps(k, standalone))
 }
 
 /// `brick_hides` on a Brick, with NextUI's card or `standalone` (its own card has Wi-Fi of its own, so the pictures row stays: the
@@ -1647,3 +1676,7 @@ mod brick_standalone_tests {
         assert!(brick_keeps_with(Opens::Kids, true) && !brick_keeps_with(Opens::Kids, false));
     }
 }
+
+#[cfg(all(test, target_os = "linux"))]
+#[path = "settings_visibility_snapshot.rs"]
+mod visibility_snapshot;

@@ -1498,6 +1498,9 @@ Version	Versão
 Free space	Espaço livre
 Network	Rede
 Not connected	Sem conexão
+Connected · {s}	Conectado · {s}
+Set up Wi-Fi in EmulationStation's network settings. pocket-ui uses that connection.	Configure o Wi-Fi nas configurações de rede do EmulationStation. O pocket-ui usa essa conexão.
+Set up in EmulationStation. Shows whether it is connected.	Configurado no EmulationStation. Mostra se está conectado.
 Connected, {s}	Conectado, {s}
 Logs	Registros
 Open EmulationStation…	Abrir EmulationStation…
@@ -1624,6 +1627,12 @@ Check again	Verificar de novo
 Install now	Instalar agora
 Check for updates automatically	Buscar atualizações automaticamente
 Check automatically	Buscar automaticamente
+Send anonymous device model and version	Enviar modelo do aparelho e versão anonimamente
+Device model & version	Modelo e versão (anôn.)
+Sends only your device model and pocket-ui version once a day. No ID, no game data.	Envia apenas o modelo do aparelho e a versão do pocket-ui uma vez por dia. Sem ID, sem dados de jogos.
+Send anonymous chip class, memory and version	Enviar anonimamente chip, memória e versão
+Chip, memory & version	Chip, memória e versão
+Sends only your chip class, memory size and pocket-ui version once a day. No ID, no game data.	Envia apenas a classe de chip, a memória e a versão do pocket-ui uma vez por dia. Sem ID, sem dados de jogos.
 The battery is at {n}%. Plug in the charger first, so it cannot run out during the update.	A bateria está em {n}%. Conecte o carregador antes, para não acabar durante a atualização.
 Install pocket-ui {s}	Instalar pocket-ui {s}
 pocket-ui {s} is ready. Your games and settings stay.	pocket-ui {s} está pronto. Seus jogos e configurações ficam.
@@ -3059,6 +3068,7 @@ Wi-Fi, Bluetooth, USB file transfer, web companion.	Wi-Fi, Bluetooth, transferê
 Time, updates, backup and reset, the Tour, the manual, about.	Hora, atualizações, backup e redefinição, o Tour, o manual, sobre.
 Web companion	Companheiro web
 Browse games, stats and uploads in any browser.	Seus jogos, tempo de jogo e uploads em um navegador.
+Browse games and stats in any browser.	Seus jogos e tempo de jogo em um navegador.
 Lens, smart shelves, labels, Echoes, versions and play history.	Lens, estantes inteligentes, etiquetas, Echoes, versões e histórico de jogo.
 !{t} › {t2}	{t} › {t2}
 Motion (R1)	Movimento (R1)
@@ -3892,6 +3902,7 @@ Community rating	Avaliação da comunidade
 
 # --- Screenshots (Settings > Games, the game card's row; gallery.rs, app_gallery.rs)
 The pictures you took with HOME + A, newest first.	As imagens que você tirou com HOME + A, as mais novas primeiro.
+Screenshots from the pause menu (Options › Screenshot), newest first.	Capturas do menu de pausa (Opções › Captura de tela), as mais novas primeiro.
 Screenshots ({n})	Capturas de tela ({n})
 Newest: {t}	Mais recente: {t}
 Today	Hoje
@@ -3902,9 +3913,11 @@ Looking for screenshots…	Procurando capturas de tela…
 No screenshots yet	Ainda sem capturas de tela
 No screenshots of this game	Sem capturas de tela deste jogo
 Press HOME + A while playing to snap a screenshot. It lands here.	Segure HOME e aperte A durante o jogo para tirar uma. Ela aparece aqui.
+While playing, open the pause menu and pick Options › Screenshot. It lands here.	Durante o jogo, abra o menu de pausa e escolha Opções › Captura de tela. Ela aparece aqui.
 Shelf picture	Imagem da estante
 Delete this screenshot?	Excluir esta captura de tela?
 Deleted permanently from the SD card.	Ela é removida do cartão SD de vez.
+This can't be undone.	Não dá para desfazer.
 This screenshot can't be opened	Esta captura de tela não pode ser aberta
 The file may be damaged. You can still delete it with X.	O arquivo pode estar danificado. Você ainda pode excluí-la com X.
 Screenshot deleted	Captura de tela excluída
@@ -4008,6 +4021,8 @@ This game has its own settings.	Este jogo tem configurações próprias.
 Using this console's settings. Changing a row gives this game its own.	Usando as configurações deste console. Mudar uma linha dá ao jogo as dele.
 Using the defaults. Changing a row gives this game its own settings.	Usando os padrões. Mudar uma linha dá a este jogo configurações próprias.
 This game plays on another emulator now. These settings apply when it runs on pocket-core.	Este jogo agora roda em outro emulador. Estas configurações valem quando ele roda no pocket-core.
+This game plays on {s} now: the emulator's rows apply the next time the game starts, the others when it runs on pocket-core.	Este jogo agora roda no {s}: as linhas dele valem no próximo início do jogo, as outras quando ele roda no pocket-core.
+These settings apply the next time the game starts on {s}.	Estas configurações valem no próximo início do jogo no {s}.
 This game plays in another app now. These settings apply when pocket-ui's own player runs it.	Este jogo agora roda em outro app. Estas configurações valem quando o player do próprio pocket-ui o roda.
 This emulator has no picture settings here. Its own menu has them.	Este emulador não tem configurações de imagem aqui. O menu dele tem.
 This game starts like the others on this console now.	Este jogo agora inicia como os outros deste console.
@@ -5239,6 +5254,7 @@ Brightness and volume in one quick overlay.	Brilho e volume em um painel, sobre 
 Drop games in a ROMs folder, one per system, on device storage or memory card. Add games lists folders and BIOS.	Os jogos ficam em uma pasta ROMs, uma pasta por sistema, na memória do dispositivo ou em um cartão de memória. Adicionar jogos mostra as pastas e os arquivos BIOS.
 Bigger text and gentle fades. Sets Text size and Motion together.	Texto maior e menus que só esmaecem. Muda Tamanho do texto e Movimento juntos.
 Left and right change it.	Esquerda e direita mudam.
+Left and right change it. On the shelf and in games: hold START and press a volume button.	Esquerda e direita mudam. Na estante e nos jogos: segure START e aperte um botão de volume.
 Left and right change it. The device's volume buttons work too.	Esquerda e direita mudam. Os botões de volume do dispositivo também funcionam.
 Unlock achievements live in pocket-ui's player and track progress on retroachievements.org.	Ganhe conquistas nos jogos que o player do pocket-ui roda: os desbloqueios são conferidos enquanto você joga e contam em retroachievements.org.
 Hardcore off: save states work. Hardcore on: states are disabled, games boot from in-game saves, and unlocks count as hardcore. Offline unlocks sync next time you launch online.	Com o Hardcore desligado, os save states ficam disponíveis. Com ele ligado, ficam desligados, o jogo começa do save do jogo e o site conta suas conquistas como hardcore. Sem conexão, as conquistas são guardadas e enviadas na próxima vez que um jogo iniciar online.
@@ -5277,7 +5293,7 @@ Super FX speed (Star Fox)	Velocidade do Super FX (Star Fox)
 Save states, rewind and cheats work. Offline unlocks queue up and sync next time you play online.	Save states, rebobinar e cheats continuam disponíveis. Sem Wi-Fi, as conquistas ficam guardadas e são enviadas na próxima vez que um jogo iniciar online.
 Save states work normally. Offline unlocks queue up and sync next time you play online.	Os save states continuam disponíveis. Sem conexão, as conquistas ficam guardadas e são enviadas na próxima vez que um jogo iniciar online.
 Settings at once	Configurações na hora
-Press START for Settings; L1/R1 switch tabs. Tailscale, SSH and Sync live in Connections.	START abre as configurações na hora; L1 e R1 passam pelas categorias. Tailscale, SSH e Sync ficam em Conexões.
+Press START for Settings. Use L1 and R1 to switch tabs.	START abre as configurações na hora. L1 e R1 passam pelas categorias.
 START, then L1 / R1	START, depois L1 / R1
 Category	Categoria
 No PC paired >	Nenhum PC >
@@ -5730,6 +5746,7 @@ Forget this browser? You will need a new code from the Pocket.	Esquecer este nav
 Search all games	Buscar em todos os jogos
 Your shelf as a picture	Sua estante como imagem
 No games on the Pocket yet. Add some under Upload.	Ainda não há jogos no Pocket. Adicione alguns em Enviar.
+No games on the Pocket yet.	Ainda não há jogos no Pocket.
 first {n}	os primeiros {n}
 No game matches “{s}”.	Nenhum jogo corresponde a “{s}”.
 Play status	Status de jogo
@@ -6004,6 +6021,12 @@ Without a computer: Android's Developer options › Wireless debugging on, then 
 Once, from a computer with adb: USB debugging on, the cable in, then type this line:	Uma vez, de um computador com adb: depuração USB ligada, o cabo conectado, depois digite esta linha:
 Root is ready: pocket-ui uses Magisk for what Shizuku would do.	O root está pronto: o pocket-ui usa o Magisk para o que o Shizuku faria.
 Magisk said no, or this device has no root. Press A to ask again.	O Magisk recusou ou este aparelho não tem root. Aperte A para perguntar de novo.
+Not taken back: Android refused a step, so the grant stays.	Não retirada: o Android recusou um passo, então a permissão continua.
+Android did not give the grant.	O Android não deu a permissão.
+Not taken back: pocket-ui could not read or save its list of Android's old settings, so the grant stays.	Não retirada: o pocket-ui não conseguiu ler nem salvar sua lista das configurações antigas do Android, então a permissão continua.
+Press A to try again.	Aperte A para tentar de novo.
+To try again, Shizuku or root has to run first. A checks again.	Para tentar de novo, o Shizuku ou o root precisa estar rodando antes. A verifica de novo.
+Not fully done: Android refused a step, or pocket-ui could not save its notes. The value shows Android's setting now.	Não foi tudo feito: o Android recusou um passo ou o pocket-ui não conseguiu salvar suas notas. O valor mostra a configuração atual do Android.
 Only with Magisk. A asks Magisk once; allow pocket-ui there.	Só com o Magisk. A pergunta ao Magisk uma vez; permita o pocket-ui lá.
 HOME, or SELECT + START, opens pocket-ui's pause menu over games that pocket-ui started in other emulator apps.	HOME, ou SELECT + START, abre o menu de pausa do pocket-ui sobre jogos que o pocket-ui iniciou em outros apps de emulador.
 A opens Android's accessibility page: turn on pocket-ui pause menu there. Android 13 and newer may first ask you to allow restricted settings in pocket-ui's app info.	A abre a página de acessibilidade do Android: ligue o pocket-ui pause menu lá. O Android 13 ou mais novo pode pedir antes que você permita as configurações restritas nas informações do app pocket-ui.
@@ -6215,3 +6238,93 @@ Home groups your games by series, from every console, in release order.	Home agr
 Settings › Look › Layout › Order	Configurações › Visual › Layout › Ordem
 Example: {s}	Exemplo: {s}
 Nothing is sent before START.	Nada é enviado antes de START.
+
+# --- Game rumble for every game (0.8.1)
+Game rumble	Vibração nos jogos
+Off: no game rumbles, whatever its own Rumble says.	Desligada: nenhum jogo vibra, não importa a Vibração dele.
+Off: no game rumbles, even if its own Rumble is on.	Desligada: nenhum jogo vibra, mesmo com a Vibração dele ligada.
+Off: no game rumbles, this one and all others. Also in Settings › Controls.	Desligada: nenhum jogo vibra, nem este nem os outros. Também em Configurações › Controles.
+Game rumble is off for every game (Settings › Controls). This choice counts once it is on.	A vibração nos jogos está desligada em todos os jogos (Configurações › Controles). Esta escolha vale quando ela for ligada.
+Start Android	Iniciar o Android
+Restarts into Android. pocket-ui starts again from a computer.	Reinicia no Android. O pocket-ui volta a iniciar a partir de um computador.
+{s} didn't start. This device has no graphics driver for it yet. The game itself is fine.	{s} não iniciou. Este aparelho ainda não tem driver gráfico para este jogo. O jogo em si está bem.
+{s} can't start yet: this device has no graphics driver for it. Your game is fine.	{s} ainda não pode iniciar: este aparelho não tem driver gráfico para este jogo. O seu jogo está bem.
+{s} didn't start: this RetroArch can't open games from your folders. Allow it All files access in Android's settings, or install RetroArch from retroarch.com.	{s} não iniciou: este RetroArch não consegue abrir jogos das suas pastas. Dê a ele acesso a todos os arquivos nas configurações do Android ou instale o RetroArch de retroarch.com.
+Next, hold: OK	Próximo, segure: OK
+Let go to confirm	Solte para confirmar
+Older saves	Saves anteriores
+Restore an earlier in-game save	Restaurar um save anterior
+In-game save	Save do jogo
+There are two synced versions of this save. Choose one in Two versions first.	Há duas versões sincronizadas deste save. Escolha uma em Duas versões primeiro.
+Restoring…	Restaurando…
+Press A again to restore this save. Your current save is backed up here first, and the next start loads from this save.	Pressione A novamente para restaurar este save. Seu save atual é guardado aqui antes, e o próximo início carrega este save.
+Press A to restore the selected save. Your current save is kept here first.	Pressione A para restaurar o save selecionado. Seu save atual fica guardado aqui antes.
+Checking saved versions for this game.	Verificando versões salvas para este jogo.
+No older saves yet	Ainda não há saves anteriores
+Older in-game saves are kept here automatically when a game overwrites them.	Saves anteriores são guardados aqui automaticamente quando um jogo os sobrescreve.
+Restored. Your previous save is kept at the top of this list.	Restaurado. Seu save anterior fica no topo desta lista.
+Restored. The next start loads from this save.	Restaurado. O próximo início carrega este save.
+There are two versions of this save. Choose one in Two versions first.	Há duas versões deste save. Escolha uma em Duas versões primeiro.
+Restore did not finish cleanly. Restart or try again to finish recovery.	A restauração não terminou corretamente. Reinicie ou tente novamente para concluir a recuperação.
+Could not finish restoring an older save. Check the SD card before starting.	Não foi possível concluir a restauração de um save anterior. Verifique o cartão SD antes de iniciar.
+This older save could not be read. Nothing was changed.	Não foi possível ler este save anterior. Nada foi alterado.
+Your current save could not be backed up first. Nothing was changed.	Não foi possível guardar seu save atual antes. Nada foi alterado.
+Could not restore the save. Nothing was changed.	Não foi possível restaurar o save. Nada foi alterado.
+Automatic copies of older in-game saves: at most {s} in all, {n} per game. The oldest go first.	Cópias automáticas de saves anteriores: no máximo {s} no total, {n} por jogo. Os mais antigos saem primeiro.
+None yet. Kept automatically when a game overwrites its save.	Nenhum ainda. Guardados automaticamente quando um jogo sobrescreve seu save.
+Restore from a game's card: X on a game, then Older saves. Never deleted here.	Restaure pelo cartão do jogo: X em um jogo e depois Saves anteriores. Nunca é apagado aqui.
+Not while a save restore is waiting.	Não enquanto houver uma restauração de save pendente.
+Another game has this file name and shares its saves or states. Rename one before restoring.	Outro jogo tem este nome de arquivo e compartilha seus saves ou estados. Renomeie um antes de restaurar.
+Another game has this file name. Rename one before restoring.	Outro jogo tem este nome de arquivo. Renomeie um antes de restaurar.
+{s} on its own, with its own saves and pocket-ui's Options. Save in the game before you quit: pocket-ui can't continue it.	{s} por conta própria, com seus próprios saves e as Opções do pocket-ui. Salve no jogo antes de sair: o pocket-ui não consegue continuá-lo.
+Internal resolution. 1x is the PSP's own 480x272; 2x and up look sharper but are harder to run and use more battery.	Resolução interna. 1x é a do próprio PSP, 480x272; 2x e acima ficam mais nítidas, mas pesam mais e gastam mais bateria.
+When slow: skips up to two frames when the game lags, to keep its speed. Skip 1 and Skip 2 always skip that many frames.	Se ficar lento: pula até dois quadros quando o jogo atrasa, para manter a velocidade. Pular 1 e Pular 2 sempre pulam essa quantidade de quadros.
+Aspect: as large as fits, in the PSP's wide shape.	Proporção: o maior tamanho que cabe, no formato largo do PSP.
+Integer: sharp whole-number steps, smaller, with borders.	Inteira: passos inteiros nítidos, menor, com bordas.
+The emulated PSP's CPU. Auto: as the game asks. 333 MHz can smooth out a game's own slowdowns, using more of this device's CPU and battery.	A CPU do PSP emulado. Auto: o que o jogo pedir. 333 MHz pode suavizar as lentidões do próprio jogo, usando mais CPU e bateria deste aparelho.
+Skip 1	Pular 1
+Skip 2	Pular 2
+Shape of the picture. 16:9 only for games made for it.	Formato da imagem. 16:9 só para jogos feitos para isso.
+Video plugin	Plugin de vídeo
+Internal resolution. 1x is the Dreamcast's own 480 lines; higher looks sharper but is harder to run.	Resolução interna. 1x são as 480 linhas do próprio Dreamcast; mais alto fica mais nítido, mas pesa mais.
+Super wide	Superlarga
+Shape of the picture. Fullscreen fills the screen's width.	Formato da imagem. Tela cheia preenche a largura da tela.
+Frames per second on screen. With Rice some handhelds can't show it.	Quadros por segundo na tela. Com Rice, alguns portáteis não conseguem mostrar.
+Software (default): most accurate, always at 1x. OpenGL: uses the GPU and allows higher resolutions.	Software (padrão): o mais preciso, sempre em 1x. OpenGL: usa a GPU e permite resoluções mais altas.
+OpenGL only: set Renderer above to OpenGL. Software always runs at 1x.	Só com OpenGL: escolha OpenGL acima em Renderizador. Software roda sempre em 1x.
+Rice (default): fastest and lightest. GLideN64: more accurate in most games and allows higher resolutions.	Rice (padrão): o mais rápido e leve. GLideN64: mais preciso na maioria dos jogos e permite resoluções mais altas.
+GLideN64 only (Video plugin above). Screen: matches this screen. 1x: the N64's own 240p; 2x and up are sharper.	Só GLideN64 (Plugin de vídeo acima). Tela: conforme esta tela. 1x: a do próprio N64 (240p); 2x e acima ficam mais nítidas.
+Flycast's widescreen hack: shows more on the sides in 3D games. On: 16:9. Super wide: fills the whole screen.	O truque de tela larga do Flycast: mostra mais nas laterais em jogos 3D. Ligado: 16:9. Superlarga: preenche a tela toda.
+Normal: skips frames when the game slows down, to keep its speed. Max: skips more.	Normal: pula quadros quando o jogo fica lento, para manter a velocidade. Max: pula mais.
+Screen sizes	Tamanho das telas
+How big each DS screen is. The bottom one is the touch screen.	O tamanho de cada tela do DS. A de baixo é a tela de toque.
+Even	Iguais
+Top bigger	Cima maior
+Bottom bigger	Baixo maior
+Bottom only	Só a de baixo
+Side by side	Lado a lado
+Hybrid	Híbrido
+Swap screens	Trocar telas
+Puts the bottom screen first.	Põe a tela de baixo primeiro.
+Scales by whole numbers: sharp pixels, a smaller picture with borders.	Escala por números inteiros: pixels nítidos, imagem menor com bordas.
+CRT filter	Filtro CRT
+A CRT TV look with scanlines.	Visual de TV de tubo com linhas de varredura.
+Runs the N64's CPU faster: smoother in some games that slow down, can break others.	Faz a CPU do N64 rodar mais rápido: mais fluido em alguns jogos que ficam lentos sozinhos, pode quebrar outros.
+Internal resolution. 1x is the Xbox's own 480p; higher looks sharper but is harder to run.	Resolução interna. 1x são os 480p do próprio Xbox; mais alto fica mais nítido, mas pesa mais.
+Shape of the picture. Native follows the game.	Formato da imagem. Nativo segue o jogo.
+Native	Nativo
+Screen fit	Ajuste à tela
+Center	Centro
+How the two DS screens are arranged. Hybrid: one large screen with both small screens beside it.	Como as duas telas do DS ficam dispostas. Híbrido: uma tela grande com as duas pequenas ao lado.
+Internal resolution. 1x: the N64's own. Higher: sharper, harder to run.	Resolução interna. 1x: a do próprio N64. Mais alta: mais nítida, pesa mais.
+On: stretches the picture to 16:9, for games with a 16:9 mode or widescreen patches.	Ligado: estica a imagem para 16:9, para jogos com modo 16:9 ou patches de tela larga.
+Integer: whole-number steps, sharp. Scale: fits the screen, keeps the shape. Stretch: fills the screen. Center: unscaled.	Inteiro: passos inteiros, nítido. Escala: cabe na tela sem distorcer. Esticar: preenche a tela. Centro: sem escala.
+N64 overclock	Overclock do N64
+Letterbox	Com bordas
+Crop	Cortado
+Smooth scaling	Escala suave
+Softens the pixels when scaled up.	Suaviza os pixels ao ampliar.
+Anti-aliasing	Antisserrilhado
+Smooths the edges of 3D, as the DS does. Off costs less.	Suaviza as bordas do 3D, como o DS. Desligado gasta menos.
+When the game runs slow, DSperate skips drawing frames to keep its speed. Higher skips more.	Quando o jogo fica lento, o DSperate pula o desenho de quadros para manter a velocidade. Mais alto pula mais.
+Sharp pixels, no uneven scaling. Letterbox: smaller, shows everything. Crop: larger, trims the edges.	Pixels nítidos, sem escala irregular. Com bordas: menor, mostra tudo. Cortado: maior, corta as beiradas.

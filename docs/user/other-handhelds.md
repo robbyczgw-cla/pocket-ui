@@ -118,8 +118,8 @@ All H700 models have 1 GB RAM, no touchscreen and no fan. RG40XX RGB rings stay 
 ### What works, what is hidden
 
 - **Games:** every console ROCKNIX's H700 image ships cores for runs in pocket-ui's own player with its pause menu,
-  states and shortcuts, including **Nintendo DS on DSperate**. **N64, PSP and Dreamcast stay on ROCKNIX's emulators**
-  (too heavy for pocket-core on H700), and PS2/GameCube/Wii/3DS aren't included on H700. See
+  states and shortcuts, including **Nintendo DS on DSperate** and **PSP on PPSSPP**. **N64 and Dreamcast stay on ROCKNIX's
+  emulators** (too heavy for pocket-core on H700), and PS2/GameCube/Wii/3DS aren't included on H700. See
   [Game Boy Advance on H700](systems.md#game-boy-advance-on-h700) for GBA core details.
 - **Display:** scales pocket-ui's full layout cleanly to 640×480 / 720×480 / 720×720. Want bigger hints on 640×480? Turn
   on Settings → Look → Text size → **Large**.

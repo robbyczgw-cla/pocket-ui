@@ -34,6 +34,11 @@ pub enum Mark {
     Lines,
 }
 
+/// The hint bar's line for the power key in the menu (`powerkey`: short = next entry, held = run it).
+pub const KEY_HINT: &str = "Next, hold: OK";
+/// Under the selected entry while the power key is held long enough in the menu.
+pub const HELD_HINT: &str = "Let go to confirm";
+
 /// Shown under "Restart to boot menu".
 pub const BOOT_MENU_HINT: &str = "Choose Switch boot mode \u{203a} Android there";
 /// Shown instead when the kernel can't restart into the bootloader.
@@ -48,7 +53,12 @@ pub fn choices(boot_menu: bool) -> Vec<Choice> {
     let darkos = false;
     // A board without Android beside ROCKNIX: its reboot-mode may know "bootloader" (Rockchip's loader, R36S hand test
     // 20.11.2026 #15a), but there is no Switch boot mode to choose there (`device::Device::android_beside`).
-    choices_for(boot_menu && crate::device::current().android_beside(), darkos)
+    choices_on(crate::device::current(), boot_menu, darkos)
+}
+
+/// `choices` for a given device (tests: the RG556's menu against the others').
+fn choices_on(dev: &crate::device::Device, boot_menu: bool, darkos: bool) -> Vec<Choice> {
+    choices_for(boot_menu && dev.android_beside(), darkos)
 }
 
 fn choices_for(boot_menu: bool, darkos: bool) -> Vec<Choice> {
@@ -191,6 +201,35 @@ mod tests {
     fn the_menu_offers_five_entries_and_drops_the_boot_menu_where_it_cannot_work() {
         assert_eq!(choices(true), [Choice::Sleep, Choice::Restart, Choice::PowerOff, Choice::RestartUi, Choice::BootMenu]);
         assert_eq!(choices(false), [Choice::Sleep, Choice::Restart, Choice::PowerOff, Choice::RestartUi]);
+    }
+
+    /// 28.11.2026 (Sol, notes/rg556-offen.md #17): on the RG556 Start Android left Linux unable to start by itself again
+    /// (only `fastboot set_active b` from a computer brings pocket-ui OS back). The RG556's power menu has no Start Android;
+    /// every other device's menu is as before.
+    #[test]
+    fn the_rg556_power_menu_has_no_start_android() {
+        use crate::device::from_override;
+        let rg556 = from_override("rg556");
+        for boot_menu in [false, true] {
+            assert_eq!(
+                choices_on(&rg556, boot_menu, false),
+                [Choice::Sleep, Choice::Restart, Choice::PowerOff, Choice::RestartUi],
+                "RG556, boot_menu {boot_menu}"
+            );
+        }
+        let base = [Choice::Sleep, Choice::Restart, Choice::PowerOff, Choice::RestartUi];
+        let with_boot = [Choice::Sleep, Choice::Restart, Choice::PowerOff, Choice::RestartUi, Choice::BootMenu];
+        for key in ["miniv2", "rp5"] {
+            let d = from_override(key);
+            assert_eq!(choices_on(&d, false, false), base, "{key}, boot_menu false");
+            assert_eq!(choices_on(&d, true, false), with_boot, "{key}, boot_menu true");
+        }
+        for key in ["rgrotate", "rg35xx-plus"] {
+            let d = from_override(key);
+            for boot_menu in [false, true] {
+                assert_eq!(choices_on(&d, boot_menu, false), base, "{key}, boot_menu {boot_menu}");
+            }
+        }
     }
 
     #[test]

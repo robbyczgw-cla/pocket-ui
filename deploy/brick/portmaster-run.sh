@@ -26,6 +26,9 @@ if [ "$ANALOG_STICKS" = 2 ]; then mapping="${mapping}leftx:a0,lefty:a1,rightx:a3
 printf '%s\n' "$mapping" >"$SDL_GAMECONTROLLERCONFIG_FILE"
 export SDL_GAMECONTROLLERCONFIG=$mapping sdl_controllerconfig=$mapping
 export SDL_VIDEODRIVER=mali SDL_AUDIODRIVER=alsa SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS=1
+# Stock firmware has no ICU. .NET tools (the GameMaker patcher's UndertaleModCli) abort without it; ports need no
+# culture-specific formatting, so run them in .NET's invariant mode, as handheld systems without ICU do.
+export DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1
 export PM_SCRIPTNAME=${launcher##*/}
 fb=$app/bin/pocket-fb
 registered=0

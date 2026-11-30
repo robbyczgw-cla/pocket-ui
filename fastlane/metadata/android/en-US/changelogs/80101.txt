@@ -1,0 +1,4 @@
+• Continue keeps your game and accurate play time even if Android closes pocket-ui while you play (update, crash or empty battery)
+• Pause menu over other emulators: "Emulator's own menu" opens reliably again
+• Android extras: taking back the ADB grant only restores what pocket-ui changed, leaving your own Android settings untouched
+• First start by touch: tap Plain, Cozy or Everything on "How cozy should it be?" to pick your level

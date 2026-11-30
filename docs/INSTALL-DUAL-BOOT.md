@@ -98,6 +98,18 @@ The card for those is flashed from ROCKNIX's H700 image (DDR4 first, DDR3 if it 
 [Getting started](user/other-handhelds.md#anbernic-h700-handhelds-experimental). Another H700 handheld is refused with a
 sentence and nothing is written.
 
+### MiniLoong Pocket 1 on AURKNIX
+
+The install package and the Ports installer also take the MiniLoong Pocket 1 on a card flashed with AURKNIX's RK3566 Specific
+image (a ROCKNIX fork with the Pocket 1's tree; [DEVICES.md](DEVICES.md#rockchip-rk3566-rocknix-rk3566-image-one-screen-beta-no-card-offered-yet)), experimental and not run on a
+device yet. AURKNIX's Specific image starts the Powkiddy X55's tree until its tree picker has chosen the Pocket 1's
+(`dtbselect` on the card's boot partition, or `DtbselectWin64.exe` on a PC: the entry "MiniLoong", tree `rk3566-miniloong`);
+start the handheld on that tree once before installing: on the X55's tree the installers refuse the card (the X55 has no
+profile). AURKNIX's own tool that copies the card to the eMMC is not needed and not used. Its `os-release` says ROCKNIX for RK3566 and the tree's model
+"MINILOONG Pocket1". Wi-Fi there is ConnMan's: set it up in AURKNIX's EmulationStation first; pocket-ui shows the connection
+but can't change it. The card hook's list has the model too
+(AURKNIX's initramfs reads `/flash/mount-storage.sh` like ROCKNIX's); that way is not tried there.
+
 ## Go back to Android
 
 Switch off. Hold **Vol Down** and press **Power**. Pick **Switch boot mode** until the bottom line reads **Boot

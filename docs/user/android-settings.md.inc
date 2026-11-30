@@ -10,9 +10,9 @@ under it that says what it does.
 |---|---|
 | Look | Layout (Shelf, Easy, Split or Cabinet), which systems are on the shelf, cozy extras, appearance, colours, style, text size, motion and the game start animation. |
 | Screen & sound | Brightness and volume (the same as the quick settings), menu sounds and case sounds. |
-| Controls | Buttons and controller setup. |
+| Controls | Buttons, controller setup and Game rumble (rumble in every game, On or Off; Off wins over each game's own Rumble in Options). |
 | Playing | What happens at the start, Remind me where I was, screen frames and RetroAchievements. |
-| Games | Add games, Game check, extras (box art, the starter pack), Curator and Android games. |
+| Games | Add games, Game check, extras (box art, the starter pack), Curator, Screenshots and Android games. |
 | System | Updates, Language, View (handheld or Mobile), Home app, Android extras, Run in background and Kids mode. |
 | Help & tools | The first-start setup again, how you like to play, the Tour, this guide and About. |
 
@@ -68,7 +68,8 @@ lartti (tray), ottoojala (jewel case), and ryanharding95 and ewellis (DVD cases)
 
 ## Quick settings
 
-**HOME** on the shelf opens quick settings: brightness and volume. Left and Right change them.
+**HOME** on the shelf opens quick settings: brightness and volume. Left and Right change them. **START** with a volume button changes the brightness too, on the shelf and in a game; the level you set in a game stays
+when you are back on the shelf.
 
 ## Android games
 
@@ -86,7 +87,9 @@ so and offers **Install pocket-ui …** with what is new in it. **A** asks first
 again; your games and settings stay."), then downloads it, and Android asks before it installs. **B** while it downloads
 stops it. **Check again** looks once more and says "Everything is up to date." or why it couldn't look (no network, for
 example). **Check for updates automatically** turns the card below on or off; it is the same switch
-as in the Mobile view.
+as in the Mobile view. **Send anonymous chip class, memory and version** (On by default) counts only your chip class,
+memory size bucket and pocket-ui version at most once a day on a network that costs nothing, with no device ID or game
+data; Off sends nothing beyond the normal update check.
 
 When a newer pocket-ui is out, a card on the shelf says so a few seconds after pocket-ui opens, and again when you come
 back to pocket-ui an hour or more later. **A** installs it, **B** closes it. A version you closed is not said again; the

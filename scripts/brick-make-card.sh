@@ -27,9 +27,14 @@ for f in pocket-ui pocket-core pocket-fb brick-hw brick-egl; do [ -f "$BINS/$f" 
 for f in libwayland-client.so.0 libwayland-cursor.so.0 libwayland-egl.so.1 libxkbcommon.so.0 libffi.so.8; do [ -e "$LIBS/$f" ] || die "$LIBS/$f is missing"; done
 for c in gambatte mgba nestopia snes9x pcsx_rearmed gpsp fceumm picodrive beetle_ngp beetle_wswan beetle_pce_fast handy stella prosystem fbneo mupen64plus_next ppsspp flycast gearsystem beetle_supergrafx pokemini beetle_vb fake08 tic80 melondsds dsperate dosbox_pure scummvm yabause; do [ -f "$CORES/cores/${c}_libretro.so" ] || die "core $c is missing in $CORES/cores"; done
 for f in tailscale tailscaled curl dropbearmulti syncthing; do [ -f "$PARTS/bin/$f" ] || die "$PARTS/bin/$f is missing (scripts/brick-remote-parts.sh)"; done
-for f in bin/bash bin/portmaster-exec licences/bash/LICENSE sources/bash-5.2.37.tar.gz PORTMASTER-PARTS.txt; do
+for f in bin/bash bin/portmaster-exec licences/bash/LICENSE sources/bash-5.2.37.tar.gz PORTMASTER-PARTS.txt portmaster-exec.source.sha256; do
   [ -s "$PORTMASTER_PARTS/$f" ] || die "$PORTMASTER_PARTS/$f is missing (scripts/brick-portmaster-parts.sh)"
 done
+# The prebuilt port helper must come from this tree's source, unchanged since: an older one would ship without its
+# cleanup fixes (Rockbox's folder was deleted through a bind by the 0.8.0 helper).
+sum256() { (command -v sha256sum >/dev/null && sha256sum "$1" || shasum -a 256 "$1") | cut -d' ' -f1; }
+[ "$(cat "$PORTMASTER_PARTS/portmaster-exec.source.sha256")" = "$(printf 'source %s\nbinary %s' "$(sum256 "$ROOT/deploy/brick/portmaster-exec.c")" "$(sum256 "$PORTMASTER_PARTS/bin/portmaster-exec")")" ] \
+  || die "$PORTMASTER_PARTS/bin/portmaster-exec is not the one built from this deploy/brick/portmaster-exec.c: rebuild it (scripts/brick-portmaster-parts.sh)"
 [ -s "$CORES/assets/bios/scummvm/extra/sky.cpt" ] && [ -s "$CORES/assets/bios/scummvm/theme/scummmodern.zip" ] || die "ScummVM engine data/theme bundle is missing"
 # PPSSPP's system files (atlas, fonts, VFPU tables, lang/) for Roms/bios/PPSSPP: from the cores folder (brick-build-cores.sh), or made
 # here from the pinned PPSSPP source archive of a cores folder built before they were part of it.
@@ -55,7 +60,7 @@ fi
 cp "$ROOT/deploy/brick/boot.sh" "$CARD/pocket-ui/start.sh"
 cp "$ROOT/deploy/brick/start.sh" "$P/start.sh"
 mkdir -p "$P/portmaster"
-for f in portmaster-runtime.sh portmaster-download.sh portmaster-extract.py portmaster-archive.py portmaster-bridge.py portmaster-manifest.txt; do
+for f in portmaster-runtime.sh portmaster-download.sh portmaster-extract.py portmaster-archive.py portmaster-bridge.py portmaster-manifest.txt portmaster-extras.txt; do
   cp "$ROOT/deploy/brick/$f" "$P/portmaster/$f"
 done
 cp "$ROOT/deploy/brick/portmaster-runtime.sh" "$P/bin/portmaster"

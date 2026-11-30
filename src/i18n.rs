@@ -164,6 +164,11 @@ impl Lang {
         self.traits().qwertz
     }
 
+    /// The decimal separator used for numbers in this language (`','` in German/French/…, `'.'` in English/…).
+    pub fn decimal(self) -> char {
+        self.traits().decimal
+    }
+
     /// Its table is complete (`Traits::complete`): what the tests that want a language's own line for every string ask.
     pub fn complete(self) -> bool {
         self.traits().complete
@@ -886,6 +891,35 @@ pub fn tr(s: &str) -> String {
 pub fn tr_in(lang: Lang, s: &str) -> String {
     let text = lang.table().and_then(|t| t.translate(s)).map_or_else(|| s.to_string(), Cow::into_owned);
     if is_name(s) { text } else { device_text_for(s, Tr::Same(&text)).to_string() }
+}
+
+/// Translates pocket-ui's own wording on a system label — a trailing `" (experimental)"` note or
+/// one of [`crate::system_names::own_long`] — while keeping the console name itself literal, so
+/// callers that measure and paint inside `Text::literal` still localise our note without sending
+/// arbitrary console names through the UI table.
+pub fn tr_system(system: &str) -> String {
+    tr_system_in(current(), system)
+}
+
+/// [`tr_system`] in `lang`.
+pub fn tr_system_in(lang: Lang, system: &str) -> String {
+    let Some(table) = lang.table() else {
+        return system.to_string();
+    };
+    if let Some(base) = system.strip_suffix(" (experimental)").filter(|b| !b.is_empty()) {
+        // Translate only the "{s} (experimental)" wrapper; keep the console name literal so
+        // UI-table collisions or device-word rewrites can never alter it.
+        const PLACEHOLDER: &str = "\x1f";
+        if let Some(wrapped) = table.translate("\x1f (experimental)") {
+            return wrapped.replace(PLACEHOLDER, base);
+        }
+    }
+    if crate::system_names::is_own_long(system) {
+        if let Some(t) = table.translate(system) {
+            return t.into_owned();
+        }
+    }
+    system.to_string()
 }
 
 /// Pocket Sync's lines (Settings › Connections › Pocket Sync, its row there, the pairing view): "Pocket" there is any
@@ -1833,6 +1867,40 @@ mod sync_line_tests {
         assert!(super::sync_line("Valid for 4:59 more, for one Pocket."));
         assert!(!super::sync_line("Access this Pocket from other devices."));
     }
+
+    #[test]
+    fn tr_system_translates_experimental_in_all_nine_languages_and_keeps_names_literal() {
+        use super::{tr_system_in, Lang};
+        let expected = [
+            (Lang::En, "Sega Dreamcast (experimental)"),
+            (Lang::De, "Sega Dreamcast (experimentell)"),
+            (Lang::Es, "Sega Dreamcast (experimental)"),
+            (Lang::Pt, "Sega Dreamcast (experimental)"),
+            (Lang::Fr, "Sega Dreamcast (expérimental)"),
+            (Lang::It, "Sega Dreamcast (sperimentale)"),
+            (Lang::Ko, "Sega Dreamcast (실험적)"),
+            (Lang::Zh, "Sega Dreamcast（实验性）"),
+            (Lang::Vi, "Sega Dreamcast (thử nghiệm)"),
+            (Lang::Ja, "Sega Dreamcast（試験対応）"),
+        ];
+        assert_eq!(expected.len(), Lang::ALL.len());
+        for (lang, want) in expected {
+            assert_eq!(tr_system_in(lang, "Sega Dreamcast (experimental)"), want, "{lang:?}");
+            // Console names themselves never pass through the UI table (even words that appear in
+            // the table like "Arcade" in ja/ko/zh or "Black" in de, or names containing "Pocket").
+            for literal in ["Game Boy", "Arcade", "Black", "Time to Play", "Neo Geo Pocket", "Super Nintendo"] {
+                assert_eq!(tr_system_in(lang, literal), literal, "{lang:?}: {literal}");
+            }
+            // A base name with "Pocket" or ". " stays untouched inside "(experimental)".
+            let suffix = want.strip_prefix("Sega Dreamcast").unwrap();
+            assert_eq!(tr_system_in(lang, "Neo Geo Pocket (experimental)"), format!("Neo Geo Pocket{suffix}"), "{lang:?}");
+            assert_eq!(tr_system_in(lang, "Dr. Console (experimental)"), format!("Dr. Console{suffix}"), "{lang:?}");
+            // pocket-ui's own J2ME long name still translates in every non-English language.
+            if lang != Lang::En {
+                assert_ne!(tr_system_in(lang, "Java phone games (J2ME)"), "Java phone games (J2ME)", "{lang:?}");
+            }
+        }
+    }
 }
 
 #[cfg(all(test, feature = "brick"))]
@@ -1844,8 +1912,8 @@ mod brick_tests {
     #[test]
     fn the_brick_is_called_the_brick_and_other_pockets_keep_their_name() {
         for (line, shown) in [
-            ("Access this Pocket from other devices.", "Reach the Brick from your other devices."),
-            ("Connect to this Pocket over SSH from a PC on your Wi-Fi.", "Log in to this Brick from a computer on the same Wi-Fi, with SSH."),
+            ("Access this Pocket from other devices.", "Access this Brick from other devices."),
+            ("Connect to this Pocket over SSH from a PC on your Wi-Fi.", "Connect to this Brick over SSH from a PC on your Wi-Fi."),
             ("Pocket", "Brick"),
             ("Erreiche den Pocket von deinen anderen Geräten.", "Erreiche den Brick von deinen anderen Geräten."),
             ("Los ajustes de este Pocket.", "Los ajustes de este Brick."),
@@ -1885,7 +1953,7 @@ mod brick_tests {
         let de = Lang::De.table().and_then(|t| t.translate(line)).map(Cow::into_owned).unwrap_or_default();
         assert!(de.contains("Pocket") && brick_line(line, &de) == de, "{de}");
         // Every other line still calls the handheld itself the Brick.
-        assert_eq!(brick_line("Access this Pocket from other devices.", "Access this Pocket from other devices."), "Reach the Brick from your other devices.");
+        assert_eq!(brick_line("Access this Pocket from other devices.", "Access this Pocket from other devices."), "Access this Brick from other devices.");
     }
 
     /// The pause menu's Performance note on a real Brick (2026-11-07) still sent players to "Performance & fan",

@@ -1173,9 +1173,15 @@ system's quiet profile and `/tmp/pocket-core.restore` gone.
   `GET_CLEAR_ALL_THREAD_WAITS_CB` (`0x800003`) is answered with a no-op; Mupen calls it unchecked in
   `retro_serialize` and crashed without it.
 - **Options**: 3D cores get RetroArch's options (`config/<Core>/<Core>.opt`, else `retroarch-core-options.cfg`),
-  so resolution factor, renderer and frame duping match RetroArch's. They are the lowest layer: our curated
-  defaults, the user's saved `opt.*` values and the system's required options (`hostsys`) win over them, also
-  after the pause menu's Save or Restore defaults.
+  so resolution factor and renderer match RetroArch's. PPSSPP frameskip and frame-duplication hacks from
+  RetroArch are skipped (`core_options::retroarch_ignored`) because disabling frame duplication or enabling
+  frameskip makes 30 fps games run at 200% to 400% speed in libretro PPSSPP. RetroArch options are the lowest
+  layer above per-title `GAME_DEFAULTS`: our curated defaults (such as `BRICK_PPSSPP`), the user's saved `opt.*`
+  values and the system's required options (`hostsys`) win over them, also after the pause menu's Save or
+  Restore defaults. Where RetroArch sets an option differently from the core default
+  (`CoreOptionsFile::retroarch_underlay`), changing that option in Options → Emulator (including back to the
+  core default) stores `opt.*` explicitly so RetroArch does not restore its value on the next start; Restore
+  defaults clears saved `opt.*` overrides and reloads RetroArch's underlay.
 - **Saves**: save/load from the pause menu work (N64, PSP); previews are read back from the texture.
   Auto-resume waits for 30 presented frames: PPSSPP boots on a thread and hung on a state loaded at frame 1.
 - **System files**: the libretro PPSSPP core reads its assets (`ppge_atlas.zim`, `vfpu/`, `flash0/font/`) directly from
@@ -1200,6 +1206,13 @@ system's quiet profile and `/tmp/pocket-core.restore` gone.
 - **Pause menu**: the live Picture preview renders the copied frame with our context made current for that
   moment; the frame (bezel) and the HUD/FPS overlay draw on top as for software cores. On a desktop-GL
   context every shader of ours (picture, frame, overlay) is compiled as GLSL 3.30 core (`video::glsl_for`).
+- **Teardown**: on exit, `pocket-core` drains its frontend context (`glFinish`), activates the core
+  context and drains it with `glFinish` (core in desktop OpenGL and GLES 2/3 alike) before and after
+  `context_destroy`, unloads the core (`retro_unload_game`/`retro_deinit`), drains one final time, and
+  destroys GL/EGL before the native window. If the core context cannot be made current, SRAM is flushed
+  and core unload/deinit is skipped instead of running GL against a lost or wrong context. This prevents
+  Panfrost (`drm_gem_release` before `panfrost_job_close`) from unmapping a shader BO while a final
+  frame job still runs (`EXECUTE` page fault and a 500 ms GPU reset).
 
 ### Measurements (2026-10-21, Mini V2, ondemand governor, USB connected so no watts)
 Same scene on both sides: a state saved by pocket-core is loaded in pocket-core (`load`) and, copied as
@@ -1303,7 +1316,7 @@ within 2 ms of it at p99. Screenshots: `screenshots/play-pc-*` / `play-ra-*` / `
   `.srm` never overwritten. `use_save_extension` returns true when it took one over and pocket-core shows the note "Took
   over the DraStic save" once (the next start finds the `.sav`). Checked by unit tests with built files; not with a
   save from a real DraStic.
-- **PSP saves**: nothing to do; standalone PPSSPP and the core both use `roms/psp/PSP/SAVEDATA`.
+- **PSP saves**: standalone PPSSPP and the core both use `roms/psp/PSP/SAVEDATA`. Since 0.8.1 every PSP game gets that memory stick (`hostsys::psp_memory_stick`), also one in a subfolder (`roms/psp/Lumines/`) or on a read-only ArkOS card in TF2, unless pocket-core already saved in the game's own folder (`PSP/SAVEDATA` not empty).
 
 ### NDS: layout and touch
 - Core: melonDS DS (`melondsds`), software renderer with its threaded renderer and JIT (the defaults). Runs
@@ -2115,6 +2128,11 @@ log says `audio: Cycle buffer (32 ms)` on headphones.
   end of the game stop it. A game that never rumbles never starts the thread or opens the device.
 - **Strength**: Options > Extras > Rumble Off / Low / Medium / High (default Medium; `rumble` in `options.rs`, scale 0 /
   0.4 / 0.7 / 1.0), per console or game like the other Extras.
+- **Game rumble** (0.8.1): Settings > Controls > Game rumble and the ARMSX2/Dolphin Options page are one switch for every
+  game, `"games"` in `<data>/haptics.json` (missing: on). Off wins over the game's Strength (`rumble::effective`).
+  pocket-core reads it at start (`rumble::load_games_rumble`); the controller bridge of ARMSX2 and Dolphin (`pad_bridge`)
+  reads it at start and rereads the file once a second (`GamesRumbleWatch`). Azahar, hakuX and Android's external emulators
+  are not reached.
 - **Menu haptics**: Settings > Controls > Haptics On / Off (default Off, stored in `<data>/haptics.json`). pocket-ui compares where
   the menus stand (shelf, Settings, pause menu pages, values) before and after Up / Down / Left / Right / L1 / R1 and
   sends one tick when it changed, at most one per 55 ms. A tick is 22 ms at 36000 of 65535; tune on the device with

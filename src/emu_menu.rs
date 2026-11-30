@@ -47,7 +47,13 @@ impl EmuMenu {
         for o in &file.options {
             values.insert(o.key.clone(), o.current.clone());
             let key = format!("{KEY_PREFIX}{}", o.key);
-            if o.current != o.default {
+            if let Some(ra) = file.retroarch_underlay.get(&o.key) {
+                // Keep any explicit saved choice matching RetroArch, and persist values differing from
+                // RetroArch (including the core default), without freezing untouched RetroArch values.
+                if o.current != *ra {
+                    settings.values.insert(key, o.current.clone());
+                }
+            } else if o.current != o.default {
                 settings.values.insert(key, o.current.clone());
             } else {
                 settings.values.remove(&key);
@@ -105,7 +111,9 @@ impl EmuMenu {
 
     /// The page's rows (`core_options::page_rows`, the same as Android's player shows).
     pub fn rows(&self, cat: Option<usize>) -> Vec<Row> {
-        core_options::page_rows(&self.file.categories, &self.file.options, cat, |o| self.values.get(&o.key).map_or(o.default.clone(), String::clone))
+        core_options::page_rows(&self.file.categories, &self.file.options, cat, |o| {
+            self.values.get(&o.key).map_or_else(|| self.file.effective_default(o).to_string(), String::clone)
+        })
             .into_iter()
             .map(|(name, value, desc)| Row { name, value, desc })
             .collect()
@@ -125,7 +133,8 @@ impl EmuMenu {
                 let now = self.values.get(&o.key).and_then(|v| o.values.iter().position(|x| x.value == *v)).unwrap_or(0) as i32;
                 let next = o.values[(now + delta).rem_euclid(n) as usize].value.clone();
                 let key = o.key.clone();
-                let is_default = next == o.default;
+                let has_underlay = self.file.retroarch_underlay.contains_key(&key);
+                let is_default = !has_underlay && next == o.default;
                 self.values.insert(key.clone(), next.clone());
                 let setting = format!("{KEY_PREFIX}{key}");
                 if is_default {
@@ -189,7 +198,7 @@ impl EmuMenu {
     /// Restore defaults was chosen: every option and button is back to its default.
     pub fn restored(&mut self) {
         for o in &self.file.options {
-            self.values.insert(o.key.clone(), o.default.clone());
+            self.values.insert(o.key.clone(), self.file.effective_default(o).to_string());
         }
         self.mapping = Mapping::defaults(&self.system);
     }
@@ -279,6 +288,7 @@ mod tests {
                 opt("boot", None, &["a", "b"], "a", "a"),
             ],
             controls: controls::ControlsFile::default(),
+            retroarch_underlay: Default::default(),
         }
     }
 
@@ -457,5 +467,99 @@ mod tests {
         m.restored();
         assert_eq!(m.rows(None)[1].value, "OFF");
         assert_eq!(m.control_rows()[1].value, "A");
+    }
+
+    #[test]
+    fn resetting_a_retroarch_overridden_option_to_core_default_writes_it_explicitly() {
+        // Covers every 3D core with a RetroArch underlay (PPSSPP, Flycast, Mupen64Plus-Next):
+        // when RetroArch sets an option differently from the core default, resetting it back to
+        // the core default in Options -> Emulator must persist `opt.<key> = <core default>` across
+        // saves, pause-menu reloads, and restarts. Options without a differing RetroArch value keep
+        // deleting the key as before.
+        for (system, core, key, values, core_default, ra_value) in [
+            ("psp", "PPSSPP", "ppsspp_spline_quality", &["High", "Medium", "Low"][..], "High", "Low"),
+            ("dreamcast", "Flycast", "reicast_alpha_sorting", &["per-triangle", "per-strip"][..], "per-triangle", "per-strip"),
+            ("n64", "Mupen64Plus-Next", "mupen64plus-ThreadedRenderer", &["False", "True"][..], "False", "True"),
+        ] {
+            let dir = crate::testutil::TestDir::new(&format!("emumenu-ra-{system}"));
+            let rom = PathBuf::from(format!("/roms/{system}/g.rom"));
+            let ra_options = vec![
+                (key.to_string(), ra_value.to_string()),
+                ("untouched_same".to_string(), "on".to_string()),
+            ];
+            let options = vec![
+                opt(key, None, values, core_default, ra_value),
+                opt("untouched_same", None, &["on", "off"], "on", "on"),
+                opt("core_only", None, &["off", "on"], "off", "off"),
+            ];
+            let underlay = core_options::retroarch_underlay(&options, &ra_options);
+            assert_eq!(underlay.len(), 1, "{core}: only the option where RetroArch differs from default");
+            assert_eq!(underlay.get(key).map(String::as_str), Some(ra_value));
+
+            let file = CoreOptionsFile {
+                core: core.into(),
+                rom: rom.to_string_lossy().into_owned(),
+                categories: vec![],
+                options,
+                controls: controls::ControlsFile::default(),
+                retroarch_underlay: underlay.clone(),
+            };
+            assert!(file.write(&core_options::file_path(&dir, system)));
+
+            // Opening the pause menu while running at RetroArch's value must not freeze RetroArch's value into settings.
+            let mut s = GameSettings::load(&dir, system, &rom);
+            let mut m = EmuMenu::load(&dir, system, &rom, &mut s).expect("snapshot");
+            let opt_key = format!("{KEY_PREFIX}{key}");
+            assert!(!s.values.contains_key(&opt_key), "{core}: opening menu does not pollute saved settings");
+
+            // Step from `ra_value` (last element) + 1 -> wraps to `core_default` (index 0).
+            assert_eq!(m.step(None, 0, 1, &mut s), None);
+            assert_eq!(m.rows(None)[0].value, core_default.to_uppercase());
+            assert_eq!(s.values.get(&opt_key).map(String::as_str), Some(core_default),
+                "{core}: core default must be written explicitly so RetroArch's underlay does not return on restart");
+            assert!(s.save_for_console());
+
+            // Simulate a restart: load saved settings, apply retroarch_beneath, and open the pause menu again.
+            let restarted = GameSettings::load(&dir, system, &rom);
+            let saved = core_options::saved_from(&restarted.values);
+            let above: Vec<(&str, &str)> = saved.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+            let beneath = core_options::retroarch_beneath(&ra_options, &above);
+            assert!(beneath.iter().all(|(k, _)| k != key), "{core}: saved explicit default blocks RetroArch on restart");
+
+            // Reopening the pause menu while the game runs at `core_default` must NOT delete `opt.<key>`.
+            let mut reopened_file = file.clone();
+            reopened_file.options[0].current = core_default.into();
+            assert!(reopened_file.write(&core_options::file_path(&dir, system)));
+            let mut s2 = GameSettings::load(&dir, system, &rom);
+            let mut m2 = EmuMenu::load(&dir, system, &rom, &mut s2).expect("reopened snapshot");
+            assert_eq!(s2.values.get(&opt_key).map(String::as_str), Some(core_default),
+                "{core}: reopening pause menu keeps explicit core default");
+
+            // Options without a differing RetroArch underlay still delete their key when returned to default.
+            m2.step(None, 2, 1, &mut s2);
+            assert_eq!(s2.values.get("opt.core_only").map(String::as_str), Some("on"));
+            m2.step(None, 2, 1, &mut s2);
+            assert!(!s2.values.contains_key("opt.core_only"), "{core}: non-underlay option still clears on default");
+
+            // Stepping back to RetroArch's own value still writes the explicit choice so later RetroArch
+            // config changes do not silently alter what the player picked, and reopening keeps it.
+            m2.step(None, 0, -1, &mut s2);
+            assert_eq!(m2.rows(None)[0].value, ra_value.to_uppercase());
+            assert_eq!(s2.values.get(&opt_key).map(String::as_str), Some(ra_value),
+                "{core}: explicit choice matching RetroArch stays saved");
+            assert!(s2.save_for_console());
+            assert!(file.write(&core_options::file_path(&dir, system)));
+            let mut s3 = GameSettings::load(&dir, system, &rom);
+            let mut m3 = EmuMenu::load(&dir, system, &rom, &mut s3).expect("reopened snapshot with saved ra value");
+            assert_eq!(s3.values.get(&opt_key).map(String::as_str), Some(ra_value),
+                "{core}: opening pause menu does not erase an explicit saved choice matching RetroArch");
+
+            // Restore defaults resets the menu row to the effective default (what pocket-core reload applies).
+            m3.step(None, 0, 1, &mut s3);
+            s3.restore_defaults();
+            m3.restored();
+            assert_eq!(m3.rows(None)[0].value, ra_value.to_uppercase());
+            assert_eq!(m3.rows(None)[2].value, "OFF");
+        }
     }
 }

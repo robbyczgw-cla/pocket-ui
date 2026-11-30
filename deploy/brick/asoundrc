@@ -20,6 +20,20 @@ pcm.pocket_dmix {
         buffer_size 1024
     }
 }
+# PortMaster ports (and anything else started from the card with this HOME) ask for ALSA's "default". The firmware's default
+# (/etc/asound.conf) is a second dmix on the same chip (ipc_key 1111): it cannot open the chip while the mixer above holds it
+# for pocket-ui's own sounds ("Device or resource busy", measured 29.11.2026: no sound in any port). "default" is therefore
+# the same mixer for playback (capture stays on the chip): a port plays beside the UI's sounds, at the chip's
+# "digital volume" like every other game. portmaster/asound.conf has the same blocks for the port's own root.
+pcm.pocket_port_playback {
+    type plug
+    slave.pcm "pocket_dmix"
+}
+pcm.!default {
+    type asym
+    playback.pcm "pocket_port_playback"
+    capture.pcm "plughw:audiocodec,0"
+}
 # Bluetooth headphones (A2DP, SBC; brick-bluetooth writes the headset's address to /tmp/pocket-ui/bt-audio while one is
 # connected): pocket-core and pocket-ui open "pocket_bt:DEV=<address>" then, the firmware's BlueALSA behind a software volume
 # ("BT Volume" on card 0, set by the `volume` stand-in; 0..255).

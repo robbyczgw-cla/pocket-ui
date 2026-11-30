@@ -1,8 +1,6 @@
-Back to NextUI	Voltar ao NextUI
 Back to NextUI?	Voltar ao NextUI?
 Back to NextUI. Your games, saves and settings stay as they are.	Voltar ao NextUI. Seus jogos, saves e ajustes ficam como estão.
 Couldn't reach the update server over Tailscale. Is Tailscale on and connected?	Não foi possível acessar o servidor de atualizações pelo Tailscale. O Tailscale está ligado e conectado?
-The SD card is too full for this update: it needs {n} MB more. Nothing was changed.	O cartão SD está cheio demais para esta atualização: precisa de mais {n} MB. Nada foi alterado.
 The update list names no usable version. Nothing was changed.	A lista de atualizações não indica nenhuma versão utilizável. Nada foi alterado.
 The update is missing {s}. Nothing was changed.	Falta {s} na atualização. Nada foi alterado.
 The update is not version {s} inside. Nothing was changed.	A atualização não é a versão {s} por dentro. Nada foi alterado.
@@ -30,7 +28,7 @@ F2 button	Botão F2
 Mute slider	Chave de silêncio
 The Brick's lights, the F1 and F2 keys and the mute slider.	As luzes do Brick, as teclas F1 e F2 e a chave de silêncio.
 Lights off	Luzes apagadas
-Light tactile clicks as you browse, and their strength. Game rumble is set in Options.	Um toque suave ao se mover, e a intensidade. Os jogos vibram por conta própria (menu de pausa, Opções).
+Light tactile clicks as you browse, and their strength. Game rumble is the next row.	Um toque suave ao se mover, e a intensidade. Vibração nos jogos é a próxima linha.
 Left grip	Apoio esquerdo
 Right grip	Apoio direito
 Middle	Centro
@@ -39,7 +37,6 @@ F2 key	Tecla F2
 Nothing	Nada
 Quick save	Salvar state
 Quick load	Carregar state
-Pause menu	Menu de pausa
 Mutes	Silencia
 Does nothing	Não faz nada
 Steady	Fixa
@@ -80,7 +77,6 @@ Wireless pads and headphones. Connected headphones take all audio and hand it ba
 # Settings walk 06.11.: the leave dialog on the Brick's own card
 Restart pocket-ui?	Reiniciar o pocket-ui?
 Restarts pocket-ui in seconds. Your games, saves and settings stay untouched.	Só o pocket-ui inicia de novo, em segundos. Seus jogos, saves e ajustes ficam como estão.
-New versions of pocket-ui.	Versões novas do pocket-ui.
 User	Usuário
 (unchanged)	(sem alteração)
 CPU speed limits for games and menus.	Quão rápido o processador pode rodar, em jogos e em menus.
@@ -91,12 +87,10 @@ Saves your game and puts the Brick to sleep. Power wakes it straight to the paus
 Turns off only the screen while pausing your game. Power turns it back on.	Só a tela escurece e o jogo espera. O botão de energia liga de novo.
 Saves the game. The power button wakes it.	Salva o jogo. O botão de energia o acorda.
 The power button wakes it.	O botão de energia acorda.
-Back to EmulationStation	Voltar ao EmulationStation
 Back to EmulationStation?	Voltar ao EmulationStation?
 pocket-ui closes and EmulationStation comes back. Your games, saves and settings stay as they are.	O pocket-ui fecha e o EmulationStation volta. Seus jogos, saves e ajustes ficam como estão.
 The starter pack isn't available on dArkOS (pocket-ui only reads dArkOS's folders). Copy games into EASYROMS instead.	O pacote inicial não funciona no pocket-ui no dArkOS: o pocket-ui lê as pastas de jogos do dArkOS e não grava nelas. Copie os jogos para as pastas do próprio dArkOS (a parte EASYROMS).
 Set up Wi-Fi in dArkOS. pocket-ui uses the connection dArkOS makes.	Configure o Wi-Fi no dArkOS. O pocket-ui usa a conexão que o dArkOS faz.
-Connected · {s}	Conectado · {s}
 Set up in dArkOS. Shows whether it is connected.	Configurado no dArkOS. Mostra se está conectado.
 The clock looks wrong. Play history and the dates on saves will be off until it is set. Set it in dArkOS.	O relógio parece errado. O histórico de jogo e as datas dos saves ficarão errados até ele ser ajustado. Ajuste no dArkOS.
 The clock looks wrong, so the update server can't be checked. Set it in dArkOS, or wait for network time over Wi-Fi.	O relógio parece errado, então não dá para verificar o servidor de atualização. Ajuste no dArkOS, ou espere a hora da rede pelo Wi-Fi.
@@ -104,3 +98,4 @@ It listens on your Wi-Fi. Set up Wi-Fi in dArkOS; Settings › Connections › W
 Turn on to browse your library in any browser on your Wi-Fi. The URL appears here.	Ligue para abrir sua biblioteca num navegador na mesma rede Wi-Fi. O endereço aparece aqui.
 Pair one in dArkOS, or plug one into the USB-C port. This handheld's own buttons show up here too.	Pareie um no dArkOS, ou conecte um na porta USB-C. Os botões do próprio portátil também aparecem aqui.
 Copy games into dArkOS's EASYROMS folders (one per system), then restart pocket-ui.	Copie os jogos para as pastas do próprio dArkOS (a parte EASYROMS, uma pasta por sistema) e abra o pocket-ui de novo.
+Sleep failed. Still on.	Falha ao suspender. O dispositivo continua ligado.

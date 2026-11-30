@@ -247,7 +247,7 @@ mod tests {
                             let emulators: Vec<EsEmulator> = phone.apps_for(system).iter().map(|a| EsEmulator { name: a.package.clone(), cores: vec![], default_core: None }).collect();
                             let games = [GameRef { system: system.to_string(), file: file.to_string(), key }];
                             let cfg = cfg_from_prefs(&prefs, &[system], &games);
-                            let ctx = Ctx { system, emulators: &emulators, pocket_core: own_core(system, false), pocket_cores: &[], file_ok: true, fell_back: false, default_override: None };
+                            let ctx = Ctx { system, emulators: &emulators, pocket_core: own_core(system, false), pocket_cores: &[], file_ok: true, fell_back: false, default_override: None, rocknix_first: false };
                             let page = emu_choice::resolve(&ctx, &cfg, Some(file)).runner;
                             let launch = match &way {
                                 Way::Own { core } | Way::NeedsCore { core } => Runner::new(POCKET_CORE, core),

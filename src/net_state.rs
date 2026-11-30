@@ -182,6 +182,11 @@ pub trait NetOps: Send + Sync {
     /// Scans; when `stop` is set (a switch of the radio was asked for) the program is killed and the answer is an error
     /// nobody reads.
     fn scan(&self, stop: &AtomicBool) -> Result<Vec<Network>, ScanError>;
+    /// Whether this backend can scan at all: not where the system sets Wi-Fi up (`wifi::system_wifi`, AURKNIX's ConnMan
+    /// without NetworkManager). Then no scan and no saved-profile read is asked for, also after the radio is turned on.
+    fn scans(&self) -> bool {
+        true
+    }
 }
 
 /// The system's own: the radio through `Hw` (rfkill, `wifictl`, `nmcli radio`), the rest through `nmcli`.
@@ -205,6 +210,10 @@ impl HwNet {
 impl NetOps for HwNet {
     fn radio(&self) -> Radio {
         self.hw.wifi_radio()
+    }
+    /// No scans with the system's `nmcli` where there is none (`wifi::system_wifi`); a stand-in (`with_nmcli`) always scans.
+    fn scans(&self) -> bool {
+        self.nmcli != std::path::Path::new("nmcli") || !crate::wifi::system_wifi()
     }
     fn set_radio(&self, on: bool) -> Result<(), String> {
         self.hw.set_wifi(on)
@@ -644,7 +653,9 @@ impl NetState {
 
     /// Asks for a scan. A scan waiting for its turn is replaced by this one. `scanning` is up at once.
     pub fn request_scan(self: &Arc<Self>) {
-        if self.frozen.load(Ordering::SeqCst) {
+        // Nothing to scan with where the system sets Wi-Fi up (`NetOps::scans`: ConnMan without NetworkManager): no
+        // saved-profile read, no scan that can only fail, also after Quick settings turns the radio on.
+        if self.frozen.load(Ordering::SeqCst) || !self.ops.scans() {
             return;
         }
         let ticket = {

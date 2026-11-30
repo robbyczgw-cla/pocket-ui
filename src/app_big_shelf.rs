@@ -360,6 +360,7 @@ impl App {
                 match fix {
                     big_shelf::Fix::GameCheck => self.settings_page = self.open_game_check(),
                     big_shelf::Fix::AddGames => self.setup = Some(self.new_setup().only(pocket_ui::setup::Only::Games)),
+                    big_shelf::Fix::Dismiss => {}
                 }
             }
             return;
@@ -522,11 +523,11 @@ impl App {
             self.text.draw(c, Face::Body, tiny, (c.w - w) / 2, y, pal().dust, &l);
             y += (tiny as f32 * 1.3) as i32;
         }
-        let action = match failure.fix {
-            big_shelf::Fix::GameCheck => "Game check",
-            big_shelf::Fix::AddGames => "Add games",
-        };
-        self.paint_hint_row(c, &[("A", action), ("B", "Back")]);
+        match failure.fix {
+            big_shelf::Fix::GameCheck => self.paint_hint_row(c, &[("A", "Game check"), ("B", "Back")]),
+            big_shelf::Fix::AddGames => self.paint_hint_row(c, &[("A", "Add games"), ("B", "Back")]),
+            big_shelf::Fix::Dismiss => self.paint_hint_row(c, &[("A", "Close")]),
+        }
     }
 
     /// The shelf: the case and the name as a child has them, the picture larger. The rest of the screen is `paint_home`'s.

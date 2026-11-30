@@ -11,7 +11,8 @@
         <package android:name="org.ppsspp.ppsspp"/><package android:name="org.ppsspp.ppssppgold"/>
         <package android:name="com.github.stenzek.duckstation"/><package android:name="io.github.lime3ds.android"/>
         <package android:name="org.azahar_emu.azahar"/>
-        <package android:name="com.armsx2"/><package android:name="come.nanodata.armsx2"/><package android:name="com.rfandango.haku_x"/>
+        <package android:name="com.armsx2"/><package android:name="come.nanodata.armsx2"/><package android:name="com.armsx2.nightly"/>
+        <package android:name="xyz.aethersx2.tturnip"/><package android:name="xyz.aethersx2.cturnip"/><package android:name="io.github.azaharplus.android"/><package android:name="com.rfandango.haku_x"/>
         <!-- Android extras (docs/ANDROID-EXTRAS.md): Shizuku, and DraStic's name for the pause menu over it. -->
         <package android:name="moe.shizuku.privileged.api"/><package android:name="com.dsemu.drastic"/>
         <!-- The drawer under the shelf: every app with a start icon, as a home screen shows them. No QUERY_ALL_PACKAGES. -->

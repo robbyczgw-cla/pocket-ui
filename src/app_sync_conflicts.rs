@@ -346,7 +346,12 @@ impl App {
                     let folder = conflicts::day_folder(&layout, pocket_ui::recents::now_secs());
                     // Our .stignore learns the backup folder before anything is moved into it.
                     sync::refresh_saves_ignore();
-                    let result = conflicts::keep(&group, pick, &folder, &layout).map(|kept| {
+                    let result = pocket_ui::save_history::guard_external_save_write(
+                        &pocket_ui::save_history::default_root(),
+                        |why| why,
+                        |_| conflicts::keep(&group, pick, &folder, &layout),
+                    )
+                    .map(|kept| {
                         println!("sync: kept version {pick} of {}: {:?}", group.original.display(), kept.moved);
                         folder
                     });

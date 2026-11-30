@@ -1,9 +1,7 @@
 # Simplified Chinese lines the Brick build says instead (see brick-it.tsv).
-Back to NextUI	返回 NextUI
 Back to NextUI?	返回 NextUI？
 Back to NextUI. Your games, saves and settings stay as they are.	返回 NextUI。你的游戏、存档和设置会保持原样。
 Couldn't reach the update server over Tailscale. Is Tailscale on and connected?	无法通过 Tailscale 连接更新服务器。Tailscale 已开启并连接吗？
-The SD card is too full for this update: it needs {n} MB more. Nothing was changed.	SD 卡剩余空间不足，无法安装此更新：还需要 {n} MB。未做任何更改。
 The update list names no usable version. Nothing was changed.	更新列表中没有可用版本。未做任何更改。
 The update is missing {s}. Nothing was changed.	更新包缺少 {s}。未做任何更改。
 The update is not version {s} inside. Nothing was changed.	更新包内部版本不是 {s}。未做任何更改。
@@ -31,7 +29,7 @@ F2 button	F2 按键
 Mute slider	静音开关
 The Brick's lights, the F1 and F2 keys and the mute slider.	Brick 的灯光、F1 和 F2 键以及静音开关。
 Lights off	关闭灯光
-Light tactile clicks as you browse, and their strength. Game rumble is set in Options.	浏览菜单时的轻微触感反馈及强度。游戏震动可在选项中设置。
+Light tactile clicks as you browse, and their strength. Game rumble is the next row.	浏览菜单时的轻微触感反馈及强度。游戏震动在下一行。
 Left grip	左握把
 Right grip	右握把
 Middle	中间
@@ -40,7 +38,6 @@ F2 key	F2 键
 Nothing	无操作
 Quick save	快速存档
 Quick load	快速读档
-Pause menu	暂停菜单
 Mutes	静音
 Does nothing	无操作
 Steady	常亮
@@ -76,7 +73,6 @@ The emulator choice couldn't be saved on the card. Nothing was changed.	无法�
 Wireless pads and headphones. Connected headphones take all audio and hand it back to the speaker on disconnect.	无线手柄和耳机。连接耳机后所有声音将通过耳机输出，断开后自动切回扬声器。
 Restart pocket-ui?	重启 pocket-ui？
 Restarts pocket-ui in seconds. Your games, saves and settings stay untouched.	几秒内重启 pocket-ui。你的游戏、存档和设置不受影响。
-New versions of pocket-ui.	pocket-ui 的新版本。
 User	用户
 (unchanged)	（未更改）
 CPU speed limits for games and menus.	游戏和菜单中的 CPU 频率上限。
@@ -87,12 +83,10 @@ Saves your game and puts the Brick to sleep. Power wakes it straight to the paus
 Turns off only the screen while pausing your game. Power turns it back on.	仅关闭屏幕并暂停游戏，按电源键重新点亮。
 Saves the game. The power button wakes it.	保存游戏，按电源键唤醒。
 The power button wakes it.	按电源键唤醒。
-Back to EmulationStation	返回 EmulationStation
 Back to EmulationStation?	返回 EmulationStation？
 pocket-ui closes and EmulationStation comes back. Your games, saves and settings stay as they are.	关闭 pocket-ui 并返回 EmulationStation。你的游戏、存档和设置会保持原样。
 The starter pack isn't available on dArkOS (pocket-ui only reads dArkOS's folders). Copy games into EASYROMS instead.	dArkOS 上无法使用新手游戏包（pocket-ui 仅读取 dArkOS 的文件夹）。请直接将游戏复制到 EASYROMS。
 Set up Wi-Fi in dArkOS. pocket-ui uses the connection dArkOS makes.	请在 dArkOS 中设置 Wi-Fi，pocket-ui 会直接使用 dArkOS 的网络连接。
-Connected · {s}	已连接 · {s}
 Set up in dArkOS. Shows whether it is connected.	在 dArkOS 中设置，此处仅显示连接状态。
 The clock looks wrong. Play history and the dates on saves will be off until it is set. Set it in dArkOS.	系统时间似乎不准确，设好之前游玩记录和存档日期会有偏差。请在 dArkOS 中校准时间。
 The clock looks wrong, so the update server can't be checked. Set it in dArkOS, or wait for network time over Wi-Fi.	系统时间似乎不准确，无法检查更新服务器。请在 dArkOS 中校准，或等待 Wi-Fi 自动同步时间。
@@ -100,3 +94,4 @@ It listens on your Wi-Fi. Set up Wi-Fi in dArkOS; Settings › Connections › W
 Turn on to browse your library in any browser on your Wi-Fi. The URL appears here.	开启后，可在同一 Wi-Fi 下的任意浏览器中浏览游戏库。网址会显示在这里。
 Pair one in dArkOS, or plug one into the USB-C port. This handheld's own buttons show up here too.	在 dArkOS 中配对，或插入 USB-C 接口。本掌机自带的按键也会显示在这里。
 Copy games into dArkOS's EASYROMS folders (one per system), then restart pocket-ui.	将游戏复制到 dArkOS 的 EASYROMS 对应主机文件夹中，然后重启 pocket-ui。
+Sleep failed. Still on.	进入休眠失败。设备仍处于开机状态。

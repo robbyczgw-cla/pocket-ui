@@ -37,8 +37,8 @@ Good to know:
 - **Saves and save states live on the second card too**, next to your games (`roms/savestates`). Settings remain on card
   1.
 - **Never eject the card while a game is running.** Quit the game and power off first. If a card is pulled mid-game,
-  pocket-ui's own player warns that progress can't be saved and asks before quitting (ROCKNIX's standalone emulators for
-  N64, PSP, Dreamcast and DS on H700 cannot warn you). Unsaved progress since the last save is lost, while earlier saves
+  pocket-ui's own player warns that progress can't be saved and asks before quitting (ROCKNIX's emulators for
+  N64 and Dreamcast on H700 cannot warn you). Unsaved progress since the last save is lost, while earlier saves
   stay intact. The shelf lets you know the card was removed and reloads it when reinserted.
 - Hidden metadata files left by macOS or Windows (`._Game.gba`, `.Spotlight-V100`, `.Trashes`, `.fseventsd`, `System
   Volume Information`) are ignored automatically.

@@ -496,55 +496,36 @@ pub fn last_game(c: &mut Canvas, text: &mut Text) {
 
 // ---- the menus' feel -------------------------------------------------------------------------------------------
 
-/// Settings → Controls and Settings → Screen & sound, where these switches are (`SETTINGS_GROUPS` in main.rs).
-const CONTROLS_ROWS: [&str; 5] = ["Buttons", "Controller setup", "Test buttons", "Haptics", "LEDs"];
-const CONTROLS_TITLE: &str = "Controls";
-const SOUND_ROWS: [&str; 6] = ["Brightness", "Volume", "Screen colour", "Night light", "Menu sounds", "Case sounds"];
-const SOUND_TITLE: &str = "Screen & sound";
-/// The values of the rows that are no switch: the layout, the levels, and the pages' angle.
-const PAGE_VALUES: [(&str, &str); 7] = [("Buttons", "Nintendo"), ("Controller setup", ">"), ("Test buttons", ">"), ("Brightness", "60%"), ("Volume", "70%"), ("Screen colour", "Neutral"), ("Night light", "Off >")];
-
-fn rows_of(names: &[&'static str], values: &[(&str, &str)]) -> Vec<(&'static str, String)> {
-    names
-        .iter()
-        .map(|n| (*n, values.iter().chain(PAGE_VALUES.iter()).find(|(k, _)| k == n).map_or("On".to_string(), |(_, v)| v.to_string())))
-        .collect()
-}
-
-fn settings_rows(values: &[(&str, &str)]) -> Vec<(&'static str, String)> {
-    rows_of(&CONTROLS_ROWS, values)
+fn look_preview_rows() -> Vec<(&'static str, String)> {
+    [("Layout", "Shelf >"), ("Appearance", "Dark"), ("Colours", "Warm"), ("Style", "Barlow"),
+        ("Text size", "Normal"), ("Motion", "Full")]
+        .into_iter().map(|(name, value)| (name, value.to_string())).collect()
 }
 
 pub fn motion(c: &mut Canvas, text: &mut Text) {
-    // The paper has just glided from Buttons down to LEDs: where it was a moment ago, fainter the longer ago.
+    // The highlight glides through Look to Motion, with its earlier positions fading.
     c.clear(pal().void);
     let (pad, row, top) = (30, 66, 132);
     let right = c.w - pad;
-    for (k, amount) in [(2.0f32, 40u32), (2.5, 70), (3.0, 105), (3.5, 145)] {
+    for (k, amount) in [(3.0f32, 40u32), (3.5, 70), (4.0, 105), (4.5, 145)] {
         let y = top + (k * row as f32) as i32;
         c.round_rect(pad, y + 4, right - pad, row - 8, (row - 8) / 2, mix(pal().void, pal().select, amount / 2));
     }
-    let rows = settings_rows(&[("Haptics", "Off"), ("LEDs", "Off >")]);
-    list_page(c, text, CONTROLS_TITLE, &rows, 4, top);
+    list_page(c, text, "Look\u{200b}", &look_preview_rows(), 5, top);
     hints(c, text, &[("B", "Back"), ("A", "Open")]);
 }
 
 /// The Look rows the Big text card's picture shows: the card switches Text size and Motion together. Zoom in the pause
 /// menu went to Playing in 0.5.1, so the picture no longer differs on Android (it has no such row, `device::ANDROID_HIDES`).
 pub fn easy_to_read_rows() -> Vec<(&'static str, String)> {
-    vec![("Appearance", "Dark".into()), ("Colours", "Warm".into()), ("Font", "Barlow".into()), ("Text size", "Large".into()), ("Motion", "Reduced".into())]
+    vec![("Appearance", "Dark".into()), ("Colours", "Warm".into()), ("Style", "Barlow".into()), ("Text size", "Large".into()), ("Motion", "Reduced".into())]
 }
 
-/// Settings as START opens it since the tree of 2026-11-13: the rows of Connections at once, the categories' symbols in a
-/// row at the top with L1 and R1 at its ends (`App::paint_settings_header`).
+/// A Settings tab with the same Look controls on each platform.
 pub fn settings_tabs(c: &mut Canvas, text: &mut Text) {
     use crate::ui_art::{paint_tinted, Art, Icon};
     c.clear(pal().void);
-    let rows: Vec<(&str, String)> = ["Wi-Fi", "Bluetooth", "Tailscale", "Remote access (SSH)", "Sync", "Web companion"]
-        .iter()
-        .map(|n| (*n, if *n == "Wi-Fi" { "Home".to_string() } else { "Off".to_string() }))
-        .collect();
-    list_page(c, text, "", &rows, 0, 132);
+    list_page(c, text, "", &look_preview_rows(), 0, 132);
     let (mid, mut x) = (30 + 35, 66);
     let caps = |c: &mut Canvas, text: &mut Text, x: i32, key: &str| {
         crate::kit::key_cap(c, text, (x, mid - 22, 64, 44), key, 28, mid + crate::type_scale::mid(28), (pal().chip, pal().pill));
@@ -552,11 +533,11 @@ pub fn settings_tabs(c: &mut Canvas, text: &mut Text) {
     caps(c, text, x, "L1");
     x += 64 + 16;
     for (i, icon) in [Icon::Connections, Icon::Look, Icon::Sound, Icon::Playing, Icon::Play, Icon::Games, Icon::System, Icon::Help].into_iter().enumerate() {
-        paint_tinted(c, Art::Icon(icon), x, mid - 16, 2, if i == 0 { pal().chalk } else { pal().dust });
+        paint_tinted(c, Art::Icon(icon), x, mid - 16, 2, if i == 1 { pal().chalk } else { pal().dust });
         x += 32;
-        if i == 0 {
+        if i == 1 {
             x += 12;
-            x += text.draw(c, Face::Title, 50, x, 30 + 58, pal().chalk, "Connections");
+            x += text.draw(c, Face::Title, 50, x, 30 + 58, pal().chalk, "Look\u{200b}");
         }
         x += 18;
     }
@@ -596,8 +577,8 @@ pub fn retro_look(c: &mut Canvas, text: &mut Text) {
 
 pub fn sounds(c: &mut Canvas, text: &mut Text) {
     c.clear(pal().void);
-    let rows = rows_of(&SOUND_ROWS, &[("Menu sounds", "‹ 30% ›")]);
-    list_page(c, text, SOUND_TITLE, &rows, 4, 132);
+    let rows = [("Volume", "70%".into()), ("Menu sounds", "‹ 30% ›".into()), ("Case sounds", "On".into())];
+    list_page(c, text, "Screen & sound", &rows, 1, 132);
     // A soft click: a short tone that dies away.
     let (x0, y0, w, amp) = (MARGIN + 40, 830, c.w - 2 * MARGIN - 80, 70.0f32);
     for x in 0..w {
@@ -611,8 +592,8 @@ pub fn sounds(c: &mut Canvas, text: &mut Text) {
 
 pub fn haptics(c: &mut Canvas, text: &mut Text) {
     c.clear(pal().void);
-    let rows = settings_rows(&[("Haptics", "‹ On ›"), ("LEDs", "Off")]);
-    list_page(c, text, CONTROLS_TITLE, &rows, 3, 132);
+    let rows = [("Buttons", "Nintendo".into()), ("Controller setup", ">".into()), ("Haptics", "‹ On ›".into()), ("Game rumble", "On".into())];
+    list_page(c, text, "Controls", &rows, 2, 132);
     hints(c, text, &[("B", "Back"), ("A", "Change")]);
 }
 
@@ -809,12 +790,12 @@ pub fn cozy_extras(c: &mut Canvas, text: &mut Text) {
 }
 
 pub fn perf_fan(c: &mut Canvas, text: &mut Text) {
-    use crate::perf_fan_page::{PerfFanPage, ROWS};
+    use crate::perf_fan_page::{self, PerfFanPage};
     c.clear(pal().void);
     let page = PerfFanPage::new(crate::perf_fan::Prefs::default());
-    let rows: Vec<(&str, String)> = ROWS.iter().map(|r| (page.label(*r), page.value(*r).to_string())).collect();
-    list_page(c, text, "Performance & fan", &rows, 0, 132);
-    let mut y = 132 + ROWS.len() as i32 * 66 + 70;
+    let rows: Vec<(&str, String)> = perf_fan_page::rows().iter().map(|r| (page.label(*r), page.value(*r).to_string())).collect();
+    list_page(c, text, perf_fan_page::title(), &rows, 0, 132);
+    let mut y = 132 + rows.len() as i32 * 66 + 70;
     text.draw(c, Face::Title, 37, 66, y, pal().chalk, "Now");
     y += 54;
     for (k, v) in [
@@ -823,6 +804,9 @@ pub fn perf_fan(c: &mut Canvas, text: &mut Text) {
         ("Processor", "1.2 / 1.8 / 2.4 GHz"),
         ("Battery", "3.1 W"),
     ] {
+        if k == "Fan" && crate::device::no_fan() {
+            continue;
+        }
         text.draw(c, Face::Body, 30, 66, y, pal().quiet, k);
         text.draw(c, Face::Body, 30, 330, y, pal().text, v);
         y += 44;
@@ -1061,5 +1045,47 @@ mod tests {
         let last = PAUSE_ROWS.last().unwrap().0;
         assert_eq!(last, "Save & quit");
         assert!(PAUSE_ROWS.iter().all(|(r, _)| *r != "Quit"));
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod profile_tests {
+    use super::*;
+
+    #[test]
+    fn tour_previews_show_controls_available_on_the_handheld() {
+        const CHILD: &str = "POCKETUI_TEST_TOUR_PREVIEW";
+        if let Ok(card) = std::env::var(CHILD) {
+            let f = crate::features::FEATURES.iter().find(|feature| feature.id == card).unwrap();
+            let mut pixels = vec![0; (W * H) as usize];
+            let mut canvas = Canvas::new(&mut pixels, W as u32, H as u32);
+            (f.preview)(&mut canvas, &mut Text::builtin());
+            crate::text::boxes::finish_canvas(&canvas);
+            return;
+        }
+
+        let folder = tempfile::tempdir().unwrap();
+        let visible = folder.path().join("visible.txt");
+        let test = "feature_previews::profile_tests::tour_previews_show_controls_available_on_the_handheld";
+        for (card, board, android, want, hidden) in [
+            ("settings_at_once", "miniv2", "1", "Layout", "Remote access (SSH)"),
+            ("motion", "rg28xx", "0", "Motion", "LEDs"),
+            ("sounds", "miniv2", "1", "Menu sounds", "Night light"),
+            ("haptics", "rg28xx", "0", "Haptics", "LEDs"),
+            ("perf_fan", "rg28xx", "0", "Performance", "Fan"),
+            ("easy_to_read", "miniv2", "0", "Style", "Font"),
+        ] {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([test, "--exact"])
+                .env(CHILD, card)
+                .env("POCKETUI_VISIBLE_TEXT", &visible)
+                .env("POCKETUI_DEVICE", board)
+                .env("POCKETUI_ANDROID_PROFILE", android)
+                .output().unwrap();
+            assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stdout));
+            let painted = std::fs::read_to_string(&visible).unwrap();
+            assert!(painted.lines().any(|line| line == want), "{card}: {painted}");
+            assert!(!painted.lines().any(|line| line == hidden), "{card}: {painted}");
+        }
     }
 }

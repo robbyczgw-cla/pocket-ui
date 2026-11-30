@@ -16,7 +16,9 @@ local network, written `<device-ip>` below, and the extracted image of the virtu
 | sshd | `PermitRootLogin yes`, `StrictModes no`, passwords allowed; root's password is `rocknix` (`root.password` in `system.cfg`, re-applied at every boot by autostart `007-rootpw`). `ssh.enabled=0` by default; our test device has 1 | 22, all addresses |
 | Samba | shares `/storage/.update`, `/storage/.config`, `/var/log`, themes and the games to everyone, guest mapped to **root**, no encryption. `samba.enabled=0` by default | 139/445, all addresses |
 | Syncthing | web interface and REST API on **all addresses, plain http, login `root` with root's password** (`rocknix` unless changed): `start_syncthing.sh` rewrites this at every start. `syncthing.enabled=0` by default | 8384 tcp, and 22000 tcp/udp for the sync itself |
-| rpcbind | `rpcbind.socket` pulled in by a vendor `multi-user.target.wants` link; only needed for NFSv3 mounts | 111 tcp/udp |
+| rpcbind | `rpcbind.socket` pulled in by a vendor `multi-user.target.wants` link; only needed for NFSv3 mounts. Off on pocket-ui OS ([below](#pocket-ui-os-stats-report-rpcbind-and-wsdd2-off)) | 111 tcp/udp |
+| wsdd2 | Windows network discovery (WS-Discovery, LLMNR), started at every boot by a `multi-user.target.wants` link; its unit `BindsTo=smbd.service`, so it starts smbd with Samba off. Off on pocket-ui OS | 3702 udp, 5355, 5357 tcp |
+| rocknix-report-stats | not a port: 5 minutes after every boot (`timers.target.wants`) it posts install statistics to `https://stats.rocknix.org`, no setting. Off on pocket-ui OS | outgoing https |
 | systemd-resolved | LLMNR on (`+LLMNR`) | 5355 tcp/udp |
 | avahi | mDNS | 5353 udp |
 | pocket-ui's web companion | not ROCKNIX's: off by default (no socket); when switched on, port 80 only on the Tailscale addresses, tied to `tailscale0` ([Web companion](#web-companion-settings--web-companion)) | 80 tcp, tailnet only |
@@ -364,6 +366,38 @@ addresses, at most 8 redirects, 1 MiB and 10 s a page; a form only to its own si
 cookie jar in a 0700 folder in RAM that goes with the page; what was typed never saved, logged, put on a command line,
 or sent elsewhere, and overwritten when the page closes. The table of rules and the tests that hold them:
 [PORTAL-SIGNIN.md](PORTAL-SIGNIN.md#security-rules-and-their-tests).
+
+## pocket-ui OS: stats report, rpcbind and wsdd2 off
+
+Decided 30.11.2026; implemented in `src/rocknix_quiet.rs`, not yet checked on a device. ROCKNIX 20261001 and
+20261101 (every family we ship: H700, RK3326, RK3566, SM4450, SM8250, SM8550) start three things by themselves:
+
+- `rocknix-report-stats.timer` → `rocknix-report-stats.service` → `/usr/bin/rocknix-report-stats`: once per boot, 5
+  minutes in, it pings 8.8.8.8 and posts `ROCKNIX_UID` (the last 12 characters of `/storage/.cache/systemd-machine-id`,
+  not hashed), `ROCKNIX_VERSION`, `ROCKNIX_BUILD`, `ROCKNIX_SOC` (`HW_DEVICE`) and `ROCKNIX_DEV` (the device tree's model)
+  to `https://stats.rocknix.org`, up to 5 tries a minute apart. ROCKNIX has no setting for it.
+- `rpcbind.socket` / `rpcbind.service`: port 111 on every address (table above).
+- `wsdd2.service`: `BindsTo=smbd.service`, so its boot start runs smbd even with file sharing off. ROCKNIX's own Samba
+  switch (`samba.enabled`, autostart `002-samba`) starts nmbd and smbd and never wsdd2.
+
+On pocket-ui OS (our SD image: `/flash/pocket-ui-info/pocket-ui-os.txt` exists) all five units are masked as `systemctl
+mask` does it: `rocknix-report-stats.timer`, `rocknix-report-stats.service`, `rpcbind.socket`, `rpcbind.service` and
+`wsdd2.service` linked to `/dev/null` in `/storage/.config/system.d` (ROCKNIX's `/etc/systemd/system`). New images carry
+the links in their first-start files (`scripts/image/build.sh`, checked by `scripts/image/check.sh` and
+`check-h700.sh`); cards made before get them from pocket-ui after its first frame (an app update replaces only the
+programs), followed by `systemctl daemon-reload` and a stop of the units masked then. In the boot it happens in, port
+111 and wsdd2 close at once and the stats are not sent unless the timer already fired (5 minutes after boot; an update
+installed later in that boot comes too late for it); an smbd that wsdd2 already started keeps running until file
+sharing is switched off or the next boot, which starts none of them. A reload or stop that failed, or a pocket-ui
+that ended in between, is done at its next start (`/storage/.config/pocket-ui/rocknix-quiet-pending` lists the units
+until they stopped). When all links are there and nothing is pending, nothing is written or run. A unit the system doesn't have is skipped; a file of the
+owner's under one of these names stays. A ROCKNIX card with pocket-ui added keeps ROCKNIX's choices. SSH and Samba
+are not touched: pocket-ui's file sharing starts and stops nmbd and smbd itself, and the manual connects by name or
+address; only Windows' Network folder no longer lists the handheld by itself.
+
+To have one back on a card (development): put a copy of ROCKNIX's unit under the same name in
+`/storage/.config/system.d` (pocket-ui leaves a real file alone), or remove the link and keep pocket-ui from
+starting; deleting only the link lasts until pocket-ui's next start.
 
 ## `scripts/harden-ssh.sh` (prepared, only run as `--dry-run`)
 

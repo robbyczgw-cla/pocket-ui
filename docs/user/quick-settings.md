@@ -1,5 +1,7 @@
 # Quick settings, sleep and power
 
+On the RG556's Linux card, Brightness appears when the system has a backlight driver.
+
 ## Quick settings
 
 Tap **HOME** on the shelf (or press **START** inside the pause menu) to slide open Quick settings while your game stays
@@ -127,6 +129,9 @@ with Large text, the list scrolls cleanly above the description and hint bar.
   the shelf or pause menu, Screen off behaves just like normal light sleep and counts toward Sleep after.
 - **Hold: Sleep:** holding Power puts your Pocket to sleep on release; the power menu remains available via Quick
   settings → **Power…**.
+- **Inside the power menu** the Power button works the menu, whatever these two rows say: a short press moves to the
+  next entry, hold it (~1 second) and let go to run the selected one. That way you can always Restart, even if the
+  D-pad stops responding.
 - **Retroid Pocket Flip 2** (experimental): closing the lid triggers your Short press action (Sleep or Screen off);
   opening it wakes the screen.
 - Older sleep settings migrated from Settings → System → Battery carry over (an old 3-minute setting displays as 3 min

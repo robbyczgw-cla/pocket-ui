@@ -159,6 +159,7 @@ pub struct BrickGles {
     size: (u32, u32),
     rgba: Vec<u8>,
     destroyed: bool,
+    context_lost: bool,
     /// The driver reads B,G,R,A without converting (`IMPLEMENTATION_COLOR_READ_FORMAT`), the order XRGB8888 has in memory.
     bgra: bool,
     frames: u32,
@@ -497,7 +498,7 @@ impl BrickGles {
         }
         // SAFETY: the context of `egl` is current on this thread from here on.
         let (fbo, color) = unsafe { (egl.gl.create_framebuffer()?, egl.gl.create_texture()?) };
-        let mut hw = BrickGles { egl, request, fbo, color, depth: None, size: (0, 0), rgba: Vec::new(), destroyed: false, bgra: false, frames: 0, cost: Cost::default(), seen: 0, fences: std::collections::VecDeque::new(), waited: Duration::ZERO, waits: 0, direct };
+        let mut hw = BrickGles { egl, request, fbo, color, depth: None, size: (0, 0), rgba: Vec::new(), destroyed: false, context_lost: false, bgra: false, frames: 0, cost: Cost::default(), seen: 0, fences: std::collections::VecDeque::new(), waited: Duration::ZERO, waits: 0, direct };
         hw.resize(max)?;
         // SAFETY: the context is current, our framebuffer bound (`resize`): the format is the one its reads have without converting.
         hw.bgra = unsafe { (hw.egl.gl.get_parameter_i32(glow::IMPLEMENTATION_COLOR_READ_FORMAT) as u32, hw.egl.gl.get_parameter_i32(glow::IMPLEMENTATION_COLOR_READ_TYPE) as u32) == (glow::BGRA, glow::UNSIGNED_BYTE) };
@@ -982,9 +983,10 @@ impl BrickGles {
     }
 
     /// The core's `context_destroy`, once, before `retro_unload_game` (RetroArch's order); the read-back's numbers to the log.
-    pub fn destroy(&mut self) {
+    /// Returns `false` if re-activating the core's EGL context failed (context lost).
+    pub fn destroy(&mut self) -> bool {
         if std::mem::replace(&mut self.destroyed, true) {
-            return;
+            return !self.context_lost;
         }
         if self.frames > 0 {
             let ms = |d: Duration| d.as_secs_f64() * 1000.0 / f64::from(self.frames);
@@ -1009,8 +1011,12 @@ impl BrickGles {
             let ms = |t: Duration| t.as_secs_f64() * 1000.0 / f64::from(d.shown);
             eprintln!("[hw] direct: {} frames on the screen, {:.2} ms each: picture and overlay {:.2}, swap {:.2}; worst {:.2} ms; waited for the GPU {} times, {:.2} ms each", d.shown, ms(d.draw + d.swap), ms(d.draw), ms(d.swap), d.worst.as_secs_f64() * 1000.0, self.waits, self.waited.as_secs_f64() * 1000.0 / f64::from(self.waits.max(1)));
         }
-        // SAFETY: the core's context is current.
-        unsafe { self.request.destroy_context() };
+        // SAFETY: `on_window(false)` re-activates the core's context on its pbuffer/off-screen surface.
+        let ok = unsafe { self.request.destroy_context(|| self.egl.on_window(false), &self.egl.gl) };
+        if !ok {
+            self.context_lost = true;
+        }
+        ok
     }
 }
 

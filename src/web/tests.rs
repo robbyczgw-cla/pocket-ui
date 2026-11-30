@@ -154,6 +154,20 @@ fn it_listens_on_the_tailscale_interface_and_the_wifi() {
     assert!(net::plan_on(&[], 80, "wlan0").is_empty(), "no network: nothing");
 }
 
+/// A handheld without a Wi-Fi chip on a USB adapter (`wlx…`, found at the start: `device::wifi_adapter`): the Wi-Fi page
+/// joins with it, so the companion listens on it too. Red before: the companion's plan looked for wlan0 only, never at
+/// what the Wi-Fi page used, and was never on the Wi-Fi with such an adapter (0.8.1 candidate list, "feste ifname wlan0").
+#[test]
+fn the_companion_listens_on_the_wifi_the_wifi_page_uses() {
+    assert_eq!(net::wifi_iface(), crate::wifi::interface_name(), "one interface for both");
+    let wifi = crate::wifi::managed_for(Some("wlx001122334455"));
+    assert_eq!(wifi, "wlx001122334455");
+    assert_eq!(crate::wifi::managed_for(None), "wlan0", "a built-in radio");
+    let plan = net::plan_on(&[iface("wlx001122334455", "192.168.1.42"), iface("eth0", "192.0.2.5")], 80, &wifi);
+    assert_eq!(plan.len(), 1, "{plan:?}");
+    assert!(plan[0].lan && plan[0].iface == "wlx001122334455", "{plan:?}");
+}
+
 /// "Binding when Wi-Fi changes", in the plan: another network's address is another socket, no address none.
 #[test]
 fn a_new_wifi_address_is_a_new_plan() {
@@ -1976,4 +1990,28 @@ fn a_game_s_page_offers_delete_with_its_size_and_the_post_reaches_the_app() {
         Edit::DeleteGame { system: "gba".into(), path: rom.clone(), with_saves: true },
     ]);
     assert!(rom.exists(), "the server deletes nothing itself: the App does, as the card does");
+}
+
+#[cfg(feature = "brick")]
+#[test]
+fn the_darkos_companion_keeps_saves_and_omits_the_upload_tab() {
+    const CHILD: &str = "POCKETUI_TEST_DARKOS_WEB";
+    if let Ok(mode) = std::env::var(CHILD) {
+        let r = rig("web-tabs", false);
+        let page = r.req("GET", "/", &[], b"");
+        let html = String::from_utf8_lossy(&page.body);
+        assert_eq!(page.status, 200);
+        assert!(html.contains("data-tab=\"saves\""), "{html}");
+        assert_eq!(html.contains("data-tab=\"upload\""), mode == "card", "{mode}: {html}");
+        return;
+    }
+    for mode in ["darkos", "card"] {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["web::tests::the_darkos_companion_keeps_saves_and_omits_the_upload_tab", "--exact"])
+            .env(CHILD, mode)
+            .env("POCKETUI_HOST", mode)
+            .output().unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success() && stdout.contains("1 passed"), "{mode}: {stdout}");
+    }
 }

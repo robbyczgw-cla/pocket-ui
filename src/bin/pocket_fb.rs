@@ -2,7 +2,7 @@
 //! docs/TRIMUI-BRICK.md). pocket-ui and pocket-core stay what they are on ROCKNIX, Wayland clients that talk to sway; this
 //! answers both in sway's place and copies the focused window's wl_shm buffer to /dev/fb0.
 //!
-//!   pocket-fb --wayland <socket> --ipc <socket> [--fb /dev/fb0] [--mode 1024x768x32] [--no-vsync] [--bgr] [--gl] [--gl-window null]
+//!   pocket-fb --wayland <socket> --ipc <socket> [--fb /dev/fb0] [--mode 1024x768x32] [--no-vsync] [--bgr] [--gl] [--gl-window null] [--turn cw|ccw]
 //!   pocket-fb --picture <file.png> [--hold 5] [--fb /dev/fb0] [--mode ...] [--bgr]   one picture, nothing else (the first
 //!   test of a screen: format, colours, copy time), then the screen as it was
 //!
@@ -11,6 +11,9 @@
 //! sway's fullscreen. There is no seat: pocket-ui and pocket-core read their buttons from evdev themselves.
 //! `--gl`: the focused window's picture goes through the GPU and a real page flip (`brick_gl`, docs/TRIMUI-BRICK.md "The GPU") instead of
 //! the copy. If that can't start, or the visible page doesn't hold what was drawn, or a swap fails later: a line in the log and the copy.
+//! `--turn cw|ccw`: a portrait panel used lying down (dArkOS's MiniLoong Pocket 1, 720x960): the clients see the landscape
+//! screen (960x720) and every picture goes onto the panel turned a quarter clockwise (`cw`) or anticlockwise (`ccw`), as
+//! fbcon's `rotate:1` / `rotate:3` turn the console. The CPU copy only: `--gl` is left off with it.
 //! Only behind the `brick` feature; no handheld of the ROCKNIX image builds this.
 
 use std::collections::HashMap;
@@ -130,6 +133,51 @@ impl Format {
     }
 }
 
+/// How the pictures lie on the panel (`--turn`): as they are, or a quarter turn for a portrait panel used lying down.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Turn {
+    None,
+    /// A quarter turn clockwise (fbcon `rotate:1`): the picture's top edge is the panel's right edge.
+    Cw,
+    /// A quarter turn anticlockwise (fbcon `rotate:3`): the picture's top edge is the panel's left edge.
+    Ccw,
+}
+
+impl Turn {
+    pub fn parse(v: &str) -> Option<Turn> {
+        match v.trim() {
+            "none" | "0" => Some(Turn::None),
+            "cw" | "90" | "1" => Some(Turn::Cw),
+            "ccw" | "270" | "3" => Some(Turn::Ccw),
+            _ => None,
+        }
+    }
+
+    /// The screen the clients see on a panel of `cols` x `rows`.
+    fn screen(self, (cols, rows): (u32, u32)) -> (u32, u32) {
+        if self == Turn::None { (cols, rows) } else { (rows, cols) }
+    }
+
+    /// Where the picture's pixel (x, y) on a `w` x `h` screen (the clients' size) lies on the panel: (column, row).
+    pub fn to_panel(self, (x, y): (usize, usize), (w, h): (usize, usize)) -> (usize, usize) {
+        match self {
+            Turn::None => (x, y),
+            Turn::Cw => (h - 1 - y, x),
+            Turn::Ccw => (y, w - 1 - x),
+        }
+    }
+
+    /// The panel rectangle a `columns` x `rows` picture (top left of the `w` x `h` screen) covers: (first row, rows, first
+    /// column, columns), in the panel's own rows and columns.
+    pub fn panel_rect(self, (columns, rows): (usize, usize), (w, h): (usize, usize)) -> (usize, usize, usize, usize) {
+        match self {
+            Turn::None => (0, rows, 0, columns),
+            Turn::Cw => (0, columns, h - rows, rows),
+            Turn::Ccw => (w - columns, columns, 0, rows),
+        }
+    }
+}
+
 /// The visible page as RGB. The caller keeps every pixel inside the mapped framebuffer.
 unsafe fn native_rgb(map: *const u8, width: usize, height: usize, visible: usize, stride: usize, format: Format) -> Vec<u8> {
     let mut rgb = Vec::with_capacity(width * height * 3);
@@ -158,6 +206,58 @@ unsafe fn native_rgb(map: *const u8, width: usize, height: usize, visible: usize
         }
     }
     rgb
+}
+
+/// The panel's RGB (`cols` pixels a row) as the clients' `screen` sees it: `Turn::to_panel` backwards (a native port's screenshot).
+fn untwist(turn: Turn, rgb: &[u8], (w, h): (usize, usize), cols: usize) -> Vec<u8> {
+    if turn == Turn::None {
+        return rgb.to_vec();
+    }
+    let mut out = Vec::with_capacity(w * h * 3);
+    for y in 0..h {
+        for x in 0..w {
+            let (c, r) = turn.to_panel((x, y), (w, h));
+            let at = (r * cols + c) * 3;
+            out.extend_from_slice(rgb.get(at..at + 3).unwrap_or(&[0; 3]));
+        }
+    }
+    out
+}
+
+/// A client's picture (`columns` x `rows` of the `screen` the clients see, top left, `stride` bytes a row) turned onto the panel
+/// page `out` (`out_stride` bytes a row). Panel row by panel row, so the writes into the framebuffer's (write-combined) memory
+/// stay in order; each row is gathered from one column of the picture into `scratch` first. No allocation after the first frame.
+#[allow(clippy::too_many_arguments)]
+pub fn turn_into(turn: Turn, fmt: Format, pixels: &[u8], stride: usize, (columns, rows): (usize, usize), screen: (usize, usize), out_stride: usize, scratch: &mut Vec<u8>, out: &mut [u8]) {
+    let bpp = fmt.bytes();
+    scratch.resize(rows * 4, 0);
+    let at = |x: usize, y: usize| y * stride + x * 4;
+    for i in 0..columns {
+        // Anticlockwise the picture's last column is the panel's first row: taken in that order the writes go up the page.
+        let x = if turn == Turn::Ccw { columns - 1 - i } else { i };
+        // The picture's column x is one panel row; its pixels run from the panel column `first` on.
+        let (first, row) = match turn {
+            Turn::None => return,
+            // (x, y) → (h-1-y, x): panel row x, the picture's bottom pixel first.
+            Turn::Cw => {
+                for (j, d) in scratch.chunks_exact_mut(4).enumerate() {
+                    let s = at(x, rows - 1 - j);
+                    d.copy_from_slice(&pixels[s..s + 4]);
+                }
+                (screen.1 - rows, x)
+            }
+            // (x, y) → (y, w-1-x): panel row w-1-x, the picture's top pixel first.
+            Turn::Ccw => {
+                for (j, d) in scratch.chunks_exact_mut(4).enumerate() {
+                    let s = at(x, j);
+                    d.copy_from_slice(&pixels[s..s + 4]);
+                }
+                (0, screen.0 - 1 - x)
+            }
+        };
+        let o = row * out_stride + first * bpp;
+        convert_row(fmt, scratch, &mut out[o..o + rows * bpp]);
+    }
 }
 
 /// One row from XRGB8888 (`src`, native-endian u32 as bytes) to the framebuffer's format. No allocation, on the frame path.
@@ -189,8 +289,15 @@ struct Fb {
     file: std::fs::File,
     map: *mut u8,
     map_len: usize,
+    /// The screen the clients see (the panel's own size unless `turn`).
     width: u32,
     height: u32,
+    /// The panel's own columns and rows (fbdev's xres, yres).
+    cols: u32,
+    rows: u32,
+    turn: Turn,
+    /// One panel row in XRGB8888 while a turned picture is gathered (`show`), kept from frame to frame.
+    turn_row: Vec<u8>,
     stride: usize,
     /// Where the visible page starts: a pan left by whoever had the screen before us stays as it is.
     visible: usize,
@@ -209,7 +316,7 @@ struct Fb {
 }
 
 impl Fb {
-    fn open(path: &str, mode: Option<(u32, u32, u32)>, vsync: bool, bgr: bool, trace_startup: bool, positioned: bool) -> Result<Fb, String> {
+    fn open(path: &str, mode: Option<(u32, u32, u32)>, vsync: bool, bgr: bool, trace_startup: bool, positioned: bool, turn: Turn) -> Result<Fb, String> {
         if trace_startup { startup_step("opening framebuffer"); }
         let file = std::fs::OpenOptions::new().read(true).write(true).open(path).map_err(|e| format!("{path}: {e}"))?;
         let fd = file.as_raw_fd();
@@ -250,11 +357,16 @@ impl Fb {
         if map_len < need {
             return Err(format!("{path}: {map_len} bytes, the visible page needs {need}"));
         }
+        let (cols, rows) = (width, height);
+        let (width, height) = turn.screen((cols, rows));
+        if turn != Turn::None {
+            eprintln!("pocket-fb: panel {cols}x{rows} turned {turn:?}: the screen is {width}x{height}");
+        }
         if positioned {
             // Rockchip 4.4 can block in the GEM mmap path. fb_write uses the driver's kernel mapping instead.
             startup_step("using positioned framebuffer writes without mapping or mode changes");
             return Ok(Fb {
-                file, map: std::ptr::null_mut(), map_len, width, height, stride, visible, format,
+                file, map: std::ptr::null_mut(), map_len, width, height, cols, rows, turn, turn_row: Vec::new(), stride, visible, format,
                 vsync: false, write_buffer: Some(vec![0; need - visible]), wrote_frame: false,
                 saved: Vec::new(), blanked: false, plain_file: mode.is_some(), found: None,
             });
@@ -279,7 +391,7 @@ impl Fb {
             if trace_startup { startup_step("framebuffer mode read returned"); }
             found
         };
-        Ok(Fb { file, map, map_len, width, height, stride, visible, format, vsync, write_buffer: None, wrote_frame: false, saved, blanked: false, plain_file: mode.is_some(), found })
+        Ok(Fb { file, map, map_len, width, height, cols, rows, turn, turn_row: Vec::new(), stride, visible, format, vsync, write_buffer: None, wrote_frame: false, saved, blanked: false, plain_file: mode.is_some(), found })
     }
 
     /// The page that showed when we came shows again (after the GPU, whose flips leave the pan where the last one was).
@@ -313,7 +425,7 @@ impl Fb {
     fn set_visible_pan(&mut self, var: Option<VarInfo>) {
         let Some(var) = var else { return };
         let visible = var.yoffset as usize * self.stride + var.xoffset as usize * self.format.bytes();
-        if visible + self.stride * self.height as usize <= self.map_len {
+        if visible + self.stride * self.rows as usize <= self.map_len {
             self.visible = visible;
         }
     }
@@ -322,7 +434,7 @@ impl Fb {
     fn middle_pixel(&mut self) -> Option<(u8, u8, u8)> {
         self.follow_pan();
         let Format::Bits32 { r, g, b, .. } = self.format else { return None };
-        let at = self.visible + self.stride * (self.height as usize / 2) + self.width as usize * 2;
+        let at = self.visible + self.stride * (self.rows as usize / 2) + (self.cols as usize / 2) * 4;
         // SAFETY: inside the visible page, which `follow_pan` and `open` keep inside the mapping. Volatile: the GPU writes there.
         let v = unsafe { self.map.add(at).cast::<u32>().read_volatile() };
         Some(((v >> r) as u8, (v >> g) as u8, (v >> b) as u8))
@@ -352,19 +464,28 @@ impl Fb {
         let out = match self.write_buffer.as_mut() {
             Some(buffer) => &mut buffer[..],
             // SAFETY: Fb::open and set_visible_pan keep the complete visible page within the mapping.
-            None => unsafe { std::slice::from_raw_parts_mut(self.map.add(self.visible), self.stride * self.height as usize) },
+            None => unsafe { std::slice::from_raw_parts_mut(self.map.add(self.visible), self.stride * self.rows as usize) },
         };
-        for y in 0..rows {
-            let Some(src) = pixels.get(y * stride..y * stride + columns * 4) else { return };
-            convert_row(self.format, src, &mut out[y * self.stride..y * self.stride + row_bytes]);
+        if self.turn != Turn::None {
+            if pixels.len() < stride * rows.saturating_sub(1) + columns * 4 { return; }
+            turn_into(self.turn, self.format, pixels, stride, (columns, rows), (self.width as usize, self.height as usize), self.stride, &mut self.turn_row, out);
+        } else {
+            for y in 0..rows {
+                let Some(src) = pixels.get(y * stride..y * stride + columns * 4) else { return };
+                convert_row(self.format, src, &mut out[y * self.stride..y * self.stride + row_bytes]);
+            }
         }
         if let Some(buffer) = self.write_buffer.as_ref().filter(|_| rows != 0 && row_bytes != 0) {
             if !self.wrote_frame { startup_step("writing first framebuffer frame with pwrite"); }
-            let result = if row_bytes == self.stride {
-                self.file.write_all_at(&buffer[..rows * self.stride], self.visible as u64)
+            // Only the panel rectangle the picture covers (turned, its columns are panel rows): what lies outside it stays.
+            let bpp = self.format.bytes();
+            let (row0, rows, col0, cols) = self.turn.panel_rect((columns, rows), (self.width as usize, self.height as usize));
+            let (first, row_bytes) = (col0 * bpp, cols * bpp);
+            let result = if first == 0 && row_bytes == self.stride {
+                self.file.write_all_at(&buffer[row0 * self.stride..(row0 + rows) * self.stride], (self.visible + row0 * self.stride) as u64)
             } else {
-                (0..rows).try_for_each(|y| {
-                    let offset = y * self.stride;
+                (row0..row0 + rows).try_for_each(|y| {
+                    let offset = y * self.stride + first;
                     self.file.write_all_at(&buffer[offset..offset + row_bytes], (self.visible + offset) as u64)
                 })
             };
@@ -1070,7 +1191,8 @@ impl Server {
             if self.fb.write_buffer.is_some() { return false; }
             self.fb.follow_pan();
             // SAFETY: Fb::open/follow_pan check the complete visible page.
-            let rgb = unsafe { native_rgb(self.fb.map, self.fb.width as usize, self.fb.height as usize, self.fb.visible, self.fb.stride, self.fb.format) };
+            let rgb = unsafe { native_rgb(self.fb.map, self.fb.cols as usize, self.fb.rows as usize, self.fb.visible, self.fb.stride, self.fb.format) };
+            let rgb = untwist(self.fb.turn, &rgb, (self.fb.width as usize, self.fb.height as usize), self.fb.cols as usize);
             return pocket_ui::screenshot::encode_rgb(self.fb.width, self.fb.height, &rgb)
                 .is_some_and(|png| !path.is_empty() && pocket_ui::fsutil::write_atomic(std::path::Path::new(path), &png).is_ok());
         }
@@ -1677,10 +1799,16 @@ struct Args {
     gl_trust: bool,
     /// `--take`: put fbdev's picture on the panel first (`Fb::take`, dArkOS).
     take: bool,
+    /// `--turn cw|ccw`: a portrait panel used lying down (`Turn`).
+    turn: Turn,
+    /// `--panel WxH`: the panel this board has (fbdev's xres and yres); any other screen ends pocket-fb with the reason, before
+    /// a picture is turned onto it. start.sh passes it with `--turn`: a mode list can be empty, and a screen's virtual size
+    /// holds more pages than one, so start.sh's own check can't tell 720x480 from 720x960.
+    panel: Option<(u32, u32)>,
 }
 
 fn parse_args(args: impl Iterator<Item = String>) -> Result<Args, String> {
-    let mut out = Args { wayland: String::new(), ipc: String::new(), fb: "/dev/fb0".into(), mode: None, vsync: true, bgr: false, picture: None, message: None, ipc_send: None, hold: 5, gl: false, gl_window: "null".into(), gl_trust: false, take: false };
+    let mut out = Args { wayland: String::new(), ipc: String::new(), fb: "/dev/fb0".into(), mode: None, vsync: true, bgr: false, picture: None, message: None, ipc_send: None, hold: 5, gl: false, gl_window: "null".into(), gl_trust: false, take: false, turn: Turn::None, panel: None };
     let mut it = args;
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -1692,6 +1820,16 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Args, String> {
             "--gl" => out.gl = true,
             "--gl-trust" => out.gl_trust = true,
             "--take" => out.take = true,
+            "--panel" => {
+                let v = it.next().ok_or("--panel <w>x<h>")?;
+                let p: Vec<u32> = v.split('x').filter_map(|n| n.parse().ok()).collect();
+                let [w, h] = p[..] else { return Err(format!("--panel {v}")) };
+                out.panel = Some((w, h));
+            }
+            "--turn" => {
+                let v = it.next().ok_or("--turn <cw|ccw>")?;
+                out.turn = Turn::parse(&v).ok_or_else(|| format!("--turn {v}: cw or ccw"))?;
+            }
             "--gl-window" => out.gl_window = it.next().ok_or("--gl-window <null|pbuffer>")?,
             "--picture" => out.picture = Some(it.next().ok_or("--picture <file.png>")?),
             "--message" => out.message = Some(it.next().ok_or("--message <text, | starts a new line>")?),
@@ -1710,9 +1848,17 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Args, String> {
         }
     }
     if out.picture.is_none() && out.message.is_none() && out.ipc_send.is_none() && (out.wayland.is_empty() || out.ipc.is_empty()) {
-        return Err("usage: pocket-fb --wayland <socket> --ipc <socket> [--fb /dev/fb0] [--mode 1024x768x32] [--no-vsync] [--bgr] [--gl] [--gl-trust] [--gl-window null] [--take]".into());
+        return Err("usage: pocket-fb --wayland <socket> --ipc <socket> [--fb /dev/fb0] [--mode 1024x768x32] [--no-vsync] [--bgr] [--gl] [--gl-trust] [--gl-window null] [--take] [--turn cw|ccw] [--panel WxH]".into());
     }
     Ok(out)
+}
+
+/// `--panel`: the screen is the board's panel, or the reason it isn't.
+fn panel_is(fb: &Fb, want: Option<(u32, u32)>) -> Result<(), String> {
+    match want {
+        Some((w, h)) if (fb.cols, fb.rows) != (w, h) => Err(format!("the screen is {}x{}, this board's panel is {w}x{h}", fb.cols, fb.rows)),
+        _ => Ok(()),
+    }
 }
 
 /// `--picture`: as XRGB8888, top left, for `hold` seconds or until a signal; Fb's Drop puts the screen back.
@@ -1913,8 +2059,10 @@ fn run() -> Result<(), String> {
         return ipc_send(socket, command);
     }
     let positioned = args.take && std::env::var_os("POCKET_FB_POSITIONED_WRITE").is_some_and(|v| v == "1");
-    let use_gl = args.gl && !positioned;
-    let mut fb = Fb::open(&args.fb, args.mode, args.vsync, args.bgr, args.take, positioned)?;
+    // The GPU path draws the panel as it is: a turned panel takes the CPU copy.
+    let use_gl = args.gl && !positioned && args.turn == Turn::None;
+    let mut fb = Fb::open(&args.fb, args.mode, args.vsync, args.bgr, args.take, positioned, args.turn)?;
+    panel_is(&fb, args.panel)?;
     if args.take {
         fb.take();
     }
@@ -2092,7 +2240,7 @@ mod tests {
         let dir = tempfile::Builder::new().prefix("pocket-fb-cpu-copy-").tempdir().unwrap();
         let path = dir.path().join("fb");
         std::fs::write(&path, vec![0u8; (sw * sh * 4) as usize]).unwrap();
-        let mut fb = Fb::open(path.to_str().unwrap(), Some((sw, sh, 32)), false, false, false, false).unwrap();
+        let mut fb = Fb::open(path.to_str().unwrap(), Some((sw, sh, 32)), false, false, false, false, Turn::None).unwrap();
         let mut cpu = CpuCopy::default();
         let warm = [0xffff, 0xe000, 0xc000];
         // The screen a fresh copy of each picture makes (the old way: a Frame, a zeroed screen, `blit`).
@@ -2119,6 +2267,75 @@ mod tests {
             assert_eq!(ASKED.with(|a| a.get()), before_this, "frame {seed} asked the heap for memory");
         }
         drop(fb);
+    }
+
+    /// The MiniLoong Pocket 1 on dArkOS (docs/DARKOS.md "Turned panels"): its panel is 720x960 portrait, used lying down;
+    /// dArkOS turns its console with fbcon `rotate:3` and its SDL with RGA's 270°. pocket-fb wrote the clients' pictures
+    /// straight into fb0, so a 960x720 shelf would have been cut and lain on its side. The clients see 960x720 and each
+    /// pixel lands where `Turn::to_panel` says, for both turns, whole screens and smaller pictures alike.
+    #[test]
+    fn a_turned_panel_shows_the_landscape_screen_a_quarter_turned() {
+        // A picture whose every pixel is its own number, onto a panel page with a stride wider than its rows.
+        for turn in [Turn::Cw, Turn::Ccw] {
+            for (w, h, cols, rows) in [(5usize, 3usize, 5usize, 3usize), (5, 3, 4, 2), (5, 3, 1, 3)] {
+                let px: Vec<u8> = (0..w * h).flat_map(|i| [i as u8, (i >> 8) as u8, 7, 0]).collect();
+                let (pw, ph) = (h, w);
+                let out_stride = pw * 4 + 8;
+                let mut out = vec![0xeeu8; out_stride * ph];
+                let mut scratch = Vec::new();
+                turn_into(turn, Format::Bits32 { r: 16, g: 8, b: 0, alpha: 0xff00_0000 }, &px, w * 4, (cols, rows), (w, h), out_stride, &mut scratch, &mut out);
+                for y in 0..h {
+                    for x in 0..w {
+                        let (c, r) = turn.to_panel((x, y), (w, h));
+                        let got = &out[r * out_stride + c * 4..r * out_stride + c * 4 + 4];
+                        if x < cols && y < rows {
+                            assert_eq!(got, [(y * w + x) as u8, 0, 7, 0xff], "{turn:?} {cols}x{rows}: ({x}, {y}) at panel ({c}, {r})");
+                        } else {
+                            assert_eq!(got, [0xee; 4], "{turn:?} {cols}x{rows}: ({x}, {y}) is outside the picture, the panel keeps it");
+                        }
+                    }
+                }
+                assert!(out.chunks(out_stride).all(|row| row[pw * 4..] == [0xee; 8]), "the stride's padding stays untouched");
+                // The rectangle a positioned write sends (RK3326's pwrite) is exactly what the picture covers.
+                let (r0, nr, c0, nc) = turn.panel_rect((cols, rows), (w, h));
+                for y in 0..rows {
+                    for x in 0..cols {
+                        let (c, r) = turn.to_panel((x, y), (w, h));
+                        assert!((r0..r0 + nr).contains(&r) && (c0..c0 + nc).contains(&c), "{turn:?} {cols}x{rows}: ({x}, {y})");
+                    }
+                }
+                assert_eq!(nr * nc, cols * rows, "{turn:?} {cols}x{rows}: no more than the picture");
+            }
+        }
+        // The real panel: 720x960 turned anticlockwise (dArkOS's fbcon rotate:3) is a 960x720 screen; the picture's top left
+        // is the panel's bottom left, its top right the panel's top left (the panel's left edge is the screen's top).
+        let dir = tempfile::Builder::new().prefix("pocket-fb-turn-").tempdir().unwrap();
+        let path = dir.path().join("fb");
+        std::fs::write(&path, vec![0u8; 720 * 960 * 4]).unwrap();
+        let mut fb = Fb::open(path.to_str().unwrap(), Some((720, 960, 32)), false, false, false, false, Turn::Ccw).unwrap();
+        assert_eq!((fb.width, fb.height, fb.cols, fb.rows), (960, 720, 720, 960));
+        let mut pic = vec![0u8; 960 * 720 * 4];
+        let mut put = |x: usize, y: usize, bgr: [u8; 3]| pic[(y * 960 + x) * 4..(y * 960 + x) * 4 + 3].copy_from_slice(&bgr);
+        put(0, 0, [0, 0, 0xff]);
+        put(959, 0, [0, 0xff, 0]);
+        put(0, 719, [0xff, 0, 0]);
+        fb.show(&pic, 960, 720, 960 * 4);
+        let panel = std::fs::read(&path).unwrap();
+        let at = |c: usize, r: usize| &panel[(r * 720 + c) * 4..(r * 720 + c) * 4 + 3];
+        assert_eq!(at(0, 959), [0, 0, 0xff], "top left of the screen: the panel's bottom left");
+        assert_eq!(at(0, 0), [0, 0xff, 0], "top right: the panel's top left");
+        assert_eq!(at(719, 959), [0xff, 0, 0], "bottom left: the panel's bottom right");
+        drop(fb);
+        assert_eq!(untwist(Turn::Ccw, &[1, 2, 3, 4, 5, 6], (2, 1), 1), [4, 5, 6, 1, 2, 3], "a native port's screenshot comes back the right way up");
+        assert_eq!(parse_args(["--wayland", "w", "--ipc", "i", "--turn", "ccw"].map(String::from).into_iter()).map(|a| a.turn), Ok(Turn::Ccw));
+        assert!(parse_args(["--wayland", "w", "--ipc", "i", "--turn", "sideways"].map(String::from).into_iter()).is_err());
+        // Sol's review: a 720x480 screen whose virtual size holds two pages passed start.sh's check as 720x960. pocket-fb
+        // reads fbdev's own xres and yres and refuses it.
+        let args = parse_args(["--wayland", "w", "--ipc", "i", "--panel", "720x960"].map(String::from).into_iter()).unwrap();
+        assert_eq!(args.panel, Some((720, 960)));
+        let fb = Fb::open(path.to_str().unwrap(), Some((720, 960, 32)), false, false, false, false, Turn::Ccw).unwrap();
+        assert!(panel_is(&fb, args.panel).is_ok() && panel_is(&fb, None).is_ok());
+        assert_eq!(panel_is(&fb, Some((720, 480))), Err("the screen is 720x960, this board's panel is 720x480".to_string()));
     }
 
     #[test]

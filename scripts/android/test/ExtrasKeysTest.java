@@ -91,6 +91,77 @@ public final class ExtrasKeysTest {
         for (int close : new int[]{PadChord.BUTTON_B, PadChord.BACK, PadChord.HOME, PadChord.MODE, PadChord.START})
             check(m.press(close) == PadMenu.CLOSE, "closes: " + close);
         for (int row : m.rows) check(!PadMenu.label(row).isEmpty(), "every row has a line: " + row);
+        // Emulator's own menu: its BACK waits like Save/Load until our focused overlay is gone (Mini V2, Android 13, Dolphin:
+        // the BACK sent at once landed in the overlay that was being removed, Dolphin's menu never opened).
+        check(PadMenu.waitMs(PadMenu.EMULATOR_MENU) > 0 && PadMenu.waitMs(PadMenu.EMULATOR_MENU) >= PadMenu.waitMs(PadMenu.SAVE),
+            "Emulator's own menu: BACK waits until our overlay is gone");
+        check(PadMenu.waitMs(PadMenu.SHELF) == 0 && PadMenu.waitMs(PadMenu.CONTINUE) == 0, "Continue and the shelf: at once");
+        check(PadMenu.waitMs(PadMenu.TEACH_SAVE) > PadMenu.waitMs(PadMenu.SAVE), "Teach waits for the mapping page");
+        // PadWatch itself (Sol 28.11.: the constant alone stays green if PadWatch went back to the BACK at once or dropped the
+        // gate): its Emulator's own menu row waits `waitMs` and goes through the same checks as a key press before BACK.
+        try {
+            String w = new String(java.nio.file.Files.readAllBytes(java.nio.file.Paths.get("android/java/xyz/pocketui/app/PadWatch.java")), "UTF-8");
+            int row = w.indexOf("case PadMenu.EMULATOR_MENU:");
+            check(row >= 0 && w.substring(row, w.indexOf('\n', row)).contains("later(wait, () -> emulatorMenu("),
+                "PadWatch: Emulator's own menu waits, then emulatorMenu");
+            int fn = w.indexOf("private void emulatorMenu(");
+            int back = fn < 0 ? -1 : w.indexOf("performGlobalAction(GLOBAL_ACTION_BACK)", fn);
+            String body = back < 0 ? "" : w.substring(fn, back);
+            check(body.contains("gate.mayPress(") && body.contains("gen != action.get()") && body.contains("menu != null")
+                && body.contains("Extras.playingLaunch("), "PadWatch: BACK only after the same gate as a key press");
+            check(w.indexOf("performGlobalAction(GLOBAL_ACTION_BACK)") == back, "PadWatch: no other BACK than emulatorMenu's");
+        } catch (java.io.IOException e) { check(false, "PadWatch.java readable: " + e); }
+
+        // "Play" on the game still running in Dolphin (after Back to the shelf; Mini V2 29.11.2026): CLEAR_TOP put Dolphin's
+        // game list over the running game. The same game in Dolphin starts without it (Android brings the task to the front);
+        // another game, no note, a note of an earlier boot, or an app not checked that way keeps it.
+        int start = 0x10000000 | RunningGame.CLEAR_TOP | 0x1;
+        String dol = "org.dolphinemu.dolphinemu", gc = "/sdcard/ROMs/gc/Mario Kart.iso", melee = "/sdcard/ROMs/gc/Melee.iso", boot = "7";
+        String a1 = RunningGame.after("", dol, gc, boot);
+        check(RunningGame.flags(start, a1, dol, gc, boot) == (start & ~RunningGame.CLEAR_TOP),
+            "the game still running in Dolphin comes to the front (only CLEAR_TOP goes)");
+        check(RunningGame.after(a1, dol, gc, boot).equals(a1), "the same game again: its note stays");
+        check(RunningGame.flags(start, a1, dol, melee, boot) == start, "another game: CLEAR_TOP stays");
+        check(RunningGame.flags(start, "", dol, gc, boot) == start, "no note: CLEAR_TOP stays");
+        check(RunningGame.flags(start, a1, dol, gc, "8") == start, "a note of an earlier boot: CLEAR_TOP stays (no game runs after a restart)");
+        check(RunningGame.flags(start, RunningGame.after("", dol, gc, "-1"), dol, gc, "-1") == start, "no boot count: CLEAR_TOP stays");
+        check(RunningGame.flags(start, RunningGame.after("", "com.retroarch.aarch64", gc, boot), "com.retroarch.aarch64", gc, boot) == start,
+            "an app not checked on a device keeps CLEAR_TOP");
+        // Sol 29.11.: A runs, B is started (Dolphin ignores it), then B again and again: never taken for B running.
+        String n = a1;
+        for (int i = 0; i < 3; i++) {
+            check(RunningGame.flags(start, n, dol, melee, boot) == start, "B while A may run, start " + (i + 1) + ": CLEAR_TOP stays");
+            n = RunningGame.after(n, dol, melee, boot);
+            check(n.equals(RunningGame.kept(RunningGame.UNKNOWN, boot)), "after B: not known which game runs (" + i + ")");
+        }
+        check(RunningGame.flags(start, n, dol, gc, boot) == start && RunningGame.after(n, dol, gc, boot).equals(n),
+            "unknown: A again is no resume either, and it stays unknown this boot");
+        String b1 = RunningGame.after(n, dol, melee, "8");
+        check(b1.equals(RunningGame.kept(RunningGame.note(dol, melee), "8")) && RunningGame.flags(start, b1, dol, melee, "8") == (start & ~RunningGame.CLEAR_TOP),
+            "after a restart the first start is known again");
+        try {
+            String a = new String(java.nio.file.Files.readAllBytes(java.nio.file.Paths.get("android/java/xyz/pocketui/app/PocketActivity.java")), "UTF-8");
+            int fn = a.indexOf("public String launchApp(String path,");
+            String body = fn < 0 ? "" : a.substring(fn, a.indexOf("\n    }\n", fn));
+            check(body.contains("RunningGame.flags(intent.getFlags(),before,app,path0,boot)") && body.contains("game=RunningGame.after(before,app,path0,boot)")
+                && body.contains("Settings.Global.BOOT_COUNT") && body.contains("startActivity(intent);writeSmall(last,game);"),
+                "launchApp: flags and the kept note come from RunningGame with the boot, the note after the start");
+        } catch (java.io.IOException e) { check(false, "PocketActivity.java readable: " + e); }
+
+        // Root removed after "Check root" said yes: a su that can't start forgets the yes; a refusal or a failing command keeps it.
+        check(RootMark.after("yes", null).isEmpty(), "su gone: root is asked again");
+        check(RootMark.after("yes", "exit=1").equals("yes"), "a failing command says nothing about root");
+        check(RootMark.after("no", null).equals("no") && RootMark.after("", null).isEmpty(), "no or not asked stay as they are");
+
+        // RetroArch from the Play Store (SAF mode, 2026) can't open a game by path: the shelf says so instead of a black screen.
+        // A sideloaded 1.22.2 (Mini V2, Android 13: target 28, storage granted) must still start.
+        check(FileAccess.readsPaths(33, 28, true, FileAccess.DEFAULT, false), "a legacy RetroArch with the storage permission reads paths");
+        check(!FileAccess.readsPaths(33, 34, true, FileAccess.DEFAULT, false), "a RetroArch targeting 34 without All files access does not");
+        check(FileAccess.readsPaths(33, 34, false, FileAccess.ALLOWED, false), "All files access reads paths");
+        check(FileAccess.readsPaths(33, 34, false, FileAccess.DEFAULT, true), "All files access by permission (op at default) reads paths");
+        check(!FileAccess.readsPaths(33, 28, false, FileAccess.DEFAULT, false), "no storage permission, no All files access: no");
+        check(FileAccess.readsPaths(28, 34, true, -1, false), "before Android 10 the permission is enough");
+        check(FileAccess.readsPaths(29, 34, true, -1, false), "Android 10 still honours legacy storage for any target (Sol)");
 
         // Keys: F2/F4 for all, keys.txt changes them.
         EmulatorKeys k = EmulatorKeys.of("org.ppsspp.ppsspp", null);
@@ -104,6 +175,7 @@ public final class ExtrasKeysTest {
 
         targetKey();
         launchNoteAndSlot();
+        switchJournal();
 
         // A key meant for an emulator that lands in pocket-ui's own window instead does nothing there (lead, 27.11.2026).
         for (int code = EmulatorKeys.KEYCODE_F1; code <= EmulatorKeys.KEYCODE_F1 + 11; code++) {
@@ -494,6 +566,238 @@ public final class ExtrasKeysTest {
         } catch (java.io.IOException e) {
             throw new AssertionError("launchNoteAndSlot: " + e, e);
         }
+    }
+
+    /** Android's global settings and the journal on disk, as `Extras.setSwitch`/`grant` use them (each call loads it anew). */
+    private static final class Android implements ExtrasJournal.Global {
+        final java.util.Map<String, String> global = new java.util.HashMap<>();
+        java.util.Properties disk = new java.util.Properties();
+        boolean diskFull, unreadable;
+        /** Settings Android refuses to write (a SecurityException). */
+        final java.util.Set<String> refuses = new java.util.HashSet<>();
+
+        /** Someone else (the player in Android) changes a setting right after pocket-ui first read it. */
+        final java.util.Map<String, String> changeAfterRead = new java.util.HashMap<>();
+
+        public String get(String name) {
+            String v = global.get(name);
+            String next = changeAfterRead.remove(name);
+            if (next != null) global.put(name, next);
+            return v;
+        }
+
+        /** Android's putString: false for a setting in `rejects`, a SecurityException for one in `refuses`. */
+        final java.util.Set<String> rejects = new java.util.HashSet<>();
+
+        public boolean put(String name, String value) {
+            if (refuses.contains(name)) throw new SecurityException("refused " + name);
+            if (rejects.contains(name)) return false;
+            global.put(name, value);
+            return true;
+        }
+
+        private java.util.Properties load() {
+            if (unreadable) return null;
+            java.util.Properties p = new java.util.Properties();
+            p.putAll(disk);
+            return p;
+        }
+
+        private boolean save(java.util.Properties p) {
+            if (diskFull) return false;
+            disk = new java.util.Properties();
+            disk.putAll(p);
+            return true;
+        }
+
+        String set(String sw, boolean on) {
+            return ExtrasJournal.set(ExtrasJournal.switchOf(sw), on, load(), this, this::save);
+        }
+
+        String takeBack() {
+            // Not caught: Take back reports a refusal as its answer, it never throws past `Extras.grant`.
+            return ExtrasJournal.takeBack(ExtrasJournal.SWITCHES, load(), this, this::save);
+        }
+
+        boolean on(String sw) { return ExtrasJournal.switchOn(ExtrasJournal.switchOf(sw), this); }
+
+        String awake() { return global.get("stay_on_while_plugged_in"); }
+    }
+
+    /** The switches' Off and the grant's Take back undo only what pocket-ui changed, back to Android's value before it. */
+    private static void switchJournal() {
+        // A refused On leaves no entry Take back could never write: Android still has it, so it goes without a write.
+        Android a = new Android();
+        a.put("heads_up_notifications_enabled", "1");
+        a.rejects.add("heads_up_notifications_enabled");
+        check(!a.set("heads_up", true).isEmpty() && "1".equals(a.get("heads_up_notifications_enabled")), "a refused On is reported");
+        check(a.takeBack().isEmpty() && a.disk.isEmpty(), "Take back after a refused On has nothing to write: " + a.disk);
+        // The same for a refused Off of the player's own Stay awake.
+        a = new Android();
+        a.put("stay_on_while_plugged_in", "7");
+        a.rejects.add("stay_on_while_plugged_in");
+        check(!a.set("awake", false).isEmpty() && "7".equals(a.awake()), "a refused Off is reported, 7 stays");
+        check(a.takeBack().isEmpty() && a.disk.isEmpty(), "Take back after a refused Off has nothing to write: " + a.disk);
+        // A restore Android took but whose journal save failed: the retry writes nothing (the key may be blocked by now).
+        a = new Android();
+        a.put("heads_up_notifications_enabled", "1");
+        check(a.set("heads_up", true).isEmpty(), "pop-ups off");
+        a.diskFull = true;
+        check(!a.takeBack().isEmpty() && "1".equals(a.get("heads_up_notifications_enabled")), "restored, journal not saved: reported");
+        a.diskFull = false;
+        a.rejects.add("heads_up_notifications_enabled");
+        check(a.takeBack().isEmpty() && a.disk.isEmpty(), "the retry drops the entry Android already has: " + a.disk);
+
+        // A partly refused Off of the player's own 0/0/0 keeps the refused scale pending: after the refusal is lifted, On and
+        // Off end all Off (Sol's re-review of e799a56b4: 0/1/1 again).
+        String[] scales = {"window_animation_scale", "transition_animation_scale", "animator_duration_scale"};
+        a = new Android();
+        for (String k : scales) a.put(k, "0");
+        a.rejects.add(scales[0]);
+        check(!a.set("animations", false).isEmpty() && "0".equals(a.get(scales[0])), "a partly refused Off is reported");
+        a.rejects.clear();
+        check(a.set("animations", true).isEmpty() && a.on("animations"), "On after the refusal");
+        check(a.set("animations", false).isEmpty() && !a.on("animations"), "Off");
+        for (String k : scales) check("1".equals(a.get(k)), "every scale Off: " + a.global);
+        check(a.takeBack().isEmpty(), "Take back");
+        for (String k : scales) check("0".equals(a.get(k)), "Take back returns the player's 0s: " + a.global);
+
+        // On decides on one read: a scale the player changes in between is not written over without its old value journaled.
+        String[] anim = {"window_animation_scale", "transition_animation_scale", "animator_duration_scale"};
+        a = new Android();
+        a.put(anim[0], "0");
+        a.put(anim[1], "1");
+        a.put(anim[2], "1");
+        a.changeAfterRead.put(anim[0], "1");
+        a.set("animations", true);
+        check(!"0".equals(a.get(anim[0])) || a.disk.containsKey("global/" + anim[0]),
+            "no write over the player's change without a journal: " + a.global + " " + a.disk);
+
+        // Take back must not end the grant when a restore failed: the journal stays and the row says why (Sol's review).
+        a = new Android();
+        for (String k : anim) a.put(k, "1.0");
+        check(a.set("animations", true).isEmpty(), "animations off");
+        a.refuses.add("window_animation_scale");
+        check(!a.takeBack().isEmpty(), "a refused restore is reported, so the grant is not taken back");
+        check("1.0".equals(a.disk.getProperty("global/window_animation_scale")), "the refused one stays journaled: " + a.disk);
+        a.refuses.clear();
+        a.rejects.add("window_animation_scale");
+        check(!a.takeBack().isEmpty(), "a restore Android answers with false is reported too");
+        check("1.0".equals(a.disk.getProperty("global/window_animation_scale")), "and stays journaled: " + a.disk);
+        a.rejects.clear();
+        check(a.takeBack().isEmpty(), "Take back again once Android allows it");
+        for (String k : anim) check("1.0".equals(a.get(k)), "then 1.0 is back: " + k + "=" + a.get(k));
+        a = new Android();
+        a.put("heads_up_notifications_enabled", "1");
+        check(a.set("heads_up", true).isEmpty(), "pop-ups off");
+        a.unreadable = true;
+        check(!a.takeBack().isEmpty(), "an unreadable journal stops Take back");
+        a.unreadable = false;
+        a.diskFull = true;
+        check(!a.takeBack().isEmpty(), "a journal that can't be updated stops Take back");
+        check(a.disk.containsKey("global/heads_up_notifications_enabled"), "its entry stays");
+
+        // Off must not report success when the journal could not be cleaned up (a later Take back would replay it).
+        a = new Android();
+        a.put("heads_up_notifications_enabled", "1");
+        check(a.set("heads_up", true).isEmpty(), "pop-ups off again");
+        a.diskFull = true;
+        check(!a.set("heads_up", false).isEmpty(), "Off reports the journal it could not update");
+
+        // Stay awake is a charger bitmask: any non-zero value is awake on some charger, only 0 reads Off.
+        for (String v : new String[]{"1", "2", "3", "4", "7"}) {
+            a = new Android();
+            a.put("stay_on_while_plugged_in", v);
+            check(a.on("awake"), "stay_on " + v + " reads On");
+            check(a.set("awake", false).isEmpty() && "0".equals(a.awake()) && !a.on("awake"), "Off ends 0 from " + v);
+            check(a.takeBack().isEmpty() && v.equals(a.awake()), "Take back returns " + v + ": " + a.awake());
+        }
+
+        // Mixed scales (0, 1, 1): the row reads Off; On journals only what it changes, Off leaves the player's 0.
+        a = new Android();
+        a.put(anim[0], "0");
+        a.put(anim[1], "1");
+        a.put(anim[2], "1");
+        check(!a.on("animations"), "mixed scales read Off");
+        check(a.set("animations", true).isEmpty() && a.on("animations"), "On");
+        check(!a.disk.containsKey("global/" + anim[0]), "the scale already 0 is not journaled: " + a.disk);
+        check(a.set("animations", false).isEmpty() && !a.on("animations"), "Off");
+        check("0".equals(a.get(anim[0])) && "1".equals(a.get(anim[1])) && "1".equals(a.get(anim[2])),
+            "Off gives back 0, 1, 1: " + a.global);
+        check(a.takeBack().isEmpty() && "0".equals(a.get(anim[0])), "Take back leaves the player's 0");
+
+        // Take back leaves a switch the user set in Android alone (Mini V2, 0.8.0-android.1: "Stay awake" was on before us).
+        a = new Android();
+        a.put("stay_on_while_plugged_in", "7");
+        a.put("heads_up_notifications_enabled", "1");
+        check(a.on("awake"), "the row reads Android: Stay awake On");
+        check(a.set("heads_up", true).isEmpty() && a.on("heads_up"), "pocket-ui turns pop-ups off");
+        check(a.takeBack().isEmpty(), "Take back succeeds");
+        check("7".equals(a.awake()), "Take back leaves a switch the user set in Android alone: " + a.awake());
+        check("1".equals(a.get("heads_up_notifications_enabled")), "Take back undoes pocket-ui's own switch");
+        check(a.disk.isEmpty(), "nothing left to undo after Take back: " + a.disk);
+
+        // The device's sequence: Android's 7, Off (the player's wish), On, Take back: Android's 7 again.
+        a = new Android();
+        a.put("stay_on_while_plugged_in", "7");
+        check(a.set("awake", false).isEmpty() && !a.on("awake"), "Off on the user's own switch really ends Off: " + a.awake());
+        check(a.set("awake", true).isEmpty() && a.on("awake"), "On again");
+        check(a.takeBack().isEmpty(), "Take back succeeds");
+        check("7".equals(a.awake()), "Off, On, Take back puts back the user's 7: " + a.awake());
+        check(a.on("awake"), "the row reads On after Take back, as Android has it");
+
+        // Cycles on the user's own switch: every Off ends Off, every On ends On, Take back still knows the 7.
+        a = new Android();
+        a.put("stay_on_while_plugged_in", "7");
+        for (int i = 0; i < 3; i++) {
+            check(a.set("awake", false).isEmpty() && !a.on("awake"), "Off ends Off, round " + i + ": " + a.awake());
+            check(a.set("awake", true).isEmpty() && a.on("awake"), "On ends On, round " + i);
+        }
+        check(a.set("awake", false).isEmpty() && !a.on("awake"), "the last Off ends Off");
+        check(a.takeBack().isEmpty(), "Take back succeeds");
+        check("7".equals(a.awake()), "after the cycles Take back puts back 7: " + a.awake());
+
+        // The normal case: pocket-ui turned it on, Off puts back exactly the old value (also one that isn't Android's default).
+        for (String old : new String[]{"0", null}) {
+            a = new Android();
+            if (old != null) a.put("stay_on_while_plugged_in", old);
+            for (int i = 0; i < 2; i++) {
+                check(a.set("awake", true).isEmpty() && a.on("awake"), "On from " + old);
+                check(a.set("awake", false).isEmpty() && !a.on("awake"), "Off from " + old);
+                String want = old == null ? "0" : old;
+                check(want.equals(a.awake()), "Off puts back " + want + ", round " + i + ": " + a.awake());
+                check(a.disk.isEmpty(), "nothing journaled after Off of our own On: " + a.disk);
+            }
+            check(a.takeBack().isEmpty(), "Take back succeeds");
+            check((old == null ? "0" : old).equals(a.awake()), "Take back after Off changes nothing: " + a.awake());
+        }
+
+        // Animations: Android's exact old text back ("1.0"); the user's own 0.0 stays through Take back, Off still ends Off.
+        a = new Android();
+        for (String k : anim) a.put(k, "1.0");
+        check(a.set("animations", true).isEmpty() && a.on("animations"), "animations off");
+        check(a.set("animations", false).isEmpty() && !a.on("animations"), "animations back");
+        for (String k : anim) check("1.0".equals(a.get(k)), "exactly 1.0 back: " + k + "=" + a.get(k));
+        a = new Android();
+        for (String k : anim) a.put(k, "0.0");
+        check(a.on("animations"), "the user's 0.0 reads On");
+        check(a.takeBack().isEmpty(), "Take back succeeds");
+        for (String k : anim) check("0.0".equals(a.get(k)), "Take back leaves the user's 0.0: " + k + "=" + a.get(k));
+        check(a.set("animations", false).isEmpty() && !a.on("animations"), "Off on the user's 0.0 ends Off");
+        check(a.takeBack().isEmpty(), "Take back succeeds");
+        for (String k : anim) check("0.0".equals(a.get(k)), "Take back after Off returns the user's 0.0: " + k + "=" + a.get(k));
+
+        // A stale Off on a switch that already reads Off changes nothing and journals nothing.
+        a = new Android();
+        a.put("heads_up_notifications_enabled", "1");
+        check(a.set("heads_up", false).isEmpty() && "1".equals(a.get("heads_up_notifications_enabled")) && a.disk.isEmpty(),
+            "Off on Off leaves pop-ups as they are");
+
+        // The journal can't be kept: Off on the user's own switch writes nothing (else Take back could never return it).
+        a = new Android();
+        a.put("stay_on_while_plugged_in", "7");
+        a.diskFull = true;
+        check(!a.set("awake", false).isEmpty() && "7".equals(a.awake()), "no journal, no Off: " + a.awake());
     }
 
     private static boolean contains(int[] rows, int row) {

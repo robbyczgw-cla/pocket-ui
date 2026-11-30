@@ -18,6 +18,8 @@ pub(crate) struct AndroidExtrasUi {
     /// The last answer, for the Settings row's value.
     status: Option<Status>,
     page: Option<Page>,
+    /// Which answers count (`ax::Asks`).
+    asks: ax::Asks,
 }
 
 /// Android's answer (`Extras.status`); elsewhere (tests, snapshots) what `POCKETUI_ANDROID_EXTRAS` says.
@@ -28,7 +30,7 @@ fn read_status() -> String {
     return std::env::var(ax::STATUS_ENV).unwrap_or_default();
 }
 
-/// A press of the page carried out by Android ("" when done, else why not; only logged).
+/// A press of the page carried out by Android ("" when done, else why not: logged, and its row says it, `ax::note_for`).
 fn act(what: &str, arg: &str) -> String {
     #[cfg(all(target_os = "android", feature = "handheld"))]
     return super::app_android::extras_action(what, arg);
@@ -39,16 +41,22 @@ fn act(what: &str, arg: &str) -> String {
 impl App {
     /// The answer, after an action when there was one; the overlay's lines go to Java first, in the language now.
     fn android_extras_ask(&mut self, action: Option<(&'static str, String)>) {
+        // A refresh during a press runs after its answer (`Asks`).
+        let Some((page, seq)) = self.android_extras.asks.ask(action.is_some()) else { return };
         if let Some(p) = self.android_extras.page.as_mut() {
             p.busy = true;
         }
         let texts = ax::texts_tsv(pocket_ui::i18n::tr);
+        // The row pressed: what Android could not do is said on it.
+        let pressed = self.android_extras.page.as_ref().map(|p| p.row());
         let waits_for_answer = matches!(action, Some(("shizuku-request", _)));
         let proxy = self.proxy.clone();
         let spawned = std::thread::Builder::new().name("android-extras".into()).spawn(move || {
+            let mut note = None;
             if let Some((what, arg)) = action {
                 let said = act(what, &arg);
                 println!("android extras: {what} {}", if said.is_empty() { "done" } else { said.as_str() });
+                note = pressed.zip(ax::note_for(what, &arg, &said));
             }
             let _ = act("texts", &texts);
             let mut status = read_status();
@@ -61,24 +69,31 @@ impl App {
                     status = read_status();
                 }
             }
-            let _ = proxy.send_event(UserEvent::AndroidExtras(status));
+            let _ = proxy.send_event(UserEvent::AndroidExtras(status, note, (page, seq)));
         });
         if spawned.is_err() {
+            self.android_extras.asks.gone(seq);
             if let Some(p) = self.android_extras.page.as_mut() {
                 p.busy = false;
             }
         }
     }
 
-    pub(crate) fn android_extras_event(&mut self, json: String) {
+    /// Android's answer; `note`: what the press before it could not do, on its row (None: a refresh, or the press worked).
+    pub(crate) fn android_extras_event(&mut self, json: String, note: Option<(ax::Row, &'static str)>, asked: (u64, u64)) {
+        let ax::Answer::Apply { refresh } = self.android_extras.asks.answer(asked.0, asked.1) else { return };
         let status = Status::parse(&json);
         if let Some(p) = self.android_extras.page.as_mut() {
             p.status = Some(status.clone());
+            p.note = note;
             p.busy = false;
             p.sel = p.sel.min(p.rows().len() - 1);
         }
         self.android_extras.status = Some(status);
         self.request_redraw();
+        if refresh && self.android_extras.page.is_some() {
+            self.android_extras_ask(None);
+        }
     }
 
     /// The view is in front again: the page, when open, reads what changed meanwhile.
@@ -96,6 +111,7 @@ impl App {
 
     pub(crate) fn open_android_extras(&mut self) -> Option<SettingsPage> {
         self.android_extras.page = Some(Page::new(self.android_extras.status.clone()));
+        self.android_extras.asks.open();
         self.android_extras_ask(None);
         Some(SettingsPage::AndroidExtras)
     }
@@ -144,8 +160,10 @@ impl App {
         let mut lines: Vec<String> = Vec::new();
         // The ADB line goes after the first sentence ("… then type this line:"), before what comes after typing it.
         let mut split = usize::MAX;
+        // After the note's lines (`note_lines`), which come first.
+        let lead_in = page.note_lines().len() + 1;
         for (i, l) in page.describe().into_iter().enumerate() {
-            if i == 1 {
+            if i == lead_in {
                 split = lines.len();
             }
             lines.extend(self.text.wrap_prose(Face::Body, NU_SMALL, l, text_w));

@@ -57,7 +57,8 @@ impl NetSources {
         NetSources {
             journal,
             nm_dir: "/storage/.config/NetworkManager/system-connections".into(),
-            nmcli: ["nmcli", "-t", "-f", "NAME,UUID,TYPE", "con", "show"].map(String::from).into(),
+            // No NetworkManager where ConnMan has Wi-Fi (`wifi::connman_only`, AURKNIX): its journal still comes in.
+            nmcli: if crate::wifi::connman_only() { Vec::new() } else { ["nmcli", "-t", "-f", "NAME,UUID,TYPE", "con", "show"].map(String::from).into() },
             iwd_dir: "/storage/.cache/iwd".into(),
         }
     }

@@ -22,9 +22,10 @@
 //!   `<name>.old` (replacing the one before) and a new one starts.
 //! * **Fsync without wearing the card.** Lines are written to the page cache every second, in one `write` per
 //!   file, and fsynced every [`SYNC_EVERY`] (the sensors and `net.log` every [`SENSORS_SYNC_EVERY`]), only when there is something new,
-//!   and at once after a kernel line of level warning or worse, which is what comes before a freeze. An idle device
-//!   syncs one file every 15 s: 5 760 syncs a day, an estimate of a few tens of MB of physical writes (a sample is
-//!   150 bytes, but a card writes a page and a journal block for it). Not measured on the device.
+//!   and at once after a kernel line of level warning or worse, which is what comes before a freeze — then rate-limited
+//!   to at most once every [`URGENT_SYNC_COOLDOWN`] (batched) so a kernel error flood never hammers the card with fsyncs.
+//!   An idle device syncs one file every 15 s: 5 760 syncs a day, an estimate of a few tens of MB of physical writes
+//!   (a sample is 150 bytes, but a card writes a page and a journal block for it). Not measured on the device.
 //! * **Clean exit.** A logger that is asked to stop (SIGTERM: shutdown, restart) writes `clean-exit`, and so does
 //!   pocket-ui right before its own power off or restart command and when it leaves dArkOS for EmulationStation
 //!   (`mark_clean`: only ROCKNIX's launcher starts the logger). A boot
@@ -68,6 +69,8 @@ pub const SAMPLE_EVERY: Duration = Duration::from_secs(5);
 pub const SYNC_EVERY: Duration = Duration::from_secs(5);
 /// A sample is a line of about 200 bytes and the trend is what matters: fsynced every third one.
 pub const SENSORS_SYNC_EVERY: Duration = Duration::from_secs(15);
+/// Minimum gap between immediate urgent fsyncs so a kernel error flood batches instead of hammering the card.
+pub const URGENT_SYNC_COOLDOWN: Duration = Duration::from_secs(2);
 /// Not more than this many wake-ups a second while the kernel is chatty.
 const MIN_STEP_GAP: Duration = Duration::from_millis(100);
 /// What one tick reads of the log at most (the rest follows on the next ones).
@@ -84,6 +87,8 @@ pub struct Rolling {
     file: Option<File>,
     size: u64,
     dirty: bool,
+    #[cfg(test)]
+    sync_count: usize,
 }
 
 impl Rolling {
@@ -98,6 +103,8 @@ impl Rolling {
             file: None,
             size,
             dirty: false,
+            #[cfg(test)]
+            sync_count: 0,
         }
     }
 
@@ -134,6 +141,10 @@ impl Rolling {
         if self.dirty {
             if let Some(f) = &self.file {
                 let _ = f.sync_data();
+                #[cfg(test)]
+                {
+                    self.sync_count += 1;
+                }
             }
             self.dirty = false;
         }
@@ -142,6 +153,11 @@ impl Rolling {
     #[cfg(test)]
     fn dirty(&self) -> bool {
         self.dirty
+    }
+
+    #[cfg(test)]
+    fn sync_count(&self) -> usize {
+        self.sync_count
     }
 }
 
@@ -665,6 +681,10 @@ pub struct Daemon {
     next_sample: Instant,
     next_sync: Instant,
     next_sensors_sync: Instant,
+    /// Earliest time another immediate urgent fsync may run (`None` before the first urgent sync).
+    next_urgent_sync: Option<Instant>,
+    /// True when an urgent kernel line arrived during cooldown and still needs a bundled sync.
+    urgent_pending: bool,
 }
 
 impl Daemon {
@@ -695,6 +715,8 @@ impl Daemon {
             next_sample: now,
             next_sync: now + SYNC_EVERY,
             next_sensors_sync: now + SENSORS_SYNC_EVERY,
+            next_urgent_sync: None,
+            urgent_pending: false,
         }
     }
 
@@ -706,7 +728,12 @@ impl Daemon {
     /// How long to sleep from `now` until there is something to do: never longer than [`TICK`] (the log in RAM has no
     /// notification) and never a busy loop.
     pub fn poll_timeout(&self, now: Instant) -> Duration {
-        let due = self.next_sample.min(self.next_sync).min(self.next_sensors_sync);
+        let mut due = self.next_sample.min(self.next_sync).min(self.next_sensors_sync);
+        if self.urgent_pending {
+            if let Some(u) = self.next_urgent_sync {
+                due = due.min(u);
+            }
+        }
         due.saturating_duration_since(now).min(TICK).max(MIN_STEP_GAP)
     }
 
@@ -773,9 +800,15 @@ impl Daemon {
             self.sensors.append(&sensors_line(&self.src.sysfs, &self.src.battery, wall, uptime));
         }
 
-        // A kernel warning is what a freeze announces itself with: everything goes to the card now.
+        // A kernel warning is what a freeze announces itself with: sync immediately, then limit urgent-triggered
+        // syncs to at most once every URGENT_SYNC_COOLDOWN (batched) so a kernel error flood cannot hammer the
+        // card; Rolling::roll() and finish() still sync independently.
         if urgent {
+            self.urgent_pending = true;
+        }
+        if self.urgent_pending && self.next_urgent_sync.is_none_or(|due| now >= due) {
             self.sync_all(now);
+            self.next_urgent_sync = Some(now + URGENT_SYNC_COOLDOWN);
             return;
         }
         if now >= self.next_sync {
@@ -797,6 +830,7 @@ impl Daemon {
         self.net.sync();
         self.next_sync = now + SYNC_EVERY;
         self.next_sensors_sync = now + SENSORS_SYNC_EVERY;
+        self.urgent_pending = false;
     }
 
     /// Asked to stop: takes the last lines, fsyncs, and leaves the `clean-exit` marker.
@@ -1394,6 +1428,61 @@ mod tests {
         assert!(d.kernel.dirty());
         d.step(t0 + Duration::from_secs(8), 9);
         assert!(!d.kernel.dirty(), "{SYNC_EVERY:?} after the last sync");
+    }
+
+    #[test]
+    fn a_kernel_error_flood_is_batched_behind_the_urgent_sync_cooldown() {
+        let r = rig("urgent-flood");
+        let t0 = Instant::now();
+        let mut d = Daemon::open(&r.logs, r.src.clone(), FILE_CAP, t0);
+
+        // 1 000 KERN_ERR lines across 100 steps at MIN_STEP_GAP (100 ms): 10 s of sustained error flood.
+        let mut seq = 1u64;
+        for step in 0..100u64 {
+            let mut batch = String::new();
+            for _ in 0..10 {
+                batch.push_str(&format!("3,{seq},{},-;devfreq gpu: dvfs failed (-5)\n", seq * 1000));
+                seq += 1;
+            }
+            append(&r.src.kmsg, &batch);
+            d.step(t0 + Duration::from_millis(step * 100), 1 + step / 10);
+            if step == 0 {
+                assert_eq!(d.kernel.sync_count(), 1, "first urgent error syncs immediately");
+                assert!(!d.kernel.dirty());
+            } else if step == 19 {
+                // At t = 1.9 s, next_sample/next_sync are at 5.0 s and next_sensors_sync at 15.0 s;
+                // only next_urgent_sync (2.0 s) can pull poll_timeout() down to 100 ms.
+                assert_eq!(
+                    d.poll_timeout(t0 + Duration::from_millis(1_900)),
+                    Duration::from_millis(100),
+                    "poll_timeout must wake for the pending urgent sync at 2.0 s"
+                );
+            }
+        }
+
+        // t = 0.0, 2.0, 4.0, 6.0, 8.0 s -> 5 batched syncs during the 9.9 s flood (old code: 100 syncs).
+        assert_eq!(d.kernel.sync_count(), 5, "flood must stay capped at 1 sync per {URGENT_SYNC_COOLDOWN:?}");
+        assert!(d.kernel.dirty(), "lines from 8.1..9.9 s wait for the 10.0 s cooldown boundary");
+
+        // Once cooldown expires at t = 10.0 s, the deferred urgent lines flush without needing another error
+        // and before SYNC_EVERY (5 s).
+        assert!(d.poll_timeout(t0 + Duration::from_millis(9_900)) <= Duration::from_millis(100));
+        d.step(t0 + Duration::from_secs(10), 11);
+        assert!(!d.kernel.dirty(), "deferred urgent lines sync as soon as cooldown expires");
+        assert_eq!(d.kernel.sync_count(), 6);
+
+        // Every single line reached kernel.log despite batching.
+        let written = read(&r.logs.join(KERNEL_LOG)).lines().count();
+        assert_eq!(written, 1000, "all 1000 KERN_ERR lines must be kept");
+
+        // Even during an active cooldown window, finish() still flushes everything before exiting.
+        append(&r.src.kmsg, &format!("3,{seq},{},-;final error before stop\n", seq * 1000));
+        d.step(t0 + Duration::from_millis(10_100), 11);
+        assert!(d.kernel.dirty(), "100 ms after last urgent sync is inside cooldown");
+        assert_eq!(d.kernel.sync_count(), 6);
+        d.finish(t0 + Duration::from_millis(10_200), 12);
+        assert!(!d.kernel.dirty(), "finish() always syncs pending urgent lines");
+        assert_eq!(d.kernel.sync_count(), 7);
     }
 
     #[test]

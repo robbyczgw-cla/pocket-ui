@@ -253,3 +253,17 @@ fn the_category_row_stays_put_in_androids_handheld_view() {
     }
     check_all(&card, combos);
 }
+
+#[test]
+fn rg556_without_a_backlight_has_no_brightness_slider() {
+    let card = Card::new();
+    let wl = card.wl();
+    for (board, android, expected) in [("rg556", "0", false), ("miniv2", "0", true), ("rg556", "1", true)] {
+        for page in ["settings:2", "sys:quick"] {
+            let state = format!("{page}:device={board}");
+            let placed = paint(card.dir.path(), wl.as_deref(), &state, &[("POCKETUI_LANG", "en"), ("POCKETUI_ANDROID_PROFILE", android)]);
+            assert!(placed.iter().any(|(_, s)| s == "Volume"), "{state}: expected the level controls");
+            assert_eq!(placed.iter().any(|(_, s)| s == "Brightness"), expected, "{state}, android={android}");
+        }
+    }
+}

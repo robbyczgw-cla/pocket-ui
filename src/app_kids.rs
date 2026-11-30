@@ -181,6 +181,8 @@ impl App {
         self.prev_sel = 0;
         self.sys.kids_volume_enter(self.kids.cfg.volume, &self.data_dir);
         self.kids_doors(true);
+        // An unset R36S PSP game routes to pocket-core inside the mode (`app_emu_choice::kids_inputs`): its open case too.
+        self.frozen_refresh();
         if !std::mem::replace(&mut self.kids.ticking, true) {
             let proxy = self.proxy.clone();
             std::thread::spawn(move || loop {
@@ -207,6 +209,9 @@ impl App {
         self.rebuild();
         self.sel = Item::first_row(&self.items);
         self.prev_sel = self.sel;
+        // Back to the shelf's routes (`app_emu_choice::kids_inputs`): a moment only the mode's pocket-core start can resume
+        // shows no open case here.
+        self.frozen_refresh();
         self.cabinet_frozen_changed();
     }
 
@@ -222,7 +227,9 @@ impl App {
         let (mut out, mut left_out) = (Vec::new(), 0);
         for sys in self.systems.iter().filter(|s| !self.hidden.contains(&s.name)) {
             for g in &sys.games {
-                let (emulator, core) = self.route(sys, Some(&g.path), true);
+                // As the game will start inside the mode (`resolve_runner_for` with `kids`).
+                let r = self.resolve_runner_for(sys, Some(&g.path), true, true).runner;
+                let (emulator, core) = (r.emulator, r.core);
                 let keeps = kids::route_keeps_moment(&sys.name, &emulator, &core, &g.path, kids_hosted(&sys.name));
                 match keeps {
                     Some(keeps) => out.push(Pick { system: sys.name.clone(), name: g.name.clone(), path: g.path.clone(), own_saves: !keeps }),

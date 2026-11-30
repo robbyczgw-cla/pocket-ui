@@ -234,13 +234,22 @@ pub unsafe fn parse_v2(raw: *const RawV2) -> (Vec<Category>, Vec<OptionDef>) {
 
 /// PSP defaults on the Brick card (`curation`).
 pub const BRICK_PPSSPP: &[(&str, &str)] = &[
-    ("ppsspp_frameskip", "1"),
+    ("ppsspp_frameskip", "disabled"),
     ("ppsspp_frameskiptype", "Number of frames"),
     ("ppsspp_auto_frameskip", "disabled"),
     ("ppsspp_internal_resolution", "480x272"),
     ("ppsspp_cpu_core", "JIT"),
     ("ppsspp_fast_memory", "enabled"),
+    PPSSPP_GL,
 ];
+
+/// PSP everywhere pocket-core runs on Linux (`curation`): PPSSPP draws with OpenGL (ES), the only hardware context pocket-core
+/// gives a core (`hw_render`). ROCKNIX's RetroArch options set "vulkan" on RK3566 (retroarch-core-options.cfg), pocket-core
+/// reads those for 3D cores (`hw_render::retroarch_options`), and with "vulkan" PPSSPP asks only for Vulkan, gets a refusal
+/// ("[hw] refused context type 6") and draws in software: 18 instead of 59 fps on the RG556 with an RK3566 card (28.11.2026).
+/// A curated key keeps the RetroArch value out (`filter_retroarch`), `BINDING` a value saved for a game or console from the
+/// time the row was shown. Hidden: "vulkan" ends in software.
+pub const PPSSPP_GL: (&str, &str) = ("ppsspp_backend", "opengl");
 
 /// N64 defaults on the Brick card (`curation`).
 pub const BRICK_MUPEN64: &[(&str, &str)] =
@@ -501,12 +510,16 @@ pub fn curation(core: &str) -> Curation {
         // (720x1080, each screen 2.8x); R3 cycles to side by side (the standalone melonDS layout) and to
         // each screen alone. Touch: right stick moves the pointer, R2 touches (or the touch screen).
         // Controls adds remappable DS actions; on a pad without sticks L2 toggles stylus and R2 cycles layouts.
-        // PSP on the TrimUI Brick and Smart Pro (one card, A133P): PPSSPP at full rate is too slow there; Chinatown Wars plays
-        // "okay" with Frameskip 1 (Alex, 20.11.2026). The rest are the speed side of every knob, written out so a RetroArch
-        // file under them can't take them back (`retroarch_options` skips curated keys): the PSP's own 480x272, the JIT, fast
-        // memory. Defaults only: a value chosen in Options › Emulator wins. Auto frameskip stays off: it skips by the wall
-        // clock, and the player paces the core itself.
-        "ppsspp" if cfg!(feature = "brick") => Curation { defaults: BRICK_PPSSPP, ..Curation::default() },
+        // PSP on the TrimUI Brick and Smart Pro (one card, A133P): Frameskip stays off (disabled) with the PSP's own
+        // 480x272, JIT and fast memory. Measured on the Brick in GTA: Chinatown Wars 3D city (29.11.2026): frameskip=1
+        // dropped it to 15.0 visible fps (57.3 ms core p50, 22,063 active dropped audio frames in 60 s), while
+        // frameskip=disabled held full 30 real game fps / 60 Hz paced (8.9 ms core p50, 0 missed refreshes in steady
+        // state, 0 ALSA xruns, 0 active dropped audio frames). Defaults only: a value chosen in Options › Emulator wins.
+        // Auto frameskip stays off: it skips by the wall clock, and the player paces the core itself.
+        "ppsspp" if cfg!(feature = "brick") => Curation { defaults: BRICK_PPSSPP, hidden: &["ppsspp_backend"], only: &[] },
+        // PSP on every other Linux handheld, the small chips (H700, RK3566, RK3326) included since 0.8.1: OpenGL (ES) only
+        // (`PPSSPP_GL`), the core's own speed defaults otherwise.
+        "ppsspp" => Curation { defaults: &[PPSSPP_GL], hidden: &["ppsspp_backend"], only: &[] },
         // N64 on the TrimUI Brick and Smart Pro (A133P, PowerVR GE8300). GLideN64 copies every picture back into the N64's memory
         // by default ("Async"): on this GPU that cost about 2.7 ms a frame, and with the picture on the screen directly
         // (`brick_gles`, the direct way) what it copied back showed as old pictures and noise in the black frame around the
@@ -559,6 +572,9 @@ pub fn android_curation(core: &str) -> Curation {
         // Android already clocks retro_run and presentation. Yaba's busy-wait limiter
         // otherwise consumes the paint budget: 60 core pictures became 15 presentations/s.
         "yabasanshiro" => Curation { defaults: &[("yabasanshiro_frameskip", "disabled")], ..curation(core) },
+        // PSP on Android keeps the core's own choice: Android's player says it prefers GLES 3 (`android_hw_render`), and the
+        // pinned core is built for GLES only (cores.lock.json), so "auto" already draws with GLES there.
+        "ppsspp" => Curation::default(),
         // A locked 30/20-Hz title can emit more than one vblank's sound per retro_run.
         // Let the core report that cadence instead of running its game and PCM at twice speed.
         // An explicit disabled setting still wins for games with an unlocked frame rate.
@@ -699,12 +715,22 @@ pub struct OptionSet {
     pub row_decides: Vec<&'static str>,
 }
 
+/// Curated values no saved choice overrides: the menu has no row for them, and every other value breaks the game. Only where
+/// the curation sets the key (Android's PPSSPP keeps its own choice).
+const BINDING: &[&str] = &[PPSSPP_GL.0];
+
+/// The saved values without the ones `BINDING` makes ours. Their files stay as they are.
+fn unbound(curation: &Curation, saved: &[(String, String)]) -> HashMap<String, String> {
+    let binds = |k: &str| BINDING.contains(&k) && curation.defaults.iter().any(|(c, _)| *c == k);
+    saved.iter().filter(|(k, _)| !binds(k)).cloned().collect()
+}
+
 impl OptionSet {
     pub fn new(curation: Curation, saved: &[(String, String)]) -> Self {
         OptionSet {
             curated: curation.defaults.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
+            saved: unbound(&curation, saved),
             curation,
-            saved: saved.iter().cloned().collect(),
             ..Default::default()
         }
     }
@@ -789,7 +815,7 @@ impl OptionSet {
     /// Back to default + the given saved values (the pause menu's Restore defaults or a reload after saving).
     /// Returns true when any value changed.
     pub fn reload(&mut self, saved: &[(String, String)]) -> bool {
-        self.saved = saved.iter().cloned().collect();
+        self.saved = unbound(&self.curation, saved);
         let mut any = false;
         let wanted: Vec<(String, String)> = self
             .options
@@ -887,6 +913,11 @@ pub struct CoreOptionsFile {
     pub options: Vec<FileOption>,
     #[serde(default)]
     pub controls: ControlsFile,
+    /// Visible options where RetroArch's underlay (`retroarch-core-options.cfg` / `<Core>.opt`) supplies a valid
+    /// value different from `option.default`. Without an explicit saved `opt.<key>`, pocket-core would import
+    /// that RetroArch value again on the next start instead of keeping `option.default`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub retroarch_underlay: BTreeMap<String, String>,
 }
 
 /// A line of the pause menu's Emulator page: one of the core's categories (a page of its own) or an option. The page
@@ -970,6 +1001,63 @@ impl CoreOptionsFile {
         let file: CoreOptionsFile = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
         (file.rom == rom.to_string_lossy()).then_some(file)
     }
+
+    /// Value pocket-core reloads for `option` when `opt.<key>` is absent from saved settings:
+    /// RetroArch's underlay value when one applies, else `option.default` (cold start may also apply
+    /// per-title defaults from `GAME_DEFAULTS` beneath RetroArch).
+    pub fn effective_default<'a>(&'a self, option: &'a FileOption) -> &'a str {
+        self.retroarch_underlay.get(&option.key).map_or(option.default.as_str(), String::as_str)
+    }
+}
+
+/// Keys pocket-core must not inherit from RetroArch's option files (`retroarch-core-options.cfg` /
+/// `<Core>.opt`), even when they are not in `curation(core).defaults`.
+///
+/// ROCKNIX's RK3566 `retroarch-core-options.cfg` sets `ppsspp_frameskip=1`, `ppsspp_auto_frameskip=enabled`,
+/// `ppsspp_frameskip_type="Number of frames"` and `ppsspp_frame_duplication=disabled`. In PPSSPP's libretro core
+/// (`Core/HLE/sceDisplay.cpp`), disabling frame duplication or enabling frameskip suppresses `duplicateFrames`,
+/// while `libretro/libretro.cpp` never calls `g_frameTiming.PostSubmit()`, so 30 fps games run at 200% (up to
+/// 400%) speed at 60 Hz. Deliberate pocket-ui defaults (such as `BRICK_PPSSPP`) and explicit saved `opt.*`
+/// choices still apply.
+pub fn retroarch_ignored(core: &str, key: &str) -> bool {
+    core == "ppsspp"
+        && matches!(
+            key,
+            "ppsspp_frameskip"
+                | "ppsspp_auto_frameskip"
+                | "ppsspp_frameskiptype"
+                | "ppsspp_frameskip_type"
+                | "ppsspp_frame_duplication"
+        )
+}
+
+/// Filters RetroArch options for `core` before placing them beneath saved settings: removes keys covered by
+/// `curation(core).defaults` and keys rejected by `retroarch_ignored`.
+pub fn filter_retroarch(core: &str, raw: Vec<(String, String)>) -> Vec<(String, String)> {
+    let curated = curation(core).defaults;
+    raw.into_iter()
+        .filter(|(k, _)| !curated.iter().any(|(c, _)| c == k) && !retroarch_ignored(core, k))
+        .collect()
+}
+
+/// 3D cores run with the options RetroArch's setup gave them (resolution factor, renderer, ...), the lowest layer:
+/// curated defaults and ignored keys were already left out of `ra` (`filter_retroarch`), and this skips keys
+/// already set in `above` (the user's saved values, the system's required options, pocket-ui rows).
+pub fn retroarch_beneath(ra: &[(String, String)], above: &[(&str, &str)]) -> Vec<(String, String)> {
+    ra.iter().filter(|(k, _)| !above.iter().any(|(a, _)| a == k)).cloned().collect()
+}
+
+/// Visible options where RetroArch's underlay (`ra_options`, last value wins like `OptionSet`) supplies a valid
+/// value different from `option.default`.
+pub fn retroarch_underlay(options: &[FileOption], ra_options: &[(String, String)]) -> BTreeMap<String, String> {
+    let ra: HashMap<&str, &str> = ra_options.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    options
+        .iter()
+        .filter_map(|o| {
+            let v = *ra.get(o.key.as_str())?;
+            (v != o.default && o.values.iter().any(|fv| fv.value == v)).then(|| (o.key.clone(), v.to_string()))
+        })
+        .collect()
 }
 
 /// `opt.<key>` entries of a settings map, as (key, value) pairs.
@@ -1173,20 +1261,20 @@ mod tests {
 
     #[cfg(feature = "brick")]
     #[test]
-    fn brick_psp_starts_with_frameskip_one_at_1x_on_the_jit_and_the_players_choice_wins() {
+    fn brick_psp_starts_with_frameskip_disabled_at_1x_on_the_jit_and_the_players_choice_wins() {
         let mut o = OptionSet::new(curation("ppsspp"), &[]);
         o.declare(vec![], ppsspp_defs());
-        for (key, value) in [("ppsspp_frameskip", "1"), ("ppsspp_frameskiptype", "Number of frames"), ("ppsspp_auto_frameskip", "disabled"),
+        for (key, value) in [("ppsspp_frameskip", "disabled"), ("ppsspp_frameskiptype", "Number of frames"), ("ppsspp_auto_frameskip", "disabled"),
                              ("ppsspp_internal_resolution", "480x272"), ("ppsspp_cpu_core", "JIT"), ("ppsspp_fast_memory", "enabled")] {
             assert_eq!(o.get(key), Some(value), "{key}");
             assert_eq!(o.def(key).unwrap().default, value, "{key}: Restore defaults comes back here");
             assert!(o.snapshot().1.iter().any(|s| s.key == key), "{key} stays in Options › Emulator");
         }
         // Chosen in Options › Emulator (saved for the game or the console): that value, not ours.
-        let saved = [("ppsspp_frameskip".to_string(), "disabled".to_string()), ("ppsspp_cpu_core".to_string(), "IR JIT".to_string())];
+        let saved = [("ppsspp_frameskip".to_string(), "1".to_string()), ("ppsspp_cpu_core".to_string(), "IR JIT".to_string())];
         let mut o = OptionSet::new(curation("ppsspp"), &saved);
         o.declare(vec![], ppsspp_defs());
-        assert_eq!((o.get("ppsspp_frameskip"), o.get("ppsspp_cpu_core")), (Some("disabled"), Some("IR JIT")));
+        assert_eq!((o.get("ppsspp_frameskip"), o.get("ppsspp_cpu_core")), (Some("1"), Some("IR JIT")));
         assert_eq!(o.get("ppsspp_internal_resolution"), Some("480x272"));
     }
 
@@ -1235,8 +1323,36 @@ mod tests {
         let mut o = OptionSet::new(curation("ppsspp"), &[]);
         o.declare(vec![], ppsspp_defs());
         assert_eq!(o.get("ppsspp_frameskip"), Some("disabled"));
-        assert!(curation("ppsspp").defaults.is_empty());
+        assert_eq!(curation("ppsspp").defaults, [PPSSPP_GL], "only the renderer (`PPSSPP_GL`), none of the Brick's speed knobs");
         assert!(android_curation("ppsspp").defaults.is_empty());
+    }
+
+    /// PSP draws with OpenGL (ES) on every Linux handheld, the Brick card included (`PPSSPP_GL`); Android keeps the core's own
+    /// "auto", which already gives GLES there (`android_curation`).
+    #[test]
+    fn psp_backend_is_opengl_on_linux_and_the_cores_own_on_android() {
+        assert!(curation("ppsspp").defaults.contains(&PPSSPP_GL), "Linux, Brick card or not");
+        assert!(!curation("ppsspp").shows("ppsspp_backend"));
+        assert!(android_curation("ppsspp").defaults.iter().all(|(k, _)| *k != "ppsspp_backend"), "Android: unchanged");
+        assert!(android_curation("ppsspp").shows("ppsspp_backend"), "Android: unchanged");
+    }
+
+    /// Options › Emulator used to show PPSSPP's Backend row, so a game or console can have `ppsspp_backend = vulkan` saved
+    /// (Sol review 28.11.2026). On Linux that value must not come back, at the start or on a reload (Restore defaults, a
+    /// changed setting): the PSP would draw in software. On Android a saved value still counts as before.
+    #[test]
+    fn a_psp_backend_saved_before_the_row_was_hidden_gives_way_to_opengl_on_linux() {
+        let backend = || vec![def("ppsspp_backend", &["auto", "opengl", "vulkan"]), def("ppsspp_cpu_core", &["JIT", "IR JIT"])];
+        let saved = [("ppsspp_backend".to_string(), "vulkan".to_string()), ("ppsspp_cpu_core".to_string(), "IR JIT".to_string())];
+        let mut o = OptionSet::new(curation("ppsspp"), &saved);
+        o.declare(vec![], backend());
+        assert_eq!(o.get("ppsspp_backend"), Some("opengl"), "at the start");
+        assert_eq!(o.get("ppsspp_cpu_core"), Some("IR JIT"), "every other saved choice still counts");
+        o.reload(&saved);
+        assert_eq!(o.get("ppsspp_backend"), Some("opengl"), "after a reload");
+        let mut a = OptionSet::new(android_curation("ppsspp"), &saved);
+        a.declare(vec![], backend());
+        assert_eq!(a.get("ppsspp_backend"), Some("vulkan"), "Android: unchanged");
     }
 
     #[test]
@@ -1330,6 +1446,7 @@ mod tests {
                 ..Default::default()
             }],
             controls: Default::default(),
+            retroarch_underlay: Default::default(),
         };
         assert!(file.write(&path));
         assert_eq!(CoreOptionsFile::read(&path, Path::new("/roms/gbc/a.gbc")), Some(file));

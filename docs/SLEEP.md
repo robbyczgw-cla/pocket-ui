@@ -21,6 +21,10 @@
 ## ROCKNIX on SM8250 today
 - The default is real suspend: no SM8250 `030-suspend_mode` quirk → `suspendmode mem`, logind `HandlePowerKey=suspend`. [V] (SM8550/SM8650 set `off`: "Sleep is currently broken")
 - `rocknix-fake-suspend` exits immediately unless suspend mode is `off`. Its 900 s auto-shutdown saves **no** state. [V] rocknix-fake-suspend:369-400
+- With suspend mode `off` (SM8550/SM8650 by ROCKNIX's quirk, the RG556 by our card) it runs on every power press
+  (`input_sense`) and grabs every input device (`evtest --grab`), parks CPUs 1-7 and turns the backlight off: pocket-ui
+  then gets no key at all (RG556 29.11.2026: frozen right after the power menu opened). pocket-ui OS therefore sets
+  ROCKNIX's own switch `system.suspend.enable=0` once it holds the power key (below, "Power menu").
 - Its backlight-off only sets DCS brightness 0 on the ch13726a; the panel and DSI stay powered. [I]
 - Mainline SM8250 has s2idle only (PSCI-OSI cluster states), so check `/sys/power/mem_sleep` on the device. [I]
 - Comparable data (SM8550, PR #3126): real suspend costs **4–5 %/h** because RPMh rails never collapse (Wi-Fi vote, ADSP wakes, TSENS, fan tach IRQs). [V]
@@ -295,8 +299,23 @@ amixer -c 0 -M set "${DEVICE_AUDIO_MIXER}" ${DEVICE_VOLUME}%
 - **Long press**: the menu opens while the key is still held (the event loop's timer, `Sleep::tick`); the
   release after that does nothing. With "Hold: Sleep" the long press sleeps instead, at the release
   (`powerkey::Step::LongEnd`), so no key event arrives while the system suspends. The press that woke the device (1.5 s
-  guard) and its release are ignored as before. A second power press with the menu open closes it
-  (`powerkey::Gate::menu_open`), as does B.
+  guard) and its release are ignored as before. B closes the open menu.
+- **Power key inside the open menu** (2026-11-29, RG556: the D-pad came through InputPlumber, which hung behind a
+  stuck PMIC, while the power key from gpio-keys still came; there was no way to Restart): a press that begins with
+  the menu open (`powerkey::Gate::menu_open`) belongs to the menu, whatever Short press and Hold say. Short =
+  `Step::MenuNext` (next entry, wrapping); held for `LONG_PRESS` = `Step::MenuHeld` while still down (the selected
+  line reads "Let go to confirm", `PowerMenu::armed`), and the release = `Step::MenuRun` (the selected entry runs, as
+  A does), so no key event arrives while the system suspends or shuts down. `Sleep::take_menu_key` hands them to
+  `Sys::power_key`. The press that opened the menu stays its opener (`LongEnd` at the release: nothing runs). Only
+  where the key is ours (`Sleep::power_key_ours`: ROCKNIX with the logind inhibitor, dArkOS's evdev grab, the
+  Brick's own card via `POCKETUI_POWER_KEY`); there the hint bar shows `POWER Next, hold: OK`
+  (`Sys::power_key_steps`). Where it is not (NextUI's Brick, logind without the inhibitor) the press still reaches
+  the menu and closes it, as before; Android's power key is Android's and its handheld view has no power menu.
+  Guards (Sol review 29.11.): `MenuKey::Run` runs only while the menu is armed (a pad move or a new menu takes it
+  back); a release that comes before `MenuHeld` could be told is `MenuRunLate` and runs what is selected; a closed
+  or newly opened menu drops an old menu press (`Sleep::power_menu_closed`); the release `pad::Mux` makes up for a
+  device that went away is dropped in `app_players` (`Sleep::power_key_lost`), and the evdev reader sends none for
+  the power key; a sleep disarms the menu.
 - The menu (`Screen::Power` in `quick.rs`, painted by `quick_paint.rs`) lists Sleep, Restart, Power off, Restart
   pocket-ui and, only where `Hw::boot_menu_supported()`, Restart to boot menu. Each entry has a drawn mark (moon, round
   arrow, power symbol, three spines, three lines: `power_menu::Mark`) and a line under it (`Choice::hint`: in a game
@@ -396,7 +415,16 @@ does nothing else (`WAKE_GUARD`, `WAKE_QUIET`).
 - Nothing reacts to a long press by itself: logind has `HandlePowerKey=suspend` and `HandlePowerKeyLongPress=ignore`
   (read from the running logind), and pocket-ui holds its `handle-power-key` inhibitor (it is in
   `systemd-inhibit --list`), which blocks logind's handling of the key altogether. ROCKNIX's `input_sense` runs
-  `rocknix-fake-suspend power` on every press, which exits at once while `system.suspendmode` is `mem` (it is).
+  `rocknix-fake-suspend power` on every press, which exits at once while `system.suspendmode` is `mem` (it is on
+  SM8250). Where it is `off` (SM8550/SM8650, the RG556) the script would grab every input device at each press, beside
+  pocket-ui's own handling; so once the inhibitor is held, pocket-ui sets `system.suspend.enable=0` in system.cfg
+  (ROCKNIX's `set_setting` under its lock, `fn_keys::fake_suspend_off`; only where `/usr/bin/rocknix-fake-suspend`
+  exists, never under the mock, not while the script's own power or lid standby is on; a press in the moment of the
+  write itself is not covered). The script reads it at each run and exits.
+  pocket-ui leaves a note (`<data>/rocknix-fake-suspend-off`); before EmulationStation takes over, the launcher removes
+  the key again (`fake_standby_back` in deploy/run-pocket-ui.sh), since SM8550/SM8650 have no other standby there.
+  Not covered: a lid on a device pocket-ui doesn't know as one (the AYN Thor) loses ROCKNIX's lid standby while
+  pocket-ui runs.
   The PMIC's own hold-to-reset (several seconds) is untouched; 800 ms is far below it.
 
 ## Lid (the Flip 2)

@@ -1352,6 +1352,8 @@ impl App {
             RowKind::Stickers => self.open_sticker_sheet(&path),
             // The save's versions (`app_sync_conflicts`).
             RowKind::SaveVersions => self.open_conflicts_for_card(),
+            // Automatic older in-game battery saves (`app_save_history`).
+            RowKind::OlderSaves => self.open_save_history_for_card(),
             // Not Curator's: the card answers these itself (Out::PlanDelete, Out::Hide, `app_storage`).
             RowKind::Delete | RowKind::Hide => {}
             // Shelf space: off the shelf into the crate (`app_crate`).

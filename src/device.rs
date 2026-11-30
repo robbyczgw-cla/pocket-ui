@@ -78,6 +78,7 @@ impl Model {
             Model::H700(b) | Model::Rk3566(b) | Model::Rk3326(b) => b.name,
             Model::RgDsPlus => "Anbernic RG DS Plus",
             Model::RgRotate => "Anbernic RG Rotate",
+            Model::Rg556 => "Anbernic RG556",
             #[cfg(feature = "brick")] Model::Brick(b) => b.name(),
         }
     }
@@ -91,7 +92,8 @@ impl Model {
             Model::RgRotate => (720, 720),
             Model::H700(b) | Model::Rk3566(b) | Model::Rk3326(b) => b.screen,
             #[cfg(feature = "brick")] Model::Brick(b) => b.screen(),
-            Model::Pocket5 | Model::Flip2 | Model::Pocket6 | Model::Odin2 | Model::Odin2Mini | Model::Odin2Portal => (1920, 1080),
+            // The RG556's panel is 1080x1920 portrait; sway turns it (fbcon=rotate:1, ROCKNIX's 111-sway-init).
+            Model::Pocket5 | Model::Flip2 | Model::Pocket6 | Model::Odin2 | Model::Odin2Mini | Model::Odin2Portal | Model::Rg556 => (1920, 1080),
         }
     }
 
@@ -142,8 +144,9 @@ impl Model {
     }
 
     /// Systems whose pocket-core cores are too heavy for the chip stay on ROCKNIX's own emulators
-    /// (`hostsys::H700_STAYS_ON_ROCKNIX`): the H700's Cortex-A53, the small Rockchip
-    /// handhelds and the RG DS Plus's Cortex-A55. DS has its lighter bundled core.
+    /// (`hostsys::H700_STAYS_ON_ROCKNIX`: N64, Dreamcast): the H700's Cortex-A53, the small Rockchip
+    /// handhelds and the RG DS Plus's Cortex-A55. DS has its lighter bundled core; PSP plays in pocket-core here too
+    /// (the RK3326 starts it in standalone PPSSPP first, `hostsys::RK3326_STAYS_ON_ROCKNIX`).
     pub fn small_chip(self) -> bool {
         self.is_h700() || self.is_rk3566() || self.is_rk3326() || self == Model::RgDsPlus
     }
@@ -165,9 +168,25 @@ impl Model {
         self.is_h700() || self.is_rk3326()
     }
 
+    /// Native game audio at the long 1024-frame PipeWire cycle and the 64 ms ALSA ring (`platform::linux_audio`):
+    /// the H700 class, and the RG556 on pocket-ui OS for RG556. Its kernel runs the four Cortex-A55 only for now, and at
+    /// a 256 cycle (5.3 ms) the speaker crackled in games (27.11.2026; POCKET_CORE_QUANTUM=1024 helped on the device).
+    pub fn large_audio_quantum(self) -> bool {
+        self.h700_class() || self == Model::Rg556
+    }
 
-    /// The short names `POCKETUI_DEVICE` takes.
-    fn key(self) -> &'static str {
+    /// PipeWire's quantum is never changed by pocket-ui or pocket-core: the card's 1024 (ROCKNIX sets none on the RG556; the
+    /// card's `pipewire.conf.d/10-rg556-quantum.conf` does) on the shelf and in a game, and no
+    /// `quantum` restore after a game (`ui_sound`, `platform::linux_audio::game_quantum`). The RG556: its vendor PCM pointer
+    /// is coarse, Android plays with periods of 960 x 4, and every change (the shelf's 256, ROCKNIX's 1023-then-1024 restore)
+    /// is a candidate for the odd sounds Alex heard at the pause menu and going into and out of a game (27.11.2026).
+    pub fn fixed_audio_quantum(self) -> bool {
+        self == Model::Rg556
+    }
+
+
+    /// The short names `POCKETUI_DEVICE` takes (and the model slug for anonymous usage counts).
+    pub fn key(self) -> &'static str {
         match self {
             Model::MiniV2 => "miniv2",
             Model::MiniV1 => "mini",
@@ -182,22 +201,31 @@ impl Model {
             Model::H700(b) | Model::Rk3566(b) | Model::Rk3326(b) => b.key,
             Model::RgDsPlus => "rgdsplus",
             Model::RgRotate => "rgrotate",
+            Model::Rg556 => "rg556",
             #[cfg(feature = "brick")] Model::Brick(b) => b.key(),
         }
     }
 }
 
 impl Device {
+    /// Volume presses of at most about 3 dB (`system_ctl::volume_step`) instead of 5 %: the RG556 on pocket-ui OS for RG556,
+    /// whose speaker reached a comfortable level low on the curve, where 5 % jumps by many dB (Alex, 27.11.2026).
+    pub fn fine_volume_steps(&self) -> bool {
+        self.model == Some(Model::Rg556)
+    }
+
     /// ROCKNIX SM8550 disables suspend and owns its userspace fan loop. The Brick's own card does not suspend either:
     /// suspend is unproven on its firmware, so "sleep" is the screen off with the game paused (docs/TRIMUI-BRICK-STANDALONE.md).
+    /// Nor the RG556: our 6.18 kernel has no suspend for its chip yet, and on the bootloader's picture (simpledrm) there is
+    /// no backlight, so the screen goes dark through sway (`output * power off`: simpledrm clears the picture to black).
     #[cfg(not(feature = "brick"))]
     pub fn screen_off_only(&self) -> bool {
-        self.is_sm8550()
+        self.is_sm8550() || self.model == Some(Model::Rg556)
     }
 
     #[cfg(feature = "brick")]
     pub fn screen_off_only(&self) -> bool {
-        self.is_sm8550() || { #[cfg(feature = "brick")] { matches!(self.model, Some(Model::Brick(_))) } #[cfg(not(feature = "brick"))] { false } }
+        self.is_sm8550() || self.model == Some(Model::Rg556) || { #[cfg(feature = "brick")] { matches!(self.model, Some(Model::Brick(_))) } #[cfg(not(feature = "brick"))] { false } }
     }
 
     /// The Snapdragon 8 Gen 2 handhelds (Adreno 740).
@@ -235,9 +263,10 @@ impl Device {
 
     /// A second card slot, for a games card ROCKNIX reads by itself: every H700 handheld has one (TF2; every H700 device
     /// tree in ROCKNIX's image has `mmc@4020000` and `mmc@4022000`, both with `cd-gpios`), and the RG DS Plus (two TF
-    /// slots) and the R36S (TF1 for the system, TF2 for games). The SM8250 and SM8550 trees have one card slot (`sdhc_2`).
+    /// slots), the R36S (TF1 for the system, TF2 for games) and the RK3566 rows with TF2 (`rk3566_second_card_slot`: the
+    /// `rg*` rows, the MiniLoong Pocket 1). The SM8250 and SM8550 trees have one card slot (`sdhc_2`).
     pub fn has_second_card_slot(&self) -> bool {
-        self.model.is_some_and(|m| m.is_h700() || m.is_rk3326() || m == Model::RgDsPlus || matches!(m, Model::Rk3566(b) if b.key.starts_with("rg")))
+        self.model.is_some_and(|m| m.is_h700() || m.is_rk3326() || m == Model::RgDsPlus || matches!(m, Model::Rk3566(b) if crate::device_model::rk3566_second_card_slot(b)))
     }
 
     /// The card's games folder shows up on Windows and macOS as it is: the TrimUI Brick's own FAT card. On the ROCKNIX
@@ -249,7 +278,7 @@ impl Device {
         { false }
     }
 
-    /// Analog sticks, and so the lights around them. Per model on the H700 handhelds.
+    /// Analog sticks, per board on the H700 and Rockchip handhelds.
     #[cfg(not(feature = "brick"))]
     pub fn has_sticks(&self) -> bool {
         !self.model.is_some_and(|m| m == Model::PocketClassic || m == Model::RgRotate) && !matches!(self.model, Some(Model::H700(b) | Model::Rk3566(b) | Model::Rk3326(b)) if !b.sticks)
@@ -260,11 +289,16 @@ impl Device {
         !self.model.is_some_and(|m| m == Model::PocketClassic || m == Model::RgRotate) && !{ #[cfg(feature = "brick")] { matches!(self.model, Some(Model::Brick(b)) if !b.sticks()) } #[cfg(not(feature = "brick"))] { false } } && !matches!(self.model, Some(Model::H700(b) | Model::Rk3566(b) | Model::Rk3326(b)) if !b.sticks)
     }
 
+    /// The R36S family has a status LED. Its sticks have no rings for the ROCKNIX stick-light controls.
+    pub fn offers_stick_lights(&self) -> bool {
+        self.has_sticks() && !self.model.is_some_and(Model::is_rk3326)
+    }
+
     /// Android next to ROCKNIX, reached through the bootloader's Switch boot mode (Retroid, AYN): the power menu's Restart to
     /// boot menu and its "To start Android" note. Not on the Anbernic H700 and Rockchip boards (R36S hand test 20.11.2026
     /// #15a: the RK3326's syscon reboot-mode knows "bootloader", and the menu offered Android there), nor on the Brick.
     pub fn android_beside(&self) -> bool {
-        !matches!(self.model, Some(Model::H700(_) | Model::Rk3566(_) | Model::Rk3326(_) | Model::RgRotate))
+        !matches!(self.model, Some(Model::H700(_) | Model::Rk3566(_) | Model::Rk3326(_) | Model::RgRotate | Model::Rg556))
             && !{ #[cfg(feature = "brick")] { matches!(self.model, Some(Model::Brick(_))) } #[cfg(not(feature = "brick"))] { false } }
     }
 
@@ -346,7 +380,7 @@ impl Device {
     pub fn prompt_style(&self) -> crate::button_prompts::PromptStyle {
         use crate::button_prompts::PromptStyle;
         match self.model {
-            Some(Model::H700(_) | Model::Rk3566(_) | Model::Rk3326(_) | Model::RgDsPlus | Model::RgRotate) | None => PromptStyle::Nintendo,
+            Some(Model::H700(_) | Model::Rk3566(_) | Model::Rk3326(_) | Model::RgDsPlus | Model::RgRotate | Model::Rg556) | None => PromptStyle::Nintendo,
             Some(_) => PromptStyle::Xbox,
         }
     }
@@ -456,6 +490,8 @@ pub fn identify(model: &str, compatible: &[u8]) -> Device {
         "Anbernic RG DS Plus" => Some(Model::RgDsPlus),
         // base618's `ums512-rg-rotate.dts`: its `compatible` is only the SoC's (`sprd,ums512-1h10`), so `model` tells it.
         "Anbernic RG Rotate" => Some(Model::RgRotate),
+        // A device tree of our own for the RG556, once there is one (today: the stock one, `rg556_on_stock_tree`).
+        "Anbernic RG556" => Some(Model::Rg556),
         other => h700_board(other, &[]).map(Model::H700).or_else(|| rk3566_board(other, &[]).map(Model::Rk3566)).or_else(|| rk3326_board(other, &[]).map(Model::Rk3326)),
     });
     let panel = if model.ends_with(" Visionox") { Panel::Visionox } else { Panel::Original };
@@ -470,7 +506,7 @@ pub fn from_override(v: &str) -> Device {
         Some(k) => (k, Panel::Visionox),
         None => (lower.as_str(), Panel::Original),
     };
-    match [Model::PocketClassic, Model::MiniV2, Model::MiniV1, Model::Pocket5, Model::Flip2, Model::Pocket6, Model::Nova, Model::Odin2, Model::Odin2Mini, Model::Odin2Portal, Model::RgDsPlus, Model::RgRotate]
+    match [Model::PocketClassic, Model::MiniV2, Model::MiniV1, Model::Pocket5, Model::Flip2, Model::Pocket6, Model::Nova, Model::Odin2, Model::Odin2Mini, Model::Odin2Portal, Model::RgDsPlus, Model::RgRotate, Model::Rg556]
         .into_iter()
         .chain(H700_BOARDS.iter().map(Model::H700))
         .chain(RK3566_BOARDS.iter().map(Model::Rk3566))
@@ -492,7 +528,26 @@ pub fn read(root: &Path) -> Device {
     let base = root.join("sys/firmware/devicetree/base"); #[cfg(feature = "brick")] if crate::brick_profile::detected(root) { let b = crate::brick_profile::board_at(root); return Device { model: Some(Model::Brick(b)), panel: Panel::Original, reported: b.reported().to_string(), wifi_adapter: None }; }
     let model = std::fs::read_to_string(base.join("model")).unwrap_or_default();
     let compatible = std::fs::read(base.join("compatible")).unwrap_or_default();
-    identify(&model, &compatible)
+    let dev = identify(&model, &compatible);
+    if dev.model.is_none() && rg556_on_stock_tree(&model, &compatible, &base) {
+        return Device { model: Some(Model::Rg556), panel: Panel::Original, reported: model.trim_end_matches('\0').trim().to_string(), wifi_adapter: None };
+    }
+    dev
+}
+
+/// The panel node only the RG556's overlay has among the stock overlays of Anbernic's T820 handhelds (`dtbo` 1.11, overlay 2;
+/// the RG Cube's, RG406H's and others' name other panels).
+pub const RG556_PANEL_NODE: &str = "lcds/lcd_ch13721b_gvo548_truly_mipi_fhd";
+
+/// pocket-ui OS for RG556 starts on the stock device tree (Anbernic's bootloader merges its overlay 2 into the vendor tree).
+/// `model` and `compatible` only name the chip or the board family, never the handheld: the vendor tree says "Spreadtrum
+/// UMS9620 SoC" / `sprd,ums9620`, overlay 2's root says "Spreadtrum UMS9620 2H10 Board" / `sprd,ums9620-2h10` (whether the
+/// bootloader copies those over is not known yet; an offline `fdtoverlay` merge keeps the vendor's), shared by every T820
+/// handheld of Anbernic's. The RG556's panel node tells it apart (`RG556_PANEL_NODE`).
+pub fn rg556_on_stock_tree(model: &str, compatible: &[u8], base: &Path) -> bool {
+    let ums9620 = model.trim_end_matches('\0').trim().starts_with("Spreadtrum UMS9620")
+        || compatible.split(|b| *b == 0).any(|c| c == b"sprd,ums9620-2h10" || c == b"sprd,ums9620");
+    ums9620 && base.join(RG556_PANEL_NODE).is_dir()
 }
 
 /// ROCKNIX owns cooling on SM8550 and SM4450, including boards without a UI profile.
@@ -588,10 +643,10 @@ pub const ANDROID_HIDES: &[&str] = &["leds", "haptics", "sync", "tailscale", "to
     // The report is written to the card's reports folder; Android's way is the Mobile view's Report a problem (Settings → View).
     "report",
     // What only pocket-core's pause menu and overlay have: the Android player's menu has Zoom always, one Save & quit, its own
-    // Over the game (Off/FPS, Options in the game, kept with its picture choices: no default here), no Pixel Path line and no run-ahead,
-    // and its Screenshot button saves into the player's folder, not the one this view reads. Console boot screen stays: the player
+    // Over the game (Off/FPS, Options in the game, kept with its picture choices: no default here), no Pixel Path line and no run-ahead.
+    // Screenshots stays (29.11.2026): the player's Screenshot saves into the folder this view reads (`POCKETUI_SCREENSHOTS`). Console boot screen stays: the player
     // reads it from this view's settings and the BIOS from its private folder (`boot_screen`, `document_library::player_bios`).
-    "zoom_pause", "over_game", "remember_quit", "quit_without_saving", "pixel_path", "pixel_path_live", "run_ahead", "screenshots",
+    "zoom_pause", "over_game", "remember_quit", "quit_without_saving", "pixel_path", "pixel_path_live", "run_ahead",
     // The photo moment over the game is pocket-core's GL overlay (`album_eject`): Photos of big moments has no Also in play there.
     "moment_in_play"];
 
@@ -605,6 +660,13 @@ pub fn hides(key: &str, sticks: bool, nextui_owned: bool) -> bool {
 
 /// [`hides`] with Android's profile given.
 pub fn hides_in(key: &str, sticks: bool, nextui_owned: bool, android: bool) -> bool {
+    // Game rumble: Android's player rumbles with the controller's or the handheld's own vibrator (`Rumble.java`), so the switch
+    // stays there; everywhere else it goes with Haptics (a dArkOS handheld without a motor, NextUI's card).
+    let key = match key {
+        "game_rumble" if android => return false,
+        "game_rumble" => "haptics",
+        k => k,
+    };
     // The dArkOS port leaves out what dArkOS keeps for itself or the port can't do (`darkos::LEAVES_OUT`).
     #[cfg(feature = "brick")]
     if crate::darkos::hides(key) {
@@ -654,7 +716,7 @@ pub fn brick_card_hidden(key: &str, standalone: bool) -> bool {
 #[cfg(not(feature = "brick"))]
 pub fn hides_here(key: &str) -> bool {
     let d = current();
-    hides(key, d.has_sticks(), false)
+    hides(key, d.offers_stick_lights(), false)
 }
 
 #[cfg(feature = "brick")]
@@ -664,26 +726,28 @@ pub fn hides_here(key: &str) -> bool {
     if matches!(d.model, Some(Model::Brick(_))) && brick_card_hidden(key, crate::brick_profile::standalone()) {
         return true;
     }
-    // The Brick's own card (no NextUI): the Wi-Fi page stays, there is a radio and a client of ours; so do the clock (`brick_standalone_keeps`),
-    // Tailscale, Updates (its private channel) and Kids mode, which is pocket-ui's alone (docs/TRIMUI-BRICK-STANDALONE.md, docs/TRIMUI-BRICK-MORE.md).
+    // The Brick's own card (no NextUI) keeps what `brick_standalone_keeps` names (Wi-Fi, the clock, Tailscale, Updates, Sync, Kids mode,
+    // the fan page; docs/TRIMUI-BRICK-STANDALONE.md, docs/TRIMUI-BRICK-MORE.md).
     // On every Brick the motor and the lights are its own (`brick_hw`): Haptics and LEDs and their Tour cards stay, though it has no sticks.
     #[cfg(feature = "brick")]
     if let Some(Model::Brick(b)) = d.model {
         // The Smart Pro's lights are not mapped yet (`Board::leds`): no page, no card, until they are.
         if key == "leds" && !b.leds() { return true; }
-        if brick_standalone_keeps(key, crate::brick_profile::standalone()) || crate::brick_profile::standalone() && matches!(key, "tailscale" | "updates" | "kids" | "perf_fan") || matches!(key, "haptics" | "leds") {
+        if brick_standalone_keeps(key, crate::brick_profile::standalone()) || matches!(key, "haptics" | "leds") {
             return false;
         }
     }
-    hides(key, d.has_sticks(), { #[cfg(feature = "brick")] { matches!(d.model, Some(Model::Brick(_))) } #[cfg(not(feature = "brick"))] { false } })
+    hides(key, d.offers_stick_lights(), { #[cfg(feature = "brick")] { matches!(d.model, Some(Model::Brick(_))) } #[cfg(not(feature = "brick"))] { false } })
 }
 
-/// The pages the Brick's own card (no NextUI) keeps though NextUI normally owns the rest: the Wi-Fi page
-/// (a radio and a client of ours) and the clock page (the card carries its own zone data and time helpers,
-/// docs/TRIMUI-BRICK-STANDALONE.md). With NextUI's card both stay out: NextUI owns them there.
+/// The pages the Brick's own card (no NextUI) keeps though NextUI's card leaves them out: the radios (Wi-Fi, Bluetooth,
+/// Remote access: a radio and clients of ours), the clock (the card carries its own zone data and time helpers,
+/// docs/TRIMUI-BRICK-STANDALONE.md), Tailscale and Updates (docs/TRIMUI-BRICK-REMOTE.md), Sync (docs/TRIMUI-BRICK-SYNC.md),
+/// Kids mode and the fan page. The one list behind both the Settings rows (`app_settings_groups::brick_keeps_with`) and
+/// the Tour cards (`hides_here`); Tools stays out. With NextUI's card all of them stay NextUI's.
 #[cfg(feature = "brick")]
-fn brick_standalone_keeps(key: &str, standalone: bool) -> bool {
-    standalone && matches!(key, "radios" | "time")
+pub fn brick_standalone_keeps(key: &str, standalone: bool) -> bool {
+    standalone && matches!(key, "radios" | "bluetooth" | "remote" | "time" | "tailscale" | "updates" | "sync" | "kids" | "perf_fan")
 }
 
 /// Settles the device before anything has read it (`--snapshot` with a `:device=`). False when it was read already.
@@ -952,18 +1016,16 @@ mod tests {
         assert_eq!(identify("Retroid Pocket Flip2\0", b"retroidpocket,rpflip2\0").about_line().as_deref(), Some("Retroid Pocket Flip 2 (experimental)"));
     }
 
-    /// The Brick's own card keeps the Wi-Fi and clock pages (its own radio client, zone data and time helpers); with
-    /// NextUI's card both stay NextUI's, and nothing else the Brick lacks comes back with them.
+    /// The Brick's own card keeps the Wi-Fi and clock pages (its own radio client, zone data and time helpers) and the
+    /// other pages it has a part of its own for; with NextUI's card all stay NextUI's, and Tools stays out on both.
     #[cfg(feature = "brick")]
     #[test]
-    fn the_bricks_own_card_keeps_wifi_and_the_clock_only() {
-        for key in ["radios", "time"] {
+    fn the_bricks_own_card_keeps_wifi_the_clock_and_its_own_pages() {
+        for key in ["radios", "time", "updates", "perf_fan", "tailscale", "sync", "kids"] {
             assert!(brick_standalone_keeps(key, true), "{key} on the card");
             assert!(!brick_standalone_keeps(key, false), "{key} with NextUI");
         }
-        for key in ["updates", "tools", "perf_fan", "tailscale", "sync"] {
-            assert!(!brick_standalone_keeps(key, true), "{key} stays out");
-        }
+        assert!(!brick_standalone_keeps("tools", true), "tools stays out");
     }
 
     /// Sleep on the Brick's card is the screen off with the game waiting (suspend is unproven on its firmware); the SM8550
@@ -1081,6 +1143,50 @@ mod tests {
         assert!(include_str!("../deploy/package/install.sh").contains("MODELS_RK3566=\"Anbernic RG DS Plus|"));
     }
 
+    /// pocket-ui OS for RG556 on the stock device tree: Anbernic's bootloader merges overlay 2 into the vendor tree, so
+    /// `model` and `compatible` are the T820 family's; the CH13721B panel node is the RG556's alone (stock `dtbo` 1.11:
+    /// overlays 0, 1 and 3 name other panels). Another T820 handheld of the family stays unknown.
+    #[test]
+    fn the_rg556_is_told_by_its_panel_on_the_stock_tree() {
+        let root = crate::testutil::TestDir::new("rg556-dt");
+        let base = root.join("sys/firmware/devicetree/base");
+        std::fs::create_dir_all(base.join("lcds/lcd_g40396_truly_mipi_fhd")).unwrap();
+        std::fs::write(base.join("model"), "Spreadtrum UMS9620 2H10 Board\0").unwrap();
+        std::fs::write(base.join("compatible"), b"sprd,ums9620-2h10\0").unwrap();
+        assert_eq!(read(&root).model, None, "another T820 board of the family (another panel)");
+        std::fs::create_dir_all(base.join(RG556_PANEL_NODE)).unwrap();
+        let d = read(&root);
+        assert_eq!(d.model, Some(Model::Rg556));
+        assert_eq!(d.reported, "Spreadtrum UMS9620 2H10 Board");
+        // The vendor tree's own names, as an offline merge of overlay 2 leaves them (vendor_boot-rg556-rocknix-*.img).
+        std::fs::write(base.join("model"), "Spreadtrum UMS9620 SoC\0").unwrap();
+        std::fs::write(base.join("compatible"), b"sprd,ums9620\0").unwrap();
+        assert_eq!(read(&root).model, Some(Model::Rg556));
+        std::fs::write(base.join("model"), "Retroid Pocket Mini V2\0").unwrap();
+        std::fs::write(base.join("compatible"), b"retroidpocket,rpminiv2\0").unwrap();
+        assert_eq!(read(&root).model, Some(Model::MiniV2), "the panel node alone is not enough: another SoC's tree");
+        std::fs::write(base.join("compatible"), b"retroidpocket,rpminiv2\0sprd,ums9620\0").unwrap();
+        assert_eq!(read(&root).model, Some(Model::MiniV2), "an explicitly recognised board wins over the stock-tree heuristic");
+        assert_eq!(identify("Anbernic RG556\0", b"").model, Some(Model::Rg556), "a tree of our own later");
+        assert_eq!(identify("Spreadtrum UMS9620 2H10 Board\0", b"sprd,ums9620-2h10\0").model, None, "the family alone says nothing");
+        assert_eq!(from_override("rg556").model, Some(Model::Rg556));
+        assert!(d.experimental() && !Model::Rg556.played_on() && !d.is_sm8550());
+        // Sleep is the screen off (no suspend on our kernel yet; no backlight on the bootloader's picture: sway's DPMS).
+        assert!(d.screen_off_only());
+        // Landscape after sway's turn; the touch panel the other way round (the kernel has no touch driver for it yet).
+        assert_eq!((d.screen(), d.panel_size()), ((1920, 1080), (1080, 1920)));
+        assert!(d.has_touch() && d.has_wifi() && d.has_sticks() && d.has_fan() && !d.has_lid() && !d.has_second_card_slot());
+        assert!(!Model::Rg556.small_chip() && !Model::Rg556.h700_class() && d.ram_mb().is_none());
+        // Games' native audio on the long cycle, as on H700 (the speaker crackled at 256 on the four A55 cores).
+        assert!(d.fine_volume_steps() && !from_override("miniv2").fine_volume_steps());
+        assert!(Model::Rg556.fixed_audio_quantum() && !Model::H700(&H700_BOARDS[0]).fixed_audio_quantum() && !Model::MiniV2.fixed_audio_quantum());
+        assert!(Model::Rg556.large_audio_quantum() && Model::H700(&H700_BOARDS[0]).large_audio_quantum());
+        assert!(!Model::MiniV2.large_audio_quantum() && !Model::Pocket5.large_audio_quantum(), "the Snapdragons keep the short cycle");
+        assert!(!d.android_beside());
+        assert_eq!(d.prompt_style(), crate::button_prompts::PromptStyle::Nintendo, "Anbernic: plain letters");
+        assert_eq!(d.about_line().as_deref(), Some("Anbernic RG556 (experimental)"));
+    }
+
     /// base618's `ums512-rg-rotate.dts` (thwonp/linux-mainline-sprd, `rotate-fixes`): `model` "Anbernic RG Rotate", `compatible`
     /// only the SoC's. Its swivel's hall sensor is a lid switch that turns the screen; on the clamshells the lid still sleeps.
     #[test]
@@ -1123,6 +1229,8 @@ mod tests {
             ("Powkiddy RGB30\0", b"powkiddy,rgb30\0rockchip,rk3566\0", "rgb30", (720, 720), true, RightStickClick),
             ("Powkiddy RGB20SX\0", b"powkiddy,rgb20sx\0rockchip,rk3566\0", "rgb20sx", (720, 720), true, RightStickClick),
             ("Powkiddy RK2023\0", b"powkiddy,rk2023\0rockchip,rk3566\0", "rk2023", (640, 480), false, RightStickClick),
+            // AURKNIX's tree (20261125): the X55's `compatible`, its own `model`; the panel turned by sway to 960x720.
+            ("MINILOONG Pocket1\0", b"powkiddy,x55\0rockchip,rk3566\0", "miniloong", (960, 720), true, FKey),
         ];
         for &(model, compatible, key, screen, wifi, home) in rows {
             let d = identify(model, compatible);
@@ -1140,6 +1248,12 @@ mod tests {
             assert_eq!(d.about_line(), Some(format!("{} (experimental)", m.name())));
         }
         assert_eq!(rows.iter().map(|r| r.2).collect::<std::collections::BTreeSet<_>>().len(), RK3566_BOARDS.len(), "every row of the table is tested");
+        // The Pocket 1 says its usual name and has TF2; the X55, whose `compatible` its tree borrows, stays unknown.
+        let d = identify("MINILOONG Pocket1\0", b"powkiddy,x55\0rockchip,rk3566\0");
+        assert_eq!(d.about_line().as_deref(), Some("MiniLoong Pocket 1 (experimental)"));
+        assert!(d.has_second_card_slot() && identify("Anbernic RG353V\0", b"").has_second_card_slot() && !identify("Powkiddy RK2023\0", b"").has_second_card_slot());
+        assert_eq!(identify("Powkiddy x55\0", b"powkiddy,x55\0rockchip,rk3566\0").model, None, "the X55 has no profile");
+        assert_eq!(identify("MiniLoong Pocket 1\0", b"").model.map(|m| m.key()), Some("miniloong"), "the name people know works too");
         // The RG353P's own tree stays the RG353P; trees of the image without a profile stay unknown.
         assert_eq!(identify("Anbernic RG353P\0", b"anbernic,rg353p\0").model.map(|m| m.key()), Some("rg353p"));
         for (model, compatible) in [("Powkiddy x35s\0", &b"powkiddy,x35s\0rockchip,rk3566\0"[..]), ("Powkiddy RGB10MAX3\0", b"powkiddy,rgb10max3\0rockchip,rk3566\0"), ("Anbernic RG ARC-D\0", b"anbernic,rg-arc-d\0rockchip,rk3566\0")] {
@@ -1163,8 +1277,9 @@ mod tests {
         assert_eq!(list(install, "MODELS_H700="), want, "deploy/package/install.sh MODELS_H700");
         let hook = include_str!("../deploy/fat/mount-storage.sh.in");
         assert_eq!(list(hook, "pu_h700_models="), want, "deploy/fat/mount-storage.sh.in pu_h700_models");
-        // RK3566: the RG DS Plus, then `RK3566_BOARDS`.
-        let want: Vec<String> = std::iter::once(Model::RgDsPlus.name()).chain(RK3566_BOARDS.iter().map(|b| b.name)).map(str::to_string).collect();
+        // RK3566: the RG DS Plus, then `RK3566_BOARDS` by their trees' `model` (`rk3566_tree_model`: "MINILOONG Pocket1").
+        let want: Vec<String> = std::iter::once(Model::RgDsPlus.name()).chain(RK3566_BOARDS.iter().map(crate::device_model::rk3566_tree_model)).map(str::to_string).collect();
+        assert!(want.iter().any(|n| n == "MINILOONG Pocket1"), "the installers compare the tree's model");
         assert_eq!(list(install, "MODELS_RK3566="), want, "deploy/package/install.sh MODELS_RK3566");
         assert_eq!(list(hook, "pu_rk3566_models="), want, "deploy/fat/mount-storage.sh.in pu_rk3566_models");
         // RK3326: `RK3326_BOARDS`.

@@ -55,8 +55,11 @@ Alternative with two files: put this zip next to a copy of the small starter "In
 You need (the SSH way below)
 ----------------------------
 
-- A Retroid Pocket Mini V2 (or, experimental, a Retroid Pocket 5, Flip 2 or first Mini; or an Anbernic
-  H700 handheld with ROCKNIX for H700, or an RG DS Plus with ROCKNIX for RK3566) with ROCKNIX for SM8250, version @TESTED_ROCKNIX@ or newer, started normally at least once. A newer ROCKNIX is fine when
+- A Retroid Pocket Mini V2 with ROCKNIX for SM8250 (or, experimental, a Retroid Pocket 5, Flip 2 or first Mini
+  with it; an Anbernic H700 handheld with ROCKNIX for H700; an RK3566 handheld of the list below with ROCKNIX for
+  RK3566, or a MiniLoong Pocket 1 with AURKNIX for RK3566; an R36S with ROCKNIX for RK3326 on its own tree, where SSH
+  needs a USB Wi-Fi adapter), version @TESTED_ROCKNIX@
+  or newer, started normally at least once. A newer ROCKNIX is fine when
   pocket-ui's own check passes; an older one is refused ("update ROCKNIX first"), as is another device;
   see "Options" below.
 - SSH switched on in ROCKNIX (EmulationStation: Network Settings -> Enable SSH) and a computer on the
@@ -95,11 +98,13 @@ What the checks refuse
 
 install.sh changes nothing unless all of these pass:
 - the package is complete (files/SHA256SUMS),
-- the system is ROCKNIX for SM8250, SM8550, H700 or RK3566 (aarch64), version @TESTED_ROCKNIX@ or newer,
+- the system is ROCKNIX for SM8250, SM8550, H700, RK3566 or RK3326 (aarch64), version @TESTED_ROCKNIX@ or newer
+  (AURKNIX, a ROCKNIX fork, counts as ROCKNIX for RK3566: its system says so),
 - the device is a Retroid Pocket Mini V2, or one of the experimental Pocket 5, Flip 2 and first Mini
   (its device tree says so; the experimental ones are noted, not refused); on the H700 image exactly the
   Anbernic models above, whatever the options say; on
-  the RK3566 image the RG DS Plus alone,
+  the RK3566 image the RG DS Plus, the RG353 models, RG503, RGB30, RGB20SX and RK2023, and the MiniLoong
+  Pocket 1 on AURKNIX; on the RK3326 image the R36S,
 - ROCKNIX's interface unit (essway) and EmulationStation's start script are there, ROCKNIX's first
   start has run, and there is enough free space on /storage,
 - pocket-ui and pocket-core run on this system and print version @VERSION@,

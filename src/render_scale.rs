@@ -7,7 +7,8 @@
 //! factor that held full speed with headroom is the default, the highest that held full speed at all is the last choice
 //! (PlayStation: Original stays the default, its 2x is a renderer trick that drops pictures in some games).
 //! Chips not measured keep what they had (no row, the core's option untouched): the H700, RK3566 and RK3326 handhelds
-//! (their N64, PSP and Dreamcast stay on ROCKNIX's emulators anyway, `hostsys::H700_STAYS_ON_ROCKNIX`), the SM4450 Classic,
+//! (their N64 and Dreamcast stay on ROCKNIX's emulators anyway, `hostsys::H700_STAYS_ON_ROCKNIX`; PSP plays at the core's own
+//! 480x272 there, by default standalone on the RK3326), the SM4450 Classic,
 //! computers and unknown handhelds.
 
 use crate::device::Model;
@@ -30,6 +31,10 @@ pub enum Class {
     /// Snapdragon 8 Gen 2 (Adreno 740): Retroid Pocket 6, Nova, AYN Odin 2 family. A far faster GPU than the
     /// SM8250's, given the SM8250's numbers until it is measured.
     Sm8550,
+    /// Unisoc T820 (4x Cortex-A76 + 4x Cortex-A55, Mali-G57 MC4): the Anbernic RG556 on pocket-ui OS for RG556. Not measured,
+    /// so no system has a row yet (`range` is None for all of them, the core's own option stays); it is a class of its own,
+    /// not the SM8250's, because its GPU is a Mali on Panfrost, not an Adreno.
+    T820,
 }
 
 /// The chip class of a handheld, None where the row stays out.
@@ -37,6 +42,7 @@ pub fn class(model: Option<Model>) -> Option<Class> {
     match model? {
         Model::MiniV2 | Model::MiniV1 | Model::Pocket5 | Model::Flip2 => Some(Class::Sm8250),
         Model::Pocket6 | Model::Nova | Model::Odin2 | Model::Odin2Mini | Model::Odin2Portal => Some(Class::Sm8550),
+        Model::Rg556 => Some(Class::T820),
         _ => None,
     }
 }
@@ -227,6 +233,12 @@ mod tests {
                 assert_eq!(range(c, sys), None, "{m:?} {sys}: no row");
             }
         }
+        // The RG556's T820 is a class of its own with no numbers yet: no row for any system, no Mode 7 HD.
+        assert_eq!(class(Some(Model::Rg556)), Some(Class::T820));
+        for sys in ["n64", "psp", "dreamcast", "psx", "snes", "gba"] {
+            assert_eq!(range(Class::T820, sys), None, "T820 {sys}: not measured");
+        }
+        assert_eq!(crate::mode7_hd::offer(Some(Class::T820), (1920, 1080)), None);
         // Weak or unmeasured chips: no row, nothing set, whatever the system.
         let weak = [Some(Model::H700(&H700_BOARDS[0])), Some(Model::Rk3566(&RK3566_BOARDS[0])), Some(Model::RgDsPlus), Some(Model::PocketClassic), None];
         for m in weak {

@@ -190,6 +190,9 @@ file|systemd-timesyncd.service|system_ctl (time sync)|usr/lib/systemd/system/sys
 grep|sshd.service starts only with /storage/.cache/services/sshd.conf|remote.rs SERVICE_FLAG|usr/lib/systemd/system/sshd.service|^ConditionPathExists=\|?/storage/\.cache/services/sshd\.conf
 file|smbd.service|wifi.rs shares|usr/lib/systemd/system/smbd.service|
 file|nmbd.service|wifi.rs shares|usr/lib/systemd/system/nmbd.service|
+file|rocknix-report-stats.timer|rocknix_quiet.rs masks it on pocket-ui OS (under a new name it would send again)|usr/lib/systemd/system/rocknix-report-stats.timer|
+file|rpcbind.socket|rocknix_quiet.rs masks it on pocket-ui OS (port 111)|usr/lib/systemd/system/rpcbind.socket|
+file|wsdd2.service|rocknix_quiet.rs masks it on pocket-ui OS (it starts smbd with sharing off)|usr/lib/systemd/system/wsdd2.service|
 file|syncthing.service|sync.rs|usr/lib/systemd/system/syncthing.service|
 file|tailscaled.service|tailscale.rs|usr/lib/systemd/system/tailscaled.service|
 file|tailscale|tailscale.rs|usr/sbin/tailscale|

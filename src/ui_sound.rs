@@ -645,6 +645,19 @@ enum Msg {
     Recheck,
 }
 
+/// Whether this device never changes PipeWire's quantum (`Model::fixed_audio_quantum`, the RG556).
+fn fixed_quantum() -> bool {
+    #[cfg(target_os = "linux")]
+    { crate::device::current().model.is_some_and(|m| m.fixed_audio_quantum()) }
+    #[cfg(not(target_os = "linux"))]
+    { false }
+}
+
+/// Configured shelf quantum: fixed-quantum devices enforce 0 before `POCKETUI_SOUND_QUANTUM`.
+fn configured_shelf_quantum(fixed: bool, env_override: Option<u32>) -> Option<u32> {
+    if fixed { Some(0) } else { env_override }
+}
+
 /// The quantum to lower PipeWire to while the output is open, if at all: on the shelf only (in a game
 /// pocket-core already holds its own), and not when `configured` is 0.
 fn shelf_quantum(in_game: bool, configured: Option<u32>) -> Option<u32> {
@@ -1041,6 +1054,10 @@ pub fn forget_waiting() {
 pub fn game_ended() {
     SHELF_REQUESTED.store(true, Ordering::SeqCst);
     start();
+    if fixed_quantum() {
+        // Nobody changed it: no restore either (ROCKNIX's script writes 1023, then 1024: a change under the shelf's sounds).
+        return;
+    }
     match TX.get() {
         // Never waits on the UI thread: a full queue (a stuck mixer) falls back to the restore alone.
         Some(tx) if tx.try_send(Msg::GameEnded).is_ok() => {}
@@ -1149,7 +1166,9 @@ fn mixer(rx: Receiver<Msg>) {
     if !favour_this_thread() {
         eprintln!("ui-sound: couldn't raise the mixer thread's priority");
     }
-    let configured_quantum = std::env::var("POCKETUI_SOUND_QUANTUM").ok().and_then(|v| v.parse().ok());
+    // The RG556 keeps the card's 1024 (pipewire.conf.d) on the shelf too (`fixed_quantum`), even if an env override is set.
+    let env_quantum = std::env::var("POCKETUI_SOUND_QUANTUM").ok().and_then(|v| v.parse().ok());
+    let configured_quantum = configured_shelf_quantum(fixed_quantum(), env_quantum);
     let quantum = quantum_worker();
     watch_quantum(quantum.clone());
     mixer_with(rx, crate::audio::Sink::open, check_audible, quantum, configured_quantum, MUTE_FRESH);
@@ -2368,5 +2387,14 @@ mod tests {
         refuse();
         assert!(take_refused());
         assert!(!take_refused());
+    }
+
+    #[test]
+    fn fixed_quantum_overrides_env_for_shelf() {
+        assert_eq!(configured_shelf_quantum(true, None), Some(0));
+        assert_eq!(configured_shelf_quantum(true, Some(256)), Some(0));
+        assert_eq!(shelf_quantum(false, configured_shelf_quantum(true, Some(256))), None);
+        assert_eq!(configured_shelf_quantum(false, Some(256)), Some(256));
+        assert_eq!(configured_shelf_quantum(false, None), None);
     }
 }

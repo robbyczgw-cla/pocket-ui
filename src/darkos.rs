@@ -5,8 +5,9 @@
 //!
 //! The boards are the H700 profile's rows (1 GB is less than these have, no fan, no touch), read from dArkOS's build
 //! (`~ark/.config/.DEVICE`, which start.sh reads first, and the kernels' device trees: `rk3566-353m.dts`,
-//! `rk3326-rg351mp-linux.dts` and the others). Only the 640x480 ones run; the others are listed with their screens and
-//! `not_yet()`, and start.sh names them when it refuses.
+//! `rk3326-rg351mp-linux.dts` and the others). The 640x480 ones run, and the MiniLoong Pocket 1 as a beta (its 720x960
+//! portrait panel turned to 960x720 by pocket-fb, `TURNED`); the others are listed with their screens and `not_yet()`,
+//! and start.sh names them when it refuses.
 //!
 //! **Keys.** ogage keeps volume and brightness. The UI claims only a separate power-only evdev node with
 //! EVIOCGRAB; short power saves and suspends, holding it opens the power menu. Exit/crash closes the fd and restores
@@ -22,8 +23,20 @@ const fn board(key: &'static str, name: &'static str, screen: (u32, u32), sticks
     H700Board { key, name, compatible: &[], screen, sticks, wifi: false, lid: false }
 }
 
-/// A screen the test version has no layout check for (not 640x480): start.sh refuses these boards and names them.
-pub const fn not_yet(b: &H700Board) -> bool { b.screen.0 != 640 || b.screen.1 != 480 }
+/// The boards whose panel is portrait, used lying down: (key, the panel's own size, pocket-fb's `--turn`). Their row's
+/// `screen` is the landscape screen pocket-ui lays out; start.sh checks fb0 against the panel's size and starts pocket-fb
+/// with the turn. MiniLoong: `rk3566-miniloong.dts` (panel-miniloong-pocket1, 720x960); dArkOS turns its console with
+/// `fbcon=rotate:3` (finishing_touches-rk3566.sh) and its SDL with RGA's 270° (sdl2-patch-0004-miniloong-rotate-kmsdrm),
+/// a quarter turn anticlockwise both.
+pub const TURNED: &[(&str, (u32, u32), &str)] = &[("darkos-miniloong", (720, 960), "ccw")];
+
+/// Beyond 640x480 these run as a beta (the layout checked at their screen, nothing on a device yet): the MiniLoong Pocket 1's
+/// 960x720, asked for by a player (29.11.2026), laid out as 1280x960 and reduced by 3:4.
+pub const BETA_SCREENS: &[&str] = &["darkos-miniloong"];
+
+/// A screen the test version has no layout check for (not 640x480 and not a `BETA_SCREENS` board): start.sh refuses these
+/// boards and names them.
+pub fn not_yet(b: &H700Board) -> bool { b.screen != (640, 480) && !BETA_SCREENS.contains(&b.key) }
 
 /// Every handheld of dArkOS's build (its Makefile's targets, v08272026), after `darkos-` in `POCKETUI_DEVICE`; the screens
 /// are the device trees' panel timings. `not_yet()`: a screen the test version has no layout check for.
@@ -35,8 +48,9 @@ pub const BOARDS: &[H700Board] = &[
     board("darkos-rg503", "Anbernic RG503", (960, 544), true),
     board("darkos-rgb30", "Powkiddy RGB30", (720, 720), true),
     board("darkos-rgb20pro", "Powkiddy RGB20 Pro", (1024, 768), true),
-    // The tree's panel is 720x960, turned: not a landscape screen of ours.
-    board("darkos-miniloong", "MiniLoong Pocket 1", (720, 960), true),
+    // The tree's panel is 720x960 portrait; pocket-fb turns it (`TURNED`), so pocket-ui's screen is 960x720. One stick (L3, no
+    // R3), the hotkey is F (BTN_MODE), as on the RG353M; a motor on pwm2.
+    board("darkos-miniloong", "MiniLoong Pocket 1", (960, 720), true),
     // RK3326, kernel 4.4, pad `GO-Super Gamepad` (`pad_button`). Their trees call themselves "Hardkernel ODROID-GO3".
     board("darkos-rg351mp", "Anbernic RG351MP", (640, 480), true),
     board("darkos-g350", "BatleXP G350", (640, 480), true),
@@ -52,10 +66,10 @@ pub const BOARDS: &[H700Board] = &[
 
 /// The Settings rows and Tour cards that do nothing in the port, by key (`device::hides_in`): a row that does nothing is worse
 /// than none. dArkOS keeps its own Bluetooth, SSH and clock (the stand-ins in `deploy/darkos/hwroot` answer "not available"),
-/// the port brings no Tailscale and no Syncthing, and start.sh shows each system's games folder read only, so RomM has nowhere
+/// the port brings no Tailscale, Syncthing or ROCKNIX stick-light driver, and start.sh shows each system's games folder read only, so RomM has nowhere
 /// to put a game. Updates stays: the port has its own signed channel. Pocket Sync and the web companion stay, and so does Wi-Fi: its page says
 /// to set Wi-Fi up in dArkOS and shows the connection (`setup::DARKOS_WIFI`), the row the offline texts point to.
-pub const LEAVES_OUT: &[&str] = &["bluetooth", "remote", "tailscale", "sync", "time", "romm"];
+pub const LEAVES_OUT: &[&str] = &["bluetooth", "remote", "tailscale", "sync", "time", "romm", "leds"];
 
 /// What needs the bridge's GPU picture path, which pocket-fb has not here (it runs without `--gl`, `soft_screen` draws the
 /// game): Screen frames (with the pause menu's Picture rows, `brick_profile::picture_rows_out`) and Pixel Path's live strip.
@@ -155,7 +169,7 @@ mod tests {
     /// leaves out what dArkOS keeps or it can't do, and keeps what works (Updates, Pocket Sync, the web companion).
     #[test]
     fn the_port_leaves_out_its_dead_rows_and_keeps_the_rest() {
-        for key in ["bluetooth", "remote", "tailscale", "sync", "time", "romm"] {
+        for key in ["bluetooth", "remote", "tailscale", "sync", "time", "romm", "leds"] {
             assert!(leaves_out(key, true) && leaves_out(key, false), "{key}");
         }
         assert!(leaves_out("frames", false) && !leaves_out("frames", true), "frames with the GPU path only");
@@ -164,7 +178,7 @@ mod tests {
             assert!(!leaves_out(key, false), "{key} works in the port");
         }
         // The Tour's cards for these pages go with them (`features::available`, `device::hides_here`).
-        for key in ["sync", "tailscale", "frames", "pixel_path_live"] {
+        for key in ["sync", "tailscale", "frames", "pixel_path_live", "leds"] {
             assert!(crate::features::FEATURES.iter().any(|f| f.id == key), "{key} is a Tour card");
         }
         // Outside the port nothing is left out.
@@ -190,10 +204,10 @@ mod tests {
     }
 
     #[test]
-    fn every_darkos_board_is_found_by_its_key_and_only_640x480_landscape_ones_run() {
+    fn every_darkos_board_is_found_by_its_key_and_only_640x480_landscape_ones_and_the_beta_screens_run() {
         for b in BOARDS {
             assert!(b.key.starts_with("darkos-") && !b.wifi, "{}", b.key);
-            assert_eq!(not_yet(b), b.screen != (640, 480), "{}", b.key);
+            assert_eq!(not_yet(b), b.screen != (640, 480) && b.key != "darkos-miniloong", "{}", b.key);
             assert_eq!(board_by_key(&b.key.to_ascii_uppercase()), Some(b));
         }
         assert_eq!(board_by_key("rg35xx-plus"), None, "the H700 rows stay ROCKNIX's");
@@ -206,16 +220,40 @@ mod tests {
     }
 
     /// start.sh decides the board before pocket-ui runs; its table must name exactly these rows, and refuse the ones
-    /// that are `not_yet`.
+    /// that are `not_yet`. A turned board names its panel and its turn there (`PANEL=`, `TURN=`), which pocket-fb gets.
     #[test]
     fn start_sh_knows_every_board_and_refuses_the_not_yet_screens() {
         let sh = include_str!("../deploy/darkos/start.sh");
         for b in BOARDS.iter().filter(|b| b.key != "darkos-generic") {
-            let line = sh.lines().find(|l| l.contains(&format!("BOARD={}", b.key))).unwrap_or_else(|| panic!("start.sh has no {}", b.key));
+            let line = sh.lines().find(|l| l.contains(&format!("BOARD={} ", b.key))).unwrap_or_else(|| panic!("start.sh has no {}", b.key));
             assert_eq!(line.contains("REFUSE="), not_yet(b), "{line}");
-            assert!(line.contains(&format!("{}x{}", b.screen.0, b.screen.1)), "{line}: {:?}", b.screen);
+            assert!(line.contains(&format!("SCREEN={}x{}", b.screen.0, b.screen.1)), "{line}: {:?}", b.screen);
+            match TURNED.iter().find(|t| t.0 == b.key) {
+                Some((_, (w, h), turn)) => {
+                    assert!(line.contains(&format!("PANEL={w}x{h}")) && line.contains(&format!("TURN={turn}")), "{line}");
+                    assert_eq!((*h, *w), b.screen, "{}: the screen is the panel lying down", b.key);
+                }
+                None => assert!(!line.contains("PANEL=") && !line.contains("TURN="), "{line}"),
+            }
         }
         assert!(sh.contains("BOARD=darkos-generic"));
+        assert!(sh.contains("--turn \"$TURN\""), "pocket-fb gets the board's turn");
+    }
+
+    /// The MiniLoong Pocket 1 (a player's ask, 29.11.2026): refused before as "720x960, turned". It starts now as a beta,
+    /// the other boards beyond 640x480 stay refused, and the first start says nobody has played on it yet, as on every
+    /// handheld the project hasn't played on.
+    #[test]
+    fn the_miniloong_runs_as_a_beta_and_says_it_is_untested_there() {
+        let b = board_by_key("darkos-miniloong").expect("a row");
+        assert!(!not_yet(b) && b.screen == (960, 720) && b.sticks && !b.wifi);
+        for key in ["darkos-rg503", "darkos-rgb30", "darkos-rgb20pro", "darkos-rgb10"] {
+            assert!(not_yet(board_by_key(key).unwrap()), "{key} stays refused");
+        }
+        let d = crate::device::from_override("darkos-miniloong");
+        let m = d.model.expect("known");
+        assert_eq!((d.screen(), m.name()), ((960, 720), "MiniLoong Pocket 1"));
+        assert!(m.experimental() && !m.played_on() && !m.beta(), "the first start's line: hasn't been tested on a MiniLoong Pocket 1 yet");
     }
 
     #[test]

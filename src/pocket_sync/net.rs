@@ -200,11 +200,31 @@ pub struct Store {
     received: Mutex<Vec<(String, Vec<String>)>>,
     /// Called when saves came that way (the App wakes up for its shelf line).
     on_received: Mutex<Option<Box<dyn Fn() + Send>>>,
+    /// Set when a local save-history restore left a pending journal on disk; blocks incoming
+    /// writes and outgoing syncs until recovery succeeds so replay checksums cannot be broken.
+    restore_blocked: AtomicBool,
+    /// Set when Pocket Sync is switched off (`stop()`), so any already-running background sync
+    /// thread stops immediately instead of racing with subsequent local restores.
+    stopped: AtomicBool,
 }
 
 impl Store {
     pub fn new(dir: PathBuf, layout: Layout, me: Me) -> Store {
-        Store { dir, layout, me, lock: Mutex::new(()), log_lock: Mutex::new(()), received: Mutex::new(Vec::new()), on_received: Mutex::new(None) }
+        Store {
+            dir,
+            layout,
+            me,
+            lock: Mutex::new(()),
+            log_lock: Mutex::new(()),
+            received: Mutex::new(Vec::new()),
+            on_received: Mutex::new(None),
+            restore_blocked: AtomicBool::new(false),
+            stopped: AtomicBool::new(false),
+        }
+    }
+
+    fn sync_blocked(&self) -> bool {
+        self.restore_blocked.load(Ordering::Acquire) || self.stopped.load(Ordering::Acquire)
     }
 
     /// The log of what came and went (`log.rs`), as it is now.
@@ -266,7 +286,14 @@ impl Store {
         let crc_path = self.dir.join("crc-cache.json");
         let mut crcs = CrcCache::load(&crc_path);
         let before = crcs.clone();
-        let out = self.versions(|v| index(&self.me.id, &self.layout, v, &mut crcs)).unwrap_or_default();
+        let out = self
+            .versions(|v| {
+                if self.sync_blocked() {
+                    return Vec::new();
+                }
+                index(&self.me.id, &self.layout, v, &mut crcs)
+            })
+            .unwrap_or_default();
         if crcs != before {
             let _ = crcs.save(&crc_path);
         }
@@ -285,6 +312,9 @@ impl Store {
 
     /// Writes a save, the old one to the backup folder first. The file time is the version's (for showing).
     fn replace(&self, rel: &str, bytes: &[u8], mtime: u64) -> std::io::Result<()> {
+        if self.sync_blocked() {
+            return Err(std::io::Error::other("save-history restore pending"));
+        }
         let dest = self.path(rel).ok_or_else(|| std::io::Error::other("not a save path"))?;
         if let Ok(old) = std::fs::read(&dest) {
             let b = unique(self.backup_dir().join(rel));
@@ -327,6 +357,9 @@ impl Store {
 
     /// Puts a version beside a save as a copy (the question here shows it); not twice with the same bytes.
     fn add_copy(&self, rel: &str, bytes: &[u8], mtime: u64, from: &str) -> std::io::Result<()> {
+        if self.sync_blocked() {
+            return Err(std::io::Error::other("save-history restore pending"));
+        }
         let sha = sha256_hex(bytes);
         if self.copies(rel).iter().any(|(_, s)| *s == sha) {
             return Ok(());
@@ -367,6 +400,250 @@ impl Store {
             });
         }
     }
+
+    /// Block or unblock Pocket Sync while a save-history restore journal is pending on disk.
+    pub fn set_restore_blocked(&self, blocked: bool) {
+        self.restore_blocked.store(blocked, Ordering::Release);
+    }
+
+    /// Mark the service stopped or running so in-flight background sync workers abort on `stop()`.
+    pub fn set_stopped(&self, stopped: bool) {
+        self.stopped.store(stopped, Ordering::Release);
+    }
+
+    /// Run a local save-history restore serialized under this store's lock when Pocket Sync is off
+    /// (so any lingering background worker from before `stop()` cannot race with the restore),
+    /// updating `restore_blocked` from `journal_pending` without touching `versions.json`.
+    pub fn run_under_lock<T, E>(
+        &self,
+        journal_pending: impl FnOnce() -> bool,
+        restore: impl FnOnce() -> Result<T, E>,
+    ) -> Result<T, E> {
+        let _g = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        let outcome = restore();
+        match outcome {
+            Ok(result) => {
+                self.restore_blocked.store(journal_pending(), Ordering::Release);
+                Ok(result)
+            }
+            Err(e) => {
+                if journal_pending() {
+                    self.restore_blocked.store(true, Ordering::Release);
+                }
+                Err(e)
+            }
+        }
+    }
+
+    /// Serializes a local save-history restore against incoming Pocket Sync writes, fails closed if
+    /// `versions.json` cannot be read or if any target has an open conflict (`asking.is_some()`),
+    /// and passes a `commit_versions` hook to `restore` that MUST run after files are committed on
+    /// disk and STRICTLY BEFORE removing `.restore-tx.json` so a power cut cannot drop the bumped
+    /// version vector.
+    pub fn run_local_restore<T, E>(
+        &self,
+        paths: &[&Path],
+        open_conflict: impl FnOnce() -> E,
+        record_err: impl Fn(String) -> E,
+        journal_pending: impl FnOnce() -> bool,
+        restore: impl FnOnce(&mut dyn FnMut() -> Result<(), String>) -> Result<T, E>,
+    ) -> Result<T, E> {
+        let _g = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        let vpath = self.dir.join("versions.json");
+        let salt = random::<2>().map(|b| hex(&b).to_uppercase()).unwrap_or_default();
+        let (mut v, origin) = match Versions::load(&vpath) {
+            Ok(loaded) => loaded,
+            Err(e) => {
+                if journal_pending() {
+                    self.restore_blocked.store(true, Ordering::Release);
+                }
+                return Err(record_err(format!("pocket-sync record unreadable: {e:?}")));
+            }
+        };
+        if origin == super::Origin::Started {
+            if vpath.exists() {
+                if journal_pending() {
+                    self.restore_blocked.store(true, Ordering::Release);
+                }
+                // Corrupt `versions.json` with no usable backup: fail closed instead of resetting to empty.
+                return Err(record_err("pocket-sync record damaged".into()));
+            }
+            v.1 = super::new_writer(&self.me.id, &salt);
+        } else {
+            // Verify no save entries were silently dropped as invalid while loading `versions.json`.
+            let src = if origin == super::Origin::Restored { crate::fsutil::backup_path(&vpath) } else { vpath.clone() };
+            let raw_count = std::fs::read(&src)
+                .ok()
+                .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+                .and_then(|val| val["saves"].as_object().map(|m| m.len()));
+            if raw_count != Some(v.0.len()) {
+                if journal_pending() {
+                    self.restore_blocked.store(true, Ordering::Release);
+                }
+                return Err(record_err("pocket-sync record damaged".into()));
+            }
+        }
+        let has_asking = paths.iter().any(|p| {
+            let Some(rel) = self.layout.rel_of(p) else { return false };
+            matching_version_keys(self, &v, p, &rel)
+                .into_iter()
+                .any(|k| v.0.get(&k).is_some_and(|r| r.asking.is_some()))
+        });
+        if has_asking {
+            if journal_pending() {
+                self.restore_blocked.store(true, Ordering::Release);
+            }
+            return Err(open_conflict());
+        }
+        let writer = v.writer(&self.me.id).to_string();
+        let mut committed_in_hook = false;
+        let outcome = {
+            let mut commit_versions = || -> Result<(), String> {
+                let mut next = v.clone();
+                bookkeep_restore_paths(self, &mut next, &writer, paths, true)?;
+                if next != v {
+                    next.save(&vpath).map_err(|e| format!("pocket-sync record not saved: {e}"))?;
+                    if let Some(dir) = vpath.parent() {
+                        std::fs::File::open(dir)
+                            .and_then(|d| d.sync_all())
+                            .map_err(|e| format!("pocket-sync record not saved: {e}"))?;
+                    }
+                    v = next;
+                }
+                committed_in_hook = true;
+                Ok(())
+            };
+            restore(&mut commit_versions)
+        };
+        match outcome {
+            Ok(result) => {
+                if !committed_in_hook {
+                    let mut next = v.clone();
+                    bookkeep_restore_paths(self, &mut next, &writer, paths, false).map_err(&record_err)?;
+                    if next != v {
+                        next.save(&vpath).map_err(|e| record_err(format!("pocket-sync record not saved: {e}")))?;
+                        if let Some(dir) = vpath.parent() {
+                            std::fs::File::open(dir)
+                                .and_then(|d| d.sync_all())
+                                .map_err(|e| record_err(format!("pocket-sync record not saved: {e}")))?;
+                        }
+                    }
+                }
+                self.restore_blocked.store(journal_pending(), Ordering::Release);
+                Ok(result)
+            }
+            Err(e) => {
+                if !committed_in_hook {
+                    let mut next = v.clone();
+                    if bookkeep_restore_paths(self, &mut next, &writer, paths, false).is_ok() && next != v {
+                        let _ = next.save(&vpath);
+                    }
+                }
+                if journal_pending() {
+                    // Keep Pocket Sync from overwriting partially-committed files before journal replay.
+                    self.restore_blocked.store(true, Ordering::Release);
+                }
+                Err(e)
+            }
+        }
+    }
+}
+
+fn same_file_identity(a: &Path, b: &Path) -> bool {
+    if a == b {
+        return true;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if let (Ok(ma), Ok(mb)) = (std::fs::symlink_metadata(a), std::fs::symlink_metadata(b)) {
+            return ma.is_file() && mb.is_file() && ma.dev() == mb.dev() && ma.ino() == mb.ino();
+        }
+    }
+    false
+}
+
+fn name_case_eq(a: &Path, b: &Path) -> bool {
+    match (a.file_name().and_then(|n| n.to_str()), b.file_name().and_then(|n| n.to_str())) {
+        (Some(sa), Some(sb)) => {
+            sa.eq_ignore_ascii_case(sb) || sa.to_uppercase() == sb.to_uppercase() || sa.to_lowercase() == sb.to_lowercase()
+        }
+        _ => false,
+    }
+}
+
+fn matching_version_keys(store: &Store, v: &Versions, target: &Path, rel: &str) -> Vec<String> {
+    let parent = target.parent();
+    let ci = parent.is_some_and(crate::save_history::path_may_be_case_insensitive);
+    let mut keys = Vec::new();
+    for k in v.0.keys() {
+        let same = k == rel
+            || store.path(k).is_some_and(|kp| {
+                same_file_identity(&kp, target)
+                    || (ci
+                        && parent.is_some_and(|td| kp.parent().is_some_and(|kd| crate::save_history::same_dir_identity(kd, td)))
+                        && name_case_eq(&kp, target))
+            });
+        if same {
+            keys.push(k.clone());
+        }
+    }
+    keys
+}
+
+fn bookkeep_restore_paths(
+    store: &Store,
+    v: &mut Versions,
+    writer: &str,
+    paths: &[&Path],
+    force_advance: bool,
+) -> Result<(), String> {
+    for p in paths {
+        let Some(rel) = store.layout.rel_of(p) else { continue };
+        let Some(disk_path) = store.path(&rel) else {
+            if force_advance {
+                return Err(format!("pocket-sync could not resolve restored save {rel}"));
+            }
+            continue;
+        };
+        let bytes = match std::fs::read(&disk_path) {
+            Ok(b) => b,
+            Err(e) if !force_advance && e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(format!("pocket-sync could not read restored save {rel}: {e}")),
+        };
+        let sha = sha256_hex(&bytes);
+        let open_copy = !store.copies(&rel).is_empty();
+        // Unify any existing case-variant keys for the same physical file on FAT32/exFAT so the
+        // canonical on-disk key (matching `pocket_sync::scan`) carries the full prior vector.
+        let matching = matching_version_keys(store, v, p, &rel);
+        let mut merged_prev: Option<super::Rec> = None;
+        for k in &matching {
+            if let Some(rec) = v.0.remove(k) {
+                merged_prev = Some(match merged_prev {
+                    None => rec,
+                    Some(mut acc) => {
+                        acc.vv = super::merge(&acc.vv, &rec.vv);
+                        acc.marks.extend(rec.marks);
+                        acc.orphan |= rec.orphan;
+                        if let Some(a) = rec.asking {
+                            acc.asking = Some(acc.asking.map_or(a.clone(), |cur| super::merge(&cur, &a)));
+                        }
+                        if k == &rel {
+                            acc.sha = rec.sha;
+                        }
+                        acc
+                    }
+                });
+            }
+        }
+        let next = if force_advance {
+            super::bookkeep_restore(writer, merged_prev.as_ref(), &sha, open_copy)
+        } else {
+            super::bookkeep(writer, merged_prev.as_ref(), &sha, open_copy)
+        };
+        v.0.insert(rel, next);
+    }
+    Ok(())
 }
 
 fn unique(p: PathBuf) -> PathBuf {
@@ -654,7 +931,8 @@ type Answer = (u16, Vec<(&'static str, String)>, Vec<u8>);
 
 fn handle(svc: &Service, peer: &Peer, method: &str, path: &str, target: &str, body: &[u8]) -> Answer {
     let store = &svc.store;
-    let busy = (svc.busy)();
+    let restore_blocked = store.sync_blocked();
+    let busy = (svc.busy)() || restore_blocked;
     let write = method != "GET";
     if write && busy {
         return (423, vec![], b"a game is running".to_vec());
@@ -667,6 +945,9 @@ fn handle(svc: &Service, peer: &Peer, method: &str, path: &str, target: &str, bo
             (200, vec![], v.to_string().into_bytes())
         }
         ("GET", "/file") => {
+            if restore_blocked {
+                return (423, vec![], b"restore pending".to_vec());
+            }
             let Some(p) = query(target, "rel").and_then(|r| store.path(&r)) else { return (400, vec![], vec![]) };
             match std::fs::read(&p) {
                 Ok(b) if b.len() as u64 <= super::MAX_SAVE => {
@@ -747,6 +1028,9 @@ fn handle(svc: &Service, peer: &Peer, method: &str, path: &str, target: &str, bo
         ("POST", "/offer") => {
             let (Some(rel), Some(e)) = (query(target, "rel"), entry_of(target, body)) else { return (400, vec![], vec![]) };
             let res = store.versions(|v| {
+                if store.sync_blocked() {
+                    return None;
+                }
                 let r = v.0.get_mut(&rel).filter(|r| r.asking.is_some())?;
                 store.add_copy(&rel, body, e.mtime, &peer.id).ok()?;
                 Some(offered(r, &e))
@@ -762,7 +1046,10 @@ fn handle(svc: &Service, peer: &Peer, method: &str, path: &str, target: &str, bo
             let (Some(rel), Some(sha), Some(q)) = (v["rel"].as_str(), v["sha"].as_str(), v["q"].as_str().and_then(vv_parse)) else {
                 return (400, vec![], vec![]);
             };
-            let ok = store.versions(|vs| vs.0.get_mut(rel).is_some_and(|r| mark(r, sha, &q)));
+            let ok = store.versions(|vs| {
+                !store.sync_blocked()
+                    && vs.0.get_mut(rel).is_some_and(|r| mark(r, sha, &q))
+            });
             (if ok == Some(true) { 200 } else { 409 }, vec![], vec![])
         }
         // Same bytes there: take the union and the questions about these bytes.
@@ -772,6 +1059,9 @@ fn handle(svc: &Service, peer: &Peer, method: &str, path: &str, target: &str, bo
                 return (400, vec![], vec![]);
             };
             let res = store.versions(|vs| {
+                if store.sync_blocked() {
+                    return None;
+                }
                 let r = vs.0.get_mut(&rel).filter(|r| r.sha == e.sha)?;
                 let before = r.clone();
                 same(r, &e);
@@ -795,6 +1085,9 @@ fn handle(svc: &Service, peer: &Peer, method: &str, path: &str, target: &str, bo
 /// version the sender saw (`expect`, a hash or "none"). A save new here for a game we have under another name goes
 /// beside our game file. Returns where it went and whether a question here closed by it.
 fn put_one(store: &Store, v: &mut Versions, e: &Entry, rel: &str, expect: &str, bytes: &[u8]) -> Result<(String, bool), u16> {
+    if store.sync_blocked() {
+        return Err(423);
+    }
     let mut rel = rel.to_string();
     if expect == "none" {
         let t = e.crc.and_then(|c| super::target(&store.layout, &mut CrcCache::load(&store.dir.join("crc-cache.json")), &e.system, &e.ext, c));
@@ -812,6 +1105,11 @@ fn put_one(store: &Store, v: &mut Versions, e: &Entry, rel: &str, expect: &str, 
         return Err(409);
     }
     let before = v.0.get(&rel).cloned();
+    // Refuse to overwrite if our recorded vector already advanced (e.g. a local save-history
+    // restore back to the same bytes `expect`), so `e` no longer dominates `before`.
+    if expect != "none" && before.as_ref().is_some_and(|b| !super::le(&b.vv, &e.vv)) {
+        return Err(409);
+    }
     store.replace(&rel, bytes, e.mtime).map_err(|_| 500u16)?;
     let r = received(before.as_ref(), e);
     let closed = answered(before.as_ref(), &r);
@@ -955,10 +1253,11 @@ pub fn pair(store: &Store, peers: &mut Peers, addr: SocketAddr, code: &str, my_p
 /// fails (the save changed meanwhile, the connection dropped) is left for the next sync; nothing half done stays.
 /// How it ended, and each save that came or went, goes into the log (`log.rs`); not when a game runs here.
 pub fn sync_with(store: &Store, peer: &Peer, busy: &dyn Fn() -> bool) -> Result<Report, SyncError> {
-    if busy() {
+    let blocked = || busy() || store.sync_blocked();
+    if blocked() {
         return Err(SyncError::Busy);
     }
-    let r = sync_once(store, peer, busy);
+    let r = sync_once(store, peer, &blocked);
     store.note(|l| l.synced(&peer.id, now_secs(), &r));
     r
 }
@@ -975,6 +1274,9 @@ fn sync_once(store: &Store, peer: &Peer, busy: &dyn Fn() -> bool) -> Result<Repo
     }
     let remote: Vec<Entry> = v["saves"].as_array().map(|a| a.iter().filter_map(Entry::from_json).collect()).unwrap_or_default();
     let local = store.index();
+    if busy() {
+        return Err(SyncError::Busy);
+    }
     let mut rep = Report::default();
     let steps = plan(&local, &remote);
     // Pushes and pulls go in bundles (a first sync can be hundreds of saves); the rest one by one.
@@ -1092,17 +1394,28 @@ fn pull_many(store: &Store, c: &Conn, steps: &[super::Step], rep: &mut Report, b
         let (head, parts) = unbundle(&answer).filter(|_| st == 200).ok_or(SyncError::Bad)?;
         let files = head["files"].as_array().filter(|f| f.len() == chunk.len()).ok_or(SyncError::Bad)?.clone();
         let mut closed = Vec::new();
+        let mut restore_blocked = false;
         store.versions(|vs| {
+            if store.sync_blocked() {
+                restore_blocked = true;
+                return;
+            }
             for ((r, l, to), (f, bytes)) in chunk.iter().zip(files.iter().zip(&parts)) {
                 let fits = f["found"].as_bool() == Some(true) && sha256_hex(bytes) == r.sha;
-                // Ours must still be the version planned with (a game could have just written it), and a save new
-                // here never goes over a file the card has in other letters.
-                let ours = store.sha_now(to) == l.map(|l| l.sha.clone()) && (l.is_some() || !super::collides(&store.layout, to));
+                let before = vs.0.get(to).cloned();
+                let vv_ok = match (l, &before) {
+                    (Some(l), Some(b)) => b.vv == l.vv && super::le(&b.vv, &r.vv),
+                    (None, _) => true,
+                    (Some(_), None) => false,
+                };
+                // Ours must still be the version planned with (both bytes and version vector: a local
+                // restore back to the same bytes bumps `vv`), and a save new here never goes over a
+                // file the card has in other letters.
+                let ours = store.sha_now(to) == l.map(|l| l.sha.clone()) && vv_ok && (l.is_some() || !super::collides(&store.layout, to));
                 if !fits || !ours || store.replace(to, bytes, f["mtime"].as_u64().unwrap_or(r.mtime)).is_err() {
                     rep.failed.push(to.clone());
                     continue;
                 }
-                let before = vs.0.get(to).cloned();
                 let rec = received(before.as_ref(), r);
                 if answered(before.as_ref(), &rec) {
                     closed.push(to.clone());
@@ -1111,6 +1424,9 @@ fn pull_many(store: &Store, c: &Conn, steps: &[super::Step], rep: &mut Report, b
                 rep.fetched.push(to.clone());
             }
         });
+        if restore_blocked {
+            return Err(SyncError::Busy);
+        }
         for rel in closed {
             store.clear_copies(&rel);
         }
@@ -1130,14 +1446,23 @@ fn apply(store: &Store, c: &Conn, step: &super::Step) -> Result<(), SyncError> {
             if !differs {
                 return Ok(());
             }
+            if store.sync_blocked() {
+                return Err(SyncError::Busy);
+            }
             let closed = store
                 .versions(|vs| {
+                    if store.sync_blocked() {
+                        return None;
+                    }
                     let rec = vs.0.get_mut(&l.rel).filter(|x| x.sha == l.sha)?;
                     let before = rec.clone();
                     same(rec, r);
                     Some(answered(Some(&before), rec))
                 })
                 .flatten();
+            if store.sync_blocked() {
+                return Err(SyncError::Busy);
+            }
             if closed == Some(true) {
                 store.clear_copies(&l.rel);
             }
@@ -1177,12 +1502,22 @@ fn apply(store: &Store, c: &Conn, step: &super::Step) -> Result<(), SyncError> {
             let mtime = h.get("x-pocket-mtime").and_then(|m| m.parse().ok()).unwrap_or(r.mtime);
             let closed = store
                 .versions(|vs| {
-                    // Ours must still be the version planned with (a game could have just written it), and a save new
-                    // here never goes over a file the card has in other letters.
-                    if store.sha_now(&to) != l.map(|l| l.sha.clone()) || (l.is_none() && super::collides(&store.layout, &to)) {
+                    let before = vs.0.get(&to).cloned();
+                    let vv_ok = match (l, &before) {
+                        (Some(l), Some(b)) => b.vv == l.vv && super::le(&b.vv, &r.vv),
+                        (None, _) => true,
+                        (Some(_), None) => false,
+                    };
+                    // Ours must still be the version planned with (both bytes and version vector: a local
+                    // restore back to the same bytes bumps `vv`), and a save new here never goes over a
+                    // file the card has in other letters.
+                    if store.sync_blocked()
+                        || !vv_ok
+                        || store.sha_now(&to) != l.map(|l| l.sha.clone())
+                        || (l.is_none() && super::collides(&store.layout, &to))
+                    {
                         return None;
                     }
-                    let before = vs.0.get(&to).cloned();
                     store.replace(&to, &bytes, mtime).ok()?;
                     let rec = received(before.as_ref(), r);
                     let closed = answered(before.as_ref(), &rec);
@@ -1205,7 +1540,9 @@ fn apply(store: &Store, c: &Conn, step: &super::Step) -> Result<(), SyncError> {
             let mtime = h.get("x-pocket-mtime").and_then(|m| m.parse().ok()).unwrap_or(r.mtime);
             let whole = store
                 .versions(|vs| {
-                    if store.sha_now(&l.rel).as_deref() != Some(l.sha.as_str()) {
+                    if store.sync_blocked()
+                        || store.sha_now(&l.rel).as_deref() != Some(l.sha.as_str())
+                    {
                         return None;
                     }
                     store.add_copy(&l.rel, &bytes, mtime, &c.peer.id).ok()?;
@@ -1224,11 +1561,17 @@ fn apply(store: &Store, c: &Conn, step: &super::Step) -> Result<(), SyncError> {
             if sha256_hex(&bytes) != l.sha {
                 return Err(SyncError::Bad);
             }
+            if store.sync_blocked() {
+                return Err(SyncError::Busy);
+            }
             let mut e = l.clone();
             e.rel = r.rel.clone();
             let (st, _, body) = c.call("POST", &format!("/offer?{}", entry_query(&e)), &bytes)?;
             let whole = (st == 200).then(|| std::str::from_utf8(&body).ok().and_then(vv_parse)).flatten().ok_or(SyncError::Bad)?;
             store.versions(|vs| {
+                if store.sync_blocked() {
+                    return;
+                }
                 if let Some(rec) = vs.0.get_mut(&l.rel) {
                     mark(rec, &l.sha, &whole);
                 }

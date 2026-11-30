@@ -58,6 +58,31 @@ pub enum Emu {
     Azahar,
     /// Xbox: hakuX in ROCKNIX's RetroArch (`hakux.rs`).
     Hakux,
+    /// ROCKNIX's emulators on their own that only have pocket-ui's pause menu Options and This game rows (`emu_settings`,
+    /// `emu_settings::options_emu`): `detect` never names them, so pocket-ui doesn't drive their states or their quit, and
+    /// the game keeps "its own saves" as before.
+    OptionsOnly(OptionsOnly),
+}
+
+/// The emulators of `Emu::OptionsOnly`, each with its table in `emu_settings`.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum OptionsOnly {
+    /// PSP: PPSSPP (`ppsspp-sa`).
+    Ppsspp,
+    /// PlayStation: DuckStation (`duckstation-sa`).
+    DuckStation,
+    /// Nintendo 64: Mupen64Plus (`mupen64plus-sa`).
+    Mupen64Plus,
+    /// Dreamcast: Flycast (`flycast-sa`).
+    Flycast,
+    /// Nintendo DS: melonDS (`melonds-sa`).
+    MelonDs,
+    /// Nintendo 64: Gopher64 (`gopher64-sa`).
+    Gopher64,
+    /// Xbox: xemu (`xemu-sa`).
+    Xemu,
+    /// Nintendo DS: DSperate on its own (`dsperate-sa`); pocket-core's `dsperate` core is another route.
+    Dsperate,
 }
 
 impl Emu {
@@ -86,6 +111,8 @@ impl Emu {
             Emu::Dolphin => "dolphin-emu-nog",
             Emu::Azahar => "azahar",
             Emu::Hakux => "retroarch",
+            // Never a session of ours: no process to find.
+            Emu::OptionsOnly(_) => "",
         }
     }
 }
@@ -99,6 +126,8 @@ fn state_base(emu: Emu, rom: &Path) -> Option<String> {
         Emu::Azahar => azahar::title_id(rom).map(|t| format!("{t:016X}")),
         // RetroArch names its states after the content without its extension.
         Emu::Hakux => rom.file_stem().and_then(|s| s.to_str()).map(str::to_string),
+        // Never a session of ours (`Emu::OptionsOnly`).
+        Emu::OptionsOnly(_) => None,
     }
 }
 
@@ -206,7 +235,7 @@ impl Session {
             Emu::Azahar => StateSet::azahar(base, self.rom.file_name()?.to_str()?),
             // Only once the core has save states: until then the menu offers none (`no_states_line`).
             Emu::Hakux if hakux_states => StateSet::hakux(base),
-            Emu::Hakux => return None,
+            Emu::Hakux | Emu::OptionsOnly(_) => return None,
         })
     }
 
@@ -317,7 +346,7 @@ fn transit_of(s: &Session) -> Option<(PathBuf, PathBuf, PathBuf)> {
     let quick = match s.emu {
         Emu::Azahar => states.slots.first()?.clone(),
         Emu::Dolphin => StateSet::dolphin_transit(&s.system, s.base.as_deref()?),
-        Emu::Armsx2 | Emu::Hakux => return None,
+        Emu::Armsx2 | Emu::Hakux | Emu::OptionsOnly(_) => return None,
     };
     Some((quick, states.auto.first()?.clone(), states.undo.clone()))
 }
@@ -570,6 +599,8 @@ fn quit_plan(emu: Emu) -> &'static [Step] {
         // The state of a Quit only when the core has states (`Session::states`; else the step finds no file name and
         // does nothing). RetroArch's own QUIT first (it leaves the core cleanly), then the signals, then the group.
         Emu::Hakux => &[SaveResume, RaQuit, Exit(RA_EXIT_WAIT), Signal(libc::SIGTERM), Exit(KILL_WAIT), KillGroup],
+        // Never a session of ours: the pause menu's generic Quit closes its window (`Emu::OptionsOnly`).
+        Emu::OptionsOnly(_) => &[Signal(libc::SIGTERM), Exit(KILL_WAIT), Signal(libc::SIGKILL)],
     }
 }
 
@@ -667,6 +698,7 @@ fn save_target(s: &Session, target: Target) -> bool {
             None => false,
         },
         (Emu::Hakux, _) => crate::hakux::send(&crate::hakux::save_command(hakux_slot(target))) && wait_written(s.emu, &dest, before),
+        (Emu::OptionsOnly(_), _) => false,
     };
     println!("standalone: save {target:?}: {}", if ok { "written" } else { "failed" });
     ok
@@ -689,6 +721,7 @@ fn load_target(s: &Session, target: Target) -> bool {
             None => false,
         },
         (Emu::Hakux, _) => crate::hakux::send(&crate::hakux::load_command(hakux_slot(target))),
+        (Emu::OptionsOnly(_), _) => false,
     };
     println!("standalone: load {target:?}: {}", if ok { "sent" } else { "failed" });
     ok
@@ -795,6 +828,7 @@ fn resume(mut s: Session, skip_load: bool) {
             }
             std::thread::sleep(Duration::from_secs(2));
         }
+        Emu::OptionsOnly(_) => return,
     }
     if let Some(_turn) = turn(&s) {
         // The emulator runs, so runemu.sh has set ROCKNIX's governor already: ours goes on top of it.
@@ -1518,7 +1552,7 @@ mod defaults {
         }
         match emu {
             // Everything hakuX needs is in the appendconfig `hakux::prepare` writes at every start.
-            Emu::Hakux => {}
+            Emu::Hakux | Emu::OptionsOnly(_) => {}
             // PINE for save/load; no "are you sure" box on quit; HOME (Guide) belongs to pocket-ui, not to the
             // DualShock's analog button. No vsync: with it, ARMSX2's GS thread waits for the compositor, which
             // shows nothing of the game while the pause menu is up, so the Quit save never finished.

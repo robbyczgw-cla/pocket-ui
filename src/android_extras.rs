@@ -191,11 +191,108 @@ pub struct Page {
     pub status: Option<Status>,
     /// A question to Android is under way: A waits.
     pub busy: bool,
+    /// What the last press on a row could not do (`note_for`): that row's lines start with it until the next answer.
+    pub note: Option<(Row, &'static str)>,
+}
+
+/// Take back kept the grant (a setting Android didn't put back, or pocket-ui's list of old values not read or saved).
+pub const NOTE_TAKE_BACK: &str = "Not taken back: Android refused a step, so the grant stays.";
+/// Take back kept the grant: pocket-ui's list of Android's old values could not be read or saved (`ExtrasJournal`).
+pub const NOTE_TAKE_BACK_LIST: &str = "Not taken back: pocket-ui could not read or save its list of Android's old settings, so the grant stays.";
+/// Giving the grant failed.
+pub const NOTE_GRANT: &str = "Android did not give the grant.";
+/// After a grant note, when A offers the grant or Take back again.
+pub const NOTE_RETRY: &str = "Press A to try again.";
+/// After a grant note, when Shizuku or root is gone meanwhile and A only checks again.
+pub const NOTE_RETRY_LATER: &str = "To try again, Shizuku or root has to run first. A checks again.";
+/// A switch Android didn't fully change, or whose old values pocket-ui couldn't save.
+pub const NOTE_SWITCH: &str = "Not fully done: Android refused a step, or pocket-ui could not save its notes. The value shows Android's setting now.";
+
+/// The page's questions to Android on their thread: which answers count. An answer to an earlier page (closed and opened
+/// meanwhile) never does; while a press is with Android (Grant, Take back, a switch), a refresh (the view back in front)
+/// waits for its answer and runs after it, so it can neither show the state from before the press nor drop its note.
+#[derive(Default, Debug)]
+pub struct Asks {
+    page: u64,
+    seq: u64,
+    newest: u64,
+    action: Option<u64>,
+    refresh_after: bool,
+}
+
+/// What to do with an answer (`Asks::answer`).
+#[derive(Debug, PartialEq, Eq)]
+pub enum Answer {
+    Drop,
+    /// Show it; `refresh`: then ask again (a refresh waited for this press).
+    Apply { refresh: bool },
+}
+
+impl Asks {
+    /// The page opened anew: earlier answers no longer count.
+    pub fn open(&mut self) {
+        self.page += 1;
+        self.action = None;
+        self.refresh_after = false;
+    }
+
+    /// A question (`action`: a press, else a refresh): its (page, number) to send with it, or None when a refresh waits
+    /// for the press under way.
+    pub fn ask(&mut self, action: bool) -> Option<(u64, u64)> {
+        if !action && self.action.is_some() {
+            self.refresh_after = true;
+            return None;
+        }
+        self.seq += 1;
+        self.newest = self.seq;
+        if action {
+            self.action = Some(self.seq);
+        }
+        Some((self.page, self.seq))
+    }
+
+    /// The question `seq` never went out (no thread).
+    pub fn gone(&mut self, seq: u64) {
+        if self.action == Some(seq) {
+            self.action = None;
+            self.refresh_after = false;
+        }
+    }
+
+    pub fn answer(&mut self, page: u64, seq: u64) -> Answer {
+        if page != self.page {
+            return Answer::Drop;
+        }
+        if self.action == Some(seq) {
+            self.action = None;
+            return Answer::Apply { refresh: std::mem::take(&mut self.refresh_after) };
+        }
+        // An older refresh while a press is under way, or one a newer question replaced.
+        if self.action.is_some() || seq < self.newest {
+            return Answer::Drop;
+        }
+        Answer::Apply { refresh: false }
+    }
+}
+
+/// The line for what Android answered to a press (`Extras.action`'s reason, "" when done); None when there is nothing to say.
+pub fn note_for(what: &str, arg: &str, said: &str) -> Option<&'static str> {
+    if said.is_empty() {
+        return None;
+    }
+    match (what, arg) {
+        // `ExtrasJournal`'s reasons about its list all end in "old settings".
+        ("grant", "off") if said.contains("old settings") => Some(NOTE_TAKE_BACK_LIST),
+        ("grant", "off") => Some(NOTE_TAKE_BACK),
+        ("grant", _) => Some(NOTE_GRANT),
+        ("switch", _) => Some(NOTE_SWITCH),
+        _ => None,
+    }
 }
 
 impl Page {
     pub fn new(status: Option<Status>) -> Page {
-        Page { sel: 0, status, busy: false }
+        Page { sel: 0, status, busy: false, note: None }
     }
 
     fn st(&self) -> Status {
@@ -285,8 +382,28 @@ impl Page {
         })
     }
 
-    /// The selected row's lines under the list: what it is for, then what to do now (steps where there are steps).
+    /// The selected row's lines under the list: what its last press could not do (`note`), what it is for, then what to do
+    /// now (steps where there are steps).
     pub fn describe(&self) -> Vec<&'static str> {
+        let mut lines = self.note_lines();
+        lines.extend(self.describe_row());
+        lines
+    }
+
+    /// The note's lines when it belongs to the selected row: why, then (for the grant) what A does about it now.
+    pub fn note_lines(&self) -> Vec<&'static str> {
+        let Some((row, note)) = self.note.filter(|(row, _)| *row == self.row()) else { return Vec::new() };
+        let mut v = vec![note];
+        if row == Row::AdbGrant {
+            v.push(match self.a_hint() {
+                Some("Take back" | "Grant") => NOTE_RETRY,
+                _ => NOTE_RETRY_LATER,
+            });
+        }
+        v
+    }
+
+    fn describe_row(&self) -> Vec<&'static str> {
         let s = self.st();
         match self.row() {
             Row::Level => vec![
@@ -477,6 +594,77 @@ pub mod root;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Take back through Shizuku, the app briefly in the background: the refresh on resume waits for the press's answer
+    /// (its state and note count), then runs; answers to an earlier page are dropped (Sol's check of 86a5affe7).
+    #[test]
+    fn a_refresh_during_a_press_waits_for_its_answer() {
+        let mut a = Asks::default();
+        a.open();
+        let (page, take_back) = a.ask(true).unwrap();
+        assert_eq!(a.ask(false), None, "resume during the press: the refresh waits");
+        assert_eq!(a.answer(page, take_back), Answer::Apply { refresh: true }, "the press's answer counts, then the refresh");
+        let (page, refresh) = a.ask(false).unwrap();
+        assert_eq!(a.answer(page, refresh), Answer::Apply { refresh: false });
+        // Two refreshes (the view in front twice): the newer counts.
+        let (_, r1) = a.ask(false).unwrap();
+        let (_, r2) = a.ask(false).unwrap();
+        assert_eq!(a.answer(page, r1), Answer::Drop, "an older refresh");
+        assert_eq!(a.answer(page, r2), Answer::Apply { refresh: false });
+        // B, then the page again: the earlier page's press answers into nothing.
+        let (old, press) = a.ask(true).unwrap();
+        a.open();
+        let (new, refresh) = a.ask(false).unwrap();
+        assert_eq!(a.answer(old, press), Answer::Drop, "an earlier page's answer");
+        assert_eq!(a.answer(new, refresh), Answer::Apply { refresh: false });
+        // A press whose thread never started doesn't hold refreshes back.
+        let (_, lost) = a.ask(true).unwrap();
+        a.gone(lost);
+        assert!(a.ask(false).is_some());
+    }
+
+    /// Take back that kept the grant, or a switch not fully changed: the row's lines start with why, the row still offers
+    /// A to try again, other rows don't show it, and a press that worked says nothing (Sol's review of f6430d1c3).
+    #[test]
+    fn a_press_android_did_not_finish_says_why_on_its_row() {
+        assert_eq!(note_for("grant", "off", "Android refused to put a setting back. The grant stays"), Some(NOTE_TAKE_BACK));
+        assert_eq!(note_for("grant", "off", ""), None, "done: nothing to say");
+        assert_eq!(note_for("grant", "on", "Needs Shizuku or root"), Some(NOTE_GRANT));
+        assert_eq!(note_for("switch", "heads_up=off", "Switched off, but could not update the list"), Some(NOTE_SWITCH));
+        assert_eq!(note_for("texts", "", "whatever"), None, "the page's own calls say nothing");
+        let granted = r#"{"sdk":34,"package":"xyz.pocketui.app","secure":true,"shizuku":"ready","root":"","watch":false,"switches":{"heads_up":"on","animations":"off","awake":"on","bars":""}}"#;
+        let mut page = Page::new(Some(status(granted)));
+        page.sel = page.rows().iter().position(|r| *r == Row::AdbGrant).unwrap();
+        page.note = note_for("grant", "off", "Android refused to put a setting back").map(|n| (Row::AdbGrant, n));
+        assert_eq!(page.describe()[..2], [NOTE_TAKE_BACK, NOTE_RETRY], "the grant row says why first, then A: {:?}", page.describe());
+        assert_eq!(page.a_hint(), Some("Take back"), "and A tries again");
+        // The journal, not Android: the note says so (Sol's re-review of e799a56b4).
+        for said in ["Could not read Android's old settings. The grant stays", "Could not update the list of Android's old settings. The grant stays"] {
+            page.note = note_for("grant", "off", said).map(|n| (Row::AdbGrant, n));
+            assert_eq!(page.describe()[0], NOTE_TAKE_BACK_LIST, "{said}");
+        }
+        // Shizuku stopped meanwhile: A only checks again, so the note doesn't promise a retry on A.
+        let stopped = granted.replace(r#""shizuku":"ready""#, r#""shizuku":"stopped""#);
+        let mut off = Page::new(Some(status(&stopped)));
+        off.sel = page.sel;
+        off.note = page.note;
+        assert_eq!(off.a_hint(), Some("Check again"));
+        assert_eq!(off.describe()[1], NOTE_RETRY_LATER, "{:?}", off.describe());
+        // A failed Grant with the ADB line: the line's lead-in stays right before the line (`note_lines` comes first).
+        let plain_ready = PLAIN.replace(r#""shizuku":"missing""#, r#""shizuku":"stopped""#);
+        let mut adb = Page::new(Some(status(&plain_ready)));
+        adb.sel = page.sel;
+        adb.note = Some((Row::AdbGrant, NOTE_GRANT));
+        assert!(adb.adb().is_some() && adb.note_lines().len() == 2, "{:?}", adb.describe());
+        assert!(adb.describe()[2].ends_with("type this line:"), "lead-in after the note: {:?}", adb.describe());
+        page.sel = page.rows().iter().position(|r| *r == Row::StayAwake).unwrap();
+        assert!(!page.describe().contains(&NOTE_TAKE_BACK), "another row doesn't: {:?}", page.describe());
+        page.note = note_for("switch", "awake=off", "Android refused the change").map(|n| (Row::StayAwake, n));
+        assert_eq!(page.describe()[0], NOTE_SWITCH);
+        for line in [NOTE_TAKE_BACK, NOTE_TAKE_BACK_LIST, NOTE_GRANT, NOTE_SWITCH, NOTE_RETRY, NOTE_RETRY_LATER] {
+            assert_ne!(crate::i18n::tr_in(crate::i18n::Lang::De, line), line, "German for {line:?}");
+        }
+    }
 
     fn status(json: &str) -> Status {
         Status::parse(json)

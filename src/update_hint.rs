@@ -16,7 +16,9 @@
 //!   released one, and would announce that release over the build being tested (06.11., RG35XX Plus).
 //!   in Kids Mode, not over a page or another notice (the shelf asks `shelf_notice_free`).
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -140,6 +142,12 @@ pub struct State {
     /// The look is switched off by hand.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub off: bool,
+    /// Settings › System › Updates › "Send anonymous device type and version": On by default; true = Off (no usage check).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub usage_off: bool,
+    /// Unix seconds when the anonymous usage check last ran (persisted so restarts stay at most once per day).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage_at: Option<u64>,
 }
 
 impl State {
@@ -155,6 +163,418 @@ impl State {
     pub fn set_auto(&mut self, on: bool) {
         self.off = !on;
     }
+
+    /// The anonymous count switch in Updates: On sends device family and version once a day, Off makes no extra request.
+    pub fn set_usage(&mut self, on: bool) {
+        self.usage_off = !on;
+    }
+
+    /// Remembers when the anonymous usage check ran so restarts never send more than one per day.
+    pub fn record_usage(&mut self, now_unix: u64) {
+        self.usage_at = Some(now_unix);
+    }
+}
+
+/// Minimum gap between two anonymous usage checks (at most one per day, persisted across restarts).
+pub const USAGE_EVERY: Duration = EVERY;
+/// Earliest plausible wall-clock timestamp (2026-01-01T00:00:00Z): a dead-battery 1970 clock never fires or stamps `usage_at`.
+pub const USAGE_MIN_UNIX: u64 = 1_767_225_600;
+/// Where the per-model / Android (SoC class + RAM) release manifest assets live on GitHub Releases.
+pub const USAGE_RELEASE_BASE: &str = "https://github.com/robbyczgw-cla/pocket-ui/releases/download";
+/// Every target slug that each release publishes as `update-check-<slug>.json` (kept in lockstep with
+/// `scripts/usage-check-assets.py`, verified by unit tests). Chip and RAM follow from each handheld model; Android
+/// devices are bucketed into coarse `(soc_class, ram_bucket)` pairs.
+pub const USAGE_TARGETS: &[&str] = &[
+    // SM8250 / SM4450 / SM8550 (ROCKNIX)
+    "miniv2", "mini", "rp5", "flip2", "rp-classic",
+    "rp6", "nova", "odin2", "odin2mini", "odin2portal",
+    // Allwinner H700 (ROCKNIX)
+    "rg28xx", "rg35xx-2024", "rg35xx-plus", "rg35xx-h", "rg35xx-pro", "rg35xx-sp",
+    "rg40xx-h", "rg40xx-v", "rg34xx", "rg34xx-sp", "rg-sp", "rgcubexx",
+    // Rockchip RK3566 / RK3568 & RK3326 (ROCKNIX)
+    "rg353m", "rg353p", "rg353ps", "rg353v", "rg353vs", "rg503",
+    "rgb30", "rgb20sx", "rk2023", "miniloong", "rgdsplus", "r36s",
+    // Unisoc Linux
+    "rg556", "rgrotate",
+    // TrimUI A133P
+    "brick", "smartpro", "brickpro",
+    // dArkOS port boards
+    "darkos-rg353m", "darkos-rg353v", "darkos-rk2023", "darkos-rg503",
+    "darkos-rgb30", "darkos-rgb20pro", "darkos-miniloong",
+    "darkos-rg351mp", "darkos-g350", "darkos-a10mini", "darkos-r36s", "darkos-rgb10",
+    // Per-family unknown-model fallbacks
+    "rocknix-other", "brick-other", "darkos-other", "android-other",
+    // Android: 6 chip classes x 3 RAM buckets (<=4 GB, 6-8 GB, 12+ GB)
+    "android-sm8250-4gb", "android-sm8250-8gb", "android-sm8250-12gb",
+    "android-sm8550-4gb", "android-sm8550-8gb", "android-sm8550-12gb",
+    "android-snapdragon-4gb", "android-snapdragon-8gb", "android-snapdragon-12gb",
+    "android-t820-4gb", "android-t820-8gb", "android-t820-12gb",
+    "android-mediatek-4gb", "android-mediatek-8gb", "android-mediatek-12gb",
+    "android-other-4gb", "android-other-8gb", "android-other-12gb",
+];
+/// The four public release channels, one per platform family.
+pub const CHANNEL_STABLE: &str = "https://pocketui.xyz/updates/stable/update.json";
+pub const CHANNEL_BRICK: &str = "https://pocketui.xyz/updates/brick/update.json";
+pub const CHANNEL_DARKOS: &str = "https://pocketui.xyz/updates/darkos/update.json";
+pub const CHANNEL_ANDROID: &str = "https://pocketui.xyz/updates/android/update.json";
+
+/// The single expected public channel URL for this platform.
+pub fn expected_public_channel(android: bool, brick: bool, darkos: bool) -> &'static str {
+    if android { CHANNEL_ANDROID }
+    else if darkos { CHANNEL_DARKOS }
+    else if brick { CHANNEL_BRICK }
+    else { CHANNEL_STABLE }
+}
+
+/// The single expected public channel URL for the running build/host.
+#[cfg(not(all(target_os = "android", not(feature = "handheld"))))]
+pub fn current_expected_public_channel() -> &'static str {
+    #[cfg(feature = "brick")]
+    let brick = crate::device::brick();
+    #[cfg(not(feature = "brick"))]
+    let brick = false;
+    expected_public_channel(crate::device::android_profile(), brick, crate::device::darkos_port())
+}
+
+#[cfg(all(target_os = "android", not(feature = "handheld")))]
+pub fn current_expected_public_channel() -> &'static str {
+    CHANNEL_ANDROID
+}
+
+/// Build timestamp stamped by `build.rs` (0 if unknown); shared across Linux, Brick and both Android views.
+pub fn built_unix() -> i64 {
+    option_env!("POCKETUI_BUILD_UNIX").and_then(|s| s.parse().ok()).unwrap_or(0)
+}
+
+/// Extracts the public release tag's base version (`"0.8.1"` from `"0.8.1"`, `"0.8.1-android.1"` or `"0.8.1-brick.6"`).
+/// Hand-test, rollback and development labels (`-test.*`, `-back.*`, `-dev`, `-rc*`) return None so they never count.
+pub fn usage_base_version(version: &str) -> Option<&str> {
+    let (base, suffix) = match version.split_once('-') {
+        Some((b, s)) => (b, Some(s)),
+        None => (version, None),
+    };
+    let parts: Vec<&str> = base.split('.').collect();
+    if parts.len() < 2 || parts.iter().any(|p| p.is_empty() || !p.bytes().all(|b| b.is_ascii_digit())) {
+        return None;
+    }
+    if let Some(rest) = suffix {
+        let num = rest.strip_prefix("android.").or_else(|| rest.strip_prefix("brick."))?;
+        if num.is_empty() || !num.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+    }
+    Some(base)
+}
+
+/// The per-model / Android-bucket GitHub release asset URL for this release version and target slug.
+pub fn usage_url(version: &str, target: &str) -> Option<String> {
+    if !USAGE_TARGETS.contains(&target) {
+        return None;
+    }
+    let base = usage_base_version(version)?;
+    Some(format!("{USAGE_RELEASE_BASE}/v{base}/update-check-{target}.json"))
+}
+
+/// Whether an anonymous usage check is allowed right now (switch on, clock sane, and at least 24 h since the last one).
+/// Any clock rollback (`now_unix < last`) stays blocked so clock changes cannot bypass the 24-hour cap.
+pub fn usage_due(state: &State, now_unix: u64, built_unix: i64) -> bool {
+    if state.usage_off || now_unix < USAGE_MIN_UNIX {
+        return false;
+    }
+    if built_unix > 0 && now_unix < built_unix as u64 {
+        return false;
+    }
+    !state.usage_at.is_some_and(|last| now_unix < last.saturating_add(USAGE_EVERY.as_secs()))
+}
+
+/// Full policy check for whether this update check may fetch the per-family GitHub release asset.
+/// Checks release status, mock mode, absence of an explicit `update_url` override, exact platform channel, and daily cap.
+#[allow(clippy::too_many_arguments)]
+pub fn usage_request(
+    channel_url: &str,
+    expected_channel: &str,
+    has_override: bool,
+    release_build: bool,
+    mock: bool,
+    version: &str,
+    family: &str,
+    state: &State,
+    now_unix: u64,
+    built_unix: i64,
+) -> Option<String> {
+    if mock || has_override || !release_build || channel_url != expected_channel || !usage_due(state, now_unix, built_unix) {
+        return None;
+    }
+    usage_url(version, family)
+}
+
+/// Serialises `update-hint.json` mutations across threads in this process AND across processes (Android Mobile and
+/// `:handheld` share `update-hint.json`), reloading fresh state under an exclusive advisory lock and writing atomically.
+/// Returns `Err` if locking or durable persistence fails so callers fail closed instead of proceeding without a lock/write.
+pub fn try_mutate_locked<R>(data: &Path, f: impl FnOnce(&mut State) -> (R, bool)) -> std::io::Result<R> {
+    static LOCK: Mutex<()> = Mutex::new(());
+    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    crate::fsutil::settle();
+    std::fs::create_dir_all(data)?;
+    #[cfg(unix)]
+    let _flock = {
+        use std::os::unix::io::AsRawFd;
+        let file = std::fs::OpenOptions::new().create(true).write(true).open(data.join("update-hint.lock"))?;
+        // SAFETY: valid open file descriptor; LOCK_EX is released when `file` drops at scope exit.
+        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) } != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        file
+    };
+    let mut state = State::load(data);
+    let (out, write) = f(&mut state);
+    if write {
+        crate::fsutil::write_json(&data.join(FILE), &state)?;
+    }
+    Ok(out)
+}
+
+/// Best-effort wrapper around [`try_mutate_locked`] that always persists the updated state.
+pub fn mutate_locked<R>(data: &Path, f: impl FnOnce(&mut State) -> R) -> Option<R> {
+    try_mutate_locked(data, |s| (f(s), true)).ok()
+}
+
+enum SaveJob {
+    Mutate(PathBuf, Box<dyn FnOnce(&mut State) + Send>),
+    Flush(mpsc::Sender<()>),
+}
+
+fn saver() -> &'static mpsc::Sender<SaveJob> {
+    static TX: OnceLock<mpsc::Sender<SaveJob>> = OnceLock::new();
+    TX.get_or_init(|| {
+        let (tx, rx) = mpsc::channel::<SaveJob>();
+        let _ = std::thread::Builder::new().name("update-hint-save".into()).spawn(move || {
+            for job in rx {
+                match job {
+                    SaveJob::Mutate(dir, f) => {
+                        if let Err(e) = try_mutate_locked(&dir, |s| { f(s); ((), true) }) {
+                            eprintln!("update-hint: could not save {}: {e}", dir.join(FILE).display());
+                        }
+                    }
+                    SaveJob::Flush(done) => { let _ = done.send(()); }
+                }
+            }
+        });
+        tx
+    })
+}
+
+/// Persists a single-field update to `update-hint.json` off the UI thread in strict FIFO order without overwriting other fields.
+pub fn save_field_soon(data: &Path, f: impl FnOnce(&mut State) + Send + 'static) {
+    let _ = saver().send(SaveJob::Mutate(data.to_path_buf(), Box::new(f)));
+}
+
+/// Waits for any queued `save_field_soon` mutations in this process to land on disk.
+pub fn flush_saves() {
+    let (tx, rx) = mpsc::channel();
+    if saver().send(SaveJob::Flush(tx)).is_ok() {
+        let _ = rx.recv();
+    }
+}
+
+/// Atomically rechecks consent (live atomic + latest disk state) and the 24-hour cap under the cross-process lock,
+/// samples the timestamp inside the lock, and durably writes `usage_at` on disk BEFORE any network request starts.
+/// Fails closed (returns `false`) on any lock or disk-write error.
+pub fn try_reserve_usage(data: &Path, allowed: &AtomicBool, now_unix: impl FnOnce() -> u64, built_unix: i64) -> bool {
+    if !allowed.load(Ordering::Acquire) {
+        return false;
+    }
+    flush_saves();
+    try_mutate_locked(data, |state| {
+        let now = now_unix();
+        if !allowed.load(Ordering::Acquire) || !usage_due(state, now, built_unix) {
+            return (false, false);
+        }
+        state.record_usage(now);
+        (true, true)
+    })
+    .unwrap_or(false)
+}
+
+/// Synchronous core of [`dispatch_usage_ping`]: reserves durably, rechecks live and on-disk consent, then invokes `send`.
+pub fn run_usage_ping(
+    data: &Path,
+    allowed: &AtomicBool,
+    ping_url: &str,
+    now_unix: impl FnOnce() -> u64,
+    built_unix: i64,
+    send: impl FnOnce(&str) -> bool,
+) -> bool {
+    if !try_reserve_usage(data, allowed, now_unix, built_unix) {
+        return false;
+    }
+    if !allowed.load(Ordering::Acquire) || State::load(data).usage_off {
+        return false;
+    }
+    let _ = send(ping_url);
+    true
+}
+
+/// Runs the anonymous usage ping on a detached background thread after a manifest check succeeded, so neither Linux nor
+/// Android ever delays the Updates UI.
+pub fn dispatch_usage_ping(
+    data: PathBuf,
+    allowed: Arc<AtomicBool>,
+    ping_url: String,
+    built_unix: i64,
+    send: impl FnOnce(&str) -> bool + Send + 'static,
+) {
+    let _ = std::thread::Builder::new().name("usage-ping".into()).spawn(move || {
+        let _ = run_usage_ping(&data, &allowed, &ping_url, unix_now, built_unix, send);
+    });
+}
+
+/// Classifies an Android SoC from system properties (`ro.soc.model`, `ro.soc.manufacturer`, `ro.board.platform`) into
+/// one of 6 coarse chip classes matching pocket-ui's existing Snapdragon/T820 classes plus broad vendor buckets.
+pub fn android_soc_class(soc_model: &str, manufacturer: &str, platform: &str) -> &'static str {
+    let soc = soc_model.trim().to_ascii_uppercase();
+    let mfg = manufacturer.trim().to_ascii_lowercase();
+    let plat = platform.trim().to_ascii_lowercase();
+    if soc.starts_with("SM8250") || (soc.is_empty() && plat == "kona") {
+        "sm8250"
+    } else if soc.starts_with("SM8550") || (soc.is_empty() && plat == "kalama") {
+        "sm8550"
+    } else if soc.contains("T820") || soc.contains("UMS9620") || plat.contains("ums9620") {
+        "t820"
+    } else if soc.starts_with("SM")
+        || soc.starts_with("SDM")
+        || soc.starts_with("QCM")
+        || soc.starts_with("QCS")
+        || soc.starts_with("MSM")
+        || soc.starts_with("APQ")
+        || mfg.contains("qualcomm")
+        || mfg == "qti"
+    {
+        "snapdragon"
+    } else if soc.starts_with("MT")
+        || soc.contains("DIMENSITY")
+        || soc.contains("HELIO")
+        || plat.starts_with("mt")
+        || mfg.contains("mediatek")
+    {
+        "mediatek"
+    } else {
+        "other"
+    }
+}
+
+/// Buckets total physical RAM into 3 coarse tiers: `4gb` (<=4 GB), `8gb` (6-8 GB), `12gb` (12+ GB).
+pub fn android_ram_bucket(total_bytes: Option<u64>) -> Option<&'static str> {
+    const GIB: u64 = 1 << 30;
+    let bytes = total_bytes.filter(|&b| b > 0)?;
+    Some(if bytes < 5 * GIB {
+        "4gb"
+    } else if bytes < 10 * GIB {
+        "8gb"
+    } else {
+        "12gb"
+    })
+}
+
+/// Builds the Android usage asset slug (`android-<class>-<ram>`, or `android-other` when RAM is unknown).
+pub fn android_usage_target(soc_model: &str, manufacturer: &str, platform: &str, total_bytes: Option<u64>) -> String {
+    match android_ram_bucket(total_bytes) {
+        Some(ram) => format!("android-{}-{ram}", android_soc_class(soc_model, manufacturer, platform)),
+        None => "android-other".to_string(),
+    }
+}
+
+/// Total physical RAM in bytes from `sysinfo(2)`, None if unavailable.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn total_ram_bytes() -> Option<u64> {
+    // SAFETY: plain C struct of integers; zeroed is valid.
+    let mut info: libc::sysinfo = unsafe { std::mem::zeroed() };
+    // SAFETY: sysinfo(2) fills `info` and writes nowhere else.
+    (unsafe { libc::sysinfo(&mut info) } == 0)
+        .then(|| (info.totalram as u64).saturating_mul((info.mem_unit as u64).max(1)))
+        .filter(|&b| b > 0)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+fn total_ram_bytes() -> Option<u64> {
+    None
+}
+
+#[cfg(target_os = "android")]
+fn android_sysprop(name: &str) -> String {
+    extern "C" {
+        fn __system_property_get(name: *const std::ffi::c_char, value: *mut std::ffi::c_char) -> std::ffi::c_int;
+    }
+    let Ok(name) = std::ffi::CString::new(name) else { return String::new() };
+    let mut value = [0 as std::ffi::c_char; 92];
+    // SAFETY: `name` is NUL-terminated and `value` holds PROP_VALUE_MAX (92) bytes.
+    let n = unsafe { __system_property_get(name.as_ptr(), value.as_mut_ptr()) };
+    if n <= 0 { return String::new(); }
+    let bytes: Vec<u8> = value[..(n as usize).min(91)].iter().map(|c| *c as u8).collect();
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
+/// Current Android device's `(soc_class, ram_bucket)` slug (`android-<class>-<ram>` or `android-other`).
+fn current_android_usage_target() -> String {
+    #[cfg(target_os = "android")]
+    {
+        let soc = android_sysprop("ro.soc.model");
+        let mfg = android_sysprop("ro.soc.manufacturer");
+        let plat = android_sysprop("ro.board.platform");
+        android_usage_target(&soc, &mfg, &plat, total_ram_bytes())
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        android_usage_target("", "", "", total_ram_bytes())
+    }
+}
+
+/// Maps the running hardware profile to its published per-model slug (or `<family>-other` fallback; no device ID).
+#[cfg(not(all(target_os = "android", not(feature = "handheld"))))]
+pub fn usage_target_for(
+    model: Option<crate::device::Model>,
+    android: bool,
+    brick_build: bool,
+    darkos: bool,
+    android_target: &str,
+) -> String {
+    if android {
+        return if USAGE_TARGETS.contains(&android_target) { android_target } else { "android-other" }.to_string();
+    }
+    if darkos {
+        if let Some(key) = model.map(crate::device::Model::key).filter(|k| k.starts_with("darkos-") && USAGE_TARGETS.contains(k)) {
+            return key.to_string();
+        }
+        return "darkos-other".to_string();
+    }
+    if let Some(key) = model.map(crate::device::Model::key).filter(|k| USAGE_TARGETS.contains(k)) {
+        return key.to_string();
+    }
+    if brick_build { "brick-other".to_string() } else { "rocknix-other".to_string() }
+}
+
+/// The per-model (or Android chip-class + RAM) asset slug of this running pocket-ui instance.
+#[cfg(not(all(target_os = "android", not(feature = "handheld"))))]
+pub fn current_usage_target() -> String {
+    let android = crate::device::android_profile();
+    let android_target = if android { current_android_usage_target() } else { String::new() };
+    usage_target_for(
+        crate::device::current().model,
+        android,
+        cfg!(feature = "brick"),
+        crate::device::darkos_port(),
+        &android_target,
+    )
+}
+
+#[cfg(all(target_os = "android", not(feature = "handheld")))]
+pub fn current_usage_target() -> String {
+    current_android_usage_target()
+}
+
+/// Current wall-clock time as Unix seconds (0 if before epoch).
+pub fn unix_now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
 /// Whether the shelf looks for a newer version: a release build with automatic checks enabled.
@@ -249,17 +669,17 @@ mod tests {
 
     #[test]
     fn each_version_is_said_once() {
-        let said = State { said: Some("0.3.0".into()), off: false };
+        let said = State { said: Some("0.3.0".into()), ..State::default() };
         assert_eq!(due(&list(Some("0.3.0")), "0.2.0", &said), None, "said already, whatever the player did with it");
         assert_eq!(due(&list(Some("0.3.1")), "0.2.0", &said).as_deref(), Some("0.3.1"), "the next version is a new hint");
-        assert_eq!(due(&list(Some("0.3.0")), "0.2.0", &State { said: Some("0.4.0".into()), off: false }), None, "a list gone back is quiet");
+        assert_eq!(due(&list(Some("0.3.0")), "0.2.0", &State { said: Some("0.4.0".into()), ..State::default() }), None, "a list gone back is quiet");
     }
 
     #[test]
     fn the_memory_survives_a_restart_and_a_broken_file_is_a_fresh_one() {
         let dir = TestDir::new("update-hint");
         assert_eq!(State::load(&dir), State::default(), "no file: nothing said, not off");
-        let state = State { said: Some("0.3.0".into()), off: true };
+        let state = State { said: Some("0.3.0".into()), off: true, usage_off: true, usage_at: Some(1_796_000_000) };
         state.save(&dir);
         crate::fsutil::settle();
         assert_eq!(State::load(&dir), state);
@@ -349,7 +769,7 @@ mod tests {
     #[test]
     fn the_switch_is_remembered_and_turns_the_look_off() {
         let dir = TestDir::new("update-hint-switch");
-        let mut state = State { said: Some("0.3.0".into()), off: false };
+        let mut state = State { said: Some("0.3.0".into()), ..State::default() };
         assert!(looks(true, &state));
         state.set_auto(false);
         state.save(&dir);
@@ -430,5 +850,220 @@ mod tests {
     fn the_notice_names_the_version_and_the_way_there() {
         assert!(text("0.3.0").contains("0.3.0"));
         assert!(ACTIONS.contains("A ") && ACTIONS.contains("B ") && ACTIONS.contains("Updates"));
+    }
+
+    #[test]
+    fn usage_count_is_on_by_default_and_at_most_once_a_day_across_restarts() {
+        let dir = TestDir::new("update-usage-day");
+        // An older update-hint.json without usage fields keeps usage on by default.
+        std::fs::write(dir.join(FILE), r#"{"said":"0.8.0"}"#).unwrap();
+        let mut state = State::load(&dir);
+        assert!(!state.usage_off && state.usage_at.is_none());
+        let day1 = 1_796_040_000u64;
+        let built = (day1 - 3600) as i64;
+        let url = usage_request(CHANNEL_STABLE, CHANNEL_STABLE, false, true, false, "0.8.1", "rg35xx-plus", &state, day1, built);
+        assert_eq!(url.as_deref(), Some("https://github.com/robbyczgw-cla/pocket-ui/releases/download/v0.8.1/update-check-rg35xx-plus.json"));
+        state.record_usage(day1);
+        state.save(&dir);
+        crate::fsutil::settle();
+        let reloaded = State::load(&dir);
+        assert_eq!(usage_request(CHANNEL_STABLE, CHANNEL_STABLE, false, true, false, "0.8.1", "rg35xx-plus", &reloaded, day1 + 60, built), None, "same day after restart: no second request");
+        assert_eq!(usage_request(CHANNEL_STABLE, CHANNEL_STABLE, false, true, false, "0.8.1", "rg35xx-plus", &reloaded, day1 + USAGE_EVERY.as_secs() - 1, built), None);
+        assert!(usage_request(CHANNEL_STABLE, CHANNEL_STABLE, false, true, false, "0.8.1", "rg35xx-plus", &reloaded, day1 + USAGE_EVERY.as_secs(), built).is_some(), "after 24 h: allowed again");
+    }
+
+    #[test]
+    fn usage_count_off_or_non_release_or_custom_channel_or_rollback_sends_nothing() {
+        let now = 1_796_040_000u64;
+        let built = (now - 3600) as i64;
+        let mut state = State::default();
+        state.set_usage(false);
+        assert_eq!(usage_request(CHANNEL_STABLE, CHANNEL_STABLE, false, true, false, "0.8.1", "miniv2", &state, now, built), None, "Off sends nothing");
+        let on = State::default();
+        assert_eq!(usage_request(CHANNEL_STABLE, CHANNEL_STABLE, false, false, false, "0.8.1", "miniv2", &on, now, built), None, "dev build sends nothing");
+        assert_eq!(usage_request(CHANNEL_STABLE, CHANNEL_STABLE, false, true, true, "0.8.1", "miniv2", &on, now, built), None, "mock run sends nothing");
+        assert_eq!(usage_request(CHANNEL_STABLE, CHANNEL_STABLE, true, true, false, "0.8.1", "miniv2", &on, now, built), None, "explicit update_url override sends nothing");
+        assert_eq!(usage_request(CHANNEL_ANDROID, CHANNEL_STABLE, false, true, false, "0.8.1", "miniv2", &on, now, built), None, "another platform's channel sends nothing");
+        assert_eq!(usage_request("file:///tmp/update.json", CHANNEL_STABLE, false, true, false, "0.8.1", "miniv2", &on, now, built), None, "file channel sends nothing");
+        assert_eq!(usage_request("https://pocketui.xyz/updates/darkos-test/update.json", CHANNEL_DARKOS, false, true, false, "0.8.1", "darkos-r36s", &on, now, built), None, "beta test channel sends nothing");
+        assert_eq!(usage_request("https://beta.example/brick/update.json", CHANNEL_BRICK, false, true, false, "0.8.1", "brick", &on, now, built), None, "custom host channel sends nothing");
+        assert_eq!(usage_request(CHANNEL_STABLE, CHANNEL_STABLE, false, true, false, "0.8.1", "miniv2", &on, 1_000_000_000, built), None, "dead-battery clock sends nothing");
+        assert_eq!(usage_request(CHANNEL_STABLE, CHANNEL_STABLE, false, true, false, "0.8.1", "miniv2", &on, now - 7200, built), None, "clock before build sends nothing");
+        // Any clock rollback (`now < last`) stays blocked under the strict 24 h cap.
+        let rolled = State { usage_at: Some(now + 7200), ..State::default() };
+        assert!(!usage_due(&rolled, now, built), "clock rollback must not bypass 24 h cap");
+        let far_rolled = State { usage_at: Some(now + 10 * USAGE_EVERY.as_secs()), ..State::default() };
+        assert!(!usage_due(&far_rolled, now, built), "larger clock rollback also stays blocked");
+    }
+
+    #[test]
+    fn opt_out_before_send_overlapping_threads_and_io_errors_fail_closed() {
+        let dir = TestDir::new("update-usage-race");
+        let now = 1_796_040_000u64;
+        let built = (now - 3600) as i64;
+        let url = "https://github.com/robbyczgw-cla/pocket-ui/releases/download/v0.8.1/update-check-android-sm8250-8gb.json";
+
+        // 1. User toggles Off while manifest was loading (atomic flipped): zero network call and no timestamp stamped.
+        let allowed = Arc::new(AtomicBool::new(false));
+        let mut called = 0;
+        assert!(!run_usage_ping(&dir, &allowed, url, || now, built, |_| { called += 1; true }));
+        assert_eq!(called, 0);
+        assert_eq!(State::load(&dir).usage_at, None);
+
+        // 2. Other view (e.g. Android Mobile) turned usage_off on disk while this view's atomic was still true: disk wins.
+        assert!(mutate_locked(&dir, |s| { s.said = Some("0.8.0".into()); s.usage_off = true; }).is_some());
+        let stale_true = Arc::new(AtomicBool::new(true));
+        assert!(!run_usage_ping(&dir, &stale_true, url, || now, built, |_| { called += 1; true }));
+        assert_eq!(called, 0);
+
+        // 3. Turn usage back on and auto off via save_field_soon (non-blocking FIFO queue):
+        //    preserves `said`, reserves durably BEFORE `send` runs, and 4 overlapping threads send at most once.
+        save_field_soon(&dir, |s| s.set_usage(true));
+        save_field_soon(&dir, |s| s.set_auto(false));
+        let sent_count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let persisted_before_send = Arc::new(AtomicBool::new(false));
+        let barrier = Arc::new(std::sync::Barrier::new(4));
+        let handles: Vec<_> = (0..4).map(|_| {
+            let p = dir.to_path_buf();
+            let a = Arc::clone(&stale_true);
+            let c = Arc::clone(&sent_count);
+            let pb = Arc::clone(&persisted_before_send);
+            let b = Arc::clone(&barrier);
+            std::thread::spawn(move || {
+                b.wait();
+                run_usage_ping(&p, &a, url, || now, built, |_| {
+                    c.fetch_add(1, Ordering::SeqCst);
+                    pb.store(State::load(&p).usage_at == Some(now), Ordering::SeqCst);
+                    true
+                })
+            })
+        }).collect();
+        let winners = handles.into_iter().map(|h| h.join().unwrap()).filter(|ok| *ok).count();
+        assert_eq!(winners, 1, "exactly one overlapping thread wins the reservation");
+        assert_eq!(sent_count.load(Ordering::SeqCst), 1);
+        assert!(persisted_before_send.load(Ordering::SeqCst), "usage_at must be durably persisted before network send");
+
+        // Earlier fields from both views were preserved.
+        let final_state = State::load(&dir);
+        assert_eq!(final_state.said.as_deref(), Some("0.8.0"));
+        assert!(final_state.off && !final_state.usage_off && final_state.usage_at == Some(now));
+
+        // 4. Lock / write failure (path is a regular file, not a directory): fails CLOSED, never calls `send`.
+        let blocked = dir.join("not-a-dir");
+        std::fs::write(&blocked, b"x").unwrap();
+        let mut blocked_called = 0;
+        assert!(!run_usage_ping(&blocked, &stale_true, url, || now + USAGE_EVERY.as_secs(), built, |_| {
+            blocked_called += 1;
+            true
+        }));
+        assert_eq!(blocked_called, 0, "lock/write failure must fail closed");
+    }
+
+    #[test]
+    fn usage_base_version_accepts_only_public_release_stamps() {
+        assert_eq!(usage_base_version("0.8.1"), Some("0.8.1"));
+        assert_eq!(usage_base_version("0.8.1.2"), Some("0.8.1.2"));
+        assert_eq!(usage_base_version("0.8.1-android.1"), Some("0.8.1"));
+        assert_eq!(usage_base_version("0.8.1-brick.6"), Some("0.8.1"));
+        assert_eq!(usage_base_version("0.8.1-test.1"), None);
+        assert_eq!(usage_base_version("0.8.1-back.1"), None);
+        assert_eq!(usage_base_version("0.8.1-dev"), None);
+        assert_eq!(usage_base_version("unknown"), None);
+        assert_eq!(usage_base_version("0.8."), None);
+        assert_eq!(usage_url("0.8.1-android.1", "android-sm8250-8gb").as_deref(),
+            Some("https://github.com/robbyczgw-cla/pocket-ui/releases/download/v0.8.1/update-check-android-sm8250-8gb.json"));
+        assert_eq!(usage_url("0.8.1", "bogus"), None);
+    }
+
+    #[test]
+    fn android_soc_and_ram_bucketing_always_hits_a_published_asset() {
+        const GIB: u64 = 1 << 30;
+        let cases = [
+            ("SM8250-AB", "Qualcomm", "kona", Some(6 * GIB), "android-sm8250-8gb"),
+            ("", "", "kona", Some(4 * GIB), "android-sm8250-4gb"),
+            ("SM8550", "Qualcomm", "kalama", Some(12 * GIB), "android-sm8550-12gb"),
+            ("SM8650", "Qualcomm", "pineapple", Some(16 * GIB), "android-snapdragon-12gb"),
+            ("T820", "UNISOC", "ums9620", Some(8 * GIB), "android-t820-8gb"),
+            ("MT6891Z", "MediaTek", "mt6891", Some(8 * GIB), "android-mediatek-8gb"),
+            ("Tensor G4", "Google", "zuma", Some(12 * GIB), "android-other-12gb"),
+            ("Exynos 2400", "Samsung", "s5e9945", Some(8 * GIB), "android-other-8gb"),
+            ("SM8250", "Qualcomm", "kona", None, "android-other"),
+        ];
+        for (soc, mfg, plat, ram, want) in cases {
+            let got = android_usage_target(soc, mfg, plat, ram);
+            assert_eq!(got, want, "{soc}/{mfg}/{plat}/{ram:?}");
+            assert!(USAGE_TARGETS.contains(&got.as_str()), "{got} missing from USAGE_TARGETS");
+        }
+    }
+
+    #[cfg(not(all(target_os = "android", not(feature = "handheld"))))]
+    #[test]
+    fn every_model_and_generator_script_match_usage_targets() {
+        use crate::device::{Model, H700_BOARDS, RK3326_BOARDS, RK3566_BOARDS};
+        let fixed = [
+            (Model::MiniV2, "miniv2"),
+            (Model::MiniV1, "mini"),
+            (Model::Pocket5, "rp5"),
+            (Model::PocketClassic, "rp-classic"),
+            (Model::Flip2, "flip2"),
+            (Model::Pocket6, "rp6"),
+            (Model::Nova, "nova"),
+            (Model::Odin2, "odin2"),
+            (Model::Odin2Mini, "odin2mini"),
+            (Model::Odin2Portal, "odin2portal"),
+            (Model::RgDsPlus, "rgdsplus"),
+            (Model::RgRotate, "rgrotate"),
+            (Model::Rg556, "rg556"),
+        ];
+        for (m, want) in fixed {
+            let got = usage_target_for(Some(m), false, false, false, "");
+            assert_eq!(got, want);
+            assert!(USAGE_TARGETS.contains(&got.as_str()));
+        }
+        for b in H700_BOARDS {
+            let got = usage_target_for(Some(Model::H700(b)), false, false, false, "");
+            assert_eq!(got, b.key);
+            assert!(USAGE_TARGETS.contains(&got.as_str()));
+        }
+        for b in RK3566_BOARDS {
+            let got = usage_target_for(Some(Model::Rk3566(b)), false, false, false, "");
+            assert_eq!(got, b.key);
+            assert!(USAGE_TARGETS.contains(&got.as_str()));
+        }
+        for b in RK3326_BOARDS {
+            let got = usage_target_for(Some(Model::Rk3326(b)), false, false, false, "");
+            assert_eq!(got, b.key);
+            assert!(USAGE_TARGETS.contains(&got.as_str()));
+        }
+        #[cfg(feature = "brick")]
+        {
+            for b in crate::brick_profile::Board::ALL {
+                let got = usage_target_for(Some(Model::Brick(b)), false, true, false, "");
+                assert_eq!(got, b.key());
+                assert!(USAGE_TARGETS.contains(&got.as_str()));
+            }
+            for b in crate::darkos::BOARDS {
+                let got = usage_target_for(Some(Model::H700(b)), false, true, true, "");
+                let want = if b.key == "darkos-generic" { "darkos-other" } else { b.key };
+                assert_eq!(got, want);
+                assert!(USAGE_TARGETS.contains(&got.as_str()));
+            }
+        }
+        assert_eq!(usage_target_for(None, false, false, false, ""), "rocknix-other");
+        assert_eq!(usage_target_for(None, false, true, false, ""), "brick-other");
+        assert_eq!(usage_target_for(None, false, true, true, ""), "darkos-other");
+        assert_eq!(usage_target_for(Some(Model::MiniV2), true, false, false, "android-sm8250-8gb"), "android-sm8250-8gb");
+        assert_eq!(usage_target_for(Some(Model::MiniV2), true, false, false, "bogus"), "android-other");
+
+        // Rust's USAGE_TARGETS and scripts/usage-check-assets.py must stay byte-for-byte in sync.
+        let out = std::process::Command::new("python3")
+            .args(["-I", "scripts/usage-check-assets.py", "--slugs"])
+            .current_dir(env!("CARGO_MANIFEST_DIR"))
+            .output()
+            .expect("run scripts/usage-check-assets.py");
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        let py_slugs: Vec<String> = String::from_utf8(out.stdout).unwrap().lines().map(String::from).collect();
+        let rs_slugs: Vec<String> = USAGE_TARGETS.iter().map(|s| s.to_string()).collect();
+        assert_eq!(rs_slugs, py_slugs, "USAGE_TARGETS in src/update_hint.rs must match scripts/usage-check-assets.py");
     }
 }

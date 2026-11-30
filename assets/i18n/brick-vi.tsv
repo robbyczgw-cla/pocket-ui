@@ -1,9 +1,7 @@
 # Vietnamese lines the Brick build says instead (see brick-it.tsv).
-Back to NextUI	Về NextUI
 Back to NextUI?	Về NextUI?
 Back to NextUI. Your games, saves and settings stay as they are.	Về NextUI. Game, dữ liệu lưu và cài đặt của bạn giữ nguyên.
 Couldn't reach the update server over Tailscale. Is Tailscale on and connected?	Không thể kết nối máy chủ cập nhật qua Tailscale. Tailscale đã bật và kết nối chưa?
-The SD card is too full for this update: it needs {n} MB more. Nothing was changed.	Thẻ SD không đủ chỗ cho bản cập nhật này: cần thêm {n} MB. Chưa có gì thay đổi.
 The update list names no usable version. Nothing was changed.	Danh sách cập nhật không có phiên bản nào dùng được. Chưa có gì thay đổi.
 The update is missing {s}. Nothing was changed.	Bản cập nhật bị thiếu {s}. Chưa có gì thay đổi.
 The update is not version {s} inside. Nothing was changed.	Bên trong bản cập nhật không phải phiên bản {s}. Chưa có gì thay đổi.
@@ -31,7 +29,7 @@ F2 button	Nút F2
 Mute slider	Thanh gạt tắt tiếng
 The Brick's lights, the F1 and F2 keys and the mute slider.	Đèn của Brick, hai phím F1, F2 và thanh gạt tắt tiếng.
 Lights off	Tắt đèn
-Light tactile clicks as you browse, and their strength. Game rumble is set in Options.	Rung nhẹ khi di chuyển trong menu và mức độ rung. Rung trong game chỉnh ở Tùy chọn.
+Light tactile clicks as you browse, and their strength. Game rumble is the next row.	Rung nhẹ khi di chuyển trong menu và mức độ rung. Rung trong game ở dòng tiếp theo.
 Left grip	Tay trái
 Right grip	Tay phải
 Middle	Ở giữa
@@ -40,7 +38,6 @@ F2 key	Phím F2
 Nothing	Không
 Quick save	Lưu nhanh
 Quick load	Tải nhanh
-Pause menu	Menu tạm dừng
 Mutes	Tắt tiếng
 Does nothing	Không làm gì
 Steady	Sáng đều
@@ -76,7 +73,6 @@ The emulator choice couldn't be saved on the card. Nothing was changed.	Không t
 Wireless pads and headphones. Connected headphones take all audio and hand it back to the speaker on disconnect.	Tay cầm và tai nghe không dây. Tai nghe đang kết nối sẽ phát toàn bộ âm thanh và trả về loa ngoài khi ngắt kết nối.
 Restart pocket-ui?	Khởi động lại pocket-ui?
 Restarts pocket-ui in seconds. Your games, saves and settings stay untouched.	Khởi động lại pocket-ui trong vài giây. Game, dữ liệu lưu và cài đặt của bạn giữ nguyên.
-New versions of pocket-ui.	Phiên bản mới của pocket-ui.
 User	Người dùng
 (unchanged)	(không đổi)
 CPU speed limits for games and menus.	Giới hạn tốc độ CPU cho game và menu.
@@ -87,12 +83,10 @@ Saves your game and puts the Brick to sleep. Power wakes it straight to the paus
 Turns off only the screen while pausing your game. Power turns it back on.	Chỉ tắt màn hình và tạm dừng game. Nhấn nút nguồn để bật lại.
 Saves the game. The power button wakes it.	Lưu game. Nhấn nút nguồn để bật lại.
 The power button wakes it.	Nhấn nút nguồn để bật lại.
-Back to EmulationStation	Về EmulationStation
 Back to EmulationStation?	Về EmulationStation?
 pocket-ui closes and EmulationStation comes back. Your games, saves and settings stay as they are.	pocket-ui sẽ đóng và quay về EmulationStation. Game, dữ liệu lưu và cài đặt của bạn giữ nguyên.
 The starter pack isn't available on dArkOS (pocket-ui only reads dArkOS's folders). Copy games into EASYROMS instead.	Gói khởi đầu không có trên dArkOS (pocket-ui chỉ đọc thư mục của dArkOS). Hãy chép game vào EASYROMS.
 Set up Wi-Fi in dArkOS. pocket-ui uses the connection dArkOS makes.	Thiết lập Wi-Fi trong dArkOS. pocket-ui dùng kết nối do dArkOS tạo.
-Connected · {s}	Đã kết nối · {s}
 Set up in dArkOS. Shows whether it is connected.	Thiết lập trong dArkOS. Hiển thị trạng thái kết nối.
 The clock looks wrong. Play history and the dates on saves will be off until it is set. Set it in dArkOS.	Đồng hồ có vẻ bị sai. Lịch sử chơi và ngày lưu game sẽ lệch cho đến khi chỉnh lại. Hãy chỉnh trong dArkOS.
 The clock looks wrong, so the update server can't be checked. Set it in dArkOS, or wait for network time over Wi-Fi.	Đồng hồ có vẻ bị sai nên không thể kiểm tra máy chủ cập nhật. Hãy chỉnh trong dArkOS hoặc đợi giờ mạng qua Wi-Fi.
@@ -100,3 +94,4 @@ It listens on your Wi-Fi. Set up Wi-Fi in dArkOS; Settings › Connections › W
 Turn on to browse your library in any browser on your Wi-Fi. The URL appears here.	Bật để duyệt thư viện trên mọi trình duyệt cùng mạng Wi-Fi. Địa chỉ URL sẽ hiện tại đây.
 Pair one in dArkOS, or plug one into the USB-C port. This handheld's own buttons show up here too.	Ghép đôi trong dArkOS hoặc cắm vào cổng USB-C. Các nút của máy cầm tay này cũng hiện ở đây.
 Copy games into dArkOS's EASYROMS folders (one per system), then restart pocket-ui.	Chép game vào các thư mục EASYROMS của dArkOS (mỗi hệ máy một thư mục), rồi khởi động lại pocket-ui.
+Sleep failed. Still on.	Không thể vào chế độ ngủ. Máy vẫn đang bật.

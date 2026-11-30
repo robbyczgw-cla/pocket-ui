@@ -101,6 +101,7 @@ L1 R1
 SELECT
 START
 HOME
+POWER
 BACK
 UP
 re:^HOME \+
@@ -518,6 +519,7 @@ AYN Odin 2 Portal
 Anbernic RG28XX
 Anbernic RG DS Plus
 Anbernic RG Rotate
+Anbernic RG556
 Anbernic RG35XX SP
 Anbernic RG35XX 2024
 Anbernic RG35XX Plus
@@ -770,3 +772,10 @@ re:^(adb|shell|pm|grant|android\.permission\.WRITE_SECURE_SETTINGS|xyz\.pocketui
 # ScreenScraper.fr, the picture source (src/screenscraper.rs)
 ScreenScraper
 re:^Tangram Games \d · CC BY 4\.0$
+Rice
+GLideN64
+Glide64mk2
+Gopher64
+xemu
+# The Options page of xemu (its name is lowercase): French "Options" is the same word
+re:^Options   xemu$

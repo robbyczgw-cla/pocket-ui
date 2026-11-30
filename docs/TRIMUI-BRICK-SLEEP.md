@@ -32,7 +32,8 @@ barrier through.
    `trap ''`, the Bluetooth service inherited TERM ignored, could never be stopped again, and the next sleep failed. The next suspend waits for that (up to 20 s); a lock whose owner died is taken over.
 5. pocket-ui: the screen on; pocket-core hears `pause` before `wake` (it never plays a frame in between, "awake (still
    paused)"), opens a new ALSA stream and writes silence until the game goes on; the app opens the pause menu
-   (`Sleep::take_menu_after_wake`). Continue plays on.
+   (`Sleep::take_menu_after_wake`). Continue plays on. If the helper reports a failed suspend, the screen also comes
+   back on and the game stays at the pause menu. A message says the Brick is still on, and Power can request sleep again.
 
 `start.sh` also sets the kernel's console log level to 3 (see below).
 

@@ -76,8 +76,16 @@ that version won't nag again until the next release, and it never interrupts a g
 builds. A tiny amber dot stays on Settings → System → Updates until you install.
 
 Background checks run quietly at most once per day (plus once after boot), only on Wi-Fi, never mid-game and only while
-idle, backing off if offline. They simply fetch the signed manifest: no account, no telemetry, never auto-installing.
+idle, backing off if offline. They fetch the signed manifest without an account and never auto-install.
 System (ROCKNIX) and port updates never pop up on the shelf.
+
+To see which handheld models and pocket-ui versions are in use, pocket-ui also has **Send anonymous device model and
+version** switched On by default under Settings → System → Updates (on Android, **Send anonymous chip class, memory and
+version** counts only a coarse chip class and memory size bucket alongside your pocket-ui version). At most once a day,
+right after a successful update check over Wi-Fi, it fetches a tiny release file for your device model (or Android chip
+and memory bucket) from that release on GitHub. Nothing else is sent: no device ID, no machine ID, no game list, no
+saves and no account. Failures are quiet and never slow startup or block offline play. Switch it Off at any time to make
+no request beyond the normal update check.
 
 Prefer to check manually? Toggle **Check for updates automatically** to Off under Settings → System → Updates; **Check
 again** still works anytime.
@@ -93,6 +101,8 @@ any newer release ("0.8.0 available"), followed by:
 |---|---|
 | **Install pocket-ui …** | Prompts **Install now** (downloads, installs and restarts automatically) or **Later** (B). Requires at least 20% battery or a charger |
 | **Check again** | Manually queries the update server |
+| **Check for updates automatically** | On by default; Off stops background update checks and shelf notices |
+| **Send anonymous device model and version** | On by default; sends only your device model (chip class and memory size on Android) and pocket-ui version at most once a day (no ID, no game data). Off makes no extra request |
 | **Look on the card** | Scans your SD card for an offline update zip ([No Wi-Fi? Update from the card](#no-wi-fi-update-from-the-card)) |
 
 A progress bar tracks downloads live, with **A** to cancel ("Download cancelled."). Stalled mirrors fail over after 30

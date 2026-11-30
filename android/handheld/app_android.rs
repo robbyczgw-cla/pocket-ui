@@ -79,10 +79,10 @@ fn android_main(app: AndroidApp) {
     look_for_games();
     // What was played in the Mobile view: its last start and play time on this view's shelf (Continue, the recent games,
     // "Last played …" instead of "Not played yet").
-    let mut recents = pocket_ui::recents::Recents::load(&data);
-    let taken = pocket_ui::android_handheld::take_mobile_history(&mut recents, &data, &launcher_json(), &systems);
+    // The game this view's last process ended in comes first (`startup_recents`): on this shelf's Continue, saved.
+    let (recents, taken) = pocket_ui::android_handheld::files::startup_recents(&data, &launcher_json(), &systems);
+    pocket_ui::android_handheld::files::keep_for_app(recents);
     if taken > 0 {
-        recents.save();
         log::info!("handheld: play history of {taken} games taken from the Mobile view");
     }
     log::info!("handheld: data {} games in {roots:?}", data.display());
@@ -105,6 +105,9 @@ fn android_main(app: AndroidApp) {
     std::env::set_var("POCKETUI_HOST_BIN", &host);
     // Before any thread starts: the App reads these once (`main`).
     std::env::set_var("POCKETUI_DATA", &data);
+    // The player's screenshots (Options › Screenshot, `screenshot_name`) are this view's: Settings › Games › Screenshots and the
+    // game card's row read the app's folder, not the card's (Linux's `/storage/roms/screenshots`).
+    std::env::set_var("POCKETUI_SCREENSHOTS", files.join("screenshots"));
     std::env::set_var("POCKETUI_ES_SYSTEMS", &es);
     std::env::set_var("TMPDIR", &cache);
     std::env::set_var("HOME", &data);
@@ -433,6 +436,8 @@ pub(crate) fn spawn_game(proxy: EventLoopProxy<UserEvent>, run: &Run, env: &[(&s
     let launcher = pocket_ui::android_handheld::files::launcher_json(&files);
     let mut view = serde_json::to_value(pocket_ui::settings::Settings::load(&data)).unwrap_or_default();
     view["animations"] = pocket_ui::settings::Settings::load(&data).animations_or_default().name().into();
+    // Settings › Controls › Game rumble, as this view has it (`launch_settings`).
+    view["games_rumble"] = pocket_ui::rumble::games_rumble().into();
     // The game's settings: the player's pause menu reads and writes this view's files (`game_settings`), as pocket-core's does.
     let picture = pocket_ui::android_handheld::GamePicture::load(&data, &run.system, &run.path);
     let fresh = env.iter().any(|(k, _)| *k == pocket_ui::frozen::SKIP_RESUME_ENV);
@@ -452,6 +457,7 @@ pub(crate) fn spawn_game(proxy: EventLoopProxy<UserEvent>, run: &Run, env: &[(&s
     *PLAYING.lock().unwrap_or_else(|p| p.into_inner()) = Some((Instant::now(), run.path.clone(), run.system.clone()));
     // Also on the card: Android may end this process while the player has the screen; the next start ends the session.
     let unix = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    pocket_ui::android_handheld::files::park_unrecovered_note(&playing_note());
     let _ = pocket_ui::fsutil::write_atomic(&playing_note(), serde_json::json!({"path": run.path, "system": run.system, "at": unix}).to_string().as_bytes());
     use std::sync::atomic::Ordering;
     RELEASED.store(hold.is_none(), Ordering::SeqCst);
@@ -498,6 +504,7 @@ fn spawn_app_game(proxy: EventLoopProxy<UserEvent>, run: &Run, package: &str, en
     // This start's number: the watch after the scene acts only while it is the start (`watch_app_start`).
     let turn = LAUNCH_TURN.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
     let unix = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    pocket_ui::android_handheld::files::park_unrecovered_note(&playing_note());
     let _ = pocket_ui::fsutil::write_atomic(&playing_note(), serde_json::json!({"path": run.path, "system": run.system, "at": unix}).to_string().as_bytes());
     if let Some(until) = hold {
         let skip = pocket_ui::startup::skip_path();
@@ -565,6 +572,7 @@ fn spawn_android_game(proxy: EventLoopProxy<UserEvent>, run: &Run) -> Option<i32
     log::info!("launch: android app {package}");
     *PLAYING.lock().unwrap_or_else(|p| p.into_inner()) = Some((Instant::now(), run.path.clone(), run.system.clone()));
     let unix = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    pocket_ui::android_handheld::files::park_unrecovered_note(&playing_note());
     let _ = pocket_ui::fsutil::write_atomic(&playing_note(), serde_json::json!({"path": run.path, "system": run.system, "name": run.name, "at": unix}).to_string().as_bytes());
     None
 }
@@ -776,6 +784,7 @@ pub extern "system" fn Java_xyz_pocketui_app_HandheldActivity_nativeBack(_: *mut
 #[no_mangle]
 pub extern "system" fn Java_xyz_pocketui_app_HandheldActivity_nativeEnding(_: *mut jni::sys::JNIEnv, _: jni::sys::jobject) {
     log::info!("ending: the view closes, its process ends");
+    pocket_ui::update_hint::flush_saves();
     pocket_ui::fsutil::settle();
     pocket_ui::play_log::settle();
 }
@@ -934,6 +943,8 @@ impl App {
         refresh_home_app();
         // A game's volume keys (or Android's) may have moved the media volume: the shelf's next Vol± reads it again.
         self.sys.volume_changed_elsewhere();
+        // And START or HOME + Vol in the game, the brightness (PocketBase.adoptGameBrightness has taken the game's level).
+        self.sys.brightness_changed_elsewhere();
         // Run in background may have changed in Android's own settings meanwhile.
         refresh_battery_exempt();
         // An app may have been installed or a core downloaded while this view was behind another one.
@@ -947,21 +958,12 @@ impl App {
         self.android_extras_front();
         // The player may have written moments and slots: they are read from the player's folders next.
         forget_keys();
-        let note = pocket_ui::android_handheld::files::take_playing_note(&playing_note());
         let Some((started, path, system)) = PLAYING.lock().unwrap_or_else(|p| p.into_inner()).take() else {
-            // This process was ended while the game ran: the session ends here, as Quit would have ended it.
-            if let Some(n) = note {
-                let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-                let pocket_ui::android_handheld::files::ResumedGame { path, system, name, secs } = pocket_ui::android_handheld::files::resumed_game(&n, now);
-                log::info!("resumed after this process ended in a game: {} ({secs} s)", path.display());
-                self.recents.note(&system, &name, &path, secs);
-                pocket_ui::play_log::ended(&system, &name, &path, secs);
-                self.request_redraw();
-            } else {
-                // The zone libc uses here (Android's own, `system_ctl::mock_owns_clock`): Two versions, Pocket Sync's times.
-                let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
-                log::info!("resumed (local time {:+} s from UTC)", pocket_ui::timezone::utc_offset_now(now));
-            }
+            // No game out from this process. One a process before this one ended in was taken at the cold start, before the
+            // shelf (`startup_recents`); a note left because its save failed waits for the next start.
+            // The zone libc uses here (Android's own, `system_ctl::mock_owns_clock`): Two versions, Pocket Sync's times.
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+            log::info!("resumed (local time {:+} s from UTC)", pocket_ui::timezone::utc_offset_now(now));
             // The Mobile view may have been in front meanwhile (this process kept): what it played comes in too.
             let es = pocket_ui::android_handheld::files::system_list(Path::new(&std::env::var_os("POCKETUI_ES_SYSTEMS").unwrap_or_default()));
             let data = PathBuf::from(std::env::var_os("POCKETUI_DATA").unwrap_or_default());
@@ -973,6 +975,7 @@ impl App {
             self.library_rescan("back in front");
             return;
         };
+        let _ = pocket_ui::android_handheld::files::take_playing_note(&playing_note());
         let now_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
         let note = pocket_ui::eject::LastPicture::take(&pocket_ui::platform::android::data_dir(), now_ms);
         log::info!("back from {} after {:?}: last picture {:?}", path.display(), started.elapsed(), note.as_ref().map(|n| (n.saved, n.picture.is_some())));

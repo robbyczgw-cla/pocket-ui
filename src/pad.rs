@@ -158,9 +158,11 @@ pub const BUS_BLUETOOTH: u16 = 0x05;
 /// address), `phys`, the bus and the device's place in sysfs (`/sys/class/input/eventN/device`, resolved).
 /// - Bluetooth: its own controller, also when bluetoothd makes it through uhid (Bluetooth LE pads such as newer Xbox
 ///   controllers are virtual devices on the Bluetooth bus).
-/// - USB and not virtual: a controller on the USB-C port.
+/// - USB, below one of the USB host's root hubs in sysfs (`/usbN/`): a controller on the USB-C port.
 /// - Everything else is the Pocket: the platform's keys and InputPlumber's virtual pad and keyboard (InputPlumber
-///   presents the built-in pad as a virtual DualSense on the USB bus, through uhid, so the name is no help).
+///   presents the built-in pad as a virtual DualSense on the USB bus, through uhid, so the name is no help), and a built-in
+///   pad that only says USB: AURKNIX's `rocknix-joypad` on the MiniLoong Pocket 1 takes BUS_USB by default, from
+///   `/sys/devices/platform/…`, where no USB port is.
 pub fn controller_key(bus: u16, vendor: u16, product: u16, uniq: &str, phys: &str, sysfs: &str) -> String {
     let uniq = uniq.trim().to_ascii_lowercase();
     let own = |kind: &str| {
@@ -172,11 +174,16 @@ pub fn controller_key(bus: u16, vendor: u16, product: u16, uniq: &str, phys: &st
     };
     if bus == BUS_BLUETOOTH {
         own("bt")
-    } else if bus == BUS_USB && !sysfs.is_empty() && !sysfs.contains("/virtual/") {
+    } else if bus == BUS_USB && !sysfs.contains("/virtual/") && on_usb_port(sysfs) {
         own("usb")
     } else {
         BUILTIN.into()
     }
+}
+
+/// Whether a device's sysfs place is below a USB root hub (`/sys/devices/…/usb1/1-1/…`): a USB device, not a platform one.
+fn on_usb_port(sysfs: &str) -> bool {
+    sysfs.split('/').any(|part| part.len() > 3 && part.starts_with("usb") && part[3..].bytes().all(|b| b.is_ascii_digit()))
 }
 
 /// What one device has down right now.
@@ -1602,6 +1609,10 @@ mod tests {
         assert_eq!(controller_key(0x19, 0, 0, "", "gpio-keys/input0", "/sys/devices/platform/gpio-keys/input/input3"), BUILTIN);
         assert_eq!(controller_key(BUS_USB, 0x1234, 0x5678, "", "", "/sys/devices/virtual/input/input30"), BUILTIN);
         assert_eq!(controller_key(BUS_USB, 0x1234, 0x5678, "", "", ""), BUILTIN, "nothing known about it: the Pocket");
+        // AURKNIX's rocknix-joypad on the MiniLoong Pocket 1 ("retrogame_joypad", 484b:1101): BUS_USB by the driver's default,
+        // but a platform device. It is the Pocket, with its keys, so it is player 1; a USB pad on the same board is not.
+        assert_eq!(controller_key(BUS_USB, 0x484b, 0x1101, "", "rocknix-joypad/input0", "/sys/devices/platform/rocknix-joypad/input/input2"), BUILTIN);
+        assert_eq!(controller_key(BUS_USB, 0x045e, 0x028e, "", "usb-fcc00000.usb-1/input0", "/sys/devices/platform/fcc00000.usb/xhci-hcd.0.auto/usb3/3-1/3-1:1.0/input/input5"), "usb:045e:028e:usb-fcc00000.usb-1/input0");
     }
 
     #[test]
@@ -1955,7 +1966,9 @@ pub mod linux {
         };
         let end = read_loop(source, &mut dev, stop, &tracked);
         let undo = held.borrow_mut().release(source);
-        for e in undo {
+        // No made-up release of the power key: sleep forgets a pulled device's press instead (`PowerKey::forget_source`);
+        // a release would end it as a press (sleep, or run a held power menu entry; Sol review 29.11.2026).
+        for e in undo.into_iter().filter(|e| !matches!(e, PadEvent::Button { button: super::Button::Power, .. })) {
             send(e);
         }
         send(PadEvent::Disconnected { source });
@@ -1993,7 +2006,8 @@ pub mod linux {
                 Err(_) => return PumpEnd::DeviceGone,
             };
             let mut batch: Vec<_> = events.collect();
-            super::decode::select_before_guide(&mut batch);
+            // Only for InputPlumber's pad, whose Guide is a copy of SELECT (`decode::guide_echo_for`); other pads keep their order.
+            if decoder.guide_echo() { super::decode::select_before_guide(&mut batch); }
             let now = std::time::SystemTime::now();
             for ev in batch {
                 // Unclaimed keys stay the host's. This also prevents the core from forwarding power a second time.

@@ -62,6 +62,10 @@ def fixture_main(mode):
         while True:
             signal.pause()
     elif mode == '--game':
+        # Rockbox-shaped: the port's own script binds a card folder onto the private /tmp and never unmounts it.
+        root = next(Path(os.environ['BRICK_RUN']).glob('portmaster-root-*'))
+        with open(os.environ['FIXTURE_MOUNTS'], 'a') as table:
+            table.write(f'/dev/card {root}/tmp/rockbox vfat rw 0 0\n')
         writer = subprocess.Popen([sys.executable, str(SCRIPT), '--writer'], process_group=0)
         Path(os.environ['FIXTURE_READY']).write_text(json.dumps({'game': os.getpid(), 'writer': writer.pid}))
         while True:
@@ -90,20 +94,36 @@ class LifecycleTests(unittest.TestCase):
 #define chroot fixture_chroot
 #include SOURCE
 #undef main
+/* The binds appear in a fixture mount table, as the kernel would list them; detaching one drops it and what is below. */
 int fixture_mount(const char *from, const char *to, const char *type, unsigned long flags, const void *data) {
-    (void)from; (void)to; (void)type; (void)flags; (void)data; return 0;
+    (void)type; (void)flags; (void)data;
+    FILE *table = fopen(mount_table, "a");
+    if (!table) return -1;
+    return fprintf(table, "%s %s none rw 0 0\n", from, to) < 0 || fclose(table) ? -1 : 0;
 }
 int fixture_chroot(const char *root) { (void)root; return 0; }
-int fixture_umount2(const char *root, int flags) {
+int fixture_umount2(const char *point, int flags) {
     (void)flags;
     FILE *out = fopen(getenv("FIXTURE_UNMOUNTS"), "a");
     if (!out) return -1;
-    int result = fprintf(out, "%s\n", root) < 0 || fclose(out);
-    return result ? -1 : 0;
+    if (fprintf(out, "%s\n", point) < 0 || fclose(out)) return -1;
+    FILE *table = fopen(mount_table, "r");
+    char kept[64][2 * PATH_MAX], line[2 * PATH_MAX]; int n = 0; size_t len = strlen(point);
+    while (table && n < 64 && fgets(line, sizeof line, table)) {
+        const char *at = strchr(line, ' ');
+        if (at && !strncmp(at + 1, point, len) && (at[1 + len] == ' ' || at[1 + len] == '/')) continue;
+        strcpy(kept[n++], line);
+    }
+    if (table) fclose(table);
+    table = fopen(mount_table, "w");
+    if (!table) return -1;
+    for (int i = 0; i < n; ++i) fputs(kept[i], table);
+    return fclose(table) ? -1 : 0;
 }
 int main(int argc, char **argv) {
     if (argc == 4 && !strcmp(argv[1], "--same-process"))
         return same_process((pid_t)atoi(argv[2]), strtoull(argv[3], NULL, 10)) ? 0 : 1;
+    if (getenv("FIXTURE_MOUNTS")) mount_table = getenv("FIXTURE_MOUNTS");
     return production_main(argc, argv);
 }
 '''.replace('#include SOURCE', '#include ' + json.dumps(str(ROOT / 'deploy/brick/portmaster-exec.c'))))
@@ -129,7 +149,7 @@ int main(int argc, char **argv) {
                        BRICK_RUN=str(root / 'run'), BRICK_PORTMASTER_HOME=str(root / 'pm'),
                        BRICK_PORTMASTER_RUNTIME=str(root / 'runtime'), HOME=str(root / 'home'),
                        FIXTURE_RUN=str(app / 'bin/portmaster-run'), FIXTURE_LAUNCHER=str(launcher),
-                       FIXTURE_READY=str(root / 'ready'), FIXTURE_UNMOUNTS=str(root / 'unmounts'),
+                       FIXTURE_READY=str(root / 'ready'), FIXTURE_UNMOUNTS=str(root / 'unmounts'), FIXTURE_MOUNTS=str(root / 'mounts'),
                        FIXTURE_OWNER_DEAD=str(root / 'owner-dead'), FIXTURE_LATE_WRITE=str(root / 'late-write'))
             for name in ('SWAYSOCK', 'PYTHONHOME'):
                 env.pop(name, None)
@@ -171,6 +191,8 @@ int main(int argc, char **argv) {
                 self.assertTrue(alive(outside_id), 'another session was killed')
                 self.assertFalse((root / 'late-write').exists(), 'cleanup resumed a paused card writer')
                 self.assertTrue((root / 'unmounts').read_text(), 'supervisor did not unmount its private root')
+                self.assertNotIn(' ' + str(root / 'run'), (root / 'mounts').read_text(), 'a bind stayed in the mount table')
+                self.assertIn('/tmp/rockbox', (root / 'unmounts').read_text(), "the port's own bind is detached before the root goes")
                 self.assertFalse(list((root / 'run').glob('portmaster-root-*')), 'private root was not removed')
             finally:
                 ui.kill() if ui.poll() is None else None

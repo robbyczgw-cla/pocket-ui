@@ -249,6 +249,9 @@ pub struct Ctx<'a> {
     /// What stands in for es_systems' default where that can't run (PICO-8 without the official binary:
     /// RetroArch's fake08, `hostsys::default_emulator`).
     pub default_override: Option<(&'a str, &'a str)>,
+    /// Nobody chose: ROCKNIX's default before pocket-core, which stays a choice (`hostsys::rocknix_first`: PSP on the
+    /// RK3326, 0.8.1).
+    pub rocknix_first: bool,
 }
 
 impl Ctx<'_> {
@@ -388,13 +391,13 @@ pub fn resolve(ctx: &Ctx, cfg: &Cfg, file: Option<&str>) -> Resolved {
     if let Some(runner) = file.and_then(|f| game_default(ctx, f)) {
         return Resolved { runner, from: From::Default };
     }
-    if ctx.pocket_ok() {
+    if ctx.pocket_ok() && !ctx.rocknix_first {
         return Resolved {
             runner: ctx.pocket().expect("pocket_ok"),
             from: From::Default,
         };
     }
-    let from = if blocked || (ctx.fell_back && ctx.pocket_core.is_some() && ctx.file_ok) {
+    let from = if blocked || (!ctx.rocknix_first && ctx.fell_back && ctx.pocket_core.is_some() && ctx.file_ok) {
         From::Fallback
     } else {
         From::Default
@@ -483,9 +486,9 @@ pub fn game_default(ctx: &Ctx, file: &str) -> Option<Runner> {
 }
 
 /// The default of the system as a whole (what "Restore defaults" and an unset console give): pocket-core where it
-/// hosts the system, else ROCKNIX's default.
+/// hosts the system (unless `rocknix_first`), else ROCKNIX's default.
 pub fn system_default(ctx: &Ctx) -> Runner {
-    ctx.pocket().unwrap_or_else(|| ctx.es_default())
+    ctx.pocket().filter(|_| !ctx.rocknix_first).unwrap_or_else(|| ctx.es_default())
 }
 
 /// What the player can pick for this system or game, in this order: pocket-core (where it hosts the system and
@@ -787,6 +790,10 @@ pub fn note(r: &Runner, system: &str) -> String {
                         .to_string()
                 }
                 Some(_) => format!("{name} on its own, with pocket-ui's Save, Load, Options and continuing where you left off."),
+                // PPSSPP has pocket-ui's Options only (`emu_settings::PSP`): its states stay its own.
+                None if crate::emu_settings::options_emu(system, &r.emulator, &r.core).is_some() => {
+                    format!("{name} on its own, with its own saves and pocket-ui's Options. Save in the game before you quit: pocket-ui can't continue it.")
+                }
                 None => {
                     format!("{name} on its own, with its own saves and settings. Save in the game before you quit: pocket-ui can't continue it.")
                 }
@@ -1308,7 +1315,7 @@ mod tests {
 
     #[test]
     fn ds_choices_and_per_game_override_do_not_depend_on_the_cards_old_list() {
-        let ctx=Ctx {system:"nds",emulators:&[],pocket_core:Some("dsperate"),pocket_cores:crate::ds::CORES,file_ok:true,fell_back:false,default_override:None};
+        let ctx=Ctx {system:"nds",emulators:&[],pocket_core:Some("dsperate"),pocket_cores:crate::ds::CORES,file_ok:true,fell_back:false,default_override:None,rocknix_first:false};
         let choices=choices(&ctx);
         assert!(choices.contains(&Runner::new(POCKET_CORE,"dsperate")));
         assert!(choices.contains(&Runner::new(POCKET_CORE,"melondsds")));
@@ -1334,6 +1341,56 @@ mod tests {
         assert_eq!(resolve(&c, &cfg, Some(file)).runner, Runner::new("retroarch", "ppsspp"));
         assert_eq!(resolve(&ctx("gba", &emus, Some("mgba")), &Cfg::default(), Some(file)).runner, Runner::new(POCKET_CORE, "mgba"));
         assert_eq!(resolve(&ctx("psp", &emus[1..], Some("ppsspp")), &Cfg::default(), Some(file)).runner, Runner::new(POCKET_CORE, "ppsspp"));
+    }
+
+    /// 0.8.1: PSP built in on the H700 and RK3566 handhelds too. There (`hostsys::route_on` with the small chip, not
+    /// `rocknix_first`) a PSP game nobody chose a runner for starts in pocket-core; standalone PPSSPP is still offered, and a
+    /// console or game set to it (or to RetroArch's PPSSPP) keeps it: only the default moved.
+    #[test]
+    fn psp_on_a_small_chip_defaults_to_pocket_core_and_keeps_a_chosen_standalone() {
+        let emus = vec![EsEmulator { name: "ppsspp".into(), cores: vec!["ppsspp-sa".into()], default_core: Some(0) },
+                        EsEmulator { name: "retroarch".into(), cores: vec!["ppsspp".into()], default_core: None }];
+        let small = crate::hostsys::route_on("psp", Path::new("/nonexistent/bios"), true);
+        let c = ctx("psp", &emus, small);
+        let fresh = resolve(&c, &Cfg::default(), Some("Lumines (USA).iso"));
+        assert_eq!((fresh.runner, fresh.from), (Runner::new(POCKET_CORE, "ppsspp"), From::Default));
+        assert!(choices(&c).contains(&Runner::new("ppsspp", "ppsspp-sa")), "standalone stays in Runs on");
+        let console = Cfg::parse("psp.emulator=ppsspp\npsp.core=ppsspp-sa");
+        let kept = resolve(&c, &console, Some("Lumines (USA).iso"));
+        assert_eq!((kept.runner, kept.from), (Runner::new("ppsspp", "ppsspp-sa"), From::Console));
+        assert_eq!(dropped_choice(&c, &console, Some("Lumines (USA).iso")), None, "no swap note: it plays what was chosen");
+        let game = Cfg::parse("psp[\"Lumines (USA).iso\"].emulator=retroarch\npsp[\"Lumines (USA).iso\"].core=ppsspp");
+        assert_eq!(resolve(&c, &game, Some("Lumines (USA).iso")).runner, Runner::new("retroarch", "ppsspp"));
+        assert_eq!(resolve(&c, &game, Some("Other.iso")).runner, Runner::new(POCKET_CORE, "ppsspp"), "the other games stay built in");
+        assert_eq!(resolve(&c, &Cfg::default(), Some("Jeanne d'Arc (USA).chd")).runner, Runner::new("ppsspp", "ppsspp-sa"), "Jeanne's movie");
+    }
+
+    /// 0.8.1 (30.11.2026): on the RK3326 (R36S, `hostsys::rocknix_first`) a PSP game nobody chose a runner for
+    /// starts in standalone PPSSPP (also after Restore defaults, which clears the saved keys); pocket-core stays in Runs on, and a game or console set
+    /// to it plays built in. The H700 and RK3566 keep the built-in default (the test above).
+    #[test]
+    fn psp_on_the_r36s_defaults_to_standalone_and_keeps_pocket_core_a_choice() {
+        let emus = vec![EsEmulator { name: "ppsspp".into(), cores: vec!["ppsspp-sa".into()], default_core: Some(0) },
+                        EsEmulator { name: "retroarch".into(), cores: vec!["ppsspp".into()], default_core: None }];
+        let routed = crate::hostsys::route_on("psp", Path::new("/nonexistent/bios"), true);
+        let r36s = crate::device::Model::Rk3326(&crate::device_model::RK3326_BOARDS[0]);
+        let c = Ctx { rocknix_first: crate::hostsys::rocknix_first_on("psp", Some(r36s)), ..ctx("psp", &emus, routed) };
+        let sa = Runner::new("ppsspp", "ppsspp-sa");
+        let fresh = resolve(&c, &Cfg::default(), Some("Lumines (USA).iso"));
+        assert_eq!((fresh.runner, fresh.from), (sa.clone(), From::Default));
+        assert_eq!(resolve(&c, &Cfg::default(), None).runner, sa, "the console as a whole");
+        assert_eq!(system_default(&c), sa, "the system default (Restore defaults clears the keys: the resolve above)");
+        let offered = choices(&c);
+        assert!(offered.contains(&Runner::new(POCKET_CORE, "ppsspp")) && offered.contains(&sa), "Runs on offers both: {offered:?}");
+        let console = Cfg::parse("psp.emulator=pocket-core\npsp.core=ppsspp");
+        let kept = resolve(&c, &console, Some("Lumines (USA).iso"));
+        assert_eq!((kept.runner, kept.from), (Runner::new(POCKET_CORE, "ppsspp"), From::Console), "a saved built-in choice wins");
+        assert_eq!(dropped_choice(&c, &console, Some("Lumines (USA).iso")), None);
+        let game = Cfg::parse("psp[\"Lumines (USA).iso\"].emulator=pocket-core");
+        assert_eq!(resolve(&c, &game, Some("Lumines (USA).iso")).runner, Runner::new(POCKET_CORE, "ppsspp"));
+        assert_eq!(resolve(&c, &game, Some("Other.iso")).runner, sa, "the other games keep the default");
+        let failed = Ctx { fell_back: true, ..c };
+        assert_eq!(resolve(&failed, &Cfg::default(), Some("Lumines (USA).iso")).from, From::Default, "no fallback note: standalone was the default");
     }
 
     /// es_systems.cfg as ROCKNIX 20261001 generates it for the Mini V2 (SM8250), three systems.
@@ -1373,6 +1430,7 @@ mod tests {
             file_ok: true,
             fell_back: false,
             default_override: None,
+            rocknix_first: false,
         }
     }
 
@@ -1557,7 +1615,7 @@ mod tests {
         // The TrimUI Brick card's es_systems.cfg: pocket-core with gpSP (its default) and mGBA for GBA.
         let doc = roxmltree::Document::parse(r#"<systemList><system><name>gba</name><emulators><emulator name="pocket-core"><cores><core default="true">gpsp</core><core>mgba</core></cores></emulator></emulators></system></systemList>"#).unwrap();
         let emus = parse_emulators(doc.descendants().find(|n| n.has_tag_name("system")).unwrap());
-        let c = Ctx { system: "gba", emulators: &emus, pocket_core: Some("gpsp"), pocket_cores: &[], file_ok: true, fell_back: false, default_override: None };
+        let c = Ctx { system: "gba", emulators: &emus, pocket_core: Some("gpsp"), pocket_cores: &[], file_ok: true, fell_back: false, default_override: None, rocknix_first: false };
         assert_eq!(choices(&c), [Runner::new(POCKET_CORE, "gpsp"), Runner::new(POCKET_CORE, "mgba")]);
         let cfg = Cfg::parse("gba[\"Monomyth.gba\"].emulator=pocket-core\ngba[\"Monomyth.gba\"].core=mgba\n");
         assert_eq!(resolve(&c, &cfg, Some("Monomyth.gba")).runner, Runner::new(POCKET_CORE, "mgba"), "a game set to mGBA starts with it");

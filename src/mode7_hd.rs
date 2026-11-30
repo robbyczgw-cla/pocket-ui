@@ -62,6 +62,8 @@ pub fn offer(class: Option<Class>, screen: (u32, u32)) -> Option<Offer> {
     let scale = match class? {
         Class::Sm8250 => 2,
         Class::Sm8550 => 3,
+        // The RG556's T820: not measured, the console's Mode 7 stays.
+        Class::T820 => return None,
     };
     Some(Offer { scale, wide: wide_screen(screen) })
 }

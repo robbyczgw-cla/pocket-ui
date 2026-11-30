@@ -147,6 +147,7 @@ pub fn build(root: &Path) {
     // script runs (a fresh build, or a change of the library or its C); an older date only makes the check more
     // forgiving, never wrong.
     println!("cargo:rerun-if-changed={}", at("build.rs").display());
+    println!("cargo:rerun-if-env-changed=POCKETUI_ANDROID_RELEASE");
     let built = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
     println!("cargo:rustc-env=POCKETUI_BUILD_UNIX={built}");
     watch_library_rust(&at("src"), &at("src/bin"));

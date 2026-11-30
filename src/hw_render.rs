@@ -276,6 +276,7 @@ pub struct HwContext {
     size: (u32, u32),
     pub request: Request,
     destroyed: bool,
+    context_lost: bool,
 }
 
 impl HwContext {
@@ -296,7 +297,7 @@ impl HwContext {
         let context = context.make_current(surface).map_err(|e| format!("core GL context current: {e}"))?;
         let gl = unsafe { glow::Context::from_loader_function_cstr(|s| display.get_proc_address(s)) };
         let (fbo, color) = unsafe { (gl.create_framebuffer()?, gl.create_texture()?) };
-        let mut hw = HwContext { context, gl, fbo, color, depth: None, size: (0, 0), request, destroyed: false };
+        let mut hw = HwContext { context, gl, fbo, color, depth: None, size: (0, 0), request, destroyed: false, context_lost: false };
         hw.resize(max.0, max.1)?;
         unsafe {
             eprintln!(
@@ -385,28 +386,89 @@ impl HwContext {
     }
 
     /// Calls the core's `context_destroy` (once) with its context current, as RetroArch does
-    /// before `retro_unload_game`. The context itself lives until pocket-core exits.
-    pub fn destroy(&mut self, surface: &Surface<WindowSurface>) {
-        if self.destroyed {
+    /// before `retro_unload_game`. Pending GPU work is drained with `glFinish` before the core
+    /// frees its GL objects (and once more after), so drivers such as Panfrost cannot unmap a
+    /// shader BO while a final frame job still executes it. Returns `false` if activating the
+    /// core's context failed (caller should avoid unloading the core against a lost or wrong GL
+    /// context). The context itself lives until pocket-core exits.
+    pub fn destroy(&mut self, surface: &Surface<WindowSurface>) -> bool {
+        let ok = teardown_context(
+            &mut self.destroyed,
+            || self.context.make_current(surface).map_err(|e| e.to_string()),
+            &self.gl,
+            self.request.context_destroy,
+        );
+        if !ok {
+            self.context_lost = true;
+        }
+        !self.context_lost
+    }
+
+    /// Drains pending GPU work on the core's context (e.g. after `retro_unload_game` /
+    /// `retro_deinit` and immediately before EGL teardown), unless the context was already lost.
+    pub fn finish(&self, surface: &Surface<WindowSurface>) {
+        if self.context_lost {
             return;
         }
-        self.destroyed = true;
-        self.make_current(surface);
-        if let Some(destroy) = self.request.context_destroy {
-            unsafe { destroy() };
-        }
+        finish_context(
+            || self.context.make_current(surface).map_err(|e| e.to_string()),
+            &self.gl,
+        );
     }
 }
 
+/// Teardown sequence for a core's GL context: runs once, activates the context, calls `glFinish`
+/// before `context_destroy` frees the core's GL objects (shaders, buffers, textures), and calls
+/// `glFinish` again once `context_destroy` returns. On Panfrost (`drm_gem_release` runs before
+/// `panfrost_job_close`), waiting for in-flight jobs first prevents unmapping an executable shader
+/// BO while a last frame job still runs (`EXECUTE` page fault + 500 ms `panfrost_reset`).
+/// `glFinish` is core in desktop OpenGL and OpenGL ES 2.0/3.x alike. Returns `false` when
+/// `make_current` failed.
+fn teardown_context(
+    destroyed: &mut bool,
+    make_current: impl FnOnce() -> Result<(), String>,
+    gl: &glow::Context,
+    context_destroy: Option<ResetFn>,
+) -> bool {
+    if std::mem::replace(destroyed, true) {
+        return true;
+    }
+    if let Err(e) = make_current() {
+        eprintln!("[hw] core context: {e}");
+        return false;
+    }
+    // SAFETY: `make_current` succeeded, so the core's GL context is current on this thread.
+    unsafe {
+        gl.finish();
+        if let Some(destroy) = context_destroy {
+            destroy();
+            gl.finish();
+        }
+    }
+    true
+}
+
+fn finish_context(make_current: impl FnOnce() -> Result<(), String>, gl: &glow::Context) {
+    if let Err(e) = make_current() {
+        eprintln!("[hw] core context: {e}");
+        return;
+    }
+    // SAFETY: `make_current` succeeded, so the core's GL context is current on this thread.
+    unsafe { gl.finish() };
+}
+
 /// Reads the core options RetroArch would use for this core, so pocket-core runs it with the same
-/// settings (resolution factor, renderer, frame skip …) the system's RetroArch setup chose: the
-/// per-core file `config/<Core>/<Core>.opt`, else the global `retroarch-core-options.cfg`, which
-/// is what RetroArch falls back to as well. `core_so` is the core's path; its `.info` names it.
+/// settings (resolution factor, renderer, ...) the system's RetroArch setup chose: the per-core file
+/// `config/<Core>/<Core>.opt`, else the global `retroarch-core-options.cfg`, which is what RetroArch
+/// falls back to as well. `core_so` is the core's path; its `.info` names it.
+///
+/// Keys listed in `core_options::retroarch_ignored` (PPSSPP frameskip and frame-duplication hacks that
+/// speed up 30 fps games in libretro) are omitted here.
 pub fn retroarch_options(core_so: &std::path::Path) -> Vec<(String, String)> {
     retroarch_options_in(core_so, std::path::Path::new("/storage/.config/retroarch"))
 }
 
-fn retroarch_options_in(core_so: &std::path::Path, root: &std::path::Path) -> Vec<(String, String)> {
+pub fn retroarch_options_in(core_so: &std::path::Path, root: &std::path::Path) -> Vec<(String, String)> {
     let info = core_so.with_extension("info");
     let Some(name) = std::fs::read_to_string(&info).ok().and_then(|s| {
         s.lines().find_map(|l| l.strip_prefix("corename").map(|v| v.trim().trim_start_matches('=').trim().trim_matches('"').to_string()))
@@ -415,7 +477,8 @@ fn retroarch_options_in(core_so: &std::path::Path, root: &std::path::Path) -> Ve
     };
     let per_core = root.join(format!("config/{name}/{name}.opt"));
     let text = std::fs::read_to_string(&per_core).or_else(|_| std::fs::read_to_string(root.join("retroarch-core-options.cfg"))).unwrap_or_default();
-    parse_options(&text)
+    let core = if name.eq_ignore_ascii_case("ppsspp") { "ppsspp".to_string() } else { crate::core_options::core_id(core_so) };
+    parse_options(&text).into_iter().filter(|(k, _)| !crate::core_options::retroarch_ignored(&core, k)).collect()
 }
 
 /// `key = "value"` lines of a RetroArch options file.
@@ -501,6 +564,130 @@ mod tests {
         assert_eq!(o, vec![("mupen64plus-43screensize".into(), "640x480".into()), ("flycast_internal_resolution".into(), "640x480".into()), ("empty".into(), "".into())]);
     }
 
+    /// ROCKNIX's RK3566 `retroarch-core-options.cfg` sets `ppsspp_frameskip = "1"`, `ppsspp_auto_frameskip = "enabled"`,
+    /// `ppsspp_frameskip_type = "Number of frames"` and `ppsspp_frame_duplication = "disabled"`. In PPSSPP's libretro core
+    /// those hacks disable frame duplication while `libretro.cpp` never calls `g_frameTiming.PostSubmit()`, making 30 fps
+    /// games run at 200% to 400% speed at 60 Hz. pocket-core must not inherit those keys from RetroArch, while keeping
+    /// deliberate pocket-ui defaults (such as `BRICK_PPSSPP`), other RetroArch options, and explicit user choices.
+    #[test]
+    fn ppsspp_does_not_inherit_rk3566_retroarch_frameskip_or_frame_duplication_hacks() {
+        use crate::core_options::{self, OptionDef, OptionSet};
+
+        let def = |key: &str, values: &[&str], default: &str| OptionDef {
+            key: key.into(),
+            label: key.into(),
+            values: values.iter().map(|v| (v.to_string(), v.to_string())).collect(),
+            default: default.into(),
+            visible: true,
+            ..Default::default()
+        };
+        let ppsspp_defs = || {
+            vec![
+                def("ppsspp_frameskip", &["disabled", "1", "2", "3", "4", "5", "6", "7", "8"], "disabled"),
+                def("ppsspp_frameskiptype", &["Number of frames", "Percent of FPS"], "Number of frames"),
+                def("ppsspp_auto_frameskip", &["disabled", "enabled"], "disabled"),
+                def("ppsspp_frame_duplication", &["enabled", "disabled"], "enabled"),
+                def("ppsspp_internal_resolution", &["480x272", "960x544", "1440x816"], "480x272"),
+                def("ppsspp_cpu_core", &["JIT", "IR JIT", "Interpreter"], "JIT"),
+                def("ppsspp_fast_memory", &["enabled", "disabled"], "enabled"),
+                def("ppsspp_spline_quality", &["High", "Medium", "Low"], "High"),
+                def("ppsspp_skip_gpu_readbacks", &["disabled", "enabled"], "disabled"),
+                def("ppsspp_backend", &["auto", "opengl", "vulkan"], "auto"),
+            ]
+        };
+
+        let d = crate::testutil::TestDir::new("rk3566-ppsspp-ra");
+        let (cores, ra) = (d.join("cores"), d.join("retroarch"));
+        std::fs::create_dir_all(&cores).unwrap();
+        std::fs::create_dir_all(&ra).unwrap();
+        let ppsspp = cores.join("ppsspp_libretro.so");
+        std::fs::write(&ppsspp, b"").unwrap();
+        std::fs::write(cores.join("ppsspp_libretro.info"), b"corename = \"PPSSPP\"\n").unwrap();
+        std::fs::write(
+            ra.join("retroarch-core-options.cfg"),
+            concat!(
+                "ppsspp_backend = \"vulkan\"\n",
+                "ppsspp_auto_frameskip = \"enabled\"\n",
+                "ppsspp_frameskip = \"1\"\n",
+                "ppsspp_frameskip_type = \"Number of frames\"\n",
+                "ppsspp_internal_resolution = \"480x272\"\n",
+                "ppsspp_fast_memory = \"enabled\"\n",
+                "ppsspp_gpu_hardware_transform = \"enabled\"\n",
+                "ppsspp_software_skinning = \"enabled\"\n",
+                "ppsspp_lazy_texture_caching = \"enabled\"\n",
+                "ppsspp_skip_gpu_readbacks = \"enabled\"\n",
+                "ppsspp_texture_filtering = \"Auto\"\n",
+                "ppsspp_texture_anisotropic_filtering = \"Off\"\n",
+                "ppsspp_spline_quality = \"Low\"\n",
+                "ppsspp_frame_duplication = \"disabled\"\n",
+                "ppsspp_io_threading = \"enabled\"\n",
+                "ppsspp_io_timing_method = \"Fast\"\n",
+                "ppsspp_unsafe_func_replacements = \"enabled\"\n",
+                "ppsspp_sound_speedhack = \"disabled\"\n",
+            ),
+        )
+        .unwrap();
+
+        let core_id = core_options::core_id(&ppsspp);
+        let curated = core_options::curation(&core_id);
+        let ra_opts = core_options::filter_retroarch(&core_id, retroarch_options_in(&ppsspp, &ra));
+        assert!(ra_opts.iter().all(|(k, _)| k != "ppsspp_backend"), "RetroArch's ppsspp_backend=vulkan stays out of the import");
+        let mut o = OptionSet::new(curated, &ra_opts);
+        o.declare(vec![], ppsspp_defs());
+
+        assert_eq!(o.get("ppsspp_frameskip"), Some("disabled"), "RK3566 frameskip hack must not leak in");
+        assert_eq!(o.get("ppsspp_auto_frameskip"), Some("disabled"), "RK3566 auto_frameskip hack must not leak in");
+        assert_eq!(o.get("ppsspp_frameskiptype"), Some("Number of frames"));
+        assert_eq!(o.get("ppsspp_frame_duplication"), Some("enabled"), "RK3566 frame_duplication=disabled must not leak in");
+        assert_eq!(o.get("ppsspp_spline_quality"), Some("Low"), "other RetroArch options stay inherited");
+        assert_eq!(o.get("ppsspp_skip_gpu_readbacks"), Some("enabled"));
+        // RG556 with an RK3566 card, 28.11.2026: RetroArch's "vulkan" made PPSSPP ask only for Vulkan, pocket-core refused it
+        // and the PSP drew in software at 18 fps. It gets OpenGL (ES), the context pocket-core gives (`core_options::PPSSPP_GL`).
+        assert_eq!(o.get("ppsspp_backend"), Some("opengl"), "RK3566's ppsspp_backend=vulkan must not leak in");
+        assert!(o.snapshot().1.iter().all(|s| s.key != "ppsspp_backend"), "no Backend row: every other value ends in software");
+
+        // Per-core PPSSPP.opt with the current key spelling (`ppsspp_frameskiptype`) is filtered the same way.
+        let per_core = ra.join("config/PPSSPP/PPSSPP.opt");
+        std::fs::create_dir_all(per_core.parent().unwrap()).unwrap();
+        std::fs::write(
+            &per_core,
+            concat!(
+                "ppsspp_frameskip = \"2\"\n",
+                "ppsspp_frameskiptype = \"Percent of FPS\"\n",
+                "ppsspp_auto_frameskip = \"enabled\"\n",
+                "ppsspp_frame_duplication = \"disabled\"\n",
+                "ppsspp_spline_quality = \"Medium\"\n",
+            ),
+        )
+        .unwrap();
+        let per_core_opts = core_options::filter_retroarch(&core_id, retroarch_options_in(&ppsspp, &ra));
+        let mut o2 = OptionSet::new(curated, &per_core_opts);
+        o2.declare(vec![], ppsspp_defs());
+        assert_eq!(o2.get("ppsspp_frameskip"), Some("disabled"));
+        assert_eq!(o2.get("ppsspp_frameskiptype"), Some("Number of frames"));
+        assert_eq!(o2.get("ppsspp_auto_frameskip"), Some("disabled"));
+        assert_eq!(o2.get("ppsspp_frame_duplication"), Some("enabled"));
+        assert_eq!(o2.get("ppsspp_spline_quality"), Some("Medium"));
+
+        // Explicit user-saved values still override defaults.
+        let mut with_user = per_core_opts;
+        with_user.push(("ppsspp_frameskip".into(), "3".into()));
+        with_user.push(("ppsspp_frame_duplication".into(), "disabled".into()));
+        let mut o3 = OptionSet::new(curated, &with_user);
+        o3.declare(vec![], ppsspp_defs());
+        assert_eq!(o3.get("ppsspp_frameskip"), Some("3"));
+        assert_eq!(o3.get("ppsspp_frame_duplication"), Some("disabled"));
+
+        // Other 3D cores keep all of their RetroArch options untouched.
+        let yaba = cores.join("yabasanshiro_libretro.so");
+        std::fs::write(&yaba, b"").unwrap();
+        std::fs::write(cores.join("yabasanshiro_libretro.info"), b"corename = \"YabaSanshiro\"\n").unwrap();
+        let yaba_opt = ra.join("config/YabaSanshiro/YabaSanshiro.opt");
+        std::fs::create_dir_all(yaba_opt.parent().unwrap()).unwrap();
+        std::fs::write(&yaba_opt, "yabasanshiro_frameskip = \"disabled\"\n").unwrap();
+        assert_eq!(retroarch_options_in(&yaba, &ra), vec![("yabasanshiro_frameskip".into(), "disabled".into())]);
+    }
+
     #[test]
     // One test for everything that touches the global state, so parallel tests can't interleave.
     fn set_hw_render_and_frames() {
@@ -531,6 +718,97 @@ mod tests {
         assert_eq!(unsafe { environment(ENV_GET_PREFERRED_HW_RENDER, &mut preferred as *mut _ as *mut c_void) }, Some(false), "no preference");
         assert_eq!(unsafe { environment(10, std::ptr::null_mut()) }, None);
     }
+
+    /// Panfrost (RG556 Mali-G57, RK3566, 2026-11-29): exiting Mupen64Plus-Next ran `context_destroy`
+    /// without draining pending GPU work first, so `drm_gem_release` unmapped a shader BO before
+    /// `panfrost_job_close` (EXECUTE page fault + 500 ms GPU reset stalling sway and pocket-ui).
+    /// No test caught it because Mesa's software renderer on host never faults on async teardown
+    /// and no test asserted the `glFinish` -> `context_destroy` order.
+    #[test]
+    fn teardown_finishes_gpu_before_and_after_context_destroy() {
+        static EVENTS: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
+        unsafe extern "C" fn mock_gl_finish() {
+            EVENTS.lock().unwrap_or_else(|e| e.into_inner()).push("glFinish");
+        }
+        unsafe extern "C" fn mock_context_destroy() {
+            EVENTS.lock().unwrap_or_else(|e| e.into_inner()).push("context_destroy");
+        }
+        let record = |event: &'static str| EVENTS.lock().unwrap_or_else(|e| e.into_inner()).push(event);
+        let take = || std::mem::take(&mut *EVENTS.lock().unwrap_or_else(|e| e.into_inner()));
+
+        unsafe extern "C" fn mock_gl_get_string_gles2(name: u32) -> *const u8 {
+            match name {
+                glow::VERSION => c"OpenGL ES 2.0".as_ptr().cast(),
+                _ => c"".as_ptr().cast(),
+            }
+        }
+        unsafe extern "C" fn mock_gl_get_string_gl33(name: u32) -> *const u8 {
+            match name {
+                glow::VERSION => c"3.3.0".as_ptr().cast(),
+                _ => c"".as_ptr().cast(),
+            }
+        }
+        unsafe extern "C" fn mock_gl_get_integerv(_name: u32, data: *mut i32) {
+            if !data.is_null() {
+                *data = 0;
+            }
+        }
+        let make_mock_gl = |get_string: unsafe extern "C" fn(u32) -> *const u8| unsafe {
+            // Only `glFinish` (plus glow's init queries) is provided so this also proves teardown
+            // works on GLES 2.0 / GLES 3.x / desktop GL alike without GLES 3-only sync objects.
+            glow::Context::from_loader_function(|name| match name {
+                "glFinish" => mock_gl_finish as *const c_void,
+                "glGetString" => get_string as *const c_void,
+                "glGetIntegerv" => mock_gl_get_integerv as *const c_void,
+                _ => std::ptr::null(),
+            })
+        };
+
+        let _l = TEST_GLOBALS.lock().unwrap_or_else(|e| e.into_inner());
+        take();
+
+        for (label, gl) in [("GLES 2.0", make_mock_gl(mock_gl_get_string_gles2)), ("Desktop GL 3.3", make_mock_gl(mock_gl_get_string_gl33))] {
+            // Core with `context_destroy`: activate -> finish -> destroy -> finish, once only.
+            let mut destroyed = false;
+            assert!(teardown_context(&mut destroyed, || { record("make_current"); Ok(()) }, &gl, Some(mock_context_destroy)), "{label}");
+            assert_eq!(take(), ["make_current", "glFinish", "context_destroy", "glFinish"], "{label}");
+            assert!(teardown_context(&mut destroyed, || { record("make_current"); Ok(()) }, &gl, Some(mock_context_destroy)), "{label}");
+            assert!(take().is_empty(), "{label}: a second teardown call must be a no-op");
+
+            // Post-unload final drain before EGL teardown.
+            finish_context(|| { record("make_current"); Ok(()) }, &gl);
+            assert_eq!(take(), ["make_current", "glFinish"], "{label}");
+            finish_context(|| { record("make_current"); Err("context lost".into()) }, &gl);
+            assert_eq!(take(), ["make_current"], "{label}");
+
+            // Core without `context_destroy`: GPU work is still drained before unloading/closing DRM.
+            let mut destroyed = false;
+            assert!(teardown_context(&mut destroyed, || { record("make_current"); Ok(()) }, &gl, None), "{label}");
+            assert_eq!(take(), ["make_current", "glFinish"], "{label}");
+
+            // Failed context activation: do not call GL or `context_destroy` on the wrong/missing context.
+            let mut destroyed = false;
+            assert!(!teardown_context(&mut destroyed, || { record("make_current"); Err("context lost".into()) }, &gl, Some(mock_context_destroy)), "{label}");
+            assert_eq!(take(), ["make_current"], "{label}");
+
+            // Brick/dArkOS entry point (`Request::destroy_context`) shares the same activation + `glFinish` barrier.
+            #[cfg(feature = "brick")]
+            {
+                let req = Request {
+                    api: Api::Gles(3, 0),
+                    depth: false,
+                    stencil: false,
+                    bottom_left_origin: true,
+                    context_reset: None,
+                    context_destroy: Some(mock_context_destroy),
+                };
+                assert!(unsafe { req.destroy_context(|| { record("make_current"); Ok(()) }, &gl) }, "{label}");
+                assert_eq!(take(), ["make_current", "glFinish", "context_destroy", "glFinish"], "{label}");
+                assert!(!unsafe { req.destroy_context(|| { record("make_current"); Err("lost".into()) }, &gl) }, "{label}");
+                assert_eq!(take(), ["make_current"], "{label}");
+            }
+        }
+    }
 }
 
 // The Brick (`brick_gles`): pocket-core there draws the picture on the CPU and gives a 3D core a context of its own on the vendor's EGL
@@ -547,14 +825,19 @@ impl Request {
         }
     }
 
-    /// The core's `context_destroy`, with its context current.
+    /// Activates the core's context, drains pending GPU work (`glFinish`), calls `context_destroy`,
+    /// and drains once more. Returns `false` if `make_current` failed (context lost).
     ///
     /// # Safety
-    /// As `reset_context`.
-    pub unsafe fn destroy_context(&self) {
-        if let Some(destroy) = self.context_destroy {
-            destroy();
-        }
+    /// When `make_current` returns `Ok(())`, the core's GL context matching `gl` is current on
+    /// this thread.
+    pub unsafe fn destroy_context(
+        &self,
+        make_current: impl FnOnce() -> Result<(), String>,
+        gl: &glow::Context,
+    ) -> bool {
+        let mut once = false;
+        teardown_context(&mut once, make_current, gl, self.context_destroy)
     }
 }
 

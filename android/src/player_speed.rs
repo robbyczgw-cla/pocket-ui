@@ -89,6 +89,11 @@ impl Speed {
         open
     }
 
+    /// HOME was used with a key the player takes elsewhere (HOME + Vol, the brightness): letting it go opens no menu.
+    pub fn combo_used(&mut self) {
+        self.tap = false;
+    }
+
     /// HOME is down: the game's buttons are held back.
     pub fn home_held(&self) -> bool {
         self.hotkeys.home_held()

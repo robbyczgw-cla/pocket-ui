@@ -6,7 +6,7 @@
 //!
 //! Each emulator is one `Table` with its per-game store.
 
-use crate::standalone::Emu;
+use crate::standalone::{Emu, OptionsOnly};
 use std::path::{Path, PathBuf};
 
 /// One value of a setting: its label, what goes into the per-game store, and what the running emulator
@@ -44,6 +44,9 @@ pub enum BaseFile {
     AzaharQt,
     /// A plain key of ROCKNIX's system.cfg (the section is unused).
     SystemCfg,
+    /// ROCKNIX's own ppsspp.ini for this device (`/usr/config`), what a PSP row pocket-ui writes plays without a choice
+    /// (`ppsspp_template`).
+    PpssppTemplate,
 }
 
 /// The ROCKNIX Dolphin hotkeys (patch 000-hotkeys) that switch a setting while the game runs.
@@ -652,9 +655,541 @@ pub static XBOX: Table = Table {
     more: None,
 };
 
-/// The options of a system's emulator: PS2, GameCube, Wii, 3DS and Xbox.
+/// system.cfg keys of the PSP rows that are pocket-ui's own (ROCKNIX's start_ppsspp.sh has none for them): written into
+/// ppsspp.ini before each start (`ppsspp_launch_config`).
+const PPSSPP_FRAME_SKIP: &str = "pocket_frame_skip";
+const PPSSPP_SCALING: &str = "pocket_screen_scaling";
+/// ROCKNIX's key for PPSSPP's AutoFrameSkip, which start_ppsspp.sh writes on every start (unset: off).
+const PPSSPP_AUTO_SKIP: &str = "auto_frame_skip";
+/// PPSSPP's settings (ROCKNIX's `CONF_DIR/PSP/SYSTEM/ppsspp.ini`), copied from /usr/config/ppsspp at the first start.
+pub const PPSSPP_INI: &str = "/storage/.config/ppsspp/PSP/SYSTEM/ppsspp.ini";
+/// ROCKNIX's ppsspp.ini for this device, the one copied at the first start: FrameSkip 3 on H700, RK3326 and RK3399, 1 on
+/// RK3566, 0 elsewhere (sources/<DEVICE>/ppsspp.ini, ROCKNIX 20261001).
+pub const PPSSPP_TEMPLATE: &str = "/usr/config/ppsspp/PSP/SYSTEM/ppsspp.ini";
+/// PPSSPP 1.20 keeps the picture's layout per orientation; `[Graphics]` is read only while this section is missing.
+const PPSSPP_LAYOUT: &str = "DisplayLayout.Landscape";
+
+/// PSP: ROCKNIX's PPSSPP on its own (`ppsspp-sa`, v1.20.2). It has no channel for settings while a game runs, and pocket-ui
+/// keeps no save states for it (the game saves inside itself), so every row applies the next time the game starts
+/// (`Live::NextStart`, as Xbox; the rows don't each say so, the note after a change does: Neon 29.11.). Resolution, Show FPS and CPU clock are ROCKNIX's own per-game keys, which start_ppsspp.sh
+/// writes into ppsspp.ini on every start (`internal_resolution` 2, 3, 4 else 1; `show_fps` 1 → iShowStatusFlags 2, the FPS
+/// counter bit; `clock_speed` 222 or 333 else 0, the game's own). Frame skip and Screen scaling are pocket-ui's keys, written
+/// into ppsspp.ini by `ppsspp_launch_config` just before the script runs, on every start (unset: ROCKNIX's ini for the
+/// device, `PPSSPP_TEMPLATE`). No Game rumble
+/// row: the PSP has no vibration motor and PPSSPP sends none. No Renderer row: the H700 build has OpenGL only, and the
+/// others start with what ROCKNIX built them for.
+pub static PSP: Table = Table {
+    title: "PPSSPP",
+    platform: "psp",
+    settings: &[
+        Setting {
+            name: "Resolution",
+            desc: "Internal resolution. 1x is the PSP's own 480x272; 2x and up look sharper but are harder to run and use more battery.",
+            store: Store::Es("internal_resolution"),
+            ini: (BaseFile::SystemCfg, "", "internal_resolution"),
+            choices: &[c("1x", "1", "1"), c("2x", "2", "2"), c("3x", "3", "3"), c("4x", "4", "4")],
+            live: Live::NextStart,
+        },
+        Setting {
+            name: "Frame skip",
+            desc: "When slow: skips up to two frames when the game lags, to keep its speed. Skip 1 and Skip 2 always skip that many frames.",
+            store: Store::Es(PPSSPP_FRAME_SKIP),
+            ini: (BaseFile::PpssppTemplate, "", PPSSPP_FRAME_SKIP),
+            choices: &[c("Off", "0", "0"), c("When slow", "auto", "auto"), c("Skip 1", "1", "1"), c("Skip 2", "2", "2")],
+            live: Live::NextStart,
+        },
+        Setting {
+            name: "Screen scaling",
+            desc: "Aspect: as large as fits, in the PSP's wide shape.\nFullscreen fills the screen and stretches the picture.\nInteger: sharp whole-number steps, smaller, with borders.",
+            store: Store::Es(PPSSPP_SCALING),
+            ini: (BaseFile::PpssppTemplate, "", PPSSPP_SCALING),
+            choices: &[c("Aspect", "aspect", "aspect"), c("Fullscreen", "fullscreen", "fullscreen"), c("Integer", "integer", "integer")],
+            live: Live::NextStart,
+        },
+        Setting {
+            name: "Show FPS",
+            desc: "Frames per second in the corner.",
+            store: Store::Es("show_fps"),
+            ini: (BaseFile::SystemCfg, "", "show_fps"),
+            choices: &[c("Off", "0", "0"), c("On", "1", "1")],
+            live: Live::NextStart,
+        },
+        Setting {
+            name: "CPU clock",
+            desc: "The emulated PSP's CPU. Auto: as the game asks. 333 MHz can smooth out a game's own slowdowns, using more of this device's CPU and battery.",
+            store: Store::Es("clock_speed"),
+            ini: (BaseFile::SystemCfg, "", "clock_speed"),
+            choices: &[c("Auto", "0", "0"), c("222 MHz", "222", "222"), c("333 MHz", "333", "333")],
+            live: Live::NextStart,
+        },
+    ],
+    // PPSSPP's own menu is behind its own hotkey; nothing presses it for us.
+    advanced: None,
+    more: None,
+};
+
+/// Rows of the emulators on their own whose every row is a key ROCKNIX's start script reads (`Emu::OptionsOnly`): each
+/// applies at the next start, and the first choice is what the script does without the key. Values read against the
+/// script and the emulator's source ROCKNIX 20261001 builds (docs/BIG-EMULATORS.md, "Options for the other emulators").
+const fn at_next_start(name: &'static str, desc: &'static str, key: &'static str, choices: &'static [Choice]) -> Setting {
+    Setting {
+        name,
+        desc,
+        store: Store::Es(key),
+        ini: (BaseFile::SystemCfg, "", key),
+        choices,
+        live: Live::NextStart,
+    }
+}
+
+/// PlayStation: DuckStation (0.1-10998). start_duckstation.sh rewrites `[GPU] Renderer` (unset: Software), `ResolutionScale`
+/// (2-5, else 1), `[Display] AspectRatio` (1: 16:9, 2: Stretch To Fill, else 4:3) and `ShowFPS` (true) on every start; the
+/// names are DuckStation's (`Settings::ParseRendererName`, `ParseDisplayAspectRatio`). Vulkan is left out: not every image has
+/// it.
+pub static PSX: Table = Table {
+    title: "DuckStation",
+    platform: "psx",
+    settings: &[
+        at_next_start(
+            "Renderer",
+            "Software (default): most accurate, always at 1x. OpenGL: uses the GPU and allows higher resolutions.",
+            "graphics_backend",
+            &[c("Software", "software", "software"), c("OpenGL", "opengl", "opengl")],
+        ),
+        at_next_start(
+            "Resolution",
+            "OpenGL only: set Renderer above to OpenGL. Software always runs at 1x.",
+            "internal_resolution",
+            &[c("1x", "1", "1"), c("2x", "2", "2"), c("3x", "3", "3"), c("4x", "4", "4"), c("5x", "5", "5")],
+        ),
+        at_next_start(
+            "Aspect ratio",
+            "Shape of the picture. 16:9 only for games made for it.",
+            "aspect_ratio",
+            &[c("4:3", "0", "0"), c("16:9", "1", "1"), c("Stretch", "2", "2")],
+        ),
+        at_next_start("Show FPS", "Frames per second in the corner.", "show_fps", &[c("Off", "false", "false"), c("On", "true", "true")]),
+    ],
+    advanced: None,
+    more: None,
+};
+
+/// Nintendo 64: Mupen64Plus. start_mupen64plus.sh passes the keys as `--set` on every start: `video_plugin` (unset: Rice),
+/// `internal_resolution` → GLideN64's UseNativeResolutionFactor (unset: `atoi("")`, 0, the screen's size; Rice and
+/// Glide64mk2 draw at the screen's size anyway), `game_aspect_ratio` (fullscreen, else 4:3) and `show_fps` (true).
+pub static N64: Table = Table {
+    title: "Mupen64Plus",
+    platform: "n64",
+    settings: &[
+        at_next_start(
+            "Video plugin",
+            "Rice (default): fastest and lightest. GLideN64: more accurate in most games and allows higher resolutions.",
+            "video_plugin",
+            &[c("Rice", "rice", "rice"), c("GLideN64", "gliden64", "gliden64"), c("Glide64mk2", "gl64mk2", "gl64mk2")],
+        ),
+        at_next_start(
+            "Resolution",
+            "GLideN64 only (Video plugin above). Screen: matches this screen. 1x: the N64's own 240p; 2x and up are sharper.",
+            "internal_resolution",
+            &[c("Screen", "0", "0"), c("1x", "1", "1"), c("2x", "2", "2"), c("3x", "3", "3"), c("4x", "4", "4")],
+        ),
+        at_next_start(
+            "Aspect ratio",
+            "Shape of the picture. Fullscreen fills the screen's width.",
+            "game_aspect_ratio",
+            &[c("4:3", "4:3", "4:3"), c("Fullscreen", "fullscreen", "fullscreen")],
+        ),
+        at_next_start(
+            "Show FPS",
+            "Frames per second on screen. With Rice some handhelds can't show it.",
+            "show_fps",
+            // start_mupen64plus.sh shows the counter only for "true": an old console-wide `n64.show_fps=0` or `1` plays Off
+            // (RG35XX Plus test 30.11.: the page showed a raw "0").
+            &[Choice { label: "Off", stored: "false", emu: "false", also: &["0", "1"] }, c("On", "true", "true")],
+        ),
+    ],
+    advanced: None,
+    more: None,
+};
+
+/// Dreamcast: Flycast. start_flycast.sh rewrites `[config]` of emu.cfg on every start: `rend.Resolution` from
+/// `internal_resolution` (0 240, 2 720, 3 960, 4 1200, 5 1440, else 480), `rend.WideScreen` / `rend.SuperWideScreen` from
+/// `aspect_ratio` (w, sw), `pvr.AutoSkipFrame` from `auto_frame_skipping` (normal 1, max 2, else 0; the key ES writes, read
+/// since ROCKNIX 20261101; 20261001 read `auto_frame_skip`, which `ES_MIRRORS` writes beside it), `rend.ShowFPS` from
+/// `show_fps` (1). Its sed only replaces lines that are there, so `flycast_launch_config` adds the missing ones first. Before
+/// Flycast's very first start there is no emu.cfg to add them to (the script copies ROCKNIX's): those apply from the second.
+pub static DREAMCAST: Table = Table {
+    title: "Flycast",
+    platform: "dreamcast",
+    settings: &[
+        at_next_start(
+            "Resolution",
+            "Internal resolution. 1x is the Dreamcast's own 480 lines; higher looks sharper but is harder to run.",
+            "internal_resolution",
+            &[
+                c("1x", "1", "1"),
+                c("1.5x", "2", "2"),
+                c("2x", "3", "3"),
+                c("2.5x", "4", "4"),
+                c("3x", "5", "5"),
+                c("0.5x", "0", "0"),
+            ],
+        ),
+        at_next_start(
+            "Widescreen",
+            "Flycast's widescreen hack: shows more on the sides in 3D games. On: 16:9. Super wide: fills the whole screen.",
+            "aspect_ratio",
+            &[c("Off", "4/3", "4/3"), c("On", "w", "w"), c("Super wide", "sw", "sw")],
+        ),
+        at_next_start(
+            "Frame skip",
+            "Normal: skips frames when the game slows down, to keep its speed. Max: skips more.",
+            FLYCAST_FRAME_SKIP,
+            &[c("Off", "off", "off"), c("Normal", "normal", "normal"), c("Max", "max", "max")],
+        ),
+        at_next_start("Show FPS", "Frames per second in the corner.", "show_fps", &[c("Off", "0", "0"), c("On", "1", "1")]),
+    ],
+    advanced: None,
+    more: None,
+};
+
+/// Flycast's Frame skip key in start_flycast.sh of ROCKNIX 20261101 on (`d74fde77e0`, the key ES writes).
+const FLYCAST_FRAME_SKIP: &str = "auto_frame_skipping";
+
+/// Keys written beside a row's own, for start scripts of older ROCKNIX images that read another name: (platform, row key,
+/// also written). Flycast's start_flycast.sh of 20261001 read `auto_frame_skip` (RG556 device test 30.11.: the cards differ).
+const ES_MIRRORS: &[(&str, &str, &str)] = &[("dreamcast", FLYCAST_FRAME_SKIP, "auto_frame_skip")];
+
+/// The keys a per-game choice of `key` is written under: its own, then its `ES_MIRRORS`.
+fn es_keys<'a>(platform: &'a str, key: &'static str) -> impl Iterator<Item = &'static str> + 'a {
+    std::iter::once(key).chain(ES_MIRRORS.iter().filter(move |(p, k, _)| *p == platform && *k == key).map(|(_, _, m)| *m))
+}
+
+/// Nintendo DS: melonDS (`906e9ebb`). start_melonds.sh deletes melonDS.toml before every start, so melonDS reads melonDS.ini
+/// as its legacy file (`Config::LoadLegacyFile`), which the script rewrites: `graphics_backend` 1/2 → ScreenUseGL 1 and
+/// 3DRenderer, else Software; `internal_resolution` → GL_ScaleFactor; `screen_orientation` → ScreenLayout; `screen_layout` →
+/// ScreenSizing (unset 0 on a one-screen handheld); `screen_swap` → ScreenSwap (unset 0). Its `[ "$X" > "0" ]` tests are
+/// redirections, always true: unset, GL_ScaleFactor and ScreenLayout are written empty, and the legacy reader skips an empty
+/// value (`sscanf` < 2), so melonDS's defaults apply: scale 1, layout Natural (0, top above bottom). The first choices store
+/// exactly those, but Layout: from ROCKNIX 20261101 on the script writes ScreenLayout=2 (side by side) for an unset or `0`
+/// `screen_orientation`, so Stacked stores melonDS's Vertical (1, top above bottom on every version) and the page shows
+/// what the card's script plays without a choice (`melonds_unset_layout`; RG556 device test 30.11.). OpenGL compute (2) is
+/// left out: not every GPU here has GL 4.3.
+pub static NDS: Table = Table {
+    title: "melonDS",
+    platform: "nds",
+    settings: &[
+        at_next_start(
+            "Renderer",
+            "Software (default): most accurate, always at 1x. OpenGL: uses the GPU and allows higher resolutions.",
+            "graphics_backend",
+            &[c("Software", "0", "0"), c("OpenGL", "1", "1")],
+        ),
+        at_next_start(
+            "Resolution",
+            "OpenGL only: set Renderer above to OpenGL. Software always runs at 1x.",
+            "internal_resolution",
+            &[c("1x", "1", "1"), c("2x", "2", "2"), c("3x", "3", "3"), c("4x", "4", "4"), c("5x", "5", "5")],
+        ),
+        at_next_start(
+            "Screen sizes",
+            "How big each DS screen is. The bottom one is the touch screen.",
+            "screen_layout",
+            &[c("Even", "0", "0"), c("Top bigger", "1", "1"), c("Bottom bigger", "2", "2"), c("Top only", "4", "4"), c("Bottom only", "5", "5")],
+        ),
+        at_next_start(
+            "Layout",
+            "How the two DS screens are arranged. Hybrid: one large screen with both small screens beside it.",
+            "screen_orientation",
+            &[c("Stacked", "1", "1"), c("Side by side", "2", "2"), c("Hybrid", "3", "3")],
+        ),
+        at_next_start("Swap screens", "Puts the bottom screen first.", "screen_swap", &[c("Off", "0", "0"), c("On", "1", "1")]),
+    ],
+    advanced: None,
+    more: None,
+};
+
+/// ROCKNIX's melonDS start script, which decides the Layout a game without a choice plays.
+pub const MELONDS_SCRIPT: &str = "/usr/bin/start_melonds.sh";
+
+/// The Layout (`screen_orientation`, as the NDS table stores it) start_melonds.sh plays without a choice: side by side (2)
+/// where it tests `-n "$SORIENTATION"` and writes ScreenLayout=2 otherwise (ROCKNIX 20261101 on); else (20261001, whose
+/// `[ "$X" > "0" ]` writes an empty ScreenLayout) melonDS's Natural, top above bottom: Stacked (1).
+pub fn melonds_unset_layout(script: &str) -> &'static str {
+    if script.contains(r#"[ -n "$SORIENTATION" ]"#) && script.contains("ScreenLayout=2") {
+        "2"
+    } else {
+        "1"
+    }
+}
+
+/// Nintendo 64: Gopher64 (`ca4a20f5`, `src/ui/config.rs` `Video`, `Emulation`). start_gopher64.sh rewrites config.json's
+/// `"upscale"` (1-4, else 1), `"integer_scaling"`, `"widescreen"`, `"crt"` and `"overclock"` (true, else false) on every start.
+pub static GOPHER64: Table = Table {
+    title: "Gopher64",
+    platform: "n64",
+    settings: &[
+        at_next_start(
+            "Resolution",
+            "Internal resolution. 1x: the N64's own. Higher: sharper, harder to run.",
+            "upscale",
+            &[c("1x", "1", "1"), c("2x", "2", "2"), c("3x", "3", "3"), c("4x", "4", "4")],
+        ),
+        at_next_start(
+            "Integer scaling",
+            "Scales by whole numbers: sharp pixels, a smaller picture with borders.",
+            "integer_scaling",
+            &[c("Off", "false", "false"), c("On", "true", "true")],
+        ),
+        at_next_start(
+            "Widescreen",
+            "On: stretches the picture to 16:9, for games with a 16:9 mode or widescreen patches.",
+            "wide_screen",
+            &[c("Off", "false", "false"), c("On", "true", "true")],
+        ),
+        at_next_start("CRT filter", "A CRT TV look with scanlines.", "crt_filter", &[c("Off", "false", "false"), c("On", "true", "true")]),
+        at_next_start(
+            "N64 overclock",
+            "Runs the N64's CPU faster: smoother in some games that slow down, can break others.",
+            "overclock_n64",
+            &[c("Off", "false", "false"), c("On", "true", "true")],
+        ),
+    ],
+    advanced: None,
+    more: None,
+};
+
+/// Xbox: xemu (`cbffb57d`, config_spec.yml, with ROCKNIX's patch 002-integer-scaling, which adds the `integer` fit).
+/// start_xemu.sh rewrites xemu.toml's `surface_scale` (2-4, else 1), `aspect_ratio` (0 4x3, 1 16x9, else native; ES stores 2
+/// for native) and `fit` (center, stretch, scale, else integer), and starts it with `GALLIUM_HUD=simple,fps` for `show_fps` 1.
+/// Xbox's default emulator is hakuX (`XBOX`); this is xemu when chosen under Runs on.
+pub static XEMU: Table = Table {
+    title: "xemu",
+    platform: "xbox",
+    settings: &[
+        at_next_start(
+            "Resolution",
+            "Internal resolution. 1x is the Xbox's own 480p; higher looks sharper but is harder to run.",
+            "internal_resolution",
+            &[c("1x", "1", "1"), c("2x", "2", "2"), c("3x", "3", "3"), c("4x", "4", "4")],
+        ),
+        at_next_start(
+            "Aspect ratio",
+            "Shape of the picture. Native follows the game.",
+            "aspect_ratio",
+            &[c("Native", "2", "2"), c("4:3", "0", "0"), c("16:9", "1", "1")],
+        ),
+        at_next_start(
+            "Screen fit",
+            "Integer: whole-number steps, sharp. Scale: fits the screen, keeps the shape. Stretch: fills the screen. Center: unscaled.",
+            "fit",
+            &[
+                c("Integer", "integer", "integer"),
+                c("Scale", "scale", "scale"),
+                c("Stretch", "stretch", "stretch"),
+                c("Center", "center", "center"),
+            ],
+        ),
+        at_next_start("Show FPS", "Frames per second in the corner.", "show_fps", &[c("Off", "0", "0"), c("On", "1", "1")]),
+    ],
+    advanced: None,
+    more: None,
+};
+
+/// Nintendo DS: DSperate on its own (v2.0.1, `src/frontend/sdl/main.cpp`'s arguments). start_dsperate.sh turns the keys into
+/// flags (one bash array, so each reaches DSperate): `frameskip` →
+/// --frameskip (adaptive: skips only while behind, up to that many), `integer_scale` → --integer-scale under|over,
+/// `smooth_scaling` 1 → --linear, `anti_aliasing` 1 → --aa. No Speed hack row: the 20261101 script (DSperate 3.0.1) reads no
+/// `speed_hack` and the binary has no --cpu-uc (RG556 device test 30.11.); options that do nothing aren't shown. Unset
+/// adds no flag and dsperate.ini decides: ROCKNIX's has `layout = horizontal` on every image, the rest are DSperate's
+/// defaults (frameskip 0, no tuning, integer_scale off, linear and aa false): the first choices. No Layout row:
+/// ROCKNIX's `screen_layout` key is melonDS's Screen sizes too (numbers there, names here), so a game switched between the two
+/// would lose one emulator's choice (Sol, 30.11.); ROCKNIX's dsperate.ini keeps `layout = horizontal`. No Main screen row
+/// either: `main_screen` only matters in the single, picture-in-picture and big + small layouts, not in that one.
+pub static DSPERATE: Table = Table {
+    title: "DSperate",
+    platform: "nds",
+    settings: &[
+        at_next_start(
+            "Frame skip",
+            "When the game runs slow, DSperate skips drawing frames to keep its speed. Higher skips more.",
+            "frameskip",
+            &[c("Off", "0", "0"), c("1", "1", "1"), c("2", "2", "2"), c("3", "3", "3")],
+        ),
+        at_next_start(
+            "Integer scaling",
+            "Sharp pixels, no uneven scaling. Letterbox: smaller, shows everything. Crop: larger, trims the edges.",
+            "integer_scale",
+            &[c("Off", "off", "off"), c("Letterbox", "under", "under"), c("Crop", "over", "over")],
+        ),
+        at_next_start("Smooth scaling", "Softens the pixels when scaled up.", "smooth_scaling", &[c("Off", "0", "0"), c("On", "1", "1")]),
+        at_next_start(
+            "Anti-aliasing",
+            "Smooths the edges of 3D, as the DS does. Off costs less.",
+            "anti_aliasing",
+            &[c("Off", "0", "0"), c("On", "1", "1")],
+        ),
+    ],
+    advanced: None,
+    more: None,
+};
+
+/// Flycast's settings (start_flycast.sh's `CONF_DIR/emu.cfg`), copied from /usr/config/flycast at the first start.
+pub const FLYCAST_CFG: &str = "/storage/.config/flycast/emu.cfg";
+/// The `[config]` keys start_flycast.sh rewrites, with Flycast's own defaults (`core/cfg/option.cpp`).
+const FLYCAST_SCRIPT_KEYS: &[(&str, &str)] =
+    &[("rend.Resolution", "480"), ("rend.WideScreen", "no"), ("rend.SuperWideScreen", "no"), ("pvr.AutoSkipFrame", "0"), ("rend.ShowFPS", "no")];
+
+/// emu.cfg with every `[config]` key start_flycast.sh rewrites on a line its `sed '/^key =/c\'` finds (ROCKNIX's SM8550
+/// emu.cfg has no rend.WideScreen, SuperWideScreen or ShowFPS, its H700 one no `[config]` at all), each with its value as it
+/// was or Flycast's default. Nothing else changes.
+pub fn flycast_launch_config(cfg: &str) -> String {
+    let mut t = cfg.to_string();
+    for (key, default) in FLYCAST_SCRIPT_KEYS {
+        // In `[config]`, where Flycast reads it (a line of the same key in another section doesn't count): exactly one line,
+        // in the form the sed finds. Two lines (Flycast takes the last, the sed rewrites both only if both match) become one.
+        let mut inside = false;
+        let (mut lines, mut exact) = (0, 0);
+        for l in t.lines() {
+            if l.trim_start().starts_with('[') {
+                inside = l.trim() == "[config]";
+            } else if inside && ini_key(l) == Some(key) {
+                lines += 1;
+                exact += usize::from(l.starts_with(&format!("{key} =")));
+            }
+        }
+        if lines != 1 || exact != 1 {
+            let v = ini_get(&t, "config", key).unwrap_or_else(|| default.to_string());
+            t = ini_set(&t, "config", key, Some(&v));
+        }
+    }
+    t
+}
+
+/// The emulator whose options `launch` prepares: the standalone session's (`standalone::session`), or PPSSPP on its own, which
+/// has no session (`Emu::OptionsOnly(OptionsOnly::Ppsspp)`).
+pub fn launch_emu(session: Option<Emu>, system: &str, emulator: &str, core: &str) -> Option<Emu> {
+    session.or_else(|| options_emu(system, emulator, core).filter(|e| matches!(e, Emu::OptionsOnly(_))))
+}
+
+/// The emulator whose Options page a game gets: the standalone ones pocket-ui drives (`Emu::detect`), and ROCKNIX's emulators
+/// on their own that only have the page (`Emu::OptionsOnly`): PPSSPP, DuckStation, Mupen64Plus, Flycast, melonDS, Gopher64,
+/// xemu, DSperate. Supermodel has none: start_supermodel.sh passes its flags as one quoted argument, which Supermodel takes for a ROM
+/// name, so none of ROCKNIX's per-game keys reach it (Sol, 30.11.).
+pub fn options_emu(system: &str, emulator: &str, core: &str) -> Option<Emu> {
+    Emu::detect(system, emulator, core).or_else(|| {
+        // RetroArch's cores are "retroarch"; dArkOS keeps the emulators' settings elsewhere and has no system.cfg.
+        let only = match (system, emulator) {
+            ("psp", "ppsspp") => OptionsOnly::Ppsspp,
+            ("psx", "duckstation") => OptionsOnly::DuckStation,
+            ("n64", "mupen64plus") => OptionsOnly::Mupen64Plus,
+            ("dreamcast", "flycast") => OptionsOnly::Flycast,
+            ("nds", "melonds") => OptionsOnly::MelonDs,
+            ("n64", "gopher64") => OptionsOnly::Gopher64,
+            ("xbox", "xemu") => OptionsOnly::Xemu,
+            ("nds", "dsperate") => OptionsOnly::Dsperate,
+            _ => return None,
+        };
+        (!crate::device::darkos_port()).then_some(Emu::OptionsOnly(only))
+    })
+}
+
+/// Keys start_ppsspp.sh rewrites with `sed '/^Key =/c\...'`, which changes a line only where there is one: added with
+/// PPSSPP's own default where ppsspp.ini lacks them (ROCKNIX's RK3588 ini has no iShowStatusFlags), so the script's value lands.
+const PPSSPP_SCRIPT_KEYS: &[(&str, &str, &str)] = &[
+    ("Graphics", "AutoFrameSkip", "False"),
+    ("Graphics", "InternalResolution", "1"),
+    ("Graphics", "iShowStatusFlags", "0"),
+    ("CPU", "CPUSpeed", "0"),
+];
+
+/// What ROCKNIX's ppsspp.ini for this device has for a pocket-ui PSP row, as the row's stored value: what the game plays
+/// without a choice (Frame skip: the count; start_ppsspp.sh turns AutoFrameSkip off unless `auto_frame_skip` is 1).
+pub fn ppsspp_template(template: &str, key: &str) -> Option<String> {
+    match key {
+        PPSSPP_FRAME_SKIP => ini_get(template, "Graphics", "FrameSkip"),
+        PPSSPP_SCALING => {
+            let section = if template.lines().any(|l| l.trim() == format!("[{PPSSPP_LAYOUT}]")) { PPSSPP_LAYOUT } else { "Graphics" };
+            let on = |k: &str| ini_get(template, section, k).is_some_and(|v| v.eq_ignore_ascii_case("true"));
+            // PPSSPP gives Integer the lead when both are on (`PresentationCommon.cpp`).
+            Some(if on("DisplayIntegerScale") { "integer" } else if on("DisplayStretch") { "fullscreen" } else { "aspect" }.into())
+        }
+        _ => None,
+    }
+}
+
+/// ppsspp.ini as this game starts with it: its Frame skip and Screen scaling (the game's, else the PSP platform's, else what
+/// ROCKNIX's `template` for this device has) written in on every start, as start_ppsspp.sh does with its keys, so one game's
+/// choice never stays for the next; the script's keys put in the form its `sed '/^Key =/c\'` finds; every other line as
+/// it was. Without a template a row without a choice is left alone.
+pub fn ppsspp_launch_config(ini: &str, template: Option<&str>, cfg: &str, file: &str) -> String {
+    let mut t = ini.to_string();
+    for (section, key, default) in PPSSPP_SCRIPT_KEYS {
+        if !t.lines().any(|l| l.starts_with(&format!("{key} ="))) {
+            let v = ini_get(&t, section, key).unwrap_or_else(|| default.to_string());
+            t = ini_set(&t, section, key, Some(&v));
+        }
+    }
+    let unset = |key| template.and_then(|tpl| ppsspp_template(tpl, key));
+    // When slow: up to two pictures left out. PPSSPP skips only while FrameSkip is above 0 (`sceDisplay.cpp` DoFrameTiming,
+    // auto then up to that many); AutoFrameSkip itself is ROCKNIX's key (`ppsspp_launch_cfg`).
+    let frames = match ppsspp_choice(cfg, file, PPSSPP_FRAME_SKIP) {
+        Some("auto") => Some("2".to_string()),
+        Some(n) => Some(n.to_string()),
+        None => unset(PPSSPP_FRAME_SKIP).filter(|n| n.parse::<u32>().is_ok()),
+    };
+    if let Some(n) = frames {
+        t = ini_set(&t, "Graphics", "FrameSkip", Some(&n));
+    }
+    let scaling = ppsspp_choice(cfg, file, PPSSPP_SCALING).map(str::to_string).or_else(|| unset(PPSSPP_SCALING));
+    if let Some(v) = scaling {
+        let (stretch, integer) = match v.as_str() {
+            "fullscreen" => ("True", "False"),
+            "integer" => ("False", "True"),
+            _ => ("False", "False"),
+        };
+        // PPSSPP reads the landscape layout from `[Graphics]` only while its own section is missing.
+        let section = if t.lines().any(|l| l.trim() == format!("[{PPSSPP_LAYOUT}]")) { PPSSPP_LAYOUT } else { "Graphics" };
+        t = ini_set(&t, section, "DisplayStretch", Some(stretch));
+        t = ini_set(&t, section, "DisplayIntegerScale", Some(integer));
+    }
+    t
+}
+
+/// The stored value of a pocket-ui PSP row for this game: its own, else the platform's; None without one (or with a value no
+/// choice stands for).
+fn ppsspp_choice(cfg: &str, file: &str, key: &'static str) -> Option<&'static str> {
+    let s = PSP.settings.iter().find(|s| s.store == Store::Es(key)).expect("a PSP row");
+    let v = es_get(cfg, PSP.platform, file, key)?;
+    s.choices.iter().find(|c| c.stored == v).map(|c| c.stored)
+}
+
+/// system.cfg with ROCKNIX's AutoFrameSkip key of this game following its Frame skip (When slow on, anything else off), which
+/// start_ppsspp.sh writes into ppsspp.ini after us. None: no Frame skip chosen (ROCKNIX's keys stay as they are), get_setting
+/// finds that already (nobody set it: off), or ROCKNIX can't look the game's key up.
+pub fn ppsspp_launch_cfg(cfg: &str, file: &str) -> Option<String> {
+    let want = if ppsspp_choice(cfg, file, PPSSPP_FRAME_SKIP)? == "auto" { "1" } else { "0" };
+    // get_setting's order (ROCKNIX's 001-functions): the game's, the platform's, `system.`, the bare key, `global.`.
+    let k = PPSSPP_AUTO_SKIP;
+    let now = [es_game_key(PSP.platform, file, k), format!("{}.{k}", PSP.platform), format!("system.{k}"), k.to_string(), format!("global.{k}")]
+        .iter()
+        .find_map(|key| es_line(cfg, key).map(str::trim).filter(|v| !v.is_empty()).map(str::to_string));
+    let key = es_game_key(PSP.platform, file, PPSSPP_AUTO_SKIP);
+    (es_findable(file) && now.as_deref().unwrap_or("0") != want).then(|| es_set(cfg, &key, Some(want)))
+}
+
+/// The options of a system's emulator: PS2, GameCube, Wii, 3DS, Xbox, and PSP, PlayStation, N64 and Dreamcast on ROCKNIX's
+/// emulators on their own.
 pub fn table(emu: Emu, system: &str) -> Option<&'static Table> {
     match (emu, system) {
+        (Emu::OptionsOnly(OptionsOnly::Ppsspp), "psp") => Some(&PSP),
+        (Emu::OptionsOnly(OptionsOnly::DuckStation), "psx") => Some(&PSX),
+        (Emu::OptionsOnly(OptionsOnly::Mupen64Plus), "n64") => Some(&N64),
+        (Emu::OptionsOnly(OptionsOnly::Flycast), "dreamcast") => Some(&DREAMCAST),
+        (Emu::OptionsOnly(OptionsOnly::MelonDs), "nds") => Some(&NDS),
+        (Emu::OptionsOnly(OptionsOnly::Gopher64), "n64") => Some(&GOPHER64),
+        (Emu::OptionsOnly(OptionsOnly::Xemu), "xbox") => Some(&XEMU),
+        (Emu::OptionsOnly(OptionsOnly::Dsperate), "nds") => Some(&DSPERATE),
         (Emu::Armsx2, _) => Some(&PS2),
         (Emu::Dolphin, "gamecube") => Some(&GAMECUBE),
         (Emu::Dolphin, "wii") => Some(&WII),
@@ -758,13 +1293,14 @@ fn es_line<'a>(cfg: &'a str, key: &str) -> Option<&'a str> {
     cfg.lines().find_map(|l| l.strip_prefix(key).and_then(|rest| rest.strip_prefix('=')))
 }
 
-/// The value ROCKNIX's `get_setting <key> <platform> <file>` finds: the game's, the platform's, then
-/// `system.` and `global.`.
+/// The value ROCKNIX's `get_setting <key> <platform> <file>` finds: the game's, the platform's, then `system.`, the bare
+/// key and `global.` (001-functions; the bare key was missing until 30.11.2026, Sol).
 pub fn es_get(cfg: &str, platform: &str, file: &str, key: &str) -> Option<String> {
     [
         es_game_key(platform, file, key),
         format!("{platform}.{key}"),
         format!("system.{key}"),
+        key.to_string(),
         format!("global.{key}"),
     ]
     .iter()
@@ -1135,6 +1671,12 @@ pub fn launch(emu: Option<Emu>, system: &str, rom: &Path) {
     if emu == Some(Emu::Azahar) {
         azahar_launch(rom);
     }
+    if emu == Some(Emu::OptionsOnly(OptionsOnly::Ppsspp)) {
+        ppsspp_launch(rom);
+    }
+    if emu == Some(Emu::OptionsOnly(OptionsOnly::Flycast)) {
+        flycast_launch();
+    }
     if emu != Some(Emu::Armsx2) {
         return;
     }
@@ -1191,6 +1733,35 @@ fn azahar_launch(rom: &Path) {
     }
     if !game_env(N3DS.platform, &cfg, file).is_empty() && read(Path::new(MANGOHUD_FPS_CONF)) != mangohud_fps_config() {
         let _ = crate::fsutil::write_atomic(Path::new(MANGOHUD_FPS_CONF), mangohud_fps_config().as_bytes());
+    }
+}
+
+/// Before a PSP start on PPSSPP: this game's Frame skip and Screen scaling into ppsspp.ini, and ROCKNIX's AutoFrameSkip key
+/// to match. Before PPSSPP's first start there is no ppsspp.ini yet (start_ppsspp.sh copies ROCKNIX's): from the next on.
+fn ppsspp_launch(rom: &Path) {
+    let file = rom.file_name().and_then(|f| f.to_str()).unwrap_or_default();
+    if let Ok(old) = std::fs::read_to_string(PPSSPP_INI) {
+        let template = std::fs::read_to_string(PPSSPP_TEMPLATE).ok();
+        let new = ppsspp_launch_config(&old, template.as_deref(), &read(Path::new(SYSTEM_CFG)), file);
+        if new != old {
+            let _ = crate::fsutil::write_atomic(Path::new(PPSSPP_INI), new.as_bytes());
+        }
+    }
+    if Path::new(SYSTEM_CFG).exists() {
+        if let Err(e) = crate::system_cfg::edit(|cfg| ppsspp_launch_cfg(cfg, file)) {
+            println!("emu_settings: PPSSPP frame skip: {e}");
+        }
+    }
+}
+
+/// Before a Dreamcast start on Flycast: the lines start_flycast.sh rewrites, where emu.cfg lacks them. Before Flycast's first
+/// start there is no emu.cfg yet (the script copies ROCKNIX's): from the next on.
+fn flycast_launch() {
+    if let Ok(old) = std::fs::read_to_string(FLYCAST_CFG) {
+        let new = flycast_launch_config(&old);
+        if new != old {
+            let _ = crate::fsutil::write_atomic(Path::new(FLYCAST_CFG), new.as_bytes());
+        }
     }
 }
 
@@ -1263,7 +1834,16 @@ pub struct Menu {
     /// The "More…" page (`Table::more`), and whether it is the one showing.
     more: Option<Box<Menu>>,
     in_more: bool,
+    /// "Game rumble", the switch for every game, as a row after the settings: only for the emulators whose rumble goes
+    /// through pocket-ui's controller bridge (ARMSX2, Dolphin: `pad_bridge::bridged`). Some(on) where it is shown.
+    game_rumble: Option<bool>,
+    /// A change of that row the App has not saved yet (`take_game_rumble`).
+    game_rumble_changed: bool,
 }
+
+/// The standalone page's row for Game rumble: its name and line (Settings > Controls > Game rumble).
+pub const GAME_RUMBLE_NAME: &str = "Game rumble";
+pub const GAME_RUMBLE_DESC: &str = "Off: no game rumbles, this one and all others. Also in Settings › Controls.";
 
 /// Files the menu reads, so tests and the snapshot can point it elsewhere.
 pub struct Files {
@@ -1292,6 +1872,7 @@ impl Files {
             BaseFile::DolphinGfx => "/storage/.config/dolphin-emu/GFX.ini",
             BaseFile::DolphinMain => "/storage/.config/dolphin-emu/Dolphin.ini",
             BaseFile::AzaharQt => AZAHAR_QT,
+            BaseFile::PpssppTemplate => PPSSPP_TEMPLATE,
             BaseFile::SystemCfg => return self.system_cfg.clone(),
         })
     }
@@ -1321,7 +1902,7 @@ fn find_choice(s: &Setting, value: &str, stored: bool) -> Option<usize> {
     let same = |a: &str, b: &str| a.trim().eq_ignore_ascii_case(b.trim()) || num(a).is_some_and(|x| num(b) == Some(x));
     s.choices.iter().position(|c| {
         if stored {
-            same(c.stored, value)
+            same(c.stored, value) || c.also.iter().any(|a| same(a, value))
         } else {
             same(c.emu, value) || c.also.iter().any(|a| same(a, value))
         }
@@ -1362,7 +1943,7 @@ impl Menu {
                 }
             }
             // ROCKNIX's start script looks the per-game keys up by the file name, and can't with some characters.
-            Emu::Azahar | Emu::Hakux => match rom.file_name()?.to_str()? {
+            Emu::Azahar | Emu::Hakux | Emu::OptionsOnly(_) => match rom.file_name()?.to_str()? {
                 file if es_findable(file) => Target::Es {
                     file: file.to_string(),
                     armsx2_ini: None,
@@ -1407,7 +1988,7 @@ impl Menu {
     /// The page with made-up values, for `--snapshot`.
     pub fn demo(emu: Emu, system: &str) -> Menu {
         let target = match emu {
-            Emu::Armsx2 | Emu::Azahar => Target::Es {
+            Emu::Armsx2 | Emu::Azahar | Emu::OptionsOnly(_) => Target::Es {
                 file: "demo.iso".into(),
                 armsx2_ini: None,
             },
@@ -1473,6 +2054,7 @@ impl Menu {
             in_emu_ini.push(matches!(target, Target::Es { armsx2_ini: Some(_), .. }) && ini_get(&game_ini, s.ini.1, s.ini.2).is_some());
             let base = || match s.ini.0 {
                 BaseFile::SystemCfg => es_line(&cfg, s.ini.2).map(|v| v.trim().to_string()).unwrap_or_default(),
+                BaseFile::PpssppTemplate => ppsspp_template(&read(&files.base(BaseFile::PpssppTemplate)), s.ini.2).unwrap_or_default(),
                 f => ini_get(&read(&files.base(f)), s.ini.1, s.ini.2).unwrap_or_default(),
             };
             // What the game runs with: the emulator's own per-game INI first (PS2: set in ARMSX2's menu),
@@ -1480,7 +2062,8 @@ impl Menu {
             let (value, stored) = match (s.store, &target) {
                 (Store::Es(key), Target::Es { file, .. }) => match ini_get(&game_ini, s.ini.1, s.ini.2) {
                     Some(v) => (v, false),
-                    None => es_get(&cfg, table.platform, file, key).map_or_else(|| (base(), false), |v| (v, true)),
+                    // Its own key, then the keys older images read (`ES_MIRRORS`: a choice made before keeps showing).
+                    None => es_keys(table.platform, key).find_map(|k| es_get(&cfg, table.platform, file, k)).map_or_else(|| (base(), false), |v| (v, true)),
                 },
                 (Store::Es(key), Target::DolphinIni(_, file)) => es_get(&cfg, table.platform, file, key).map_or_else(|| (base(), false), |v| (v, true)),
                 (Store::GameIni(sec, key), _) => ini_get(&game_ini, sec, key).map_or_else(|| (base(), false), |v| (v, false)),
@@ -1493,6 +2076,10 @@ impl Menu {
             } else if s.store == Store::Es(crate::hakux::RESOLUTION_KEY) {
                 // Xbox: the device's default (2x on SM8550, `hakux::default_scale`), not always the first choice.
                 s.choices.iter().position(|c| c.stored == crate::hakux::default_scale()).unwrap_or(0)
+            } else if emu == Emu::OptionsOnly(OptionsOnly::MelonDs) && s.store == Store::Es("screen_orientation") {
+                // What the card's start_melonds.sh plays (differs between ROCKNIX versions).
+                let unset = melonds_unset_layout(&read(&files.at(MELONDS_SCRIPT)));
+                s.choices.iter().position(|c| c.stored == unset).unwrap_or(0)
             } else {
                 0
             };
@@ -1515,7 +2102,38 @@ impl Menu {
             limit: table.settings.iter().map(|s| s.choices.len()).collect(),
             more: None,
             in_more: false,
+            game_rumble: None,
+            game_rumble_changed: false,
         }
+    }
+
+    /// Shows the Game rumble row (`on`: the switch now) where the emulator's rumble is pocket-ui's (`pad_bridge::bridged`).
+    pub fn offer_game_rumble(&mut self, on: bool) {
+        if matches!(self.emu, Emu::Armsx2 | Emu::Dolphin) {
+            self.game_rumble = Some(on);
+        }
+    }
+
+    /// The switch as it is now (changed in Quick settings over the menu), where the row is shown.
+    pub fn sync_game_rumble(&mut self, on: bool) {
+        if self.game_rumble.is_some() {
+            self.game_rumble = Some(on);
+        }
+    }
+
+    /// The Game rumble row's place on the first page, if it is shown.
+    fn rumble_row(&self) -> Option<usize> {
+        self.game_rumble.filter(|_| !self.in_more).map(|_| self.table.settings.len())
+    }
+
+    /// 1 where the first page has the Game rumble row (the rows after it move down by one).
+    fn rumble_rows(&self) -> usize {
+        usize::from(self.game_rumble.is_some())
+    }
+
+    /// Game rumble as switched on this page, once: the App saves it (`rumble::set_games_rumble`).
+    pub fn take_game_rumble(&mut self) -> Option<bool> {
+        std::mem::take(&mut self.game_rumble_changed).then_some(self.game_rumble).flatten()
     }
 
     /// Adds the page behind "More…".
@@ -1541,7 +2159,7 @@ impl Menu {
 
     /// Whether `row` is "More…" (on the first page).
     pub fn is_more(&self, row: usize) -> bool {
-        !self.in_more && self.more.is_some() && row == self.table.settings.len()
+        !self.in_more && self.more.is_some() && row == self.table.settings.len() + self.rumble_rows()
     }
 
     /// Shows the "More…" page.
@@ -1551,7 +2169,7 @@ impl Menu {
 
     /// Back from "More…" to the first page: the row to select there (None: it wasn't showing).
     pub fn close_more(&mut self) -> Option<usize> {
-        std::mem::take(&mut self.in_more).then_some(self.table.settings.len())
+        std::mem::take(&mut self.in_more).then_some(self.table.settings.len() + self.rumble_rows())
     }
 
     /// Rows: (name, value, explanation), the settings, then "More…" and "Advanced…" where the emulator has them.
@@ -1574,6 +2192,9 @@ impl Menu {
                 (s.name.to_string(), value, desc)
             })
             .collect();
+        if let Some(on) = self.game_rumble {
+            rows.push((GAME_RUMBLE_NAME.into(), if on { "On" } else { "Off" }.into(), GAME_RUMBLE_DESC.into()));
+        }
         if self.more.is_some() {
             rows.push((
                 "More…".into(),
@@ -1596,7 +2217,10 @@ impl Menu {
 
     pub fn len(&self) -> usize {
         let page = self.page();
-        page.table.settings.len() + usize::from(page.table.advanced.is_some()) + usize::from(!self.in_more && self.more.is_some())
+        page.table.settings.len()
+            + usize::from(page.table.advanced.is_some())
+            + usize::from(!self.in_more && self.more.is_some())
+            + if self.in_more { 0 } else { self.rumble_rows() }
     }
 
     pub fn is_empty(&self) -> bool {
@@ -1604,7 +2228,7 @@ impl Menu {
     }
 
     pub fn is_advanced(&self, row: usize) -> bool {
-        !self.in_more && self.table.advanced.is_some() && row == self.table.settings.len() + usize::from(self.more.is_some())
+        !self.in_more && self.table.advanced.is_some() && row == self.table.settings.len() + self.rumble_rows() + usize::from(self.more.is_some())
     }
 
     pub fn advanced(&self) -> Option<Advanced> {
@@ -1615,6 +2239,12 @@ impl Menu {
     pub fn step(&mut self, row: usize, delta: i32) -> bool {
         if self.in_more {
             return self.more.as_mut().is_some_and(|m| m.step(row, delta));
+        }
+        // Game rumble: A and Left/Right switch it, at once (the bridge reads the file again), whatever the target.
+        if self.rumble_row() == Some(row) {
+            self.game_rumble = self.game_rumble.map(|on| !on);
+            self.game_rumble_changed = true;
+            return true;
         }
         let Some(s) = self.table.settings.get(row) else { return false };
         if matches!(self.target, Target::None(_)) {
@@ -1767,7 +2397,9 @@ impl Menu {
                     if self.values[i] == self.applied[i] {
                         continue;
                     }
-                    cfg_lines.push((es_game_key(self.table.platform, file, key), s.choices[v].stored));
+                    for k in es_keys(self.table.platform, key) {
+                        cfg_lines.push((es_game_key(self.table.platform, file, k), s.choices[v].stored));
+                    }
                     // So our value is the one ARMSX2 uses from the next start on.
                     if let Some(t) = ini_new.as_mut().filter(|_| s.ini.0 == BaseFile::Pcsx2) {
                         *t = ini_set(t, s.ini.1, s.ini.2, None);
@@ -1790,7 +2422,11 @@ impl Menu {
                     };
                     match s.store {
                         Store::GameIni(sec, key) => t = ini_set(&t, sec, key, Some(s.choices[v].stored)),
-                        Store::Es(key) => cfg_lines.push((es_game_key(self.table.platform, file, key), s.choices[v].stored)),
+                        Store::Es(key) => {
+                            for k in es_keys(self.table.platform, key) {
+                                cfg_lines.push((es_game_key(self.table.platform, file, k), s.choices[v].stored));
+                            }
+                        }
                     }
                 }
                 if t != old {
@@ -2915,4 +3551,765 @@ mod tests {
         assert_eq!(t.settings[0].choices.iter().map(|c| c.stored).collect::<Vec<_>>().len(), 2);
     }
 
+
+    /// Alex 28.11. (RG556): the pause menu of an ARMSX2 game had no rumble row at all, and Burnout's rumble annoyed him.
+    /// ARMSX2's and Dolphin's rumble goes through pocket-ui's bridge, so Game rumble (every game) is a row of their Options,
+    /// after the settings; More… and Advanced… move down one. Azahar's rumble is not ours: no row there.
+    #[test]
+    fn armsx2_and_dolphin_options_have_the_game_rumble_row() {
+        for (emu, system) in [(Emu::Armsx2, "ps2"), (Emu::Dolphin, "gamecube"), (Emu::Dolphin, "wii")] {
+            let mut m = Menu::demo(emu, system);
+            let (n, before) = (m.table.settings.len(), m.len());
+            let more = (0..before).find(|&r| m.is_more(r));
+            let advanced = (0..before).find(|&r| m.is_advanced(r));
+            m.offer_game_rumble(true);
+            assert_eq!(m.len(), before + 1, "{system}");
+            let rows = m.rows();
+            assert_eq!((rows[n].0.as_str(), rows[n].1.as_str()), (GAME_RUMBLE_NAME, "On"), "{system}: right after the settings");
+            assert_eq!((0..m.len()).find(|&r| m.is_more(r)), more.map(|r| r + 1), "{system}: More… one further down");
+            assert_eq!((0..m.len()).find(|&r| m.is_advanced(r)), advanced.map(|r| r + 1), "{system}: Advanced… one further down");
+            assert_eq!(m.take_game_rumble(), None, "nothing switched yet");
+            assert!(m.step(n, 1));
+            assert_eq!(m.rows()[n].1, "Off");
+            assert_eq!(m.take_game_rumble(), Some(false), "the App saves it");
+            assert_eq!(m.take_game_rumble(), None, "once");
+            assert!(!m.changed(), "{system}: no restart, no \"applies when you go back\": it is on at once");
+            if more.is_some() {
+                m.open_more();
+                assert!(!m.rows().iter().any(|r| r.0 == GAME_RUMBLE_NAME), "{system}: not on More…");
+                assert_eq!(m.close_more(), Some(n + 1), "{system}: back on More…");
+            }
+        }
+        let mut azahar = Menu::demo(Emu::Azahar, "3ds");
+        let before = azahar.len();
+        azahar.offer_game_rumble(true);
+        assert_eq!(azahar.len(), before, "Azahar's rumble goes past pocket-ui: no switch that does nothing");
+    }
+
+    // ---- PSP: PPSSPP on its own (`ppsspp-sa`), ROCKNIX 20261001, PPSSPP v1.20.2
+
+    /// ppsspp.ini as ROCKNIX ships it (sources/SM8550), the keys the PSP rows touch with neighbours that must stay.
+    const PPSSPP: &str = "[CPU]\nCPUSpeed = 0\n[Graphics]\nShowFPSCounter = 3\nGraphicsBackend = 0 (OPENGL)\nInternalResolution = 0\nFrameSkip = 0\n\
+                          FrameSkipType = 0\nAutoFrameSkip = False\nVSyncInterval = True\niShowStatusFlags = 0\nSkipBufferEffects = False\n\
+                          DisplayIntegerScale = False\nDisplayAspectRatio = 1.000000\nDisplayStretch = False\n[Sound]\nEnable = True\n";
+    /// The same after PPSSPP 1.20 saved it once: the picture's layout in its own section, which wins over `[Graphics]`.
+    const PPSSPP_SAVED: &str = "[CPU]\nCPUSpeed = 0\n\n[Graphics]\nInternalResolution = 1\nFrameSkip = 0\nFrameSkipType = 0\nAutoFrameSkip = False\niShowStatusFlags = 0\n\
+                                DisplayStretch = False\n\n[DisplayLayout.Landscape]\nBufferFiltering = 1\nDisplayStretch = False\n\
+                                DisplayIntegerScale = False\nDisplayAspectRatio = 1.000000\n\n[DisplayLayout.Portrait]\nDisplayStretch = False\n";
+
+    /// start_ppsspp.sh of ROCKNIX 20261001 for the keys of the PSP table, after pocket-ui: `sed '/^Key =/c\Key = v'`, which
+    /// replaces a line where there is one, in any section, and adds none.
+    fn rocknix_start_ppsspp(cfg: &str, file: &str, ini: &str) -> String {
+        let get = |k: &str| {
+            [es_game_key("psp", file, k), format!("psp.{k}"), format!("system.{k}"), k.to_string(), format!("global.{k}")]
+                .iter()
+                .find_map(|key| es_line(cfg, key).map(str::trim).filter(|v| !v.is_empty()).map(str::to_string))
+        };
+        let sed = |t: &str, k: &str, v: &str| {
+            t.lines().map(|l| if l.starts_with(&format!("{k} =")) { format!("{k} = {v}") } else { l.to_string() }).collect::<Vec<_>>().join("\n") + "\n"
+        };
+        let mut t = ini.to_string();
+        t = sed(&t, "AutoFrameSkip", if get("auto_frame_skip").as_deref() == Some("1") { "True" } else { "False" });
+        let res = match get("internal_resolution").as_deref() {
+            Some(r @ ("2" | "3" | "4")) => r.to_string(),
+            _ => "1".into(),
+        };
+        t = sed(&t, "InternalResolution", &res);
+        t = sed(&t, "iShowStatusFlags", if get("show_fps").as_deref() == Some("1") { "2" } else { "0" });
+        let clock = match get("clock_speed").as_deref() {
+            Some(c @ ("222" | "333")) => c.to_string(),
+            _ => "0".into(),
+        };
+        sed(&t, "CPUSpeed", &clock)
+    }
+
+    /// What PPSSPP 1.20.2 plays with, read as it reads ppsspp.ini, as the stored value of each PSP row.
+    fn ppsspp_plays(ini: &str) -> Vec<String> {
+        let g = |k: &str| ini_get(ini, "Graphics", k).unwrap_or_default();
+        let layout = if ini.contains(&format!("[{PPSSPP_LAYOUT}]")) { PPSSPP_LAYOUT } else { "Graphics" };
+        let on = |k: &str| ini_get(ini, layout, k).is_some_and(|v| v == "True");
+        let frames = match (g("FrameSkip").as_str(), g("AutoFrameSkip").as_str()) {
+            ("0", _) => "0".to_string(),
+            (_, "True") => "auto".into(),
+            (n, _) => n.into(),
+        };
+        let scaling = if on("DisplayIntegerScale") { "integer" } else if on("DisplayStretch") { "fullscreen" } else { "aspect" };
+        let fps = if g("iShowStatusFlags") == "2" { "1" } else { "0" };
+        vec![g("InternalResolution"), frames, scaling.into(), fps.into(), ini_get(ini, "CPU", "CPUSpeed").unwrap_or_default()]
+    }
+
+    /// Alex 29.11.2026 (RG556, GTA Vice City Stories on PPSSPP): "Alle Spiele müssen immer unsere Optionen haben." The
+    /// pause menu's Options of a PSP game on PPSSPP on its own opened the bare "Runs on" page: no option of the game at all.
+    /// Not caught before: the Options page was only built for the emulators `standalone` drives (`Emu::detect`).
+    #[test]
+    fn a_psp_game_on_ppsspp_has_its_options() {
+        assert_eq!(options_emu("psp", "ppsspp", "ppsspp-sa"), Some(Emu::OptionsOnly(OptionsOnly::Ppsspp)));
+        assert_eq!(options_emu("psp", "retroarch", "ppsspp"), None, "RetroArch's core has RetroArch's options");
+        assert_eq!(Emu::detect("psp", "ppsspp", "ppsspp-sa"), None, "states and quit stay as they were: the game saves itself");
+        for (system, emulator, core) in [("ps2", "armsx2", "armsx2"), ("gamecube", "dolphin", "dolphin-sa-nogui"), ("3ds", "azahar", "azahar"), ("xbox", "hakux", "hakux")] {
+            assert_eq!(options_emu(system, emulator, core), Emu::detect(system, emulator, core), "{system}");
+        }
+        let t = table(Emu::OptionsOnly(OptionsOnly::Ppsspp), "psp").expect("PSP has options");
+        assert_eq!(t.title, "PPSSPP");
+        let names: Vec<&str> = t.settings.iter().map(|s| s.name).collect();
+        assert_eq!(names, ["Resolution", "Frame skip", "Screen scaling", "Show FPS", "CPU clock"]);
+        for s in t.settings {
+            assert_eq!(s.live, Live::NextStart, "{}: PPSSPP takes nothing while it runs, and pocket-ui has no state to restart with", s.name);
+        }
+        let mut m = Menu::demo(Emu::OptionsOnly(OptionsOnly::Ppsspp), "psp");
+        m.step(0, 1);
+        assert_eq!(m.note(), Some("Saved. This takes effect the next time the game starts."), "said once, after a change");
+        let mut m = Menu::demo(Emu::OptionsOnly(OptionsOnly::Ppsspp), "psp");
+        assert!(!m.is_empty());
+        assert_eq!(m.rows().len(), 5);
+        m.offer_game_rumble(true);
+        assert_eq!(m.len(), 5, "the PSP has no rumble motor and PPSSPP sends none: no switch that does nothing");
+        assert!((0..m.len()).all(|r| !m.is_more(r) && !m.is_advanced(r)));
+    }
+
+    #[test]
+    fn the_psp_menu_reads_rocknixs_keys_and_keeps_choices_for_the_next_start() {
+        let file = "Grand Theft Auto - Vice City Stories (Europe).iso";
+        let cfg = format!("psp.show_fps=1\n{}=3\n", es_game_key("psp", file, "internal_resolution"));
+        let (f, _dir) = files("psp", &[(SYSTEM_CFG, &cfg), (PPSSPP_INI, PPSSPP_SAVED)]);
+        let rom = f.at(&format!("/storage/roms/psp/{file}"));
+        let mut m = Menu::for_game(Emu::OptionsOnly(OptionsOnly::Ppsspp), "psp", &rom, None, &f).expect("a page");
+        let values: Vec<String> = m.rows().into_iter().map(|r| r.1).collect();
+        // Resolution the game's, Show FPS the platform's, the rest unset: what every start writes then.
+        assert_eq!(values, ["3x", "Off", "Aspect", "On", "Auto"]);
+        assert!(m.note().is_none());
+        assert!(m.step(1, -1), "Frame skip: Off → Skip 2");
+        assert!(m.step(2, 1), "Screen scaling: Aspect → Fullscreen");
+        assert!(m.step(4, 1), "CPU clock → 222 MHz");
+        assert_eq!(m.preview(), Plan::default(), "no restart, nothing live");
+        assert_eq!(m.note(), Some("Saved. This takes effect the next time the game starts."));
+        m.commit_to(&f).unwrap();
+        let cfg = std::fs::read_to_string(&f.system_cfg).unwrap();
+        assert_eq!(es_get(&cfg, "psp", file, PPSSPP_FRAME_SKIP).as_deref(), Some("2"));
+        assert_eq!(es_get(&cfg, "psp", file, PPSSPP_SCALING).as_deref(), Some("fullscreen"));
+        assert_eq!(es_get(&cfg, "psp", file, "clock_speed").as_deref(), Some("222"));
+        assert_eq!(es_get(&cfg, "psp", "Other.iso", "clock_speed"), None, "only for this game");
+        // The next start: pocket-ui's rows into ppsspp.ini, then ROCKNIX's script; PPSSPP plays every row as chosen.
+        let before = ppsspp_launch_config(PPSSPP_SAVED, Some(PPSSPP), &cfg, file);
+        let cfg = ppsspp_launch_cfg(&cfg, file).unwrap_or(cfg);
+        let after = rocknix_start_ppsspp(&cfg, file, &before);
+        assert_eq!(ppsspp_plays(&after), ["3", "2", "fullscreen", "1", "222"]);
+        // The page opened again shows it.
+        std::fs::write(&f.system_cfg, &cfg).unwrap();
+        let m = Menu::for_game(Emu::OptionsOnly(OptionsOnly::Ppsspp), "psp", &rom, None, &f).unwrap();
+        assert_eq!(m.rows().into_iter().map(|r| r.1).collect::<Vec<_>>(), ["3x", "Skip 2", "Fullscreen", "On", "222 MHz"]);
+        // The next game, with nothing chosen, plays ROCKNIX's defaults again: no Skip 2 or Fullscreen left over (Sol, 29.11.).
+        let next = rocknix_start_ppsspp(&cfg, "Other.iso", &ppsspp_launch_config(&after, Some(PPSSPP), &cfg, "Other.iso"));
+        assert_eq!(ppsspp_plays(&next), ["1", "0", "aspect", "1", "0"]);
+    }
+
+    /// Sol, 29.11.: the launch hook passed only a standalone session's emulator, and PPSSPP has none, so Frame skip and Screen
+    /// scaling never reached ppsspp.ini.
+    #[test]
+    fn a_ppsspp_start_prepares_its_options() {
+        assert_eq!(launch_emu(None, "psp", "ppsspp", "ppsspp-sa"), Some(Emu::OptionsOnly(OptionsOnly::Ppsspp)));
+        assert_eq!(launch_emu(Some(Emu::Armsx2), "ps2", "armsx2", "armsx2-sa"), Some(Emu::Armsx2));
+        assert_eq!(launch_emu(None, "psp", "retroarch", "ppsspp"), None);
+        // A game standalone turned down (no state names) stays without, as before.
+        assert_eq!(launch_emu(None, "wii", "dolphin", "dolphin-sa-wii"), None);
+    }
+
+    #[test]
+    fn every_psp_choice_is_what_ppsspp_plays_after_the_start() {
+        let file = "Game (USA).iso";
+        // ROCKNIX's SM8550 ini, the one PPSSPP saved, and RK3588's, which has no iShowStatusFlags line for the script.
+        let rk3588 = PPSSPP.replace("iShowStatusFlags = 0\n", "").replace("[Sound]", "[CPU]\nCPUSpeed = 0\n[Sound]");
+        for ini in [PPSSPP, PPSSPP_SAVED, rk3588.as_str()] {
+            for (row, s) in PSP.settings.iter().enumerate() {
+                for (i, choice) in s.choices.iter().enumerate() {
+                    let Store::Es(key) = s.store else { panic!("PSP settings live in system.cfg") };
+                    let cfg = es_set("", &es_game_key("psp", file, key), Some(choice.stored));
+                    let before = ppsspp_launch_config(ini, Some(PPSSPP), &cfg, file);
+                    let cfg = ppsspp_launch_cfg(&cfg, file).unwrap_or(cfg);
+                    let after = rocknix_start_ppsspp(&cfg, file, &before);
+                    assert_eq!(ppsspp_plays(&after)[row], choice.stored, "{} {}: what PPSSPP plays", s.name, choice.label);
+                    let (f, _dir) = files("psp-every", &[(SYSTEM_CFG, &cfg)]);
+                    let m = Menu::for_game(Emu::OptionsOnly(OptionsOnly::Ppsspp), "psp", &f.at(&format!("/storage/roms/psp/{file}")), None, &f).unwrap();
+                    assert_eq!(m.values[row], Some(i), "{} {}: the page", s.name, choice.label);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn ppsspp_launch_writes_only_its_keys_and_the_layout_where_ppsspp_reads_it() {
+        let file = "Game (USA).iso";
+        // Nothing chosen on ROCKNIX's ini: its values are the defaults already, nothing changes.
+        assert_eq!(ppsspp_launch_config(PPSSPP_SAVED, Some(PPSSPP), "", file), PPSSPP_SAVED);
+        assert_eq!(ppsspp_launch_config(PPSSPP, Some(PPSSPP), "", file), PPSSPP);
+        assert_eq!(ppsspp_launch_cfg("", file), None);
+        let cfg = es_set("", &es_game_key("psp", file, PPSSPP_SCALING), Some("fullscreen"));
+        let saved = ppsspp_launch_config(PPSSPP_SAVED, Some(PPSSPP), &cfg, file);
+        assert_eq!(ini_get(&saved, PPSSPP_LAYOUT, "DisplayStretch").as_deref(), Some("True"));
+        assert_eq!(ini_get(&saved, "DisplayLayout.Portrait", "DisplayStretch").as_deref(), Some("False"), "portrait untouched");
+        let others = |s: &str| s.lines().filter(|l| !l.starts_with("DisplayStretch") && !l.starts_with("DisplayIntegerScale")).collect::<Vec<_>>().join("\n");
+        assert_eq!(others(&saved), others(PPSSPP_SAVED), "nothing else changes");
+        // Before PPSSPP saved its layout section: `[Graphics]`, which it reads then, and no new section.
+        let old = ppsspp_launch_config(PPSSPP, Some(PPSSPP), &cfg, file);
+        assert_eq!(ini_get(&old, "Graphics", "DisplayStretch").as_deref(), Some("True"));
+        assert!(!old.contains(PPSSPP_LAYOUT));
+        assert_eq!(ppsspp_launch_config(&old, Some(PPSSPP), &cfg, file), old, "a second start changes nothing");
+        // Another game without a choice: back to Aspect.
+        assert_eq!(ppsspp_launch_config(&old, Some(PPSSPP), &cfg, "Other.iso"), PPSSPP);
+        // ROCKNIX's script adds no line: its keys get one where the ini lacks it, under the section PPSSPP reads.
+        let bare = ppsspp_launch_config("[Graphics]\nFrameSkip = 0\niShowStatusFlags=0\n", None, "", file);
+        assert_eq!(ini_get(&bare, "Graphics", "iShowStatusFlags").as_deref(), Some("0"));
+        assert_eq!(ini_get(&bare, "CPU", "CPUSpeed").as_deref(), Some("0"));
+        assert!(bare.lines().any(|l| l == "iShowStatusFlags = 0"), "in the form the script's sed finds: {bare}");
+        assert_eq!(bare.matches("iShowStatusFlags").count(), 1);
+        // Frame skip When slow turns ROCKNIX's AutoFrameSkip key on for this game, Off turns it off again; once is enough.
+        let cfg = es_set("psp.auto_frame_skip=1\n", &es_game_key("psp", file, PPSSPP_FRAME_SKIP), Some("0"));
+        let cfg = ppsspp_launch_cfg(&cfg, file).expect("the platform's auto goes off for this game");
+        assert_eq!(es_get(&cfg, "psp", file, "auto_frame_skip").as_deref(), Some("0"));
+        assert_eq!(ppsspp_launch_cfg(&cfg, file), None);
+        // The bare key counts too, as for get_setting.
+        let cfg = es_set("auto_frame_skip=1\n", &es_game_key("psp", file, PPSSPP_FRAME_SKIP), Some("1"));
+        let cfg = ppsspp_launch_cfg(&cfg, file).expect("bare auto goes off for this game");
+        assert_eq!(es_line(&cfg, &es_game_key("psp", file, "auto_frame_skip")), Some("0"));
+        // A file name ROCKNIX's lookup can't find gets no key of its own.
+        assert_eq!(ppsspp_launch_cfg(&es_set("", &es_game_key("psp", "A [b].iso", PPSSPP_FRAME_SKIP), Some("auto")), "A [b].iso"), None);
+    }
+
+    /// Sol recheck 29.11.: ROCKNIX's H700 ini skips 3 frames, RK3566's 1; a game without a Frame skip of its own keeps the
+    /// device's count (and gets it back after a game that had one), and the page says so.
+    #[test]
+    fn without_a_choice_the_psp_rows_play_what_rocknix_ships_for_the_device() {
+        let file = "Game (USA).iso";
+        let h700 = PPSSPP.replace("FrameSkip = 0\n", "FrameSkip = 3\n");
+        assert_eq!(ppsspp_template(&h700, PPSSPP_FRAME_SKIP).as_deref(), Some("3"));
+        let after = rocknix_start_ppsspp("", file, &ppsspp_launch_config(&h700, Some(&h700), "", file));
+        assert_eq!(ppsspp_plays(&after)[1], "3", "ROCKNIX's own skip stays");
+        // After a game with Skip 1, the next one without a choice is back at 3.
+        let cfg = es_set("", &es_game_key("psp", "A.iso", PPSSPP_FRAME_SKIP), Some("1"));
+        let a = ppsspp_launch_config(&h700, Some(&h700), &cfg, "A.iso");
+        assert_eq!(ini_get(&a, "Graphics", "FrameSkip").as_deref(), Some("1"));
+        assert_eq!(ini_get(&ppsspp_launch_config(&a, Some(&h700), &cfg, file), "Graphics", "FrameSkip").as_deref(), Some("3"));
+        assert_eq!(ppsspp_launch_cfg(&cfg, file), None, "no choice: ROCKNIX's auto key as it is");
+        // The page shows the device's value; RK3566's 1 is Skip 1.
+        let (f, _dir) = files("psp-h700", &[(SYSTEM_CFG, ""), (PPSSPP_TEMPLATE, &h700)]);
+        let rom = f.at(&format!("/storage/roms/psp/{file}"));
+        assert_eq!(Menu::for_game(Emu::OptionsOnly(OptionsOnly::Ppsspp), "psp", &rom, None, &f).unwrap().rows()[1].1, "3");
+        let (f, _dir) = files("psp-rk3566", &[(SYSTEM_CFG, ""), (PPSSPP_TEMPLATE, &PPSSPP.replace("FrameSkip = 0\n", "FrameSkip = 1\n"))]);
+        assert_eq!(Menu::for_game(Emu::OptionsOnly(OptionsOnly::Ppsspp), "psp", &rom, None, &f).unwrap().rows()[1].1, "Skip 1");
+        // No template (not a ROCKNIX image): the ini is left alone.
+        assert_eq!(ppsspp_launch_config(&h700, None, "", file), h700);
+    }
+
+    // ---- DuckStation, Mupen64Plus, Flycast on their own (ROCKNIX 20261001)
+
+    /// `sed '/^<prefix>/c\<line>'` as the start scripts use it: every line starting with `prefix` becomes `line`; none is added.
+    fn sed_c(t: &str, prefix: &str, line: &str) -> String {
+        t.lines().map(|l| if l.starts_with(prefix) { line.to_string() } else { l.to_string() }).collect::<Vec<_>>().join("\n") + "\n"
+    }
+
+    /// get_setting's order: the game's, the platform's, `system.`, the bare key, `global.`.
+    fn rocknix_get(cfg: &str, platform: &str, file: &str, k: &str) -> Option<String> {
+        [es_game_key(platform, file, k), format!("{platform}.{k}"), format!("system.{k}"), k.to_string(), format!("global.{k}")]
+            .iter()
+            .find_map(|key| es_line(cfg, key).map(str::trim).filter(|v| !v.is_empty()).map(str::to_string))
+    }
+
+    /// start_duckstation.sh's rewrites of settings.ini.
+    fn rocknix_start_duckstation(cfg: &str, file: &str, ini: &str) -> String {
+        let get = |k: &str| rocknix_get(cfg, "psx", file, k);
+        let mut t = ini.to_string();
+        t = sed_c(&t, "AspectRatio", match get("aspect_ratio").as_deref() {
+            Some("1") => "AspectRatio = 16:9",
+            Some("2") => "AspectRatio = Stretch To Fill",
+            _ => "AspectRatio = 4:3",
+        });
+        t = sed_c(&t, "ShowFPS", if get("show_fps").as_deref() == Some("true") { "ShowFPS = true" } else { "ShowFPS = false" });
+        let scale = match get("internal_resolution").as_deref() {
+            Some(r @ ("2" | "3" | "4" | "5")) => r.to_string(),
+            _ => "1".into(),
+        };
+        t = sed_c(&t, "ResolutionScale =", &format!("ResolutionScale = {scale}"));
+        sed_c(&t, "Renderer =", match get("graphics_backend").as_deref() {
+            Some("opengl") => "Renderer = OpenGL",
+            Some("vulkan") => "Renderer = Vulkan",
+            _ => "Renderer = Software",
+        })
+    }
+
+    /// start_mupen64plus.sh's `--set` and plugin arguments for the keys of the N64 table, as "section[key]=value" lines.
+    fn rocknix_start_mupen64plus(cfg: &str, file: &str) -> Vec<String> {
+        let get = |k: &str| rocknix_get(cfg, "n64", file, k).unwrap_or_default();
+        // ui-console's --set: an int parameter is atoi(value), so an empty one is 0.
+        let ires = get("internal_resolution").parse::<i32>().unwrap_or(0);
+        let gfx = match get("video_plugin").as_str() {
+            "gliden64" => "GLideN64",
+            "gl64mk2" => "glide64mk2",
+            _ => "rice",
+        };
+        let full = get("game_aspect_ratio") == "fullscreen";
+        let fps = get("show_fps") == "true";
+        vec![
+            format!("gfx={gfx}"),
+            format!("Video-GLideN64[UseNativeResolutionFactor]={ires}"),
+            format!("Video-GLideN64[AspectRatio]={}", if full { 3 } else { 1 }),
+            format!("Video-GLideN64[ShowFPS]={}", if fps { "True" } else { "False" }),
+        ]
+    }
+
+    /// start_flycast.sh's rewrites of emu.cfg (`/^key =/`, `/rend.Resolution =/`) as of ROCKNIX 20261101.
+    fn rocknix_start_flycast(cfg: &str, file: &str, ini: &str) -> String {
+        rocknix_start_flycast_reading(cfg, file, ini, "auto_frame_skipping")
+    }
+
+    /// The same, with the frame skip key a ROCKNIX version's script reads (20261001: `auto_frame_skip`).
+    fn rocknix_start_flycast_reading(cfg: &str, file: &str, ini: &str, skip_key: &str) -> String {
+        let get = |k: &str| rocknix_get(cfg, "dreamcast", file, k);
+        let mut t = ini.to_string();
+        let (w, sw) = match get("aspect_ratio").as_deref() {
+            Some("w") => ("yes", "no"),
+            Some("sw") => ("yes", "yes"),
+            _ => ("no", "no"),
+        };
+        t = sed_c(&t, "rend.WideScreen =", &format!("rend.WideScreen = {w}"));
+        t = sed_c(&t, "rend.SuperWideScreen =", &format!("rend.SuperWideScreen = {sw}"));
+        t = sed_c(&t, "pvr.AutoSkipFrame =", match get(skip_key).as_deref() {
+            Some("normal") => "pvr.AutoSkipFrame = 1",
+            Some("max") => "pvr.AutoSkipFrame = 2",
+            _ => "pvr.AutoSkipFrame = 0",
+        });
+        let lines = match get("internal_resolution").as_deref() {
+            Some("0") => 240,
+            Some("2") => 720,
+            Some("3") => 960,
+            Some("4") => 1200,
+            Some("5") => 1440,
+            _ => 480,
+        };
+        // Unanchored in the script (`/rend.Resolution =/`): it also rewrites a game section's `config.rend.Resolution`.
+        t = t.lines().map(|l| if l.contains("rend.Resolution =") { format!("rend.Resolution = {lines}") } else { l.to_string() }).collect::<Vec<_>>().join("\n") + "\n";
+        sed_c(&t, "rend.ShowFPS =", if get("show_fps").as_deref() == Some("1") { "rend.ShowFPS = yes" } else { "rend.ShowFPS = no" })
+    }
+
+    /// ROCKNIX's settings.ini (config/H700) for the keys the PlayStation rows touch.
+    const DUCKSTATION_INI: &str = "[GPU]\nRenderer = Software\nResolutionScale = 1\n\n[Display]\nAspectRatio = 4:3\nShowFPS = false\nVSync = false\n";
+    /// ROCKNIX's emu.cfg for SM8550 (no WideScreen, SuperWideScreen, ShowFPS lines) and for H700 (no `[config]` at all).
+    const FLYCAST_SM8550: &str = "[audio]\nbackend = pulse\n\n[config]\npvr.AutoSkipFrame = 2\npvr.rend = 0\nrend.Resolution = 480\n\n[input]\nmaple_sdl_joystick_0 = 0\n";
+    const FLYCAST_H700: &str = "[audio]\nbackend = pulse\n\n[input]\nmaple_sdl_joystick_0 = 0\n";
+
+    /// Alex 29.11.2026, after PPSSPP: every game gets pocket-ui's Options. The four emulators ROCKNIX starts on their own
+    /// whose script reads per-game keys now have the page; the rest stay listed in docs/BIG-EMULATORS.md.
+    #[test]
+    fn rocknix_emulators_on_their_own_have_options() {
+        for (system, emulator, core, title) in [
+            ("psp", "ppsspp", "ppsspp-sa", "PPSSPP"),
+            ("psx", "duckstation", "duckstation-sa", "DuckStation"),
+            ("n64", "mupen64plus", "mupen64plus-sa", "Mupen64Plus"),
+            ("dreamcast", "flycast", "flycast-sa", "Flycast"),
+            ("nds", "melonds", "melonds-sa", "melonDS"),
+            ("n64", "gopher64", "gopher64-sa", "Gopher64"),
+            ("xbox", "xemu", "xemu-sa", "xemu"),
+            ("nds", "dsperate", "dsperate-sa", "DSperate"),
+        ] {
+            let emu = options_emu(system, emulator, core).unwrap_or_else(|| panic!("{system}: an Options page"));
+            assert!(matches!(emu, Emu::OptionsOnly(_)), "{system}");
+            assert_eq!(Emu::detect(system, emulator, core), None, "{system}: saves and quit stay the emulator's");
+            assert_eq!(launch_emu(None, system, emulator, core), Some(emu), "{system}: prepared at the start");
+            let t = table(emu, system).unwrap_or_else(|| panic!("{system}: a table"));
+            assert_eq!((t.title, t.platform), (title, system));
+            assert_eq!(crate::pixel_standalone::emulator_name(emu), title);
+            let m = Menu::demo(emu, system);
+            assert!(m.len() >= 4, "{system}: {:?}", m.rows());
+            for s in t.settings {
+                assert_eq!(s.live, Live::NextStart, "{system} {}: applied at the next start", s.name);
+                assert!(matches!(s.store, Store::Es(_)), "{system} {}: a system.cfg key", s.name);
+            }
+            // RetroArch's core of the same name has RetroArch's options.
+            assert_eq!(options_emu(system, "retroarch", core.trim_end_matches("-sa")), None, "{system}");
+        }
+    }
+
+    #[test]
+    fn every_playstation_choice_is_what_duckstation_plays() {
+        let file = "Final Fantasy VII (USA) (Disc 1).chd";
+        let plays = |ini: &str| {
+            ["Renderer", "ResolutionScale", "AspectRatio", "ShowFPS"]
+                .map(|k| ini_get(ini, if k == "Renderer" || k == "ResolutionScale" { "GPU" } else { "Display" }, k).unwrap_or_default())
+        };
+        let want = |row: usize, stored: &str| -> String {
+            match (row, stored) {
+                (0, "software") => "Software".into(),
+                (0, _) => "OpenGL".into(),
+                (2, "0") => "4:3".into(),
+                (2, "1") => "16:9".into(),
+                (2, _) => "Stretch To Fill".into(),
+                (_, v) => v.into(),
+            }
+        };
+        for (row, s) in PSX.settings.iter().enumerate() {
+            let Store::Es(key) = s.store else { unreachable!() };
+            // Nothing set plays the first choice.
+            assert_eq!(plays(&rocknix_start_duckstation("", file, DUCKSTATION_INI))[row], want(row, s.choices[0].stored), "{}", s.name);
+            for choice in s.choices {
+                let cfg = es_set("", &es_game_key("psx", file, key), Some(choice.stored));
+                assert_eq!(plays(&rocknix_start_duckstation(&cfg, file, DUCKSTATION_INI))[row], want(row, choice.stored), "{} {}", s.name, choice.label);
+            }
+        }
+    }
+
+    #[test]
+    fn every_n64_choice_is_what_mupen64plus_gets() {
+        let file = "Super Mario 64 (USA).z64";
+        let unset = rocknix_start_mupen64plus("", file);
+        assert_eq!(unset[0], "gfx=rice", "ROCKNIX's default plugin is the first choice");
+        assert_eq!(unset[1], "Video-GLideN64[UseNativeResolutionFactor]=0", "unset is atoi(\"\"): the screen's size, Screen");
+        for (row, s) in N64.settings.iter().enumerate() {
+            let Store::Es(key) = s.store else { unreachable!() };
+            let first = rocknix_start_mupen64plus(&es_set("", &es_game_key("n64", file, key), Some(s.choices[0].stored)), file);
+            assert_eq!(first, unset, "{}: the first choice is what nothing set does", s.name);
+            let seen: std::collections::BTreeSet<Vec<String>> = s
+                .choices
+                .iter()
+                .map(|c| rocknix_start_mupen64plus(&es_set("", &es_game_key("n64", file, key), Some(c.stored)), file))
+                .collect();
+            assert_eq!(seen.len(), s.choices.len(), "{} (row {row}): every choice reaches Mupen64Plus differently", s.name);
+        }
+    }
+
+    #[test]
+    fn every_dreamcast_choice_is_what_flycast_plays_even_where_rocknixs_emu_cfg_lacks_the_line() {
+        let file = "Sonic Adventure 2 (USA).chd";
+        let plays = |ini: &str| {
+            let g = |k: &str| ini_get(ini, "config", k).unwrap_or_default();
+            let wide = match (g("rend.WideScreen").as_str(), g("rend.SuperWideScreen").as_str()) {
+                ("yes", "yes") => "sw",
+                ("yes", _) => "w",
+                _ => "4/3",
+            };
+            let res = match g("rend.Resolution").as_str() {
+                "240" => "0",
+                "720" => "2",
+                "960" => "3",
+                "1200" => "4",
+                "1440" => "5",
+                _ => "1",
+            };
+            let skip = match g("pvr.AutoSkipFrame").as_str() {
+                "1" => "normal",
+                "2" => "max",
+                _ => "off",
+            };
+            [res.to_string(), wide.into(), skip.into(), if g("rend.ShowFPS") == "yes" { "1" } else { "0" }.into()]
+        };
+        for template in [FLYCAST_SM8550, FLYCAST_H700] {
+            let ready = flycast_launch_config(template);
+            assert_eq!(flycast_launch_config(&ready), ready, "a second start changes nothing");
+            for (row, s) in DREAMCAST.settings.iter().enumerate() {
+                let Store::Es(key) = s.store else { unreachable!() };
+                assert_eq!(plays(&rocknix_start_flycast("", file, &ready))[row], s.choices[0].stored, "{}: nothing set", s.name);
+                for choice in s.choices {
+                    let cfg = es_set("", &es_game_key("dreamcast", file, key), Some(choice.stored));
+                    assert_eq!(plays(&rocknix_start_flycast(&cfg, file, &ready))[row], choice.stored, "{} {}", s.name, choice.label);
+                }
+            }
+            // Without pocket-ui's lines ROCKNIX's sed can't switch widescreen or the FPS counter on.
+            let cfg = es_set("", &es_game_key("dreamcast", file, "show_fps"), Some("1"));
+            assert_ne!(plays(&rocknix_start_flycast(&cfg, file, template))[3], "1");
+        }
+        // Only a line in `[config]` counts (Sol, 30.11.): one in another section gets its `[config]` twin.
+        let elsewhere = "[input]\nrend.ShowFPS = no\n\n[config]\nrend.ShowFPS=no\n";
+        let fixed = flycast_launch_config(elsewhere);
+        assert!(fixed.lines().any(|l| l == "rend.ShowFPS = no") && ini_get(&fixed, "config", "rend.ShowFPS").as_deref() == Some("no"), "{fixed}");
+        let cfg = es_set("", &es_game_key("dreamcast", file, "show_fps"), Some("1"));
+        assert_eq!(ini_get(&rocknix_start_flycast(&cfg, file, &fixed), "config", "rend.ShowFPS").as_deref(), Some("yes"));
+        let twice = flycast_launch_config("[config]\nrend.ShowFPS = no\nrend.ShowFPS=no\n");
+        assert_eq!(twice.matches("rend.ShowFPS").count(), 1, "{twice}");
+        // Lines already there keep their value; the rest of the file stays.
+        let ready = flycast_launch_config(FLYCAST_SM8550);
+        assert_eq!(ini_get(&ready, "config", "pvr.AutoSkipFrame").as_deref(), Some("2"));
+        assert_eq!(ini_get(&ready, "config", "pvr.rend").as_deref(), Some("0"));
+        assert_eq!(ini_get(&ready, "input", "maple_sdl_joystick_0").as_deref(), Some("0"));
+    }
+
+    /// RG556 device test 30.11.: Frame skip did nothing on ROCKNIX 20261101, whose start_flycast.sh reads
+    /// `auto_frame_skipping` (the key ES writes), not the `auto_frame_skip` of 20261001 that pocket-ui wrote. A choice saved
+    /// on the page now reaches both scripts. (The script model above read the old key, as the page did: no test saw it.)
+    #[test]
+    fn flycast_frame_skip_reaches_both_rocknix_scripts() {
+        let file = "Crazy Taxi (USA).chd";
+        let row = DREAMCAST.settings.iter().position(|s| s.name == "Frame skip").unwrap();
+        for (step, want) in [(1, "1"), (2, "2")] {
+            let (f, _dir) = files("dreamcast", &[(SYSTEM_CFG, "")]);
+            let rom = f.at(&format!("/storage/roms/dreamcast/{file}"));
+            let mut m = Menu::for_game(Emu::OptionsOnly(OptionsOnly::Flycast), "dreamcast", &rom, None, &f).expect("a page");
+            m.step(row, step);
+            m.commit_to(&f).unwrap();
+            let cfg = std::fs::read_to_string(&f.system_cfg).unwrap();
+            let ready = flycast_launch_config(FLYCAST_SM8550);
+            for skip_key in ["auto_frame_skipping", "auto_frame_skip"] {
+                let t = rocknix_start_flycast_reading(&cfg, file, &ready, skip_key);
+                assert_eq!(ini_get(&t, "config", "pvr.AutoSkipFrame").as_deref(), Some(want), "{skip_key}: {cfg}");
+            }
+            assert_eq!(Menu::for_game(Emu::OptionsOnly(OptionsOnly::Flycast), "dreamcast", &rom, None, &f).unwrap().rows()[row].1, m.rows()[row].1);
+        }
+        // A choice saved under the old key alone (pocket-ui before this fix, H700 cards on 20261001) still shows (review).
+        let (f, _dir) = files("dreamcast", &[(SYSTEM_CFG, &format!("{}=normal\n", es_game_key("dreamcast", file, "auto_frame_skip")))]);
+        let rom = f.at(&format!("/storage/roms/dreamcast/{file}"));
+        let m = Menu::for_game(Emu::OptionsOnly(OptionsOnly::Flycast), "dreamcast", &rom, None, &f).unwrap();
+        assert_eq!(m.rows()[row].1, "Normal");
+    }
+
+    /// RG35XX Plus test 30.11.: a console-wide `n64.show_fps=0` (an old 0/1 value) showed as a raw "0" on the Mupen64Plus
+    /// page. start_mupen64plus.sh shows FPS only for "true", so 0 and 1 both play Off.
+    #[test]
+    fn mupen64plus_old_show_fps_values_show_off() {
+        let row = N64.settings.iter().position(|s| s.name == "Show FPS").unwrap();
+        for old in ["0", "1"] {
+            let (f, _dir) = files("n64", &[(SYSTEM_CFG, &format!("n64.show_fps={old}\n"))]);
+            let rom = f.at("/storage/roms/n64/Game (USA).z64");
+            let m = Menu::for_game(Emu::OptionsOnly(OptionsOnly::Mupen64Plus), "n64", &rom, None, &f).expect("a page");
+            assert_eq!(m.rows()[row].1, "Off", "n64.show_fps={old}");
+        }
+    }
+
+    /// Sol, 30.11.: get_setting reads the bare key before `global.`; the page showed `global.`'s value instead.
+    #[test]
+    fn es_get_follows_get_settings_order() {
+        let cfg = "global.show_fps=0\nshow_fps=1\n";
+        assert_eq!(es_get(cfg, "dreamcast", "G.chd", "show_fps").as_deref(), Some("1"));
+        assert_eq!(es_get(cfg, "dreamcast", "G.chd", "show_fps"), rocknix_get(cfg, "dreamcast", "G.chd", "show_fps"));
+        let cfg = format!("system.show_fps=0\n{cfg}dreamcast.show_fps=1\n{}=0\n", es_game_key("dreamcast", "G.chd", "show_fps"));
+        assert_eq!(es_get(&cfg, "dreamcast", "G.chd", "show_fps").as_deref(), Some("0"), "the game's first");
+        assert_eq!(es_get(&cfg, "dreamcast", "H.chd", "show_fps").as_deref(), Some("1"), "then the platform's");
+    }
+
+    #[test]
+    fn the_other_emulators_pages_keep_choices_per_game() {
+        for (emu, system, file) in [
+            (Emu::OptionsOnly(OptionsOnly::DuckStation), "psx", "Game (USA).chd"),
+            (Emu::OptionsOnly(OptionsOnly::Mupen64Plus), "n64", "Game (USA).z64"),
+            (Emu::OptionsOnly(OptionsOnly::Flycast), "dreamcast", "Game (USA).chd"),
+        ] {
+            let (f, _dir) = files(system, &[(SYSTEM_CFG, "")]);
+            let rom = f.at(&format!("/storage/roms/{system}/{file}"));
+            let mut m = Menu::for_game(emu, system, &rom, None, &f).expect("a page");
+            let t = table(emu, system).unwrap();
+            let firsts: Vec<String> = t.settings.iter().map(|s| s.choices[0].label.to_string()).collect();
+            assert_eq!(m.rows().into_iter().map(|r| r.1).collect::<Vec<_>>(), firsts, "{system}: nothing set shows the first choices");
+            for row in 0..t.settings.len() {
+                assert!(m.step(row, 1));
+            }
+            assert_eq!(m.preview(), Plan::default(), "{system}: nothing live, no restart");
+            assert_eq!(m.note(), Some("Saved. This takes effect the next time the game starts."));
+            m.commit_to(&f).unwrap();
+            let cfg = std::fs::read_to_string(&f.system_cfg).unwrap();
+            for s in t.settings {
+                let Store::Es(key) = s.store else { unreachable!() };
+                assert_eq!(es_get(&cfg, system, file, key).as_deref(), Some(s.choices[1].stored), "{system} {}", s.name);
+                assert_eq!(es_get(&cfg, system, "Other.chd", key), None, "{system}: only this game");
+            }
+        }
+    }
+
+    // ---- melonDS, Gopher64, xemu, Supermodel on their own (ROCKNIX 20261001)
+
+    /// start_melonds.sh's rewrites of melonDS.ini on a one-screen handheld (its `[ "$X" > "0" ]` is a redirection, always true),
+    /// then what melonDS reads from that legacy file: an empty value is skipped (`sscanf` < 2), melonDS's default applies.
+    /// `v1101`: the 20261101 script, whose `[ -n "$X" ] && [ "$X" != "0" ]` writes ScreenLayout=2 for an unset or `0` Layout.
+    /// melonDS's Natural (0) is top above bottom at ScreenRotation 0: reported as Stacked (1), what it looks like.
+    fn melonds_plays(cfg: &str, file: &str, ini: &str) -> [String; 5] {
+        melonds_plays_on(cfg, file, ini, false)
+    }
+
+    fn melonds_plays_on(cfg: &str, file: &str, ini: &str, v1101: bool) -> [String; 5] {
+        let get = |k: &str| rocknix_get(cfg, "nds", file, k).unwrap_or_default();
+        let mut t = ini.to_string();
+        let (gl, r3d) = match get("graphics_backend").as_str() {
+            v @ ("1" | "2") => ("1".to_string(), v.to_string()),
+            _ => ("0".into(), "0".into()),
+        };
+        t = sed_c(&t, "ScreenUseGL=", &format!("ScreenUseGL={gl}"));
+        t = sed_c(&t, "3DRenderer=", &format!("3DRenderer={r3d}"));
+        t = sed_c(&t, "GL_ScaleFactor=", &format!("GL_ScaleFactor={}", get("internal_resolution")));
+        let orientation = get("screen_orientation");
+        let orientation = if v1101 && (orientation.is_empty() || orientation == "0") { "2".to_string() } else { orientation };
+        t = sed_c(&t, "ScreenLayout=", &format!("ScreenLayout={orientation}"));
+        let sizing = get("screen_layout");
+        t = sed_c(&t, "ScreenSizing=", &format!("ScreenSizing={}", if sizing.is_empty() || sizing == "0" { "0" } else { sizing.as_str() }));
+        let swap = get("screen_swap");
+        t = sed_c(&t, "ScreenSwap=", &format!("ScreenSwap={}", if swap.is_empty() { "0" } else { swap.as_str() }));
+        let read = |k: &str, default: &str| {
+            t.lines().find_map(|l| l.strip_prefix(&format!("{k}="))).filter(|v| !v.is_empty()).unwrap_or(default).to_string()
+        };
+        let layout = match read("ScreenLayout", "0").as_str() {
+            "0" => "1".to_string(),
+            v => v.to_string(),
+        };
+        [read("3DRenderer", "0"), read("GL_ScaleFactor", "1"), read("ScreenSizing", "0"), layout, read("ScreenSwap", "0")]
+    }
+
+    /// ROCKNIX's melonDS.ini (config/SM8250) for the keys the DS rows touch.
+    const MELONDS_INI: &str = "ScreenRotation=0\nScreenLayout=2\nScreenSwap=1\nScreenSizing=0\nScreenUseGL=1\n3DRenderer=0\nGL_ScaleFactor=1\n";
+
+    #[test]
+    fn every_ds_choice_is_what_melonds_plays() {
+        let file = "Mario Kart DS (USA).nds";
+        let unset = melonds_plays("", file, MELONDS_INI);
+        // ROCKNIX 20261001's unset ScreenLayout is written empty: melonDS's Natural (top above bottom), not the ini's 2.
+        assert_eq!(unset, ["0", "1", "0", "1", "0"].map(String::from));
+        for (row, s) in NDS.settings.iter().enumerate() {
+            let Store::Es(key) = s.store else { unreachable!() };
+            assert_eq!(unset[row], s.choices[0].stored, "{}: the first choice is what nothing set plays", s.name);
+            for choice in s.choices {
+                let cfg = es_set("", &es_game_key("nds", file, key), Some(choice.stored));
+                assert_eq!(melonds_plays(&cfg, file, MELONDS_INI)[row], choice.stored, "{} {}", s.name, choice.label);
+                assert_eq!(melonds_plays_on(&cfg, file, MELONDS_INI, true)[row], choice.stored, "20261101: {} {}", s.name, choice.label);
+            }
+        }
+    }
+
+    /// Lines of start_melonds.sh's Screen Orientation block, ROCKNIX 20261001 and 20261101.
+    const MELONDS_SCRIPT_1001: &str = "#Screen Orientation\nif [ \"$SORIENTATION\" > \"0\" ]; then\n\tsed -i \"/^ScreenLayout=/c\\ScreenLayout=$SORIENTATION\" \"${CONF_DIR}/${MELONDS_INI}\"\nelse\n\tsed -i '/^ScreenLayout=/c\\ScreenLayout=2' \"${CONF_DIR}/${MELONDS_INI}\"\nfi\n";
+    const MELONDS_SCRIPT_1101: &str = "#Screen Orientation\nif [ -n \"$SORIENTATION\" ] && [ \"$SORIENTATION\" != \"0\" ]; then\n\tsed -i \"/^ScreenLayout=/c\\ScreenLayout=$SORIENTATION\" \"${CONF_DIR}/${MELONDS_INI}\"\nelse\n\tsed -i '/^ScreenLayout=/c\\ScreenLayout=2' \"${CONF_DIR}/${MELONDS_INI}\"\nfi\n";
+
+    /// RG556 device test 30.11.: with no choice the page said Layout Stacked while ROCKNIX 20261101's start_melonds.sh plays
+    /// side by side; picking Stacked (stored 0) played side by side too. The page now shows what the card's script plays
+    /// without a choice, and Stacked stores Vertical (1). (The script model above was 20261001's only: no test saw it.)
+    #[test]
+    fn melonds_layout_without_a_choice_is_what_the_cards_script_plays() {
+        let file = "Mario Kart DS (USA).nds";
+        let row = NDS.settings.iter().position(|s| s.name == "Layout").unwrap();
+        for (script, v1101, shows) in [(MELONDS_SCRIPT_1001, false, "Stacked"), (MELONDS_SCRIPT_1101, true, "Side by side"), ("", false, "Stacked")] {
+            let (f, _dir) = files("nds", &[(SYSTEM_CFG, ""), (MELONDS_SCRIPT, script)]);
+            let rom = f.at(&format!("/storage/roms/nds/{file}"));
+            let m = Menu::for_game(Emu::OptionsOnly(OptionsOnly::MelonDs), "nds", &rom, None, &f).expect("a page");
+            assert_eq!(m.rows()[row].1, shows, "v1101 {v1101}");
+            let plays = melonds_plays_on("", file, MELONDS_INI, v1101)[row].clone();
+            assert_eq!(NDS.settings[row].choices.iter().find(|c| c.stored == plays).map(|c| c.label), Some(shows), "v1101 {v1101}");
+        }
+    }
+
+    /// start_gopher64.sh's rewrites of config.json (`sed -E 's/^( *)"key":.*/…/'`), read back per key.
+    fn gopher64_plays(cfg: &str, file: &str, json: &str) -> Vec<String> {
+        let get = |k: &str| rocknix_get(cfg, "n64", file, k).unwrap_or_default();
+        let set = |t: &str, key: &str, v: &str, comma: bool| {
+            t.lines()
+                .map(|l| if l.trim_start().starts_with(&format!("\"{key}\":")) { format!("    \"{key}\": {v}{}", if comma { "," } else { "" }) } else { l.to_string() })
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        let flag = |k: &str| if matches!(get(k).as_str(), "true" | "false") { get(k) } else { "false".into() };
+        let up = get("upscale");
+        let mut t = set(json, "upscale", if matches!(up.as_str(), "1" | "2" | "3" | "4") { &up } else { "1" }, true);
+        t = set(&t, "integer_scaling", &flag("integer_scaling"), true);
+        t = set(&t, "widescreen", &flag("wide_screen"), true);
+        t = set(&t, "crt", &flag("crt_filter"), false);
+        t = set(&t, "overclock", &flag("overclock_n64"), true);
+        let v: serde_json::Value = serde_json::from_str(&t).expect("still JSON");
+        vec![
+            v["video"]["upscale"].to_string(),
+            v["video"]["integer_scaling"].to_string(),
+            v["video"]["widescreen"].to_string(),
+            v["video"]["crt"].to_string(),
+            v["emulation"]["overclock"].to_string(),
+        ]
+    }
+
+    /// The part of ROCKNIX's config.json the rows touch, in its own layout.
+    const GOPHER64_JSON: &str = "{\n  \"video\": {\n    \"upscale\": 1,\n    \"integer_scaling\": false,\n    \"fullscreen\": true,\n    \"widescreen\": false,\n    \"vsync\": false,\n    \"crt\": false\n  },\n  \"emulation\": {\n    \"overclock\": false,\n    \"disable_expansion_pak\": false\n  }\n}\n";
+
+    #[test]
+    fn every_gopher64_choice_is_what_it_plays() {
+        let file = "Star Fox 64 (USA).z64";
+        let unset = gopher64_plays("", file, GOPHER64_JSON);
+        for (row, s) in GOPHER64.settings.iter().enumerate() {
+            let Store::Es(key) = s.store else { unreachable!() };
+            assert_eq!(unset[row], s.choices[0].stored, "{}: nothing set", s.name);
+            for choice in s.choices {
+                let cfg = es_set("", &es_game_key("n64", file, key), Some(choice.stored));
+                assert_eq!(gopher64_plays(&cfg, file, GOPHER64_JSON)[row], choice.stored, "{} {}", s.name, choice.label);
+            }
+        }
+    }
+
+    /// start_xemu.sh's rewrites of xemu.toml and its GALLIUM_HUD, as ROCKNIX's xemu reads them (aspect as ES's values).
+    fn xemu_plays(cfg: &str, file: &str) -> Vec<String> {
+        let get = |k: &str| rocknix_get(cfg, "xbox", file, k).unwrap_or_default();
+        let scale = match get("internal_resolution").as_str() {
+            v @ ("2" | "3" | "4") => v.to_string(),
+            _ => "1".into(),
+        };
+        let aspect = match get("aspect_ratio").as_str() {
+            "0" => "0",
+            "1" => "1",
+            _ => "2",
+        };
+        // ROCKNIX's xemu knows `integer` (patch 002-integer-scaling).
+        let fit = match get("fit").as_str() {
+            v @ ("center" | "stretch" | "scale") => v.to_string(),
+            _ => "integer".into(),
+        };
+        let hud = if get("show_fps") == "1" { "1" } else { "0" };
+        vec![scale, aspect.into(), fit, hud.into()]
+    }
+
+    #[test]
+    fn every_xemu_choice_is_what_it_plays() {
+        let file = "Halo (USA).iso";
+        let unset = xemu_plays("", file);
+        for (row, s) in XEMU.settings.iter().enumerate() {
+            let Store::Es(key) = s.store else { unreachable!() };
+            assert_eq!(unset[row], s.choices[0].stored, "{}: nothing set", s.name);
+            for choice in s.choices {
+                let cfg = es_set("", &es_game_key("xbox", file, key), Some(choice.stored));
+                assert_eq!(xemu_plays(&cfg, file)[row], choice.stored, "{} {}", s.name, choice.label);
+            }
+        }
+        // Supermodel has no page: none of ROCKNIX's keys reach it (one quoted argument).
+        assert_eq!(options_emu("model3", "supermodel", "supermodel-sa"), None);
+        // hakuX keeps the Xbox table of its own.
+        assert_eq!(table(Emu::Hakux, "xbox").map(|t| t.title), Some("hakuX"));
+    }
+
+    /// start_dsperate.sh's flags, then what DSperate plays: a flag wins, else ROCKNIX's dsperate.ini (layout horizontal) and
+    /// DSperate's defaults (config/default.ini of v2.0.1).
+    fn dsperate_plays(cfg: &str, file: &str) -> Vec<String> {
+        let get = |k: &str| rocknix_get(cfg, "nds", file, k).unwrap_or_default();
+        let mut frameskip = "0".to_string();
+        let (mut integer, mut linear, mut aa) = ("off".to_string(), false, false);
+        if get("smooth_scaling") == "1" {
+            linear = true;
+        }
+        if get("frameskip").starts_with(|c: char| c.is_ascii_digit()) {
+            frameskip = get("frameskip");
+        }
+        if ["under", "over"].contains(&get("integer_scale").as_str()) {
+            integer = get("integer_scale");
+        }
+        if get("anti_aliasing") == "1" {
+            aa = true;
+        }
+        let b = |v: bool| if v { "1" } else { "0" }.to_string();
+        vec![frameskip, integer, b(linear), b(aa)]
+    }
+
+    #[test]
+    fn every_dsperate_choice_is_what_it_plays() {
+        let file = "Pokemon - Platinum Version (USA).nds";
+        let unset = dsperate_plays("", file);
+        for (row, s) in DSPERATE.settings.iter().enumerate() {
+            let Store::Es(key) = s.store else { unreachable!() };
+            assert_eq!(unset[row], s.choices[0].stored, "{}: nothing set plays the first choice", s.name);
+            for choice in s.choices {
+                let cfg = es_set("", &es_game_key("nds", file, key), Some(choice.stored));
+                assert_eq!(dsperate_plays(&cfg, file)[row], choice.stored, "{} {}", s.name, choice.label);
+            }
+        }
+        // No Speed hack row (RG556 device test 30.11.): ROCKNIX 20261101's start_dsperate.sh reads no `speed_hack`.
+        assert!(DSPERATE.settings.iter().all(|s| s.store != Store::Es("speed_hack")));
+        // No row writes `screen_layout`, melonDS's Screen sizes key for the same game (Sol, 30.11.).
+        assert!(DSPERATE.settings.iter().all(|s| s.store != Store::Es("screen_layout")));
+        // melonDS keeps its own DS table; pocket-core's `dsperate` core is not this page.
+        assert_eq!(table(Emu::OptionsOnly(OptionsOnly::MelonDs), "nds").map(|t| t.title), Some("melonDS"));
+        assert_eq!(options_emu("nds", "pocket-core", "dsperate"), None);
+    }
 }

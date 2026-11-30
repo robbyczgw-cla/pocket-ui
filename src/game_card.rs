@@ -13,6 +13,8 @@
 //! Drawn like the shelf: the game is a pulled-out paper label with its system's stripe; everything else
 //! is Chalk and Dust on black; related games are spines.
 
+use std::time::{Duration, Instant};
+
 use crate::gfx::{mix, Canvas};
 use crate::image::Image;
 use crate::keyboard::{Keyboard, Outcome};
@@ -40,6 +42,25 @@ fn label_h(h: i32) -> i32 {
 /// Where the scrolling body starts on a screen `h` lines high: 28 under the label (`BODY_TOP` from 960 lines on).
 fn body_top(h: i32) -> i32 {
     LABEL_TOP + label_h(h) + 28
+}
+
+/// Vertical bands inside the card's top paper label: `(title_top, title_room, meta_y, foot)`.
+/// On compact labels (`label < LABEL_H`, the Brick's 1024x768) the player foot sits a little lower
+/// and the metadata line stays clamped above it so a two-line or Large title never pushes the
+/// metadata line into the status/playtime line; full 300-line labels stay unchanged.
+fn label_bands(y: i32, label: i32, size: u32, base: i32, old_lines: usize) -> (i32, i32, i32, i32) {
+    let compact = label < LABEL_H;
+    let foot = y + label - if compact { 24 } else { 40 };
+    let meta_gap = type_scale::line(28, 12);
+    let raw_meta_y = base + type_scale::line(50, 6) * (old_lines as i32 - 1) + 50 + type_scale::grow(28);
+    let meta_y = raw_meta_y.min(foot - meta_gap);
+    let mut title_top = base - type_scale::px(size) as i32;
+    if compact {
+        title_top = title_top.min(y + 18);
+    }
+    let title_gap = if compact { type_scale::px(14) as i32 } else { 12 };
+    let room = (meta_y - type_scale::px(28) as i32 - title_gap - title_top).max(type_scale::px(21) as i32);
+    (title_top, room, meta_y, foot)
 }
 
 /// Where the body ends over the hints: 130 lines over the bottom down to 960 lines; under them (the Brick's 1024x768,
@@ -118,7 +139,38 @@ pub enum Mode {
     },
     /// "Delete from the card?": what it frees, whether saves and states go too, the second A.
     Delete(DeleteSheet),
+    /// X on the game's case: a short list of what else there is to do with the game, Delete among them (Alex 28.11.:
+    /// "Delete game" was only at the end of the full page).
+    More { sel: usize, rows: Vec<MoreRow> },
 }
+
+/// A row of the case's More sheet (X), top to bottom.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MoreRow {
+    /// The full page, as SELECT.
+    Details,
+    /// The note's keyboard, as X on the page.
+    Note,
+    /// "Older saves": automatic older versions of the game's in-game save, where hosted.
+    OlderSaves,
+    /// "Hide from the shelf", where the page has it.
+    Hide,
+    /// "Delete from the card": the page's delete sheet, which asks twice.
+    Delete,
+}
+
+impl MoreRow {
+    pub fn label(self) -> &'static str {
+        match self {
+            MoreRow::Details => "Details",
+            MoreRow::Note => "Note",
+            MoreRow::OlderSaves => "Older saves",
+            MoreRow::Hide => "Hide from the shelf",
+            MoreRow::Delete => "Delete from the card",
+        }
+    }
+}
+
 
 /// What "Delete from the card" would take, as the sheet says it (`game_files::Plan`, worked out on a thread).
 #[derive(Clone, Debug, PartialEq)]
@@ -142,6 +194,10 @@ impl DeleteInfo {
     }
 }
 
+/// Bounce guard on the delete sheet: ignore A for half a second after opening the sheet and after arming Delete,
+/// so a bouncing button or injected double-press cannot open, arm and confirm a deletion in one burst.
+pub const DELETE_A_GUARD: Duration = Duration::from_millis(500);
+
 /// The delete sheet's state.
 #[derive(Clone, Debug, PartialEq)]
 pub struct DeleteSheet {
@@ -157,6 +213,23 @@ pub struct DeleteSheet {
     pub synced: bool,
     /// The delete runs.
     pub busy: bool,
+    /// Ignore A until this instant: bounce guard after opening the sheet and after arming Delete.
+    pub a_ready_at: Option<Instant>,
+}
+
+impl DeleteSheet {
+    /// Opens the delete sheet with `Delete` selected and a short bounce guard on A.
+    pub fn open_at(now: Instant) -> Self {
+        Self {
+            info: None,
+            with_saves: false,
+            sel: 1,
+            armed: false,
+            synced: false,
+            busy: false,
+            a_ready_at: Some(now + DELETE_A_GUARD),
+        }
+    }
 }
 
 /// One entry offered by "Wrong game? Choose another".
@@ -383,6 +456,7 @@ impl Card {
             Mode::Note(kb) => (2, kb.row * 16 + kb.col, kb.text.len(), kb.shift as usize * 2 + kb.symbols as usize),
             Mode::Choose { sel, rows } => (3, *sel, rows.len(), 0),
             Mode::Delete(d) => (5, d.sel, d.with_saves as usize * 2 + d.armed as usize, d.info.is_some() as usize),
+            Mode::More { sel, rows } => (6, *sel, rows.len(), 0),
         }
     }
 
@@ -421,6 +495,10 @@ impl Card {
     }
 
     pub fn press(&mut self, b: Button) -> Out {
+        self.press_at(b, Instant::now())
+    }
+
+    pub fn press_at(&mut self, b: Button, now: Instant) -> Out {
         if self.data.plain && matches!(b, Button::West | Button::North | Button::Select | Button::Start) {
             return Out::None;
         }
@@ -511,6 +589,11 @@ impl Card {
                     self.from_box = true;
                     return Out::Details { boxed: false };
                 }
+                // X: the More sheet over the case (Details, Note, Hide, Delete); Y still picks the status.
+                Button::North => {
+                    self.mode = Mode::More { sel: 0, rows: self.more_rows() };
+                    return Out::None;
+                }
                 _ => {}
             }
         }
@@ -519,7 +602,7 @@ impl Card {
                 Button::East => match self.focus.and_then(|i| self.data.rows.get(i)).map(|r| r.kind) {
                     // "Delete from the card": the sheet at once, Delete selected; the app works out what it takes.
                     Some(RowKind::Delete) => {
-                        self.mode = Mode::Delete(DeleteSheet { info: None, with_saves: false, sel: 1, armed: false, synced: false, busy: false });
+                        self.mode = Mode::Delete(DeleteSheet::open_at(now));
                         Out::PlanDelete
                     }
                     Some(RowKind::Hide) => Out::Hide,
@@ -641,6 +724,7 @@ impl Card {
                 }
                 let ready = matches!(d.info, Some(Ok(_)));
                 let has_saves = matches!(&d.info, Some(Ok(i)) if i.kept_files > 0);
+                let a_guarded = d.a_ready_at.is_some_and(|until| now < until);
                 match b {
                     Button::South if d.armed => d.armed = false,
                     Button::South => self.mode = Mode::View,
@@ -656,14 +740,32 @@ impl Card {
                         d.with_saves = !d.with_saves;
                         d.armed = false;
                     }
+                    Button::East if a_guarded => {}
                     Button::East if d.sel == 0 && has_saves => {
                         d.with_saves = !d.with_saves;
                         d.armed = false;
                     }
-                    Button::East if d.sel == 1 && ready && !d.armed => d.armed = true,
+                    Button::East if d.sel == 1 && ready && !d.armed => {
+                        d.armed = true;
+                        d.a_ready_at = Some(now + DELETE_A_GUARD);
+                    }
                     Button::East if d.sel == 1 && ready => {
                         d.busy = true;
                         return Out::Delete { with_saves: d.with_saves };
+                    }
+                    _ => {}
+                }
+                Out::None
+            }
+            Mode::More { sel, rows } => {
+                match b {
+                    Button::Up => *sel = (*sel + rows.len() - 1) % rows.len(),
+                    Button::Down => *sel = (*sel + 1) % rows.len(),
+                    Button::South => self.mode = Mode::View,
+                    Button::East => {
+                        let row = rows[(*sel).min(rows.len() - 1)];
+                        self.mode = Mode::View;
+                        return self.more_pick_at(row, now);
                     }
                     _ => {}
                 }
@@ -713,6 +815,44 @@ impl Card {
         crate::setup::hints(c, text, &self.hints());
     }
 
+    /// The case's More sheet: Details and Note always, Hide and Delete where the page offers them (a card that can be
+    /// written, not in Kids Mode: `app_storage::card_manage_rows`).
+    pub fn more_rows(&self) -> Vec<MoreRow> {
+        let mut rows = vec![MoreRow::Details, MoreRow::Note];
+        for (kind, row) in [
+            (RowKind::OlderSaves, MoreRow::OlderSaves),
+            (RowKind::Hide, MoreRow::Hide),
+            (RowKind::Delete, MoreRow::Delete),
+        ] {
+            if self.data.rows.iter().any(|r| r.kind == kind) {
+                rows.push(row);
+            }
+        }
+        rows
+    }
+
+    /// A on a row of the More sheet: what the same row does on the page.
+    fn more_pick_at(&mut self, row: MoreRow, now: Instant) -> Out {
+        match row {
+            MoreRow::Details => {
+                self.boxed = None;
+                self.from_box = true;
+                Out::Details { boxed: false }
+            }
+            MoreRow::Note => {
+                self.mode = Mode::Note(Box::new(Keyboard { text: self.data.note.clone(), ..Default::default() }));
+                Out::None
+            }
+            MoreRow::OlderSaves => Out::Row(RowKind::OlderSaves),
+            MoreRow::Hide => Out::Hide,
+            // The page's sheet, over the case: two A presses, B keeps the game, saves stay unless chosen.
+            MoreRow::Delete => {
+                self.mode = Mode::Delete(DeleteSheet::open_at(now));
+                Out::PlanDelete
+            }
+        }
+    }
+
     /// The button hints for the current mode.
     pub fn hints(&self) -> Vec<(&'static str, &'static str)> {
         match self.mode {
@@ -725,7 +865,9 @@ impl Card {
                 // Y (the status) and X (the note) work as on the page; their hints make room for the box's own, so the
                 // bar fits a 640 px screen.
                 let a = if self.boxed.as_ref().is_some_and(|b| b.back && b.link.is_some()) { "Open" } else { "Play" };
-                let mut h = vec![("A", a), ("B", "Back"), ("LEFT RIGHT", "Turn over"), ("SELECT", "Page")];
+                // X More (Details, Note, Hide, Delete: Alex 28.11.) before SELECT, which the bar's four places then leave out
+                // (it still works, and Details in More does the same).
+                let mut h = vec![("A", a), ("B", "Back"), ("LEFT RIGHT", "Turn over"), ("X", "More"), ("SELECT", "Page")];
                 // START as on the page: the game's settings, a port's performance and fan.
                 if self.data.surprise.is_none() {
                     h.push(("START", if self.data.port.is_some() { "Performance" } else { "This game" }));
@@ -737,10 +879,10 @@ impl Card {
                 if self.boxed.as_ref().is_some_and(|b| b.scrollable()) {
                     h.push(("L1 R1", "Scroll"));
                 }
-                // A real back (ScreenScraper's) at rest: R2 zooms it. The bar has four places: R2 takes those of SELECT and
-                // START (both still work), so it shows on every screen.
+                // A real back (ScreenScraper's) at rest: R2 zooms it. The bar has four places: R2 takes those of X, SELECT and
+                // START (all still work), so it shows on every screen.
                 if self.boxed.as_ref().is_some_and(|b| b.zoomable()) {
-                    h.retain(|(k, _)| *k != "SELECT" && *k != "START");
+                    h.retain(|(k, _)| *k != "SELECT" && *k != "START" && *k != "X");
                     let at = h.iter().position(|(_, v)| *v == "Turn over").map_or(h.len(), |i| i + 1);
                     h.insert(at, ("R2", "Zoom"));
                 }
@@ -804,6 +946,7 @@ impl Card {
             Mode::Delete(DeleteSheet { sel: 0, .. }) => vec![("A", "Change"), ("B", "Cancel")],
             Mode::Delete(DeleteSheet { info: Some(Ok(_)), .. }) => vec![("A", "Delete"), ("B", "Cancel")],
             Mode::Delete(_) => vec![("B", "Cancel")],
+            Mode::More { .. } => vec![("A", "Choose"), ("B", "Back")],
         }
     }
 
@@ -866,6 +1009,7 @@ impl Card {
             Mode::Status { sel, stars } => self.paint_picker(c, text, *sel, *stars),
             Mode::Choose { sel, rows } => self.paint_chooser(c, text, *sel, rows),
             Mode::Delete(d) => self.paint_delete(c, text, d),
+            Mode::More { sel, rows } => self.paint_more(c, text, *sel, rows),
             _ => {}
         }
     }
@@ -890,6 +1034,7 @@ impl Card {
             Mode::Status { sel, stars } => self.paint_picker(c, text, *sel, *stars),
             Mode::Choose { sel, rows } => self.paint_chooser(c, text, *sel, rows),
             Mode::Delete(d) => self.paint_delete(c, text, d),
+            Mode::More { sel, rows } => self.paint_more(c, text, *sel, rows),
             _ => {}
         }
     }
@@ -902,9 +1047,12 @@ impl Card {
         c.clear(pal().void);
         let top_y = crate::game_box::top_line(c.h);
         let left = corner.map_or(c.w - MARGIN, |k| k.paint(c, text, c.w - MARGIN, top_y, pal().dust));
-        let line = format!("{} · {}", self.data.system, self.data.title);
-        let line = text.fit(Face::Body, 28, &line, crate::status_corner::room_left_of(left, c.w - MARGIN) - MARGIN);
-        text.draw(c, Face::Body, 28, MARGIN, top_y, pal().dust, &line);
+        let system = if text.translating() { crate::i18n::tr_system(&self.data.system) } else { self.data.system.clone() };
+        let line = format!("{system} · {}", self.data.title);
+        text.literal(|text| {
+            let line = text.fit(Face::Body, 28, &line, crate::status_corner::room_left_of(left, c.w - MARGIN) - MARGIN);
+            text.draw(c, Face::Body, 28, MARGIN, top_y, pal().dust, &line);
+        });
         if let Some(bx) = self.boxed.as_mut() {
             bx.paint(c, text, &self.data, &self.pictures, inputs);
             if !bx.back {
@@ -927,6 +1075,7 @@ impl Card {
             Mode::Status { sel, stars } => self.paint_picker(c, text, *sel, *stars),
             Mode::Choose { sel, rows } => self.paint_chooser(c, text, *sel, rows),
             Mode::Delete(d) => self.paint_delete(c, text, d),
+            Mode::More { sel, rows } => self.paint_more(c, text, *sel, rows),
             _ => {}
         }
     }
@@ -954,23 +1103,21 @@ impl Card {
         } else {
             (50, y + 80, text.wrap(Face::Title, 50, &d.title, text_w).len().clamp(1, 2))
         });
-        let meta_y = base + type_scale::line(50, 6) * (old_lines as i32 - 1) + 50 + type_scale::grow(28);
-        let title_top = base - type_scale::px(size) as i32;
-        let room = meta_y - type_scale::px(28) as i32 - 12 - title_top;
+        let (title_top, room, meta_y, foot) = label_bands(y, label, size, base, old_lines);
         let lines = crate::title_block::name_layout_in(text, Face::Title, size, &d.title, text_w, room);
         let first = title_top + type_scale::px(lines.first().map_or(size, |l| l.px)) as i32;
         crate::title_block::paint(text, c, Face::Title, &lines, tx, first, pal().ink, pal().label_dust, false);
-        let mut meta = vec![d.system.clone()];
+        let system = if text.translating() { crate::i18n::tr_system(&d.system) } else { d.system.clone() };
+        let mut meta = vec![system];
         meta.extend(d.year.map(|y| y.to_string()));
-        // System/year are data; the player-count wording is ours. Translate
-        // that part before fitting the complete caption as literal text.
-        meta.extend(d.players.as_ref().map(|players| crate::i18n::tr(players)));
+        // Console name and year are data, except pocket-ui's own wording ("(experimental)",
+        // player counts). Translate those parts before fitting the caption as literal text.
+        meta.extend(d.players.as_ref().map(|players| if text.translating() { crate::i18n::tr(players) } else { players.clone() }));
         text.literal(|text| {
             let meta = text.fit(Face::Body, 28, &meta.join(" · "), text_w);
             text.draw(c, Face::Body, 28, tx, meta_y, pal().label_dust, &meta);
         });
         // The player's own line at the foot of the label: status mark, status, time.
-        let foot = y + label - 40;
         let mut fx = tx;
         if d.status != Status::NotStarted {
             paint_mark(c, fx + 10, foot - 10, d.status, pal().ink);
@@ -1516,6 +1663,34 @@ impl Card {
     }
 
     /// "Which game is this?": the closest entries of the system as a short shelf, then "None of these".
+    /// The case's More sheet (X): the game's name over its rows, as the chooser, Delete in the alert colour.
+    fn paint_more(&self, c: &mut Canvas, text: &mut Text, sel: usize, rows: &[MoreRow]) {
+        c.shade_rect(0, 0, c.w, c.h, pal().void, 225);
+        let (w, row, gap) = (type_scale::wide(640, 37).min(c.w - 2 * MARGIN - 96), type_scale::row(76, 37), 8);
+        let x = (c.w - w) / 2;
+        let total = rows.len() as i32 * (row + gap) - gap;
+        let top = (crate::kit::content_bottom(c.h) - total) / 2 + 50;
+        sheet(c, x - 48, top - 110, w + 96, total + 158);
+        let title = text.fit_name(Face::Title, 50, &self.data.title, w);
+        text.draw_name(c, Face::Title, 50, x, top - 32, pal().chalk, &title);
+        for (i, r) in rows.iter().enumerate() {
+            let y = top + i as i32 * (row + gap);
+            let selected = i == sel;
+            crate::kit::shelf_row(c, x, y, w, row, selected);
+            let stripe = if *r == MoreRow::Delete { pal().alert } else { self.data.stripe };
+            c.rect(x, y, STRIPE, row, if selected { stripe } else { mix(stripe, pal().spine, 150) });
+            let fg = match (selected, *r == MoreRow::Delete) {
+                (true, _) => pal().ink,
+                (false, true) => pal().alert,
+                (false, false) => pal().chalk,
+            };
+            let label = text.fit(Face::Title, 37, r.label(), w - STRIPE - 56);
+            text.draw(c, Face::Title, 37, x + STRIPE + 28, y + row / 2 + type_scale::base(13, 37), fg, &label);
+        }
+        c.rect(0, crate::kit::content_bottom(c.h), c.w, c.h - crate::kit::content_bottom(c.h), pal().void);
+        self.paint_hints(c, text);
+    }
+
     fn paint_chooser(&self, c: &mut Canvas, text: &mut Text, sel: usize, rows: &[ChoiceRow]) {
         c.shade_rect(0, 0, c.w, c.h, pal().void, 225);
         let (w, row, gap) = (900, type_scale::row(84, 37), 8);
@@ -1634,7 +1809,8 @@ mod tests {
         const OUT: &[(&str, &str)] = &[
             ("START", "This game: the card's page (SELECT) shows it in its bar"),
             ("L1 R1", "scrolling a long back: the text shows it goes on"),
-            ("SELECT", "Just Play's case only: Another and Turn over come first there; the card it opens is not the pick's"),
+            ("SELECT", "the page: X More's first row, Details, opens it too (28.11.: More took its place for Delete)"),
+            ("X", "Just Play's case only: Another and Turn over come first there; the pick is not the player's game yet"),
         ];
         for surprise in [false, true] {
             let mut d = data();
@@ -1645,7 +1821,7 @@ mod tests {
             let shown = card.shown_hints();
             assert!(shown.len() <= crate::kit::MAX_HINTS);
             if !surprise {
-                assert!(shown.contains(&("SELECT", "Page")), "{shown:?}");
+                assert!(shown.contains(&("X", "More")), "{shown:?}");
                 assert!(shown.contains(&("LEFT RIGHT", "Turn over")), "{shown:?}");
             }
             for (key, label) in card.hints() {
@@ -1997,6 +2173,74 @@ mod tests {
         assert!(card.hints().iter().any(|(k, l)| *k == "SELECT" && *l == "Details"));
     }
 
+    /// Alex 28.11. (RG556): "Delete game" was only at the very end of the full page (SELECT, then down past everything).
+    /// Missed because the page's delete was tested, never how far a player has to go for it. X on the case now opens More:
+    /// Details, Note, Hide, Delete, the last still the page's sheet that asks twice; B takes the player back to the case.
+    #[test]
+    fn x_on_the_case_opens_more_with_delete_which_still_asks_twice() {
+        let mut d = data();
+        d.rows = vec![delete_row(), hide_row()];
+        let mut card = Card::new(d);
+        card.boxed = Some(crate::game_box::BoxView::new());
+        assert!(card.shown_hints().contains(&("X", "More")), "{:?}", card.shown_hints());
+        assert_eq!(card.press(Button::North), Out::None);
+        assert!(matches!(&card.mode, Mode::More { sel: 0, rows } if rows == &[MoreRow::Details, MoreRow::Note, MoreRow::Hide, MoreRow::Delete]));
+        assert_eq!(card.hints(), [("A", "Choose"), ("B", "Back")]);
+        assert_eq!(card.press(Button::South), Out::None);
+        assert!(matches!(card.mode, Mode::View) && card.boxed.is_some(), "B: the case again");
+        card.press(Button::North);
+        card.press(Button::Up);
+        assert!(matches!(&card.mode, Mode::More { sel: 3, .. }), "Up from the top: Delete, at the end");
+        let t0 = Instant::now();
+        assert_eq!(card.press_at(Button::East, t0), Out::PlanDelete);
+        assert!(matches!(&card.mode, Mode::Delete(d) if d.sel == 1 && !d.armed && !d.with_saves), "the page's sheet, saves kept");
+        card.delete_info(Ok(DeleteInfo { game_bytes: 4_000_000, files: 1, names: vec!["Tetris.gb".into()], kept_files: 0, kept_bytes: 0 }), false);
+        let t1 = t0 + DELETE_A_GUARD;
+        assert_eq!(card.press_at(Button::East, t1), Out::None, "the first A only arms it");
+        assert_eq!(card.press_at(Button::East, t1 + DELETE_A_GUARD), Out::Delete { with_saves: false }, "the second A deletes");
+        // Details opens the page as SELECT does; Hide is the page's Hide.
+        let mut d = data();
+        d.rows = vec![delete_row(), hide_row()];
+        let mut card = Card::new(d);
+        card.boxed = Some(crate::game_box::BoxView::new());
+        card.press(Button::North);
+        assert_eq!(card.press(Button::East), Out::Details { boxed: false });
+        assert!(card.boxed.is_none());
+        card.boxed = Some(crate::game_box::BoxView::new());
+        card.press(Button::North);
+        card.press(Button::Down);
+        card.press(Button::Down);
+        assert_eq!(card.press(Button::East), Out::Hide);
+        // A card that can't be written (or Kids Mode): no Hide, no Delete rows on the page, none in More either.
+        let mut card = Card::new(data());
+        card.boxed = Some(crate::game_box::BoxView::new());
+        card.press(Button::North);
+        assert!(matches!(&card.mode, Mode::More { rows, .. } if rows == &[MoreRow::Details, MoreRow::Note]));
+        card.press(Button::Down);
+        card.press(Button::East);
+        assert!(matches!(card.mode, Mode::Note(_)), "Note: the keyboard, as X on the page");
+    }
+
+    #[test]
+    fn more_includes_older_saves_when_card_has_row_and_opens_it() {
+        let mut d = data();
+        d.rows = vec![
+            CuratorRow { kind: RowKind::OlderSaves, title: "Older saves".into(), line: "Restore an earlier in-game save".into() },
+            delete_row(),
+            hide_row(),
+        ];
+        let mut card = Card::new(d);
+        card.boxed = Some(crate::game_box::BoxView::new());
+        card.press(Button::North);
+        assert!(matches!(
+            &card.mode,
+            Mode::More { sel: 0, rows } if rows == &[MoreRow::Details, MoreRow::Note, MoreRow::OlderSaves, MoreRow::Hide, MoreRow::Delete]
+        ));
+        card.press(Button::Down);
+        card.press(Button::Down);
+        assert_eq!(card.press(Button::East), Out::Row(RowKind::OlderSaves));
+    }
+
     #[test]
     fn hide_is_one_choice_and_delete_asks_twice_keeping_saves_unless_changed() {
         let mut d = data();
@@ -2007,26 +2251,29 @@ mod tests {
         assert!(matches!(card.mode, Mode::View));
 
         card.focus = Some(0);
-        assert_eq!(card.press(Button::East), Out::PlanDelete);
-        assert_eq!(card.press(Button::East), Out::None, "nothing to delete before it is known");
+        let t0 = Instant::now();
+        assert_eq!(card.press_at(Button::East, t0), Out::PlanDelete);
+        assert_eq!(card.press_at(Button::East, t0 + DELETE_A_GUARD), Out::None, "nothing to delete before it is known");
         card.delete_info(Ok(DeleteInfo { game_bytes: 4_000_000_000, files: 3, names: vec!["Racer.cue".into(), "Racer.bin".into()], kept_files: 2, kept_bytes: 9_000 }), true);
         assert_eq!(card.hints()[0], ("A", "Delete"));
-        assert_eq!(card.press(Button::East), Out::None, "the first A arms it");
+        let t1 = t0 + DELETE_A_GUARD;
+        assert_eq!(card.press_at(Button::East, t1), Out::None, "the first A arms it");
         assert_eq!(card.hints()[0], ("A", "Delete now"));
-        assert_eq!(card.press(Button::South), Out::None, "B takes it back");
+        assert_eq!(card.press_at(Button::South, t1), Out::None, "B takes it back");
         assert!(matches!(&card.mode, Mode::Delete(d) if !d.armed));
-        card.press(Button::Up);
-        card.press(Button::East);
+        let t2 = t1 + DELETE_A_GUARD;
+        card.press_at(Button::Up, t2);
+        card.press_at(Button::East, t2);
         assert!(matches!(&card.mode, Mode::Delete(d) if d.with_saves), "A on Saves and states changes it");
-        card.press(Button::Left);
-        card.press(Button::Down);
-        card.press(Button::East);
-        assert_eq!(card.press(Button::East), Out::Delete { with_saves: false }, "saves kept: the default, and back to it");
-        assert_eq!(card.press(Button::South), Out::None, "nothing while it deletes");
+        card.press_at(Button::Left, t2);
+        card.press_at(Button::Down, t2);
+        card.press_at(Button::East, t2);
+        assert_eq!(card.press_at(Button::East, t2 + DELETE_A_GUARD), Out::Delete { with_saves: false }, "saves kept: the default, and back to it");
+        assert_eq!(card.press_at(Button::South, t2 + DELETE_A_GUARD), Out::None, "nothing while it deletes");
         card.delete_failed("Racer.bin could not be deleted (read-only).".into());
         assert!(matches!(&card.mode, Mode::Delete(d) if !d.busy && matches!(d.info, Some(Err(_)))));
-        assert_eq!(card.press(Button::East), Out::None, "an error: no delete");
-        card.press(Button::South);
+        assert_eq!(card.press_at(Button::East, t2 + 2 * DELETE_A_GUARD), Out::None, "an error: no delete");
+        card.press_at(Button::South, t2 + 2 * DELETE_A_GUARD);
         assert!(matches!(card.mode, Mode::View));
     }
 
@@ -2051,12 +2298,75 @@ mod tests {
     #[test]
     fn a_game_without_saves_or_states_has_no_choice_about_them() {
         let mut card = Card::new(data());
-        card.mode = Mode::Delete(DeleteSheet { info: None, with_saves: false, sel: 1, armed: false, synced: false, busy: false });
+        let t0 = Instant::now();
+        card.mode = Mode::Delete(DeleteSheet::open_at(t0));
         card.delete_info(Ok(DeleteInfo { game_bytes: 1, files: 1, names: vec!["A.gba".into()], kept_files: 0, kept_bytes: 0 }), false);
-        card.press(Button::Up);
+        card.press_at(Button::Up, t0 + DELETE_A_GUARD);
         assert!(matches!(&card.mode, Mode::Delete(d) if d.sel == 1), "stays on Delete");
-        card.press(Button::East);
-        assert_eq!(card.press(Button::East), Out::Delete { with_saves: false });
+        card.press_at(Button::East, t0 + DELETE_A_GUARD);
+        assert_eq!(card.press_at(Button::East, t0 + 2 * DELETE_A_GUARD), Out::Delete { with_saves: false });
+    }
+
+    /// 29.11. RG556: a single injected A press bounced and opened, armed and confirmed the delete sheet at once.
+    /// Rapid A presses within 500 ms of opening or arming must never delete; B always cancels immediately.
+    #[test]
+    fn delete_sheet_ignores_bounced_a_presses_but_b_cancels_at_once() {
+        let info = || Ok(DeleteInfo { game_bytes: 4_000_000, files: 1, names: vec!["Game.iso".into()], kept_files: 1, kept_bytes: 4_096 });
+        let t0 = Instant::now();
+        let almost = DELETE_A_GUARD - Duration::from_millis(1);
+
+        // Entry point 1: Delete from the card on the full page.
+        let mut d = data();
+        d.rows = vec![delete_row()];
+        let mut card = Card::new(d);
+        card.focus = Some(0);
+        assert_eq!(card.press_at(Button::East, t0), Out::PlanDelete);
+        card.delete_info(info(), false);
+        for dt in [Duration::ZERO, Duration::from_millis(50), almost] {
+            assert_eq!(card.press_at(Button::East, t0 + dt), Out::None, "bounced A at +{dt:?} after opening does not arm");
+            assert!(matches!(&card.mode, Mode::Delete(s) if !s.armed && !s.busy));
+        }
+        // Even on the Saves row, A is ignored during the opening guard while navigation still works.
+        card.press_at(Button::Up, t0 + Duration::from_millis(10));
+        assert!(matches!(&card.mode, Mode::Delete(s) if s.sel == 0), "Up reaches Saves during the guard");
+        assert_eq!(card.press_at(Button::East, t0 + almost), Out::None);
+        assert!(matches!(&card.mode, Mode::Delete(s) if s.sel == 0 && !s.with_saves));
+        // B cancels immediately during the opening guard.
+        assert_eq!(card.press_at(Button::South, t0 + Duration::from_millis(10)), Out::None);
+        assert!(matches!(card.mode, Mode::View), "B closes the sheet immediately");
+
+        // Re-open, wait 500 ms to arm, then verify bounces within 500 ms of arming never delete and B disarms at once.
+        assert_eq!(card.press_at(Button::East, t0), Out::PlanDelete);
+        card.delete_info(info(), false);
+        let t_arm = t0 + DELETE_A_GUARD;
+        assert_eq!(card.press_at(Button::East, t_arm), Out::None, "deliberate A after 500 ms arms Delete");
+        assert!(matches!(&card.mode, Mode::Delete(s) if s.armed && !s.busy));
+        for dt in [Duration::ZERO, Duration::from_millis(100), almost] {
+            assert_eq!(card.press_at(Button::East, t_arm + dt), Out::None, "bounced A at +{dt:?} after arming never deletes");
+            assert!(matches!(&card.mode, Mode::Delete(s) if s.armed && !s.busy));
+        }
+        // B disarms and closes immediately during the arming guard.
+        assert_eq!(card.press_at(Button::South, t_arm + Duration::from_millis(10)), Out::None);
+        assert!(matches!(&card.mode, Mode::Delete(s) if !s.armed), "B disarms immediately");
+        assert_eq!(card.press_at(Button::South, t_arm + Duration::from_millis(20)), Out::None);
+        assert!(matches!(card.mode, Mode::View), "second B closes immediately");
+
+        // Entry point 2: X -> More -> Delete on the 3D case.
+        let mut d = data();
+        d.rows = vec![delete_row()];
+        let mut card = Card::new(d);
+        card.boxed = Some(crate::game_box::BoxView::new());
+        card.press_at(Button::North, t0);
+        card.press_at(Button::Up, t0);
+        assert_eq!(card.press_at(Button::East, t0), Out::PlanDelete);
+        card.delete_info(info(), false);
+        assert_eq!(card.press_at(Button::East, t0 + almost), Out::None, "bounced A after More -> Delete does not arm");
+        assert!(matches!(&card.mode, Mode::Delete(s) if !s.armed && !s.busy));
+        assert_eq!(card.press_at(Button::East, t_arm), Out::None, "deliberate A after 500 ms arms");
+        assert!(matches!(&card.mode, Mode::Delete(s) if s.armed && !s.busy));
+        assert_eq!(card.press_at(Button::East, t_arm + almost), Out::None, "double-press within 500 ms after arming never deletes");
+        assert!(matches!(&card.mode, Mode::Delete(s) if s.armed && !s.busy));
+        assert_eq!(card.press_at(Button::East, t_arm + DELETE_A_GUARD), Out::Delete { with_saves: false }, "deliberate confirm after 500 ms deletes");
     }
 
     /// VDEV-ROUND-2026-10-25: in Large, "Über das Spiel" at the top of the body lost the dots of its Ü. A capital with
@@ -2332,13 +2642,116 @@ mod tests {
         assert!((label - plus_label).abs() <= 0.05, "the label: {label:.3} of the height, the Plus's {plus_label:.3}");
         assert!((body - plus_body).abs() <= 0.05, "the body ({top}..{bottom}): {body:.3} of the height, the Plus's {plus_body:.3}");
         assert!(bottom <= crate::kit::content_bottom(768), "the body reaches into the hints");
-        // The player's line (its baseline 40 over the label's foot) stays under the facts line and inside the paper.
-        let foot = LABEL_TOP + label_h(768) - 40;
-        assert!(foot - (LABEL_TOP + 104 + 50 + type_scale::grow(28)) >= type_scale::px(28) as i32, "the player's line runs into the facts line");
+        // The player's line stays under the facts line and inside the paper, for both one- and two-line titles.
+        let (_, _, meta_y, foot) = label_bands(LABEL_TOP, label_h(768), 67, LABEL_TOP + 104, 1);
+        assert!(foot - meta_y >= type_scale::px(28) as i32, "the player's line runs into the facts line");
+        assert!(foot < LABEL_TOP + label_h(768), "the player's line stays inside the paper");
         // 960 lines and more and the Smart Pro's 720 keep the design's label.
         for h in [720, 960, 1080] {
             assert_eq!(label_h(h), LABEL_H, "{h} lines");
         }
+    }
+
+    /// 0.8.1 plan #24 (Brick 1024x768): two-line and long titles pushed the console/year metadata line straight into
+    /// the status/playtime foot line on the compact 240-line label (especially in Large text). Verify real painted
+    /// glyph rows of title, metadata and foot stay strictly disjoint and inside the paper in Normal and Large text,
+    /// Barlow and Retro, English and German.
+    #[test]
+    fn brick_details_header_meta_and_foot_never_overlap_for_long_titles() {
+        use crate::font_style::{for_this_thread, FontStyle, RetroLetters};
+        use crate::i18n::{tr_in, Lang};
+        let w = 1024i32;
+        let ink_span = |buf: &[u32], h: i32| -> (i32, i32) {
+            let mut top = h;
+            let mut bot = -1;
+            for y in 0..h {
+                if buf[(y * w) as usize..((y + 1) * w) as usize].iter().any(|&p| p != 0) {
+                    top = top.min(y);
+                    bot = bot.max(y);
+                }
+            }
+            (top, bot)
+        };
+        let cases = [
+            ("Tetris", "Game Boy", "1989", "1 player", Status::NotStarted),
+            ("Virtua Tennis 2: Sega Professional Tennis", "Sega Dreamcast (experimental)", "2001", "1-4 players", Status::Playing),
+            ("The Legend of Zelda: A Link to the Past & Four Swords", "Game Boy Advance", "2002", "1-4 players", Status::Completed),
+            ("Super Street Fighter II Turbo Revival Anniversary Championship Edition", "Game Boy Advance", "2001", "1-2 players", Status::Paused),
+        ];
+        let mut seen_line_counts = std::collections::BTreeSet::new();
+        for h in [740i32, 768i32] {
+            let label = label_h(h);
+            let paper_top = LABEL_TOP;
+            let paper_bot = LABEL_TOP + label;
+            let text_w = (w - 2 * MARGIN) - STRIPE - 2 * 36 - (label - 24) - 12;
+            let tx = MARGIN + STRIPE + 36;
+            for size_mode in [type_scale::TextSize::Normal, type_scale::TextSize::Medium, type_scale::TextSize::Large] {
+                type_scale::set(size_mode);
+                for lang in [Lang::En, Lang::De] {
+                    for (style, letters) in [
+                        (FontStyle::Barlow, RetroLetters::Pixelify),
+                        (FontStyle::Retro, RetroLetters::Pixelify),
+                        (FontStyle::Retro, RetroLetters::Departure),
+                    ] {
+                        let _style = for_this_thread(style, letters);
+                        let mut text = Text::new().pinned_to(style);
+                        for (title, system, year, players, status_kind) in cases {
+                            let (size, base, old_lines) = text.literal(|text| if text.width(Face::Title, 67, title) <= text_w {
+                                (67, LABEL_TOP + 104, 1)
+                            } else {
+                                (50, LABEL_TOP + 80, text.wrap(Face::Title, 50, title, text_w).len().clamp(1, 2))
+                            });
+                            let (title_top, room, meta_y, foot) = label_bands(LABEL_TOP, label, size, base, old_lines);
+                            let lines = crate::title_block::name_layout_in(&mut text, Face::Title, size, title, text_w, room);
+                            seen_line_counts.insert(lines.len());
+                            let first = title_top + type_scale::px(lines.first().map_or(size, |l| l.px)) as i32;
+
+                            let mut b_title = vec![0u32; (w * h) as usize];
+                            crate::title_block::paint(&mut text, &mut Canvas::new(&mut b_title, w as u32, h as u32), Face::Title, &lines, tx, first, 0xffffff, 0xcccccc, false);
+                            let (t_top, t_bot) = ink_span(&b_title, h);
+
+                            let mut b_meta = vec![0u32; (w * h) as usize];
+                            let caption = format!("{} · {year} · {}", crate::i18n::tr_system_in(lang, system), tr_in(lang, players));
+                            text.literal(|text| {
+                                let m = text.fit(Face::Body, 28, &caption, text_w);
+                                text.draw(&mut Canvas::new(&mut b_meta, w as u32, h as u32), Face::Body, 28, tx, meta_y, 0xffffff, &m);
+                            });
+                            let (m_top, m_bot) = ink_span(&b_meta, h);
+
+                            let mut b_foot = vec![0u32; (w * h) as usize];
+                            let status = tr_in(lang, status_kind.label());
+                            let played = tr_in(lang, "Not played yet");
+                            text.literal(|text| {
+                                let mut c_foot = Canvas::new(&mut b_foot, w as u32, h as u32);
+                                let mut fx = tx;
+                                if status_kind != Status::NotStarted {
+                                    paint_mark(&mut c_foot, fx + 10, foot - 10, status_kind, 0xffffff);
+                                    fx += 32;
+                                }
+                                fx += text.draw(&mut c_foot, Face::Body, 28, fx, foot, 0xffffff, &status);
+                                let p = text.fit(Face::Body, 28, &played, tx + text_w - fx - 40);
+                                text.draw(&mut c_foot, Face::Body, 28, fx + 40, foot, 0xcccccc, &p);
+                            });
+                            let (f_top, f_bot) = ink_span(&b_foot, h);
+
+                            let ctx = format!("h={h} {size_mode:?} {lang:?} {style:?}/{letters:?} '{title}'");
+                            assert!(t_top >= paper_top, "{ctx}: title top {t_top} above paper {paper_top}");
+                            assert!(t_bot < m_top, "{ctx}: title bottom {t_bot} overlaps meta top {m_top}");
+                            assert!(m_bot < f_top, "{ctx}: meta bottom {m_bot} overlaps foot top {f_top}");
+                            assert!(f_bot < paper_bot, "{ctx}: foot bottom {f_bot} past paper {paper_bot}");
+                        }
+                    }
+                }
+            }
+        }
+        assert!(seen_line_counts.contains(&1) && seen_line_counts.contains(&2) && seen_line_counts.contains(&3), "expected 1, 2 and 3 line titles, saw {seen_line_counts:?}");
+        // Full 300-line labels (960/1080/720) keep their original band formula unchanged across device scales.
+        type_scale::set(type_scale::TextSize::Normal);
+        let base = LABEL_TOP + 80;
+        let expected_meta = base + type_scale::line(50, 6) + 50 + type_scale::grow(28);
+        let expected_top = base - type_scale::px(50) as i32;
+        let expected_room = expected_meta - type_scale::px(28) as i32 - 12 - expected_top;
+        assert_eq!(label_bands(LABEL_TOP, LABEL_H, 50, base, 2), (expected_top, expected_room, expected_meta, LABEL_TOP + LABEL_H - 40));
     }
 
     #[test]

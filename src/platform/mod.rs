@@ -54,7 +54,7 @@ mod tests {
         ("romm_net.rs", 2, "RomM's Curl is Linux's; Android's `romm_net::system` is AndroidNet (RommHttp.java)"),
         ("store.rs", 2, "the Store's catalogue and packages; Android installs cores from bytes (`android_cores`)"),
         ("sync.rs", 1, "Sync: ANDROID_HIDES \"sync\""),
-        ("update.rs", 5, "3 on Linux (Android's list is `update_channel::android_fetch`; files go through `Tools::bridge`), 2 test probes"),
+        ("update.rs", 6, "4 on Linux (Android's list is `update_channel::android_fetch`, its usage count `update_channel::android_usage_ping`; files go through `Tools::bridge`), 2 test probes"),
         ("update/brick_assets.rs", 1, "a test of the Brick's bundled curl"),
     ];
 

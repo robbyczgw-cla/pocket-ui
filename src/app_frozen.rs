@@ -29,18 +29,28 @@ impl App {
         Some(frozen::Game { system: sys.own_id(&r.path).to_string(), path: r.path.clone(), emulator, core, mark: r.frozen.clone() })
     }
 
-    /// The other installed games of this system with its file name, hidden ones too: they share its states.
-    pub(crate) fn same_name_games(&self, system: &str, path: &Path) -> Vec<PathBuf> {
+    /// Other installed games of this system (shown or hidden) sharing `path`'s stem, matching
+    /// case-insensitively when `case_insensitive` is true.
+    pub(crate) fn same_name_games_with_case(&self, system: &str, path: &Path, case_insensitive: bool) -> Vec<PathBuf> {
         // On a merged shelf only the games of the same folder's system share its states (`region_pairs`).
         let system = self.systems.iter().find(|s| pocket_ui::region_pairs::same_shelf(&s.name, system)).map_or(system, |s| s.own_id(path));
         let shown = self.systems.iter().filter(|s| pocket_ui::region_pairs::same_shelf(&s.name, system))
             .flat_map(|s| s.games.iter().filter(move |g| s.own_id(&g.path) == system)).map(|g| g.path.as_path());
-        // Asked only for a hidden game of this name; a system that can't be told counts as this one, the safe side.
-        let in_system = |p: &Path| {
-            let all = pocket_ui::library::all_systems(&self.es_systems).unwrap_or_default();
-            all.iter().find(|s| s.id == system).is_none_or(|s| p.starts_with(&s.path))
-        };
-        frozen::twins(path, shown, self.library.hidden_games(), in_system)
+        // Asked only for a hidden game of this name; include every ROM source of this system
+        // (configured folder, foreign folders like `Game Boy Advance (GBA)`, secondary cards).
+        let system_dirs: Vec<PathBuf> = pocket_ui::library::read_sources(&self.es_systems)
+            .into_iter()
+            .filter(|(id, _)| id == system)
+            .map(|(_, dir)| dir)
+            .collect();
+        let in_system = |p: &Path| system_dirs.is_empty() || system_dirs.iter().any(|d| p.starts_with(d));
+        frozen::twins_matching(path, shown, self.library.hidden_games(), in_system, case_insensitive)
+    }
+
+    /// The other installed games of this system with its file name, hidden ones too: they share its states.
+    pub(crate) fn same_name_games(&self, system: &str, path: &Path) -> Vec<PathBuf> {
+        let states_ci = pocket_ui::save_history::path_may_be_case_insensitive(&pocket_ui::slots::states_dir());
+        self.same_name_games_with_case(system, path, states_ci)
     }
 
     /// Another game shares this one's states, and the moment on the card can't be shown to be this one's. Only the emulators

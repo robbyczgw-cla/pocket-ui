@@ -294,6 +294,9 @@ pub struct Gallery {
     pub make: bool,
     /// The picture of the shelf is being made (the row does nothing until it is done).
     pub making: bool,
+    /// "My shelf as a picture" is offered. Not on Android (29.11.2026): its screenshots stay in the app's own folder, where
+    /// nothing can share the picture its line promises.
+    pub shelf_picture_row: bool,
 }
 
 /// How many rows L1 and R1 move.
@@ -301,13 +304,14 @@ const PAGE: usize = 5;
 
 impl Gallery {
     pub fn new(scope: Scope, shots: Vec<Shot>, loaded: bool, today: (i32, u32, u32), shelf: bool) -> Gallery {
-        let make = scope == Scope::All && shots.is_empty();
-        Gallery { scope, shots, loaded, sel: 0, view: View::List, armed: false, top: 0, message: None, today, shelf, make, making: false }
+        let shelf_picture_row = !crate::device::android_profile();
+        let make = scope == Scope::All && shelf_picture_row && shots.is_empty();
+        Gallery { scope, shots, loaded, sel: 0, view: View::List, armed: false, top: 0, message: None, today, shelf, make, making: false, shelf_picture_row }
     }
 
     /// The page starts with the row that makes the picture of the shelf: every game's screenshots, not one game's.
     pub fn has_make_row(&self) -> bool {
-        self.scope == Scope::All
+        self.scope == Scope::All && self.shelf_picture_row
     }
 
     pub fn shots(&self) -> &[Shot] {
@@ -652,6 +656,28 @@ mod tests {
     const A: Button = Button::East;
     const B: Button = Button::South;
 
+    /// Android's Screenshot (Options in the pause menu, 29.11.2026) saved `<files>/screenshots/<key>-<secs>.png`, and the handheld
+    /// view's gallery read `/storage/roms/screenshots/<system>/…`: Settings › Games › Screenshots was hidden there and the game
+    /// card never counted one. No test followed a player's picture into the gallery. Now the player names it as Linux does
+    /// (`screenshot_name::target`) in the folder the view reads (`POCKETUI_SCREENSHOTS` = the app's `files/screenshots`).
+    #[test]
+    fn a_screenshot_from_android_s_player_is_in_the_handheld_view_s_gallery() {
+        let s = scratch("android-player");
+        let files = s.join("files");
+        let shots = files.join("screenshots");
+        let stamp = crate::screenshot_name::Stamp { year: 2026, month: 11, day: 29, hour: 12, min: 5, sec: 9 };
+        let path = crate::screenshot_name::target(&shots, "gba", "Golden Sun", &stamp);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, b"png").unwrap();
+        let found = scan(&shots);
+        assert_eq!(found.len(), 1, "the player's picture is in the gallery: {found:?}");
+        assert_eq!((found[0].system.as_str(), found[0].game.as_str()), ("gba", "Golden Sun"), "under its system and game (the card's row)");
+        let player = include_str!("../android/src/player.rs");
+        assert!(player.contains("screenshot_name::target(&self.data.join(\"screenshots\")"), "the player names its screenshots as Linux does, in files/screenshots");
+        let view = include_str!("../android/handheld/app_android.rs");
+        assert!(view.contains("std::env::set_var(\"POCKETUI_SCREENSHOTS\", files.join(\"screenshots\"))"), "the view reads the same folder");
+    }
+
     fn scratch(tag: &str) -> crate::testutil::TestDir {
         TestDir::new(&format!("gallery-{tag}"))
     }
@@ -706,6 +732,16 @@ mod tests {
         // X and Y have nothing to act on there.
         assert_eq!((p.press(Button::North, A, B), p.press(Button::West, A, B)), (Out::None, Out::None));
         assert!(!p.armed);
+    }
+
+    /// Android (29.11.2026): no "My shelf as a picture, ready to share" where the picture can't leave the app's folder.
+    #[test]
+    fn android_s_gallery_has_no_shelf_picture_row() {
+        let mut p = Gallery::new(Scope::All, three(), true, (2026, 10, 24), true);
+        p.shelf_picture_row = false;
+        assert!(!p.has_make_row());
+        assert_eq!(p.press(Button::Up, A, B), Out::None, "Up on the first screenshot goes nowhere");
+        assert!(!p.make);
     }
 
     #[test]

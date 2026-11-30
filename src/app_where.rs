@@ -49,6 +49,8 @@ pub(crate) enum Place {
     Gallery,
     /// A save's two versions, over its card.
     Conflicts,
+    /// Automatic older in-game saves, over a game's card.
+    SaveHistory,
     /// The game card, with its mode when it is more than shown ("Delete").
     Card(Option<&'static str>),
     /// The box, open over the card (X on a game, `game_box`).
@@ -178,6 +180,7 @@ fn card_mode(mode: &CardMode) -> Option<&'static str> {
         CardMode::Note(_) => Some("Note"),
         CardMode::Choose { .. } => Some("Choose"),
         CardMode::Delete(_) => Some("Delete"),
+        CardMode::More { .. } => Some("More"),
     }
 }
 
@@ -256,6 +259,7 @@ impl fmt::Display for Place {
             Place::PortPerf => f.write_str("port performance"),
             Place::Gallery => f.write_str("screenshots"),
             Place::Conflicts => f.write_str("save versions"),
+            Place::SaveHistory => f.write_str("older saves"),
             Place::Card(None) => f.write_str("card"),
             Place::Card(Some(mode)) => write!(f, "card:{mode}"),
             Place::Box => f.write_str("box"),
@@ -300,6 +304,7 @@ pub(crate) enum Painter {
     PortPerf,
     Gallery,
     Conflicts,
+    SaveHistory,
     Card,
     Console,
     Series,
@@ -329,6 +334,7 @@ impl Painter {
             Painter::PortPerf => "port perf",
             Painter::Gallery => "gallery",
             Painter::Conflicts => "conflicts",
+            Painter::SaveHistory => "save history",
             Painter::Card => "card",
             Painter::Console => "console",
             Painter::Series => "series",
@@ -360,6 +366,7 @@ impl Place {
             Place::PortPerf => Painter::PortPerf,
             Place::Gallery => Painter::Gallery,
             Place::Conflicts => Painter::Conflicts,
+            Place::SaveHistory => Painter::SaveHistory,
             Place::Card(_) | Place::Box => Painter::Card,
             Place::Console => Painter::Console,
             Place::Series => Painter::Series,
@@ -421,6 +428,9 @@ impl App {
         }
         if self.conflicts_over_card() {
             return Place::Conflicts;
+        }
+        if self.save_history_over_card() {
+            return Place::SaveHistory;
         }
         if let Some(open) = self.card.as_ref().filter(|_| shelf) {
             return if open.card.boxed.is_some() { Place::Box } else { Place::Card(card_mode(&open.card.mode)) };
@@ -615,6 +625,7 @@ impl App {
             Place::PortPerf => self.port_perf_mark().hash(h),
             Place::Gallery => self.gallery_row().hash(h),
             Place::Conflicts => self.conflicts_mark().hash(h),
+            Place::SaveHistory => self.save_history_mark().hash(h),
             Place::Card(_) | Place::Box => {
                 if let Some(open) = &self.card {
                     (open.card.scroll, open.card.mode_mark(), open.card.data.status, &open.card.data.note).hash(h);

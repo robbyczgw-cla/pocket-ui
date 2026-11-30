@@ -24,8 +24,8 @@ The Anbernic handhelds with the H700 chip: **RG35XX** (Plus, SP, H, Pro, 2024), 
   ([Without Wi-Fi](extras.md#without-wi-fi)).
 - **A second card:** every H700 model has a second slot. A card with a `roms` folder in TF2 shows its games within
   seconds ([Second card](copy-games.md#with-a-second-sd-card)).
-- **Plays:** from NES to PlayStation, N64, Dreamcast, DS and PSP. N64, PSP and Dreamcast run on ROCKNIX's emulators, DS on
-  DSperate; PS2, GameCube, Wii and 3DS aren't on H700 ([Game Boy Advance on H700](systems.md#game-boy-advance-on-h700)).
+- **Plays:** from NES to PlayStation, N64, Dreamcast, DS and PSP. N64 and Dreamcast run on ROCKNIX's emulators, DS on
+  DSperate and PSP on PPSSPP in pocket-ui's own player; PS2, GameCube, Wii and 3DS aren't on H700 ([Game Boy Advance on H700](systems.md#game-boy-advance-on-h700)).
 - **Small screen?** Settings → Look → Text size → **Large** gives bigger hints on 640×480.
 - **Lights:** the RG40XX and RG CubeXX RGB rings stay under ROCKNIX's control.
 

@@ -1,7 +1,8 @@
 //! The steps of Android's media volume (`AudioManager`, STREAM_MUSIC), shared by the handheld view's Quick settings row
 //! (`android_controls`) and the device's volume keys in the Android player: Android has few steps (15 is usual, some
-//! devices 25 or 7), so a 5 % press must still move at least one of them (`index_for`). Pure rounding, so a host test
-//! covers it; who asks Android is the caller's.
+//! devices 25 or 7), so a 5 % press must still move at least one of them (`index_for`). With START or HOME held the
+//! player's keys move the brightness instead (`key_moves`, `brightness_key_step`), as on Linux. Pure rounding, so a host
+//! test covers it; who asks Android is the caller's.
 
 /// What the Activity said for the media volume: "index,max,muted", for example "7,15,false".
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -56,9 +57,61 @@ pub fn key_step(now: Levels, up: bool) -> Levels {
     Levels { index: index_for(wish, now), ..now }
 }
 
+/// What a volume key moves with START and HOME as they are held: the brightness, as Linux's combos do
+/// (`quick::Sys::mode_for_volume_key`), else the media volume. Android's player decides it in Java (`VolumeCombo`, the same rule).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeyMoves {
+    Volume,
+    Brightness,
+}
+
+pub fn key_moves(start_held: bool, home_held: bool) -> KeyMoves {
+    if start_held || home_held { KeyMoves::Brightness } else { KeyMoves::Volume }
+}
+
+/// One press on the brightness: the quick settings' step (`system_ctl::STEP`), never under their floor
+/// (`system_ctl::MIN_BRIGHTNESS`: a black screen can't be undone with a pad). The player has no `system_ctl`.
+pub const BRIGHTNESS_STEP: u8 = 5;
+pub const BRIGHTNESS_FLOOR: u8 = 5;
+
+pub fn brightness_key_step(now: u8, up: bool) -> u8 {
+    let now = now.clamp(BRIGHTNESS_FLOOR, 100);
+    if up { now.saturating_add(BRIGHTNESS_STEP).min(100) } else { now.saturating_sub(BRIGHTNESS_STEP).max(BRIGHTNESS_FLOOR) }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// START + Vol in an Android game (29.11.2026): Linux's START + Vol (and HOME + Vol) is the brightness everywhere
+    /// (`quick::Sys::mode_for_volume_key`), Android's player only ever stepped the volume, so the brightness chosen on the shelf
+    /// could not be changed in a game. No test compared the player's volume keys with Linux's combos. The player's keys move
+    /// what Linux's move, by the same step and floor, and the shelf gets the level back.
+    #[test]
+    fn start_or_home_with_a_volume_key_is_the_brightness_in_android_s_player() {
+        assert_eq!(key_moves(false, false), KeyMoves::Volume, "Vol alone: the volume");
+        assert_eq!(key_moves(true, false), KeyMoves::Brightness, "START + Vol");
+        assert_eq!(key_moves(false, true), KeyMoves::Brightness, "HOME + Vol");
+        assert_eq!((BRIGHTNESS_STEP, BRIGHTNESS_FLOOR), (crate::system_ctl::STEP, crate::system_ctl::MIN_BRIGHTNESS), "Linux's step and floor");
+        assert_eq!(brightness_key_step(50, true), 55);
+        assert_eq!(brightness_key_step(50, false), 45);
+        assert_eq!(brightness_key_step(98, true), 100, "never above 100");
+        assert_eq!(brightness_key_step(7, false), BRIGHTNESS_FLOOR, "never a black screen");
+        assert_eq!(brightness_key_step(0, true), 10, "an unreadable 0 starts at the floor");
+        // Which key is held is PlayerActivity's (`VolumeCombo`, its cases a JVM test: scripts/android/test/VolumeComboTest.java),
+        // decided before the media volume's own checks; the step is this file's.
+        let player = include_str!("../android/src/player.rs");
+        let keys = &player[player.find("fn Java_xyz_pocketui_app_PlayerActivity_nativeBrightnessKey").expect("the player's brightness keys")..];
+        let keys = &keys[..keys.find("\n}\n").unwrap()];
+        assert!(keys.contains("brightness_key_step(") && keys.contains("combo_used()") && keys.contains("p.brightness = Some(pct)"), "steps from its own last level, HOME no tap");
+        let activity = include_str!("../android/java/xyz/pocketui/app/PlayerActivity.java");
+        let combo = activity.find("if(ready&&volumeCombo.brightness())").expect("the combo goes to the brightness");
+        assert!(combo < activity.find("audio.isVolumeFixed()").unwrap(), "before the media volume's checks");
+        assert!(activity.contains("if(!focused)volumeCombo.reset()") && activity.contains("onPause(){volumeCombo.reset()"), "no key stays held over a lost focus");
+        assert!(activity.contains("public String setBrightness(String percent,String keep)") && activity.contains("ATOMIC_MOVE"), "the player sets its window and hands the level back whole");
+        let shelf = include_str!("../android/java/xyz/pocketui/app/PocketActivity.java");
+        assert!(shelf.contains("adoptGameBrightness()"), "the shelf takes the game's level when it is back");
+    }
 
     fn at(index: u32, max: u32) -> Levels {
         Levels { index, max, muted: false }

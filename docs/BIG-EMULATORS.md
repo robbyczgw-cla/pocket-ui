@@ -416,6 +416,105 @@ binding still answers to its own button when no stick click is held. It failed b
 Not guarded: the player's own `custom.ini` Wiimote profile. With `wii_controller_profile=custom` the Wii page presses
 no hotkey at all; every change applies by restart (`hotkey_profile` → None).
 
+### Options for PSP on PPSSPP on its own (2026-11-29)
+Found on the RG556 with GTA: Vice City Stories: every game needs pocket-ui's Options, and its page was empty. PPSSPP on its own
+(`psp.emulator=ppsspp`, core `ppsspp-sa`) is not one of the emulators `standalone` drives: no states, Quit closes its
+window, the game saves itself. It gets only the Options page: `Emu::Ppsspp` exists for `emu_settings` and the This game
+page, but `Emu::detect` never returns it (`emu_settings::options_emu` does). The pause menu builds the page with
+`Menu::for_game` when no standalone session runs, and commits it on Continue and on the generic Quit.
+Read from the sources ROCKNIX 20261001 builds: PPSSPP v1.20.2 `afbc66a3` (`Core/Config.cpp`, `Core/HLE/sceDisplay.cpp`,
+`Core/ConfigValues.h`) and `start_ppsspp.sh`, which rewrites its keys in `PSP/SYSTEM/ppsspp.ini` on every start.
+- **Every row applies at the next start** (`Live::NextStart`, as Xbox): PPSSPP has no settings channel while it runs,
+  and without our states a restart would lose the moment.
+- **ROCKNIX's keys** (the script writes them, unset means its default): Resolution `internal_resolution` (2, 3, 4,
+  else 1 → InternalResolution), Show FPS `show_fps` (1 → iShowStatusFlags 2, the FPS_COUNTER bit), CPU clock
+  `clock_speed` (222, 333, else 0: the game's own). The RG556 card's script clamps the resolution to the scan-out size
+  after that (`scanout_internal_scale`).
+- **pocket-ui's keys, written before the script on every start** (`ppsspp_launch_config`, `ppsspp_launch_cfg`; unset: what
+  ROCKNIX's ini for the device in /usr/config has, FrameSkip 3 on H700/RK3326/RK3399, 1 on RK3566, 0 elsewhere, and the page
+  shows that; so one game's choice never stays for the next): Frame skip `pocket_frame_skip` (0, auto,
+  1, 2) and Screen scaling `pocket_screen_scaling` (aspect, fullscreen, integer). The script's `sed '/^Key =/c\'` only
+  replaces lines that exist, so its keys are added first where the ini lacks them (ROCKNIX's RK3588 ini has no
+  iShowStatusFlags; CPUSpeed lives in `[CPU]`). The launch hook gets PPSSPP from `emu_settings::launch_emu` (no session). ROCKNIX's own `auto_frame_skip=1` alone does nothing: PPSSPP skips only while FrameSkip is above 0
+  (`DoFrameTiming`: `doFrameSkip = iFrameSkip != 0`; auto then skips up to iFrameSkip frames), and ROCKNIX's ini has
+  FrameSkip 0. So When slow writes FrameSkip 2 and sets the game's `auto_frame_skip` (the script turns AutoFrameSkip on
+  from it); Off and Skip N set it to 0 where get_setting would find another value (game, platform, `system.`, bare key,
+  `global.`). FrameSkipType is not read by 1.20.2. DisplayStretch / DisplayIntegerScale moved to
+  `[DisplayLayout.Landscape]` in 1.18+; `[Graphics]` is read only while that section is missing, so they are written
+  where PPSSPP reads them.
+- **Left out:** Game rumble (the PSP has no motor; PPSSPP's SDL build sends no rumble), Renderer (the H700 build has
+  OpenGL only; `graphics_backend` unset is what ROCKNIX built the image for), Performance (needs a `standalone` session),
+  VSync and Skip buffer effects (the latter turns auto frame skip off, `UseAutoFrameSkip`). A game with PPSSPP's own
+  game-specific config (`PSP/SYSTEM/<ID>_ppsspp.ini`, made in PPSSPP's menu) keeps those values: they win over ppsspp.ini,
+  and the page doesn't know (it would need the disc's ID). The RG556 card's script clamps the resolution to its scan-out
+  size after ours, so 4x there can play as less while the page says 4x. Sol review 29.11.: both left as notes.
+- **Before PPSSPP's first start** there is no ppsspp.ini (the script copies ROCKNIX's): Frame skip and Screen scaling
+  apply from the second start; the ROCKNIX keys from the first.
+- **Other standalone emulators:** see the next section. Cemu, RPCS3 and Vita3K are guests (`standalone::guest`).
+
+### Options for the other emulators on their own (2026-11-30)
+Every game gets pocket-ui's Options (29.11.). DuckStation, Mupen64Plus and Flycast join PPSSPP as
+`Emu::OptionsOnly(OptionsOnly::…)`: a page and This game rows, no session (`Emu::detect` never returns them), every row a key
+ROCKNIX's start script reads, applied at the next start (`at_next_start`), the first choice what the script does without
+the key. `emu_settings::options_emu` maps (system, emulator) → table; only one system each (`psx`, `n64`, `dreamcast`: the
+table's platform is the key prefix, so naomi/atomiswave on Flycast would need tables of their own). Checked against what
+ROCKNIX 20261001 builds, and the values ROCKNIX's own `es_features.cfg` offers:
+- **DuckStation 0.1-10998** (AppImage; `src/core/settings.cpp` at tag v0.1-10998): `[GPU] Renderer` Vulkan/OpenGL/Software
+  (`ParseRendererName`), `ResolutionScale` uint, `[Display] AspectRatio` "4:3", "16:9", "Stretch To Fill"
+  (`ParseDisplayAspectRatio`), `ShowFPS` bool. start_duckstation.sh: unset `graphics_backend` is **Software**, unset scale 1,
+  aspect 4:3. Rows: Renderer (Software, OpenGL; Vulkan left out, not every image has it), Resolution 1x-5x (only with OpenGL),
+  Aspect ratio, Show FPS. ROCKNIX's settings.ini templates have every line the script's sed needs.
+- **Mupen64Plus**: the script passes everything as `--set` on the command line, no file of ours. `video_plugin` unset = Rice;
+  `internal_resolution` only reaches GLideN64's UseNativeResolutionFactor, and unset is `atoi("")` = 0 (ui-console
+  `SetConfigParameter`), which GLideN64 draws at the window's size (`DepthBuffer.cpp`): the first choice "Screen" stores 0.
+  `game_aspect_ratio` fullscreen else 4:3; `show_fps` "true". Left out: core and RSP plugin, controller pak, input profile,
+  GLideN64 profile (accuracy knobs; Runs on and the emulator's own menu keep them).
+- **Flycast** `5aa091fd` (`core/cfg/option.cpp`): `rend.Resolution` (default 480), `rend.WideScreen`, `rend.SuperWideScreen`,
+  `pvr.AutoSkipFrame` (0, 1, 2), `rend.ShowFPS`, all in `[config]`. Frame skip's key is `auto_frame_skipping` (what ES
+  writes; start_flycast.sh reads it from ROCKNIX 20261101 on, `d74fde77e0`); 20261001's script read `auto_frame_skip`, so a
+  choice is written under both (`ES_MIRRORS`; RG556 device test 30.11.: the old key alone did nothing). start_flycast.sh's sed only replaces existing lines, and
+  ROCKNIX's SM8550 emu.cfg has no WideScreen/SuperWideScreen/ShowFPS lines (H700's has no `[config]` at all): without them
+  ROCKNIX's own keys did nothing there. `flycast_launch_config` adds the missing lines with Flycast's defaults before each
+  start. Renderer left out (`@GRENDERER@` per image). Per-game sections Flycast writes itself (`[<game id>]`) win, except
+  `config.rend.Resolution`: ROCKNIX's unanchored `/rend.Resolution =/` rewrites that line too (upstream). Before Flycast's very
+  first start there is no emu.cfg (the script copies ROCKNIX's): the rows apply from the second start (Sol, 30.11.).
+  Super wide is the screen's own shape (4:3 on a 4:3 handheld), On is 16:9. A game Flycast forces to full framebuffer emulation (Densha de Go! 2)
+  ignores Resolution and Widescreen. With Rice, Show FPS shows only where the GL
+  driver draws ROCKNIX's HUD.
+- **melonDS** `906e9ebb`: ROCKNIX deletes melonDS.toml before every start, so melonDS loads melonDS.ini as its legacy file
+  (`Config::LoadLegacyFile`), which the script rewrites. Its `[ "$X" > "0" ]` tests are redirections (always true): unset
+  `internal_resolution` and `screen_orientation` are written as empty `GL_ScaleFactor=` / `ScreenLayout=`, which the legacy
+  reader skips (`sscanf` < 2), so melonDS's defaults apply: scale 1 and layout Natural (0, top above bottom), not the ini's
+  Horizontal. The first choices store exactly those. From ROCKNIX 20261101 on the Layout test is `[ -n "$X" ] && [ "$X" != "0" ]`
+  and the else branch writes ScreenLayout=2: unset (and `0`) play side by side. So Stacked stores Vertical (1, top above
+  bottom on both versions) and the page shows, for a game without a choice, what the card's `/usr/bin/start_melonds.sh` plays
+  (`melonds_unset_layout`; RG556 device test 30.11.). Rows: Renderer (Software, OpenGL classic; compute left out, GL 4.3),
+  Resolution 1x-5x, Screen sizes (ScreenSizing 0, 1, 2, 4, 5), Layout (ScreenLayout 1, 2, 3), Swap screens. On a two-screen
+  handheld (`DEVICE_HAS_DUAL_SCREEN`, only the parked RG DS) ROCKNIX's unset path is a second window (`enable_second_screen`,
+  whose `sed '/x/d$ a …'` lines sed rejects) with its own swap handling; a chosen Screen sizes or Swap screens takes the
+  one-window path instead (Even with Swap on: ScreenSizing 4 + ScreenSwap 1, unset: 5). pocket-ui doesn't know the device has
+  two screens, so leave both rows unset there (Sol, 30.11.).
+- **Gopher64** `ca4a20f5` (`src/ui/config.rs`): config.json `video.upscale` (u32), `integer_scaling`, `widescreen`, `crt`,
+  `emulation.overclock`; the script rewrites them on every start (1 and false unset); the template has every line.
+- **xemu** `cbffb57d` (config_spec.yml): `display.quality.surface_scale`, `display.ui.aspect_ratio` (native, auto, 4x3,
+  16x9), `display.ui.fit` (center, scale, stretch, and `integer` from ROCKNIX's patch 002-integer-scaling, which the script
+  writes when unset: the first choice). Native stores ES's `2`. Show FPS is `GALLIUM_HUD=simple,fps` (Mesa only).
+- **DSperate** v2.0.1 on its own (`dsperate-sa`; `src/frontend/sdl/main.cpp` arguments, `config/default.ini`): the script turns
+  the keys into flags in one bash array (--frameskip, --integer-scale, --linear, --aa); no Speed hack row: ROCKNIX 20261101
+  (DSperate 3.0.1) reads no `speed_hack` and the binary has no --cpu-uc (RG556 device test 30.11.); unset adds none, so dsperate.ini decides: ROCKNIX's has `layout = horizontal` on every
+  image, the rest are DSperate's defaults. A player's own edit of dsperate.ini is what plays while unset, though the page
+  shows the first choice. LCD grid, chunky pixels, VSync and autosave left out (looks, and pocket-ui's own Continue).
+  Known limits (Sol, 30.11.): ROCKNIX passes no "off" flags, so a feature switched on in DSperate's own per-game settings
+  stays on when the page says Off. No Layout row: ROCKNIX's `nds["<file>"].screen_layout` is melonDS's Screen sizes too
+  (numbers there, names here), so writing it would wipe the other emulator's choice for that game; and no Main screen row,
+  which only matters in the single, picture-in-picture and big + small layouts, not in ROCKNIX's side by side. Frame skip
+  follows DSperate's frameskip_mode (adaptive by default: only while behind).
+- **No page:** Supermodel: start_supermodel.sh passes `"${OPTIONS}"` as one quoted argument (" -fullscreen -res=…"), which
+  Supermodel's parser takes for a ROM name, so none of ROCKNIX's per-game keys reach it (Sol, 30.11.); a page would promise
+  what doesn't happen. Gopher64's script
+  rewrites lines of its pretty-printed JSON; a config.json written compact or sorted would defeat it (Gopher64 itself writes
+  the pretty layout).
+
 ### Device test (to run; the device was not used for this)
 PS2, Burnout 3 or SSX Tricky:
 1. HOME → Options shows 2x · Vulkan · Off · 4:3 · Off · Advanced….

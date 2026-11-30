@@ -215,6 +215,7 @@ fn the_hold_to_toggle_row_is_visible_with_its_default_on_every_panel() {
         core: "Test".into(), rom: "/storage/roms/gbc/uCity.gbc".into(),
         categories: Vec::new(), options: Vec::new(),
         controls: pocket_ui::controls::Mapping::defaults("gbc").to_file(Vec::new()),
+        ..Default::default()
     };
     assert!(file.write(&pocket_ui::core_options::file_path(&data, "gbc")));
     for size in ["640x480", "1024x768", "1240x1080", "1920x1080"] {
@@ -436,7 +437,7 @@ fn the_update_notice_views_are_whole_in_every_language_size_and_style() {
     // The words themselves, English: the page offers the version with its notes, the question, the charger and the switch.
     let say = |state: &str| card.screen_styled(state, "1024x768", "en", "normal", "barlow").0.split_whitespace().collect::<Vec<_>>().join(" ");
     let ready = say("updates:ready");
-    for want in ["Install pocket-ui 99.0.0", "Check again", "Check for updates automatically", "On", "Update notice:"] {
+    for want in ["Install pocket-ui 99.0.0", "Check again", "Check for updates automatically", "Send anonymous device model and version", "On", "Update notice:"] {
         assert!(ready.contains(want), "{want}: {ready}");
     }
     let confirm = say("updates:confirm");

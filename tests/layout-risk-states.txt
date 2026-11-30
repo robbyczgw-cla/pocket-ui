@@ -70,3 +70,8 @@ sync:paused-unknown
 crate:3
 crate:3:pick:2
 crate:0:ask
+# Automatic battery-save history (`app_save_history`): empty state, list, armed confirm, and More sheet entry.
+save-history:empty
+save-history:list
+save-history:confirm
+save-history:more

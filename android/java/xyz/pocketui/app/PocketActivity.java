@@ -612,6 +612,20 @@ abstract class PocketBase extends NativeActivity {
     protected boolean ownsBrightness() { return false; }
     private static final int MIN_BRIGHTNESS = 5;
     private int storedBrightness() { return getSharedPreferences("handheld", MODE_PRIVATE).getInt("brightness", -1); }
+    /** START/HOME + Vol in a game from this view changed the brightness (PlayerActivity.setBrightness, another process): it is
+     *  the shelf's now too, as on Linux, where the brightness is the device's. Read once when this view is back, then gone. */
+    private void adoptGameBrightness() {
+        java.io.File file = new java.io.File(getFilesDir(), PlayerActivity.GAME_BRIGHTNESS);
+        if (!file.exists()) return;
+        int value;
+        try {
+            value = Integer.parseInt(new String(java.nio.file.Files.readAllBytes(file.toPath()), java.nio.charset.StandardCharsets.US_ASCII).trim());
+        } catch (java.io.IOException e) { android.util.Log.w(TAG, "game brightness: " + e.getMessage()); return; }
+        catch (RuntimeException e) { value = -1; }
+        // Kept before the file goes (commit, not apply): a level read is never lost; rubbish is dropped.
+        if (value >= MIN_BRIGHTNESS && value <= 100 && !getSharedPreferences("handheld", MODE_PRIVATE).edit().putInt("brightness", value).commit()) return;
+        if (!file.delete()) android.util.Log.w(TAG, "game brightness: file stays");
+    }
     private void applyBrightness(int percent) {
         android.view.WindowManager.LayoutParams attrs = getWindow().getAttributes();
         attrs.screenBrightness = percent < 0 ? android.view.WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE : Math.max(MIN_BRIGHTNESS, Math.min(100, percent)) / 100f;
@@ -761,12 +775,27 @@ abstract class PocketBase extends NativeActivity {
         if(!file.canRead())return "Can't read "+path;
         final Intent intent;
         try{intent=EmulatorIntents.createForPath(this,file,profile,pkg);}catch(Exception e){return String.valueOf(e.getMessage());}
+        // The game still running there (after "Back to the shelf") comes to the front instead of a new start over it (RunningGame).
+        final String app=intent.getComponent()==null?"":intent.getComponent().getPackageName(),path0=file.getAbsolutePath();
+        final File last=new File(getFilesDir(),"last-app-game-"+app); // per app: a game in another app between them keeps it
+        final String boot=Integer.toString(android.provider.Settings.Global.getInt(getContentResolver(),android.provider.Settings.Global.BOOT_COUNT,-1));
+        final String before=readSmall(last),game=RunningGame.after(before,app,path0,boot);
+        intent.setFlags(RunningGame.flags(intent.getFlags(),before,app,path0,boot));
         final int turn;
         synchronized(handOver){if(!launching.compareAndSet(false,true))return "Already opening a game";turn=launchTurn;launchFailed=false;}
         // The playing note (with a new launch id) before the start: a pause-menu press for the game before is stale from here on.
         // Not started here is said on the shelf (`appStartFailed`), never only in the log (lead 27.11.2026).
-        whenReleased(turn,()->{try{if(!Extras.gameStarted(this,intent.getComponent()==null?null:intent.getComponent().getPackageName())){android.util.Log.w(TAG,"launchApp: storage refused the launch note, not started");appStartFailed("storage");return;}startActivity(intent);}catch(Exception e){Extras.gameEnded(this);android.util.Log.w(TAG,"launchApp: "+e);appStartFailed("open");}finally{launching.set(false);}});
+        whenReleased(turn,()->{try{if(profile.startsWith("retroarch:")&&!EmulatorIntents.readsSharedFiles(this,app)){android.util.Log.w(TAG,"launchApp: "+app+" can't read files by path");appStartFailed("files");return;}if(!Extras.gameStarted(this,intent.getComponent()==null?null:intent.getComponent().getPackageName())){android.util.Log.w(TAG,"launchApp: storage refused the launch note, not started");appStartFailed("storage");return;}startActivity(intent);writeSmall(last,game);}catch(Exception e){Extras.gameEnded(this);android.util.Log.w(TAG,"launchApp: "+e);appStartFailed("open");}finally{launching.set(false);}});
         return "";
+    }
+    /** A small note file, "" when it is missing or unreadable. */
+    private static String readSmall(File f){
+        try{return new String(java.nio.file.Files.readAllBytes(f.toPath()),java.nio.charset.StandardCharsets.UTF_8);}catch(IOException|RuntimeException e){return "";}
+    }
+    /** Best effort: without the note the next start of the same game is a new start, as before. */
+    private static void writeSmall(File f,String text){
+        try(java.io.FileOutputStream out=new java.io.FileOutputStream(f)){out.write(text.getBytes(java.nio.charset.StandardCharsets.UTF_8));}
+        catch(IOException|RuntimeException e){android.util.Log.w(TAG,"launchApp: last game not kept: "+e);}
     }
     /** `launchApp`'s start failed after it said "": why, in a word for the handheld view (`android_handheld::app_start_failed`,
      *  file `app-start-error`), which watches `launchFailed` after the start's scene and ends the start with that sentence. */
@@ -964,6 +993,8 @@ abstract class PocketBase extends NativeActivity {
         return super.onGenericMotionEvent(event);
     }
     @Override protected void onResume() {
+        // The game's brightness first: the native side reads the levels again when it hears of the resume (`brightness_changed_elsewhere`).
+        if (ownsBrightness()) adoptGameBrightness();
         super.onResume();
         immersive();
         if (ownsBrightness() && storedBrightness() >= 0) applyBrightness(storedBrightness());

@@ -16,7 +16,9 @@ const PAGE = path.join(ROOT, "src", "web", "page");
 const I18N = path.join(ROOT, "assets", "i18n");
 const LANGS = ["en", "de", "es", "fr", "it", "pt"];
 
-const INDEX_HTML = fs.readFileSync(path.join(PAGE, "index.html"), "utf8");
+// The page as served on every host but dArkOS (src/web/assets.rs::index fills the Upload tab in).
+const INDEX_HTML = fs.readFileSync(path.join(PAGE, "index.html"), "utf8")
+  .replace("{{upload_tab}}", '<a href="#/upload" data-tab="upload">Upload</a>');
 const APP_CSS = fs.readFileSync(path.join(PAGE, "app.css"), "utf8");
 const MEDIA_CSS = fs.readFileSync(path.join(PAGE, "media-update.css"), "utf8");
 const APP_JS = fs.readFileSync(path.join(PAGE, "app.js"), "utf8");

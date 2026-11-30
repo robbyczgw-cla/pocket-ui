@@ -192,6 +192,8 @@ pub(crate) struct PowerMenu {
     pub ctx: crate::power_menu::Context,
     /// The battery at the top, as it was when the menu opened (`power_menu::battery_now`, from memory).
     pub battery: BatteryLine,
+    /// The power key has been held long enough: letting go runs the selected entry (`power_key`).
+    pub armed: bool,
 }
 
 pub(crate) enum Screen {
@@ -218,6 +220,9 @@ struct Observe {
 
 pub struct Sys {
     pub(crate) hw: SharedHw,
+    /// Android: a game moved the brightness (`brightness_changed_elsewhere`): the level shown may be old, so the next step reads
+    /// the window's level first. The row stays meanwhile (an empty panel crashed the view, device test 29.11.2026).
+    brightness_stale: bool,
     /// The Wi-Fi as every screen sees it (`net_state`): the Wi-Fi row reads it, the Settings page reads it too.
     net: Arc<NetState>,
     /// Keeps the subscription to `net` alive; it copies the radio into `polled` after every change.
@@ -290,6 +295,9 @@ pub struct Sys {
     shutdown: Option<std::sync::Arc<dyn Fn(PowerAction) + Send + Sync>>,
     /// The power menu was closed by B or the power button (reported once through `Out`).
     power_cancelled: bool,
+    /// pocket-ui has the power key (`Sleep::power_key_ours`): in the power menu a short press is the next entry, a long one
+    /// runs it, and the hint bar says so. The app keeps it current while the menu is open.
+    pub power_key_steps: bool,
     /// "Back to EmulationStation" was chosen, reported once through `Out`.
     leave_asked: bool,
     /// The UTC offsets of the zones the time page lists, filled by the worker (`load_offsets`); painting only looks.
@@ -385,6 +393,7 @@ impl Sys {
             over_game: false,
             observe: None,
             levels: Levels::default(),
+            brightness_stale: false,
             volume_cap: None,
             kids_rocknix_keys: None,
             persist_at: None,
@@ -403,6 +412,7 @@ impl Sys {
             osd_lost: false,
             shutdown: None,
             power_cancelled: false,
+            power_key_steps: !cfg!(target_os = "android"),
             leave_asked: false,
             offsets: Arc::new(Mutex::new(HashMap::new())),
             now_unix: unix_now(),
@@ -525,7 +535,7 @@ impl Sys {
             Screen::Time(TimePage::Zones { heading, sel, .. }) => (4u8, heading, sel).hash(&mut h),
             Screen::Time(TimePage::Search(kb)) => (5u8, &kb.text, kb.row, kb.col, kb.shift, kb.symbols).hash(&mut h),
             Screen::Time(TimePage::SetClock(p)) => (7u8, p).hash(&mut h),
-            Screen::Power(m) => (6u8, m.sel).hash(&mut h),
+            Screen::Power(m) => (6u8, m.sel, m.armed, self.power_key_steps).hash(&mut h),
         }
         (self.view.wifi, self.view.bluetooth, self.look.warmth, self.look.contrast).hash(&mut h);
         h.finish()
@@ -664,7 +674,10 @@ impl Sys {
         }
         let step = move |v: u8| (v as i32 + dir * STEP as i32).clamp(MIN_BRIGHTNESS as i32, 100) as u8;
         self.persist_at = Some(now + PERSIST_AFTER);
-        let Some(v) = self.brightness_now(now) else {
+        // A level from before a game moved it: read where it is now, off this thread, and step from there; every press does,
+        // until a fresh level is in (`take_polled`), so a second press never steps from the old one (Sol review).
+        let known = if self.brightness_stale { None } else { self.brightness_now(now) };
+        let Some(v) = known else {
             let (hw, polled) = (self.hw.clone(), self.polled.clone());
             self.spawn("brightness-unknown", move || {
                 let next = step(hw.brightness().unwrap_or(50));
@@ -764,7 +777,8 @@ impl Sys {
 
     fn step_volume(&mut self, dir: i32, now: Instant) -> Option<u8> {
         let cap = self.volume_cap.unwrap_or(100);
-        let step = move |v: u8| ((v as i32 + dir * STEP as i32).clamp(0, 100) as u8).min(cap);
+        let fine = crate::device::current().fine_volume_steps();
+        let step = move |v: u8| crate::system_ctl::volume_step(v, dir, fine).min(cap);
         let (hw, polled) = (self.hw.clone(), self.polled.clone());
         #[cfg(feature = "brick")]
         if self.brick_slider {
@@ -916,6 +930,19 @@ impl Sys {
 
     /// One step (or one look) of `mode`. `first`: the key just went down.
     fn apply_mode(&mut self, mode: Mode, dir: i32, ctx: &Ctx, now: Instant, first: bool) {
+        if matches!(mode, Mode::Act(What::Brightness) | Mode::Observe(What::Brightness))
+            && !crate::system_ctl::brightness_available()
+        {
+            // START + Volume can still dim the picture itself without a backlight percentage.
+            if self.step_dim(dir, Some(MIN_BRIGHTNESS), ctx.game) {
+                if self.look.dim == 0 {
+                    self.osd = None;
+                } else {
+                    self.show(self.brightness_data(MIN_BRIGHTNESS), ctx, now);
+                }
+            }
+            return;
+        }
         match mode {
             Mode::Act(What::Volume) => match self.step_volume(dir, now) {
                 Some(v) => self.show(Data::percent("Volume", v), ctx, now),
@@ -1086,6 +1113,10 @@ impl Sys {
             return false;
         }
         self.seen = p.seq;
+        // Read after the game handed its level back (the levels are read on a thread after this mark): it is the level now.
+        if p.brightness.is_some() {
+            self.brightness_stale = false;
+        }
         self.view = p;
         true
     }
@@ -1253,11 +1284,13 @@ impl Sys {
                     under: Box::new(Screen::Quick { sel }),
                     ctx: Default::default(),
                     battery: demo_battery(),
+                    armed: false,
                 });
             }
             // `power-game`: opened in a game (the lines say the game is saved); `power-nobattery`: no level read;
             // `power-loading`: the battery history not read yet; `power-charging`.
-            "power" | "power-noboot" | "power-game" | "power-nobattery" | "power-loading" | "power-charging" => {
+            // `power-held`: the power key held in the menu, "Let go to confirm" under the selected entry.
+            "power" | "power-noboot" | "power-game" | "power-nobattery" | "power-loading" | "power-charging" | "power-held" => {
                 use crate::battery_estimate::Estimate;
                 let battery = match name {
                     "power-nobattery" => crate::power_menu::battery_line(None, true, None),
@@ -1271,6 +1304,7 @@ impl Sys {
                     under: Box::new(Screen::Closed),
                     ctx: crate::power_menu::Context { game: name == "power-game", ram_booted: false },
                     battery,
+                    armed: name == "power-held",
                 })
             }
             "time" | "time-wrong" | "time-wrong-wifi" | "time-unsynced" | "time-set" | "time-set-wrong" | "time-hand" | "regions" | "zones"
@@ -1378,7 +1412,7 @@ impl Sys {
         let ctx = crate::power_menu::Context { game: game || self.over_game, ram_booted: self.ram_booted() };
         let under = Box::new(std::mem::replace(&mut self.screen, Screen::Closed));
         self.held = None;
-        self.screen = Screen::Power(PowerMenu { sel: 0, choices, under, ctx, battery: crate::power_menu::battery_now() });
+        self.screen = Screen::Power(PowerMenu { sel: 0, choices, under, ctx, battery: crate::power_menu::battery_now(), armed: false });
     }
 
     pub fn power_menu_open(&self) -> bool {
@@ -1393,28 +1427,63 @@ impl Sys {
         }
     }
 
+    /// The power key in the open power menu (`powerkey::MenuKey`, from `Sleep::take_menu_key`): for when the pad
+    /// gives nothing (RG556 29.11.2026, InputPlumber behind a hung PMIC). A short press moves to the next entry, held it
+    /// arms the selected one, letting go runs it. Nothing without an open menu.
+    pub fn power_key(&mut self, key: crate::powerkey::MenuKey, now: Instant) -> Out {
+        let Screen::Power(m) = &mut self.screen else { return Out::default() };
+        let n = m.choices.len();
+        match key {
+            crate::powerkey::MenuKey::Next => {
+                m.sel = (m.sel + 1) % n;
+                m.armed = false;
+            }
+            crate::powerkey::MenuKey::Held => m.armed = true,
+            // Only what "Let go to confirm" shows runs: a pad move took it back, or the hold began in another menu.
+            crate::powerkey::MenuKey::Run if m.armed => self.power_run(now),
+            crate::powerkey::MenuKey::Run => {}
+            // Held long enough, let go before the prompt could show (a busy moment): what is selected runs.
+            crate::powerkey::MenuKey::RunLate => self.power_run(now),
+        }
+        Out { consumed: true, leave: std::mem::take(&mut self.leave_asked), ..Out::default() }
+    }
+
+    /// The held power key no longer counts (the device slept): "Let go to confirm" goes away.
+    pub fn disarm_power(&mut self) {
+        if let Screen::Power(m) = &mut self.screen {
+            m.armed = false;
+        }
+    }
+
+    /// Runs the selected entry of the open power menu (A, or the power key let go after holding it).
+    fn power_run(&mut self, now: Instant) {
+        let Screen::Power(m) = &mut self.screen else { return };
+        let n = m.choices.len();
+        let action = m.choices[m.sel.min(n - 1)].action();
+        self.close();
+        if let Some(action) = action {
+            self.run_power(action, now);
+        } else {
+            self.leave_asked = true;
+        }
+    }
+
     fn power_press(&mut self, b: Button, now: Instant) {
         let Screen::Power(m) = &mut self.screen else { return };
         let n = m.choices.len();
+        // Any other button takes the held power key's "let go to confirm" back.
+        m.armed = false;
         match b {
             Button::Up => m.sel = (m.sel + n - 1) % n,
             Button::Down => m.sel = (m.sel + 1) % n,
-            // The power button again, like B, closes the menu.
+            // B closes the menu; so does the power button where it is not ours (`power_key` has it where it is).
             b if b == CANCEL || b == Button::Power => {
                 let Screen::Power(m) = std::mem::replace(&mut self.screen, Screen::Closed) else { return };
                 self.screen = *m.under;
                 self.held = None;
                 self.power_cancelled = true;
             }
-            b if b == CONFIRM => {
-                let action = m.choices[m.sel.min(n - 1)].action();
-                self.close();
-                if let Some(action) = action {
-                    self.run_power(action, now);
-                } else {
-                    self.leave_asked = true;
-                }
-            }
+            b if b == CONFIRM => self.power_run(now),
             _ => {}
         }
     }
@@ -1673,7 +1742,7 @@ impl Sys {
         let mut rows = Vec::new();
         // From the background's look only (`Polled`); before the first one every row is there, with "…".
         let unknown = self.view.seq == 0;
-        if unknown || self.view.brightness.is_some() {
+        if (unknown || self.view.brightness.is_some()) && crate::system_ctl::brightness_available() {
             rows.push(Row::Brightness);
         }
         rows.push(Row::Volume);
@@ -1700,14 +1769,14 @@ impl Sys {
         let mut rows = Vec::new();
         // From the background's look only (`Polled`); before the first one every row is there, with "…".
         let unknown = self.view.seq == 0;
-        if unknown || self.view.brightness.is_some() {
+        if (unknown || self.view.brightness.is_some()) && crate::system_ctl::brightness_available() {
             rows.push(Row::Brightness);
         }
         rows.push(Row::Volume);
-        if unknown || self.view.wifi.is_some() {
+        if !crate::device::no_own_wifi() && (unknown || self.view.wifi.is_some()) {
             rows.push(Row::Wifi);
         }
-        if (unknown || self.view.bluetooth.is_some()) && !{ #[cfg(feature = "brick")] { crate::device::brick() } #[cfg(not(feature = "brick"))] { false } } {
+        if !crate::device::brick() && !crate::device::hides_here("bluetooth") && (unknown || self.view.bluetooth.is_some()) {
             rows.push(Row::Bluetooth);
         }
         rows.extend(self.profiles.rows().into_iter().map(|w| match w {
@@ -1737,6 +1806,13 @@ impl Sys {
     fn quick_press(&mut self, b: Button, ctx: &Ctx, now: Instant) {
         let rows = self.rows();
         let Screen::Quick { sel } = &mut self.screen else { return };
+        // No row at all (Android before it answers for either level): B and HOME still close the panel.
+        if rows.is_empty() {
+            if b == CANCEL || b == Button::Mode {
+                self.close();
+            }
+            return;
+        }
         *sel = (*sel).min(rows.len() - 1);
         match b {
             Button::Up => *sel = (*sel + rows.len() - 1) % rows.len(),
@@ -1777,6 +1853,13 @@ impl Sys {
         self.levels.volume = None;
         self.view.volume = None;
         self.polled.lock().unwrap().volume = None;
+    }
+
+    /// Android: a game from this view moved the brightness (START or HOME + Vol in the player, which hands its level back):
+    /// the shelf's next START + Vol steps from that level, not from the one it knew before the game.
+    pub fn brightness_changed_elsewhere(&mut self) {
+        self.levels.brightness = None;
+        self.brightness_stale = true;
     }
 
     /// Settings shows the Brightness or Volume row: one background look at the levels when the last is older than the
@@ -1891,6 +1974,11 @@ impl Sys {
     /// From the background's first look (`Polled`): false until then.
     pub(crate) fn ram_booted(&self) -> bool {
         self.view.ram_booted == Some(true)
+    }
+
+    #[cfg(feature = "brick")]
+    pub fn show_sleep_failure(&mut self, now: Instant) {
+        self.message = Some(("Sleep failed. Still on.".into(), now + Duration::from_secs(8)));
     }
 
     fn run_power(&mut self, action: PowerAction, now: Instant) {
@@ -2272,6 +2360,35 @@ mod tests {
         tap(&mut s, Button::VolUp, &SHELF, later);
         s.take_polled();
         assert_eq!(hw.volume(), Some(shelf_saw + 35), "Vol+ after the game went up from the game's level");
+    }
+
+    /// Android (29.11.2026): START + Vol in the player set the brightness to 70 % while the shelf knew 40 %; back on the shelf
+    /// START + Vol+ went to 45 % (Sol review). It must step from the game's level.
+    #[test]
+    fn a_brightness_key_after_the_brightness_moved_elsewhere_steps_from_where_it_is() {
+        let (mut s, hw) = sys();
+        let now = Instant::now();
+        key(&mut s, Button::Start, true, &SHELF, now);
+        tap(&mut s, Button::VolUp, &SHELF, now);
+        key(&mut s, Button::Start, false, &SHELF, now);
+        s.take_polled();
+        let shelf_saw = hw.brightness().unwrap();
+        hw.set_brightness(shelf_saw - 30);
+        s.brightness_changed_elsewhere();
+        // The row stays while the level is looked up again: on Android, with the volume unknown too, the panel had no row
+        // left and painting it crashed the view (Mini V2, 29.11.2026).
+        assert!(s.rows().contains(&Row::Brightness), "the Brightness row stays: {:?}", s.rows());
+        assert!(s.view.brightness.is_some());
+        let later = now + Duration::from_secs(60);
+        key(&mut s, Button::Start, true, &SHELF, later);
+        tap(&mut s, Button::VolUp, &SHELF, later);
+        key(&mut s, Button::Start, false, &SHELF, later);
+        // A second press before the fresh level is in steps from the window's level too, never from the old one.
+        key(&mut s, Button::Start, true, &SHELF, later);
+        tap(&mut s, Button::VolUp, &SHELF, later);
+        key(&mut s, Button::Start, false, &SHELF, later);
+        s.take_polled();
+        assert_eq!(hw.brightness(), Some(shelf_saw - 20), "START + Vol+ twice after the game went up from the game's level");
     }
 
     #[test]
@@ -2824,6 +2941,16 @@ mod tests {
             assert!(!rows.contains("Warmth") && !rows.contains("Contrast"), "{backend:?}: {rows}");
             assert!(rows.contains("Brightness") && rows.contains("Volume") && rows.contains("Wifi"), "the other rows stay: {rows}");
         }
+    }
+
+    /// Quick settings stays compact: Game rumble lives in Settings › Controls and in the pause menu Options, not here.
+    #[test]
+    fn quick_settings_has_no_rumble_row() {
+        let (mut s, _hw) = sys();
+        let now = Instant::now();
+        tap(&mut s, Button::Mode, &SHELF, now);
+        assert!(Row::ALL.iter().all(|r| r.label() != "Rumble"), "{:?}", Row::ALL);
+        assert!(s.rows().iter().all(|r| r.label() != "Rumble"), "{:?}", s.rows());
     }
 
     fn go_to(s: &mut Sys, row: Row, now: Instant) {
@@ -3453,6 +3580,77 @@ mod tests {
         let (mut s, _) = sys();
         s.open_power(Instant::now());
         assert!(key(&mut s, Button::South, true, &SHELF, Instant::now()).power_cancelled, "main puts the game back");
+    }
+
+    /// RG556 29.11.2026: the D-pad gave nothing (InputPlumber behind a hung PMIC) and the power menu could not be left
+    /// for Restart. The power key alone now reaches every entry: Next steps (wrapping), held arms, letting go runs it.
+    #[test]
+    fn the_power_key_alone_reaches_and_runs_every_entry() {
+        use crate::powerkey::MenuKey;
+        let n = 5;
+        for row in 0..n {
+            let (mut s, hw) = sys();
+            let now = Instant::now();
+            s.open_power(now);
+            for _ in 0..row {
+                assert!(s.power_key(MenuKey::Next, now).consumed);
+            }
+            let choice = power_choices(&s)[row];
+            s.power_key(MenuKey::Held, now);
+            assert!(matches!(&s.screen, Screen::Power(m) if m.armed && m.sel == row), "{choice:?}: armed, still selected");
+            assert!(hw.state().power_log.is_empty(), "{choice:?}: holding alone runs nothing");
+            s.power_key(MenuKey::Run, now);
+            assert_eq!(hw.state().power_log, [choice.action().unwrap()], "{choice:?}");
+            assert!(!s.is_open(), "{choice:?}: the menu closes");
+        }
+        // Next wraps from the last entry to the first.
+        let (mut s, _) = sys();
+        s.open_power(Instant::now());
+        for _ in 0..n {
+            s.power_key(MenuKey::Next, Instant::now());
+        }
+        assert!(matches!(&s.screen, Screen::Power(m) if m.sel == 0));
+        // dArkOS's Back to EmulationStation is reported as A reports it.
+        let (mut s, hw) = sys();
+        s.open_power(Instant::now());
+        if let Screen::Power(m) = &mut s.screen { m.choices = vec![Choice::BackToEs]; }
+        s.power_key(MenuKey::Held, Instant::now());
+        assert!(s.power_key(MenuKey::Run, Instant::now()).leave);
+        assert!(hw.state().power_log.is_empty());
+        // No menu open: nothing at all.
+        let (mut s, hw) = sys();
+        assert!(!s.power_key(MenuKey::Run, Instant::now()).consumed);
+        assert!(hw.state().power_log.is_empty());
+    }
+
+    /// The pad still works alongside: a D-pad move takes the held key's "let go to confirm" back, and letting go then
+    /// runs nothing (Sol review 29.11.2026: it powered off the entry the pad moved to). Only an armed menu runs.
+    #[test]
+    fn a_pad_move_disarms_the_held_power_key() {
+        use crate::powerkey::MenuKey;
+        let (mut s, hw) = sys();
+        let now = Instant::now();
+        s.open_power(now);
+        s.power_key(MenuKey::Held, now);
+        tap(&mut s, Button::Down, &SHELF, now);
+        assert!(matches!(&s.screen, Screen::Power(m) if !m.armed && m.sel == 1));
+        s.power_key(MenuKey::Run, now);
+        assert!(s.power_menu_open() && hw.state().power_log.is_empty(), "not armed: nothing runs");
+        // A Run that reaches a menu which never armed (the hold began in a menu that closed) runs nothing either.
+        let (mut s, hw) = sys();
+        s.open_power(now);
+        s.power_key(MenuKey::Run, now);
+        assert!(s.power_menu_open() && hw.state().power_log.is_empty());
+        // Held long enough but let go before the prompt could show (a busy moment): the selected entry runs.
+        let (mut s2, hw2) = sys();
+        s2.open_power(now);
+        s2.power_key(MenuKey::Next, now);
+        s2.power_key(MenuKey::RunLate, now);
+        assert_eq!(hw2.state().power_log, [PowerAction::Reboot]);
+        // A sleep takes "Let go to confirm" back.
+        s.power_key(MenuKey::Held, now);
+        s.disarm_power();
+        assert!(matches!(&s.screen, Screen::Power(m) if !m.armed));
     }
 
     #[test]

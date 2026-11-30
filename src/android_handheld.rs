@@ -28,10 +28,13 @@ pub const APP_START_ERROR: &str = "app-start-error";
 
 /// What the shelf says when the Activity couldn't hand `name` to another emulator app after the start's scene (lead 27.11.2026:
 /// that start only went to the log). `storage`: pocket-ui couldn't write its note of the game that plays (`LaunchNote`
-/// FAILED), also when even the word couldn't be kept; `open`: Android refused to open the app.
+/// FAILED), also when even the word couldn't be kept; `open`: Android refused to open the app; `files`: the RetroArch on the
+/// device can't open a game by its path (`EmulatorIntents.readsSharedFiles`: the Google Play build uses Android's Storage
+/// Access Framework since 2026), so it would only have shown a black screen.
 pub fn app_start_failed(name: &str, why: Option<&str>) -> String {
     match why.map(str::trim) {
         Some("open") => format!("{name} didn't start: Android couldn't open the emulator app. Open it once from Android, then try again."),
+        Some("files") => format!("{name} didn't start: this RetroArch can't open games from your folders. Allow it All files access in Android's settings, or install RetroArch from retroarch.com."),
         _ => format!("{name} didn't start: pocket-ui couldn't write to the device's storage. Make some room and try again."),
     }
 }
@@ -46,7 +49,7 @@ pub const AZAHAR_QUICK_RETURN: std::time::Duration = std::time::Duration::from_s
 
 /// The sentence for a game back from another emulator app after `played`, if its app is Azahar and it was back that soon.
 pub fn quick_return_hint(package: &str, played: std::time::Duration) -> Option<&'static str> {
-    let azahar = matches!(package, "org.azahar_emu.azahar" | "io.github.lime3ds.android");
+    let azahar = matches!(package, "org.azahar_emu.azahar" | "io.github.lime3ds.android" | "io.github.azaharplus.android");
     (azahar && played < AZAHAR_QUICK_RETURN).then_some(AZAHAR_SETUP)
 }
 
@@ -59,12 +62,14 @@ mod app_start_tests {
     fn a_start_another_app_never_got_says_why_in_every_language() {
         let storage = app_start_failed("Mars3D", Some("storage"));
         let open = app_start_failed("Mars3D", Some("open\n"));
+        let files = app_start_failed("Mars3D", Some("files"));
+        assert!(files.starts_with("Mars3D didn't start") && files.contains("All files access") && files.contains("retroarch.com"), "{files}");
         assert!(storage.starts_with("Mars3D didn't start") && storage.contains("storage"));
         assert!(open.contains("Android couldn't open the emulator app"));
         assert_eq!(app_start_failed("Mars3D", None), storage, "even the word not kept: storage");
         for lang in crate::i18n::Lang::ALL.iter().copied().filter(|l| *l != crate::i18n::Lang::En) {
             let _l = crate::i18n::for_this_thread(lang);
-            for line in [storage.as_str(), open.as_str(), AZAHAR_SETUP] {
+            for line in [storage.as_str(), open.as_str(), files.as_str(), AZAHAR_SETUP] {
                 let said = crate::i18n::tr(line);
                 assert_ne!(said, line, "{lang:?} has no line for {line}");
                 if line != AZAHAR_SETUP { assert!(said.contains("Mars3D"), "{lang:?}: the game's name stays in {said}"); }
@@ -74,7 +79,7 @@ mod app_start_tests {
 
     #[test]
     fn only_a_quick_return_from_azahar_asks_for_its_setup() {
-        for package in ["org.azahar_emu.azahar", "io.github.lime3ds.android"] {
+        for package in ["org.azahar_emu.azahar", "io.github.lime3ds.android", "io.github.azaharplus.android"] {
             assert_eq!(quick_return_hint(package, Duration::from_secs(2)), Some(AZAHAR_SETUP), "{package}");
             assert_eq!(quick_return_hint(package, Duration::from_secs(5 * 60)), None, "{package}: a real session");
         }
@@ -252,6 +257,14 @@ pub fn launch_settings(launcher: &str, view: &serde_json::Value, picture: Option
     }
     // The player shows the handhelds' pause menu for a game from this view (`pause_list`), not the Mobile view's sheet.
     prefs["pause_menu"] = "handheld".into();
+    // Settings › Controls › Game rumble: the view keeps it in its own folder (`files/handheld/haptics.json`), the player reads
+    // the app's (`files/haptics.json`); the view's choice goes with the start and wins there (`rumble::player_games_rumble`).
+    match view.get("games_rumble").and_then(|v| v.as_bool()) {
+        Some(on) => prefs["games_rumble"] = on.into(),
+        None => {
+            prefs.as_object_mut().map(|o| o.remove("games_rumble"));
+        }
+    }
     prefs["cheat_text"] = cheat_text.into();
     prefs["frozen_shown"] = moment.into();
     prefs.to_string()
@@ -596,6 +609,31 @@ mod tests {
         assert_eq!(bare["frozen_shown"], false);
         assert!(bare.get("picture").is_none() && bare.get("settings_dir").is_none());
         assert!(bare.get("boot_screen").is_none(), "Off unless the view switched it on");
+        assert!(bare.get("games_rumble").is_none(), "no choice of the view: the player keeps its own file's");
+    }
+
+    /// Settings › Controls › Game rumble Off in the handheld view (29.11.2026): the player read `haptics.json` from the app's
+    /// files folder, the view writes it into its own (`files/handheld`), so nothing on Android ever switched every game's rumble
+    /// off. No test followed the switch across the two processes. The view's choice goes with the start, and wins.
+    #[test]
+    fn game_rumble_off_in_the_handheld_view_reaches_the_player() {
+        let s = TestDir::new("handheld-rumble");
+        let (files, view_dir) = (s.join("files"), s.join("files/handheld"));
+        std::fs::create_dir_all(&view_dir).unwrap();
+        for (on, file) in [(false, None), (true, None), (false, Some(true)), (true, Some(false))] {
+            match file {
+                Some(f) => std::fs::write(crate::rumble::haptics_file(&files), format!("{{\"games\": {f}}}")).unwrap(),
+                None => { let _ = std::fs::remove_file(crate::rumble::haptics_file(&files)); }
+            }
+            let out: serde_json::Value = serde_json::from_str(&launch_settings("{}", &view(&format!("{{\"games_rumble\": {on}}}")), None, "", false)).unwrap();
+            assert_eq!(out["games_rumble"], on, "handed over as the view has it");
+            assert_eq!(crate::rumble::player_games_rumble(&out, &files), on, "the view's {on} wins over the player's file {file:?}");
+        }
+        // A game from the Mobile view: no choice handed over, the player's own file (no file: on, as before).
+        let _ = std::fs::remove_file(crate::rumble::haptics_file(&files));
+        assert!(crate::rumble::player_games_rumble(&serde_json::json!({}), &files));
+        std::fs::write(crate::rumble::haptics_file(&files), r#"{"games": false}"#).unwrap();
+        assert!(!crate::rumble::player_games_rumble(&serde_json::json!({}), &files));
     }
 
     /// A ROCKNIX card copied to Android has Dreamcast's BIOS in `bios/dc/` (26.11.2026): the handheld view read only the top of

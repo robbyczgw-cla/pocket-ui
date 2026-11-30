@@ -308,6 +308,33 @@ pub fn fetch_manifest(url: &str) -> Result<Manifest, String> {
     fetch_manifest_with(&TOOLS, url, &store::PUBLIC_KEY)
 }
 
+/// Quietly fetches the small per-family release manifest asset so GitHub's per-asset download count records
+/// anonymous device-family + version totals. Strictly HTTPS, tightly bounded, and fails silently.
+pub fn send_usage_ping(url: &str) -> bool {
+    send_usage_ping_with(&TOOLS, url, "=https", "=https")
+}
+
+fn send_usage_ping_with(tools: &Tools, url: &str, protocols: &str, redirects: &str) -> bool {
+    if !scheme_allowed(protocols, url) {
+        return false;
+    }
+    Command::new(tools.curl)
+        .args([
+            "-q",
+            "-fsSL",
+            "--proto", protocols,
+            "--proto-redir", redirects,
+            "--connect-timeout", "5",
+            "--max-time", "10",
+            "--max-filesize", "4096",
+            url,
+        ])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
 fn fetch_manifest_with(tools: &Tools, url: &str, key: &[u8; 32]) -> Result<Manifest, String> {
     let json = fetch(tools, url)?;
     let sig = fetch(tools, &format!("{url}.sig"))?;
@@ -3267,3 +3294,39 @@ mod brick_card_tests {
 mod crash_tests;
 #[cfg(test)]
 mod download_tests;
+
+#[cfg(test)]
+mod usage_ping_tests {
+    use super::*;
+    use crate::testutil::TestDir;
+
+    #[test]
+    fn usage_ping_rejects_non_https_in_production() {
+        assert!(!send_usage_ping("http://127.0.0.1:9/update-check-h700.json"));
+        assert!(!send_usage_ping("file:///etc/hosts"));
+    }
+
+    #[test]
+    fn usage_ping_fetches_silently_and_swallows_errors() {
+        let dir = TestDir::new("usage-ping-curl");
+        let log = dir.join("called.txt");
+        let ok_curl = dir.join("curl-ok");
+        std::fs::write(&ok_curl, format!("#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\nexit 0\n", log.display())).unwrap();
+        let fail_curl = dir.join("curl-fail");
+        std::fs::write(&fail_curl, "#!/bin/sh\nexit 22\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&ok_curl, std::fs::Permissions::from_mode(0o755)).unwrap();
+            std::fs::set_permissions(&fail_curl, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let target = "https://github.com/robbyczgw-cla/pocket-ui/releases/download/v0.8.1/update-check-h700.json";
+        let tools_ok = Tools { curl: ok_curl.to_str().unwrap(), ..TOOLS };
+        assert!(send_usage_ping_with(&tools_ok, target, "=https", "=https"));
+        let args = std::fs::read_to_string(&log).unwrap();
+        assert_eq!(args.lines().next(), Some("-q"), "first curl arg must disable .curlrc: {args}");
+        assert!(args.contains(target) && args.contains("--max-filesize") && args.contains("=https"), "{args}");
+        let tools_fail = Tools { curl: fail_curl.to_str().unwrap(), ..TOOLS };
+        assert!(!send_usage_ping_with(&tools_fail, target, "=https", "=https"));
+    }
+}

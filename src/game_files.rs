@@ -58,6 +58,12 @@ pub struct Plan {
     pub saves: Vec<Item>,
     /// Its save states.
     pub states: Vec<Item>,
+    /// Older battery-save history files (`save_history`): deleted only when `with_saves` is true.
+    pub history: Vec<Item>,
+    /// (history_root, save_root, sram_path) to remove cleanly under `save_history`'s lock when `with_saves` is true.
+    pub history_targets: Vec<(PathBuf, PathBuf, PathBuf)>,
+    /// History root associated with this plan (used to serialize `with_saves` deletion against save-history restores).
+    pub history_root: Option<PathBuf>,
     /// pocket-ui's pictures of it (box art, game pictures, kept frame): always deleted with the game.
     pub pictures: Vec<PathBuf>,
     /// The folder the game had to itself, removed when nothing else is left in it.
@@ -89,9 +95,9 @@ impl Plan {
         self.game.iter().map(|i| i.bytes).sum()
     }
 
-    /// Saves and states together.
+    /// Saves, states, and battery-save history together.
     pub fn kept_bytes(&self) -> u64 {
-        self.saves.iter().chain(&self.states).map(|i| i.bytes).sum()
+        self.saves.iter().chain(&self.states).chain(&self.history).map(|i| i.bytes).sum()
     }
 
     /// What the delete frees: the game, and the saves and states when they go too.
@@ -101,7 +107,7 @@ impl Plan {
 
     /// Files it deletes (a folder counts as one).
     pub fn files(&self, with_saves: bool) -> usize {
-        self.game.len() + if with_saves { self.saves.len() + self.states.len() } else { 0 }
+        self.game.len() + if with_saves { self.saves.len() + self.states.len() + self.history.len() } else { 0 }
     }
 }
 
@@ -113,10 +119,16 @@ pub struct Places<'a> {
     pub protected: &'a [PathBuf],
     /// Another game of the system has this file name: its states and pictures, named after that alone, are its too.
     pub shared: bool,
+    /// Another game shares this game's battery save (e.g. `Game.gba` and `Game.zip` in the same
+    /// folder, or any same-stem twin when `saves_dir` flattens saves centrally): neither its saves
+    /// nor its battery-save history are deleted.
+    pub shared_saves: bool,
     /// The folder the game's saves are in when it is not the game's own (the Brick's and dArkOS's
     /// `POCKET_CORE_SAVE_DIR/<system>`): `web::saves::save_dir`, the rule the web companion's saves and Pocket Sync
     /// use. None: beside the game.
     pub saves_dir: Option<PathBuf>,
+    /// Optional `(history_root, save_root)` for battery-save history (`save_history`).
+    pub history: Option<(PathBuf, PathBuf)>,
 }
 
 /// What deleting the game `path` of `system` would take, with sizes. Reads a sheet or two and lists two folders: run
@@ -128,7 +140,10 @@ pub fn plan(system: &str, path: &Path, places: &Places) -> Result<Plan, String> 
         return Err("This is a folder on the SD card, not a game.".into());
     }
     let meta = fs::symlink_metadata(path).map_err(|_| "The game's file is no longer on the SD card.".to_string())?;
-    let mut plan = Plan::default();
+    let mut plan = Plan {
+        history_root: places.history.as_ref().map(|(hr, _)| hr.clone()),
+        ..Plan::default()
+    };
     if meta.is_dir() {
         plan.game.push(Item { path: path.to_path_buf(), bytes: tree_bytes(path) });
     } else {
@@ -140,7 +155,39 @@ pub fn plan(system: &str, path: &Path, places: &Places) -> Result<Plan, String> 
             (Some(dir), Some(file)) => dir.join(file),
             _ => path.to_path_buf(),
         };
-        plan.saves = saves_of(&beside).into_iter().map(|p| item(&p)).collect();
+        // Protect battery saves and save history whenever another twin game shares the save path
+        // (same folder beside the ROM, or any same-stem twin under a central `saves_dir`).
+        let saves_shared = places.shared_saves || (places.shared && places.saves_dir.is_some());
+        if !saves_shared {
+            plan.saves = saves_of(&beside).into_iter().map(|p| item(&p)).collect();
+            if let Some((hr, sr)) = &places.history {
+                let mut candidates: Vec<PathBuf> = vec![beside.with_extension("srm"), beside.with_extension("sav")];
+                // On Brick/dArkOS (`POCKET_CORE_SAVE_DIR`), pocket-core stores saves flat under `<save_root>/<system>/<stem>.<ext>`.
+                if places.saves_dir.is_some() {
+                    if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
+                        for ext in ["srm", "sav"] {
+                            let flat = sr.join(system).join(format!("{stem}.{ext}"));
+                            if !candidates.contains(&flat) {
+                                candidates.push(flat);
+                            }
+                        }
+                    }
+                }
+                for key_path in candidates {
+                    let hfiles = crate::save_history::game_files_for_delete(hr, sr, &key_path);
+                    if !hfiles.is_empty() {
+                        for (hp, hb) in hfiles {
+                            if !plan.history.iter().any(|x| x.path == hp) {
+                                plan.history.push(Item { path: hp, bytes: hb });
+                            }
+                        }
+                        if !plan.history_targets.iter().any(|(_, _, k)| k == &key_path) {
+                            plan.history_targets.push((hr.clone(), sr.clone(), key_path));
+                        }
+                    }
+                }
+            }
+        }
     }
     if !places.shared {
         plan.states = states_of(system, path, places.states).into_iter().map(|p| item(&p)).collect();
@@ -217,11 +264,16 @@ pub fn saves_of(path: &Path) -> Vec<PathBuf> {
 /// its type (Dolphin, Azahar), followed by a state's ending ([`is_state_of`]).
 pub fn states_of(system: &str, path: &Path, states: &Path) -> Vec<PathBuf> {
     let (Some(stem), Some(file)) = (path.file_stem().and_then(|s| s.to_str()), path.file_name().and_then(|s| s.to_str())) else { return Vec::new() };
-    let dir = states.join(system);
-    let mut out: Vec<PathBuf> = fs::read_dir(&dir)
-        .map(|r| r.flatten().map(|e| e.path()).collect::<Vec<PathBuf>>())
-        .unwrap_or_default()
+    let mut dirs = vec![states.join(system)];
+    if system == "nds" {
+        let dsperate_dir = states.join("nds").join(".cores").join("dsperate");
+        if dsperate_dir.is_dir() {
+            dirs.push(dsperate_dir);
+        }
+    }
+    let mut out: Vec<PathBuf> = dirs
         .into_iter()
+        .flat_map(|dir| fs::read_dir(&dir).into_iter().flatten().flatten().map(|e| e.path()))
         .filter(|p: &PathBuf| p.is_file())
         .filter(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| is_state_of(n, stem) || is_state_of(n, file)))
         .collect();
@@ -239,6 +291,14 @@ pub fn is_state_of(name: &str, base: &str) -> bool {
     let digits = |s: &str| s.chars().all(|c| c.is_ascii_digit());
     if let Some(r) = rest.strip_prefix(".pstate") {
         let r = r.trim_start_matches(|c: char| c.is_ascii_digit());
+        // Strip strictly `.parked-<digits>-<digits>` (and optional `.png` / `.battery-unsaved` before it)
+        // created by save-history restore, never matching another game whose name happens to contain `.parked-`.
+        let r = match r.rsplit_once(".parked-") {
+            Some((head, tail)) if tail.split_once('-').is_some_and(|(a, b)| !a.is_empty() && digits(a) && !b.is_empty() && digits(b)) => head,
+            _ => r,
+        };
+        let r = r.strip_suffix(".battery-unsaved").unwrap_or(r);
+        let r = r.strip_suffix(".png").unwrap_or(r);
         return matches!(r, "" | ".auto" | ".auto.taken" | ".auto.taken.retry" | ".auto.z" | ".auto.z.taken" | ".auto.z.taken.retry" | ".undo");
     }
     if let Some(r) = rest.strip_prefix(".state") {
@@ -287,6 +347,21 @@ fn tree_bytes(dir: &Path) -> u64 {
 /// `with_saves`), its pictures, and with `with_saves` its saves and states; then its own folder when it is empty.
 /// Returns the bytes freed. Stops at the first file that can't be deleted, saying which; what went before is gone.
 pub fn delete(plan: &Plan, with_saves: bool, protected: &[PathBuf]) -> Result<u64, String> {
+    if with_saves {
+        let hr = plan.history_root.clone().unwrap_or_else(crate::save_history::default_root);
+        return crate::save_history::guard_external_save_write(&hr, |why| why, |guard| {
+            delete_inner(plan, true, protected, Some((&hr, guard)))
+        });
+    }
+    delete_inner(plan, false, protected, None)
+}
+
+fn delete_inner(
+    plan: &Plan,
+    with_saves: bool,
+    protected: &[PathBuf],
+    history_guard: Option<(&Path, &crate::save_history::ExternalWriteGuard<'_>)>,
+) -> Result<u64, String> {
     let mut freed = 0;
     for it in &plan.game {
         if is_protected(&it.path, protected) {
@@ -305,6 +380,16 @@ pub fn delete(plan: &Plan, with_saves: bool, protected: &[PathBuf]) -> Result<u6
                 Ok(()) => freed += it.bytes,
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
                 Err(e) => return Err(format!("{} could not be deleted ({e}).", name(&it.path))),
+            }
+        }
+        for (hr, sr, sp) in &plan.history_targets {
+            let removed = match history_guard {
+                Some((locked_hr, guard)) if locked_hr == hr.as_path() => guard.delete_game_history(sr, sp),
+                _ => crate::save_history::delete_game_history(hr, sr, sp),
+            };
+            match removed {
+                Ok(n) => freed += n,
+                Err(e) => return Err(format!("save history could not be deleted ({e}).")),
             }
         }
     }
@@ -471,7 +556,7 @@ mod tests {
         t.put("roms/savestates/psx/Saga II.pstate", 50);
         t.put("data/covers/psx/Saga.png", 3);
         let protected = t.protected();
-        let places = Places { states: &t.0.join("roms/savestates"), data: &t.0.join("data"), protected: &protected, shared: false, saves_dir: None };
+        let places = Places { states: &t.0.join("roms/savestates"), data: &t.0.join("data"), protected: &protected, shared: false, shared_saves: false, saves_dir: None, history: None };
         let plan = plan("psx", &m3u, &places).unwrap();
         assert_eq!(plan.game.len(), 5);
         assert_eq!(plan.game_bytes(), 2000 + fs::metadata(&m3u).unwrap().len() + 2 * fs::metadata(t.0.join("roms/psx/Saga/Saga (Disc 1).cue")).unwrap().len());
@@ -509,7 +594,7 @@ mod tests {
         let xml = "<?xml version=\"1.0\"?>\n<gameList>\n\t<game>\n\t\t<path>./Saga/Saga.m3u</path>\n\t\t<name>Saga</name>\n\t\t<image>./images/Saga-image.png</image>\n\t\t<video>./videos/Saga-video.mp4</video>\n\t\t<marquee>./images/shared-logo.png</marquee>\n\t</game>\n\t<game>\n\t\t<path>./Other.chd</path>\n\t\t<name>Other &amp; Co</name>\n\t\t<image>./images/Other-image.png</image>\n\t\t<marquee>./images/shared-logo.png</marquee>\n\t</game>\n</gameList>\n";
         t.text("roms/psx/gamelist.xml", xml);
         let protected = t.protected();
-        let places = Places { states: &t.0.join("roms/savestates"), data: &t.0.join("data"), protected: &protected, shared: false, saves_dir: None };
+        let places = Places { states: &t.0.join("roms/savestates"), data: &t.0.join("data"), protected: &protected, shared: false, shared_saves: false, saves_dir: None, history: None };
         let plan = plan("psx", &m3u, &places).unwrap();
         assert_eq!(plan.rom_dir.as_deref(), Some(t.0.join("roms/psx").as_path()), "the system folder, not the game's own");
         delete(&plan, false, &protected).unwrap();
@@ -537,7 +622,7 @@ mod tests {
                 fs::write(t.0.join("roms/gba/gamelist.xml"), b).unwrap();
             }
             let protected = t.protected();
-            let places = Places { states: &t.0.join("roms/savestates"), data: &t.0.join("data"), protected: &protected, shared: false, saves_dir: None };
+            let places = Places { states: &t.0.join("roms/savestates"), data: &t.0.join("data"), protected: &protected, shared: false, shared_saves: false, saves_dir: None, history: None };
             let plan = plan("gba", &rom, &places).unwrap();
             delete(&plan, false, &protected).unwrap();
             assert!(!t.has("roms/gba/Tiny.gba"), "{case}: the game goes");
@@ -565,7 +650,7 @@ mod tests {
             let saves_dir = crate::web::saves::save_dir(&roots, &rom);
             assert_eq!(saves_dir.as_deref(), Some(t.0.join("saves/gba").as_path()), "the shared rule");
             let protected = t.protected();
-            let places = Places { states: &roots.states, data: &t.0.join("data"), protected: &protected, shared: false, saves_dir };
+            let places = Places { states: &roots.states, data: &t.0.join("data"), protected: &protected, shared: false, shared_saves: false, saves_dir, history: None };
             let plan = plan("gba", &rom, &places).unwrap();
             assert_eq!(names(&plan.saves), ["Tiny.rtc", "Tiny.srm"], "found in the saves folder, not Other's");
             assert_eq!(names(&plan.states), ["Tiny.pstate.auto", "Tiny.pstate1"]);
@@ -608,7 +693,7 @@ mod tests {
         t.put("roms/gba/Tiny.sav", 64);
         t.put("roms/gba/Other.gba", 100);
         let protected = t.protected();
-        let places = Places { states: &t.0.join("roms/savestates"), data: &t.0.join("data"), protected: &protected, shared: false, saves_dir: None };
+        let places = Places { states: &t.0.join("roms/savestates"), data: &t.0.join("data"), protected: &protected, shared: false, shared_saves: false, saves_dir: None, history: None };
         let plan = plan("psx", &cue, &places).unwrap();
         assert_eq!(plan.freed(true), plan.game_bytes() + 8 + 30);
         delete(&plan, true, &protected).unwrap();
@@ -629,7 +714,7 @@ mod tests {
         t.put("roms/dos/Keen/data/LEVEL1.DAT", 300);
         t.put("roms/dos/Keen/SAVEGAM1.sav", 10);
         let protected = t.protected();
-        let places = Places { states: &t.0.join("roms/savestates"), data: &t.0.join("data"), protected: &protected, shared: false, saves_dir: None };
+        let places = Places { states: &t.0.join("roms/savestates"), data: &t.0.join("data"), protected: &protected, shared: false, shared_saves: false, saves_dir: None, history: None };
         let plan = plan("dos", &t.0.join("roms/dos/Keen"), &places).unwrap();
         assert_eq!(plan.game_bytes(), 1210);
         assert_eq!(delete(&plan, false, &protected).unwrap(), 1200);
@@ -643,7 +728,7 @@ mod tests {
         let t = Tree::new("refuse");
         t.put("roms/gba/A.gba", 1);
         let protected = t.protected();
-        let places = Places { states: &t.0.join("roms/savestates"), data: &t.0.join("data"), protected: &protected, shared: false, saves_dir: None };
+        let places = Places { states: &t.0.join("roms/savestates"), data: &t.0.join("data"), protected: &protected, shared: false, shared_saves: false, saves_dir: None, history: None };
         assert!(plan("gba", &t.0.join("roms/gba"), &places).is_err());
         assert!(plan("gba", &t.0.join("roms"), &places).is_err());
         assert!(plan("gba", &t.0.join("roms/gba/Gone.gba"), &places).unwrap_err().contains("no longer"));
@@ -671,7 +756,7 @@ mod tests {
         let (slot, auto, ra) = (t.put("roms/savestates/gba/Game.pstate", 4), t.put("roms/savestates/gba/Game.pstate.auto", 4), t.put("roms/savestates/gba/Game.state", 4));
         let cover = t.put("data/covers/gba/Game.png", 3);
         let protected = t.protected();
-        let places = Places { states: &t.0.join("roms/savestates"), data: &t.0.join("data"), protected: &protected, shared: true, saves_dir: None };
+        let places = Places { states: &t.0.join("roms/savestates"), data: &t.0.join("data"), protected: &protected, shared: true, shared_saves: false, saves_dir: None, history: None };
         let plan = plan("gba", &a, &places).unwrap();
         assert!(plan.states.is_empty() && plan.pictures.is_empty());
         assert_eq!(names(&plan.saves), ["Game.srm"], "the battery save beside it is its own");
@@ -679,5 +764,115 @@ mod tests {
         assert!(!a.exists() && !t.has("roms/gba/Alpha/Game.srm"));
         assert!(slot.exists() && auto.exists() && ra.exists() && cover.exists());
         assert!(t.has("roms/gba/Beta/Game.gba"));
+    }
+
+    #[test]
+    fn delete_with_saves_keeps_shared_battery_save_and_history_for_remaining_twin() {
+        // Same-folder twin (`Game.gba` + `Game.zip`) shares `Game.srm` and its history.
+        let t = Tree::new("shared-same-dir");
+        let a = t.put("roms/gba/Game.gba", 100);
+        let b = t.put("roms/gba/Game.zip", 90);
+        let sram = t.put("roms/gba/Game.srm", 32);
+        let hist = t.0.join("roms/backup/pocket-ui-history");
+        let roms = t.0.join("roms");
+        let lim = crate::save_history::Limits { min_free_bytes: 0, ..Default::default() };
+        crate::save_history::capture(&hist, &roms, &sram, b"OLD-TWIN", None, None, crate::save_history::Reason::BeforeOverwrite, 1000, lim).unwrap();
+
+        let protected = t.protected();
+        let places = Places {
+            states: &t.0.join("roms/savestates"),
+            data: &t.0.join("data"),
+            protected: &protected,
+            shared: true,
+            shared_saves: true,
+            saves_dir: None,
+            history: Some((hist.clone(), roms.clone())),
+        };
+        let p = plan("gba", &a, &places).unwrap();
+        assert!(p.saves.is_empty(), "shared save must not be deleted");
+        assert!(p.history.is_empty() && p.history_targets.is_empty(), "shared history must not be deleted");
+        delete(&p, true, &protected).unwrap();
+        assert!(!a.exists(), "deleted ROM goes");
+        assert!(b.exists(), "twin ROM stays");
+        assert!(sram.exists(), "shared battery save stays for remaining twin");
+        assert!(!crate::save_history::list_entries(&hist, &roms, &sram).is_empty(), "shared history stays for remaining twin");
+
+        // Central `saves_dir` twin (`Alpha/Game.gba` + `Beta/Game.gba`) also keeps shared save and history.
+        let t2 = Tree::new("shared-central");
+        let a2 = t2.put("roms/gba/Alpha/Game.gba", 100);
+        let sram2 = t2.put("saves/gba/Game.srm", 32);
+        let hist2 = t2.0.join("saves/backup/pocket-ui-history");
+        let saves_root = t2.0.join("saves");
+        crate::save_history::capture(&hist2, &saves_root, &sram2, b"OLD-CENTRAL", None, None, crate::save_history::Reason::BeforeOverwrite, 1000, lim).unwrap();
+        let protected2 = t2.protected();
+        let places2 = Places {
+            states: &t2.0.join("roms/savestates"),
+            data: &t2.0.join("data"),
+            protected: &protected2,
+            shared: true,
+            shared_saves: false,
+            saves_dir: Some(t2.0.join("saves/gba")),
+            history: Some((hist2.clone(), saves_root.clone())),
+        };
+        let p2 = plan("gba", &a2, &places2).unwrap();
+        assert!(p2.saves.is_empty() && p2.history.is_empty() && p2.history_targets.is_empty());
+        delete(&p2, true, &protected2).unwrap();
+        assert!(!a2.exists() && sram2.exists());
+        assert!(!crate::save_history::list_entries(&hist2, &saves_root, &sram2).is_empty());
+    }
+
+    #[test]
+    fn delete_keeps_save_history_unless_with_saves_is_chosen() {
+        for with_saves in [false, true] {
+            let t = Tree::new(if with_saves { "hist-del-yes" } else { "hist-del-no" });
+            let rom = t.put("roms/gba/Hero.gba", 100);
+            let sram = t.put("roms/gba/Hero.srm", 32);
+            let hist = t.0.join("roms/backup/pocket-ui-history");
+            let roms = t.0.join("roms");
+            let lim = crate::save_history::Limits { min_free_bytes: 0, ..Default::default() };
+            crate::save_history::capture(&hist, &roms, &sram, b"OLD-HERO", None, None, crate::save_history::Reason::BeforeOverwrite, 1000, lim).unwrap();
+
+            let protected = t.protected();
+            let places = Places {
+                states: &t.0.join("roms/savestates"),
+                data: &t.0.join("data"),
+                protected: &protected,
+                shared: false,
+                shared_saves: false,
+                saves_dir: None,
+                history: Some((hist.clone(), roms.clone())),
+            };
+            let p = plan("gba", &rom, &places).unwrap();
+            assert!(!p.history.is_empty(), "history counted in delete plan");
+            assert!(p.kept_bytes() > 32, "kept_bytes includes history");
+            delete(&p, with_saves, &protected).unwrap();
+            assert!(!rom.exists());
+            assert_eq!(crate::save_history::list_entries(&hist, &roms, &sram).is_empty(), with_saves);
+        }
+        assert!(is_state_of("Foo.pstate.auto.z.parked-1795852800-0", "Foo"));
+        assert!(is_state_of("Foo.pstate.auto.z.png.parked-1795852800-1", "Foo"));
+        assert!(!is_state_of("Foo.pstate.parked-demo.pstate", "Foo"), "must not match another game's state");
+
+        // Deleting a game with saves is refused while a save-history restore journal is pending.
+        let t = Tree::new("hist-del-pending");
+        let rom = t.put("roms/gba/Hero.gba", 100);
+        let sram = t.put("roms/gba/Hero.srm", 32);
+        let hist = t.0.join("roms/backup/pocket-ui-history");
+        let roms = t.0.join("roms");
+        fs::create_dir_all(&hist).unwrap();
+        fs::write(hist.join(".restore-tx.json"), b"{}").unwrap();
+        let protected = t.protected();
+        let places = Places {
+            states: &t.0.join("roms/savestates"),
+            data: &t.0.join("data"),
+            protected: &protected,
+            shared: false,
+            shared_saves: false,
+            saves_dir: None,
+            history: Some((hist.clone(), roms.clone())),
+        };
+        let p = plan("gba", &rom, &places).unwrap();
+        assert!(delete(&p, true, &protected).is_err());
+        assert!(rom.exists() && sram.exists(), "neither ROM nor save deleted while restore pending");
     }
 }

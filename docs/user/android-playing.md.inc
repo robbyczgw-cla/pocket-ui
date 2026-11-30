@@ -4,8 +4,7 @@
 
 ## Starting a game
 
-Pick a game and press **A**. The game slides into its console and starts. The first time you play a console, a card shows
-which button is which; press **A** to go on.
+Pick a game and press **A**. The game slides into its console and starts.
 
 If a game cannot start, you are back on the shelf at once and a note says why; **A** or **B** closes it. That includes a
 game for another emulator app that Android couldn't open.
@@ -23,9 +22,15 @@ other at the left, the save's picture at the right.
 - **Earlier**: goes back if something went wrong. A moment is kept when the game starts and every 5 minutes of play,
   with its picture when the emulator has supplied one. Left and Right choose how far back, and the row says how long ago it was.
 - **Options**: **Zoom** (the picture larger, to read small text), **Screenshot**, then the picture (scaling, look,
-  screen frame), sound and the emulator's own settings.
+  screen frame), sound and the emulator's own settings. Your screenshots are in Settings › Games › **Screenshots** and on
+  the game's card.
 - **Achievements**: when you are signed in to RetroAchievements.
 - **Save & quit**: keeps the moment and goes back to the shelf.
+
+## Volume and brightness
+
+The volume buttons change the volume in a game, with pocket-ui's own bar over the picture. Hold **START** or **HOME** and
+press a volume button to change the brightness instead; the shelf keeps the level you set.
 
 ## Low battery
 

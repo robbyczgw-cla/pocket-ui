@@ -483,6 +483,12 @@ Every line found now decides the emulator of that system or game (the log at sta
 - [ ] Restore defaults on the console page: GBA back on pocket-core, `gba.ratio=3/2` as shipped.
 - [ ] PSP → Standalone · PPSSPP for one game (if `start_ppsspp.sh` is there): it starts in standalone PPSSPP, the pause
   menu is Continue, Options, Quick settings, Quit; Quit closes it. Then back to pocket-core.
+- [ ] PSP on an H700 or RK3566 handheld (0.8.1): a fresh PSP game starts in pocket-core (log `emulator pocket-core`,
+  `ppsspp_backend=opengl` in the core's options, no `refused context type 6`), full pause menu; a 60 s scene (GTA:
+  Chinatown Wars city or Bomberman 1-1) against Standalone · PPSSPP for the same game: frame rate, audio underruns, CPU.
+  Clearly worse built in: report it, the default goes back for that chip (`hostsys::H700_STAYS_ON_ROCKNIX`).
+- [ ] PSP on the R36S (0.8.1): a fresh PSP game starts in Standalone · PPSSPP (`hostsys::RK3326_STAYS_ON_ROCKNIX`), Runs on
+  offers pocket-core · PPSSPP too. Same 60 s scene both ways; at least as good built in: drop `psp` from that list.
 - [ ] NDS → Standalone · melonDS for the console: games start in standalone melonDS, saves are the same `.sav`.
   Back to pocket-core.
 - [ ] A game that pocket-core couldn't start (fallback.json): the page says so; choose pocket-core, save: it starts

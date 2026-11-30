@@ -18,6 +18,7 @@ Start at [user/index.md](user/index.md).
 | Document | Contents |
 |---|---|
 | [user/index.md](user/index.md) | The first page: what pocket-ui is and does, what it leaves alone, the list of pages |
+| [user/quick-manual.md](user/quick-manual.md) | Quick manual: games, buttons, saving, box art and updates in two minutes |
 | [user/getting-started.md](user/getting-started.md) | Preparing the card, first start, Wi-Fi, adding games |
 | [user/other-handhelds.md](user/other-handhelds.md) | Other Retroid devices, SM8550, Anbernic H700 and the R36S |
 | [user/games-drive.md](user/games-drive.md) | RG28XX and RG35XX 2024 cards: copying games from a Mac or Windows PC |

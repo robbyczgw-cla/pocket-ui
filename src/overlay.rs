@@ -116,14 +116,17 @@ pub struct Hud {
     eject: Option<(Instant, std::sync::Arc<crate::album_eject::Stages>)>,
 }
 
-#[cfg(feature = "brick")]
 impl Hud {
     /// What the overlay draws now (the FPS line, the badge, the toast, the volume or brightness bar's wire text), for the Brick's bridge,
-    /// which draws them over the game there (`pocket_overlay`): pocket-core has no GL of its own on the Brick.
+    /// which draws them over the game there (`pocket_overlay`), and for the CPU copy (`soft_screen`) where pocket-core has no GL.
     pub fn texts(&mut self) -> [String; 4] {
         let fps = if self.show_fps { self.fps_text.clone() } else { String::new() };
         [fps, self.badge.clone(), self.toast_text().to_string(), self.osd_text().to_string()]
     }
+}
+
+#[cfg(feature = "brick")]
+impl Hud {
 
     /// The bridge's side of `texts`: shown as they came until the next ones (pocket-core sends them again when they change, an empty
     /// one when a toast or the bar is gone), so no timers run here.

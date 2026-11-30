@@ -21,7 +21,8 @@ final class EmulatorKeys {
     /** Apps our pause menu offers itself over (the handheld view starts them: EmulatorIntents, plus DraStic and NetherSX2). */
     static final String[] APPS = {
         "com.retroarch", "com.retroarch.aarch64", "com.retroarch.ra32",
-        "com.armsx2", "come.nanodata.armsx2", "xyz.aethersx2.android", "xyz.nethersx2.android",
+        "com.armsx2", "come.nanodata.armsx2", "com.armsx2.nightly", "xyz.aethersx2.android", "xyz.nethersx2.android",
+        "xyz.aethersx2.tturnip", "xyz.aethersx2.cturnip", "io.github.azaharplus.android",
         "org.dolphinemu.dolphinemu", "org.ppsspp.ppsspp", "org.ppsspp.ppssppgold",
         "com.github.stenzek.duckstation", "org.azahar_emu.azahar", "io.github.lime3ds.android",
         "com.dsemu.drastic", "com.rfandango.haku_x",
@@ -69,7 +70,7 @@ final class EmulatorKeys {
         if (pkg.startsWith("org.ppsspp.")) return new String[]{root + "/PSP/PPSSPP_STATE", own + "/PSP/PPSSPP_STATE"};
         if (pkg.equals("org.dolphinemu.dolphinemu")) return new String[]{own + "/StateSaves", root + "/dolphin-emu/StateSaves"};
         if (pkg.contains("armsx2") || pkg.contains("aethersx2") || pkg.contains("nethersx2")) return new String[]{own + "/sstates"};
-        if (pkg.equals("org.azahar_emu.azahar") || pkg.equals("io.github.lime3ds.android")) {
+        if (pkg.equals("org.azahar_emu.azahar") || pkg.equals("io.github.lime3ds.android") || pkg.equals("io.github.azaharplus.android")) {
             return new String[]{own + "/states", root + "/Azahar/states", root + "/Lime3DS/states", root + "/citra-emu/states"};
         }
         if (pkg.equals("com.github.stenzek.duckstation")) return new String[]{own + "/savestates", root + "/duckstation/savestates"};
@@ -83,7 +84,7 @@ final class EmulatorKeys {
         if (pkg.startsWith("org.ppsspp.")) return ".*\\.ppst";
         if (pkg.equals("org.dolphinemu.dolphinemu")) return ".*\\.s[0-9][0-9]";
         if (pkg.contains("armsx2") || pkg.contains("aethersx2") || pkg.contains("nethersx2")) return ".*\\.p2s";
-        if (pkg.equals("org.azahar_emu.azahar") || pkg.equals("io.github.lime3ds.android")) return ".*\\.cst";
+        if (pkg.equals("org.azahar_emu.azahar") || pkg.equals("io.github.lime3ds.android") || pkg.equals("io.github.azaharplus.android")) return ".*\\.cst";
         if (pkg.equals("com.github.stenzek.duckstation")) return ".*\\.sav";
         if (pkg.equals("com.dsemu.drastic")) return ".*\\.dss";
         if (pkg.startsWith("com.retroarch")) return ".*\\.state[0-9]*";

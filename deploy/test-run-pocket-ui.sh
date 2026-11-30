@@ -390,6 +390,18 @@ check "pocket-core --restore-system before the restart" '[ "$(at "pocket-core --
 check "quantum before the restart" '[ "$(at "^quantum")" -lt "$(at "pocket-ui run 2")" ]'
 check "clean-up again before EmulationStation" '[ "$(grep -c "pocket-core --restore-system" "$T/calls")" = 2 ]'
 
+echo "# EmulationStation gets ROCKNIX's fake standby back when pocket-ui had switched it off"
+setup "77"
+printf 'system.suspendmode=off\nsystem.suspend.enable=0\nwifi.enabled=1\n' >"$T/system.cfg"
+mkdir -p "$T/data" && echo note >"$T/data/rocknix-fake-suspend-off"
+POCKETUI_FAKE_STANDBY_NOTE="$T/data/rocknix-fake-suspend-off" launch
+check "the key is gone, the rest stays" '! grep -q "^system.suspend.enable=" "$T/system.cfg" && grep -qx "wifi.enabled=1" "$T/system.cfg"'
+check "the note is gone" '[ ! -e "$T/data/rocknix-fake-suspend-off" ]'
+setup "77"
+printf 'system.suspend.enable=0\n' >"$T/system.cfg"
+launch
+check "without pocket-ui's note an owner's 0 stays" 'grep -qx "system.suspend.enable=0" "$T/system.cfg"'
+
 echo "# dev.env: KEY=VALUE lines only, nothing in it runs"
 setup "77"
 cat >"$ROOT/dev.env" <<EOF

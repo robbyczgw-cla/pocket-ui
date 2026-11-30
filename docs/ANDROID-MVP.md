@@ -87,6 +87,16 @@ its setup done first (its MainActivity in the task): Close Game → OK landed on
 play time was not counted; with the flag it returned to pocket-ui's shelf twice and counted 54 s and 51 s. Test:
 `document_check::a_3ds_game_starts_azahar_in_a_clean_task_…`.
 
+Dolphin (`RunningGame`, Mini V2, 29.11.2026, Dolphin 2609a): its MainActivity hands the game to EmulationActivity and finishes, so
+the running game is the task's root. Play on the same game after Back to the shelf started MainActivity with CLEAR_TOP again,
+found nothing to clear and put Dolphin's game list over the running game. `launchApp` keeps the last game per app
+(`files/last-app-game-<package>`); the same game in an app of `RunningGame`'s list starts without CLEAR_TOP, and Android brings
+the task to the front (no task: a new start; a task holding only Dolphin's list shows that list, as CLEAR_TOP did). Other apps
+keep CLEAR_TOP. Another game while one runs in Dolphin: Dolphin ignores the start and shows its list over the running game, with
+CLEAR_TOP and with CLEAR_TASK alike (checked the same day), so after that start the note says unknown until the next restart
+(`RunningGame.after`; notes carry `Settings.Global.BOOT_COUNT`, no game runs after a restart) and no start of that app resumes;
+closing the running game in Dolphin first is the way, not fixed here. A game started in Dolphin by hand is not seen. Test: `scripts/android/test/ExtrasKeysTest.java` (RunningGame).
+
 ## Help
 
 Settings → Help (`Setting::Help`, `Screen::Help`, `android/src/help_page.rs`; the row before Report a problem). One page of
@@ -439,7 +449,9 @@ or game loaded. Default variant order is explicit; editable user profiles and co
 
 | Profile | Package / Activity | Action and ROM contract | Validation |
 |---|---|---|---|
-| RetroArch | `com.retroarch.aarch64`, `com.retroarch`, `com.retroarch.ra32` / `com.retroarch.browser.retroactivity.RetroActivityFuture` | MAIN; `ROM=saf://<escaped tree>/<relative name>`, `LIBRETRO=<installed app dataDir>/cores/<core>_libretro_android.so`; prefix read grant for the selected tree | Emulator test described in status report; package/core variant must be checked separately |
+| RetroArch | `com.retroarch.aarch64`, `com.retroarch`, `com.retroarch.ra32` / `com.retroarch.browser.retroactivity.RetroActivityFuture` | MAIN; `ROM=saf://<escaped tree>/<relative name>`, `LIBRETRO=<installed app dataDir>/cores/<core>_libretro_android.so`; prefix read grant for the selected tree. Handheld view (`createForPath`): `ROM=<plain path>`, so first `readsSharedFiles` (legacy storage with the storage permission, or All files access); else the shelf's `files` sentence (the Play Store build is in SAF mode since 2026, ES-DE 3.5.0) | Emulator test described in status report; package/core variant must be checked separately. Mini V2 29.11.2026: 1.22.2 GIT sideloaded, targetSdk 28, storage granted = reads paths |
+| ARMSX2 nightly, NetherSX2-Turnip (+ Classic) | `com.armsx2.nightly/com.armsx2.MainActivity`; `xyz.aethersx2.tturnip`, `xyz.aethersx2.cturnip` / `xyz.aethersx2.android.EmulationActivity` | as ARMSX2 (VIEW, data) and NetherSX2 (MAIN, `bootPath`) | ES-DE 3.5 es_find_rules/es_systems (29.11.2026), not yet seen on a device here; after the checked builds |
+| AzaharPlus | `io.github.azaharplus.android/org.citra.citra_emu.activities.EmulationActivity` | VIEW; data, like Azahar (clean task for 3ds) | ES-DE 3.5, not yet seen on a device here |
 | ARMSX2 (first for PS2) | `com.armsx2/.Main` (GitHub), then `come.nanodata.armsx2/com.armsx2.Main` (Google Play, 2.9.7: the same Main, VIEW with content and file data; RG556, 26.11.2026) | VIEW; document URI as data. 2.9.3 boots it at once (`handleExternalLaunchIntent`), Close returns to pocket-ui (`ui.exitToLauncherExternal`, on by default) | Odin 2 Mini, 10.11.2026, ARMSX2 2.9.3 (GitHub release): straight into the game (a PS2 disc's intro), its menu's Close returned to pocket-ui |
 | NetherSX2 / AetherSX2 | `xyz.aethersx2.android/.EmulationActivity` | MAIN; `bootPath=<document URI>` | Last for PS2. RG556 26.11.2026 (NetherSX2 v1.4-2953, a CHD over RomProvider's content URI): "no disc"; not shown to work, so both ARMSX2 builds come first |
 | Dolphin official | `org.dolphinemu.dolphinemu/.ui.main.MainActivity` | MAIN; the ClipData's URI (the read grant), `AutoStartFile=<document URI>` for old builds. 2603a's `StartupHandler` boots ClipData before data before extras | Odin 2 Mini, 10.11.2026, Dolphin 2603a (F-Droid): straight into the game, Exit Emulation returned to pocket-ui |

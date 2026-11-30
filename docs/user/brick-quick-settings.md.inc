@@ -9,7 +9,7 @@ to bottom:
 |---|---|
 | **Brightness** | Left/Right change it. Below 5% it goes on to **Extra dim 1**, **2** and **3** for playing in the dark ([Extra dim](#extra-dim)) |
 | **Volume** | Left/Right change it. Muted sound says so: "5%, muted". The small text beside it says where the sound goes: Speaker, or Bluetooth and the headphones' name ([Where the sound goes](#where-the-sound-goes)) |
-| **Wi-Fi** | A switches it on or off. The row says **Off** when the radio is off, and the same on Settings → Connections → Wi-Fi |
+| **Wi-Fi**, on the Brick’s own card | A switches it on or off. The row says **Off** when the radio is off, and the same on Settings → Connections → Wi-Fi |
 | **Performance** | Left/Right: Battery, Auto, Max; A goes on to the next. What games run with ([Performance](performance.md)) |
 
 The time, the Wi-Fi symbol and the battery level are at the top right, as on Home. B or MENU closes the panel; opened from the pause
@@ -51,6 +51,7 @@ power key wakes it, and the game waits in its pause menu (Continue plays on). Wi
 seconds later; headphones that were connected are asked to connect again. **Screen off** only darkens the screen, the game waits
 behind it and the power key turns it back on; it still uses battery. For a longer break, use **Switch off after** below or
 **Power off**; powering off saves the game so it can continue on the next start.
+If standby fails, the screen comes back on with a message. A running game returns to its pause menu.
 If a restart finds the screen dark and its previous brightness was lost, it brings back a dim picture;
 choose your brightness again in Quick settings.
 
@@ -58,6 +59,8 @@ choose your brightness again in Quick settings.
   reach the game while it is dark; the press that turns the screen on doesn't either.
 - **Held a moment:** the power menu: Screen off (or Sleep, as Short press says), Restart, Power off, Restart pocket-ui. Power off saves and closes the running game
   first; the next start opens it again.
+- **Inside the power menu:** a short press on Power moves to the next entry; hold it a moment and let go to run the
+  selected one, even if the buttons stop responding.
 - **Held 6 seconds:** the Brick switches off, after the running game has written its save.
 - **Low battery.** At 5% a note says so; at 2% the Brick saves the running game and switches itself off, so the game is not lost
   when the battery runs out. On the charger, none of this happens. The safeguard ignores a reading of 2% or less

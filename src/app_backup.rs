@@ -87,7 +87,13 @@ impl App {
             }
             Action::RestoreSaves(plan) => {
                 let progress = page.progress.clone().unwrap_or_default();
-                Some(Box::new(move || saves::restore(&plan, &storage, &saves_root, now(), &app, &progress).map(Done::SavesRestored)))
+                Some(Box::new(move || {
+                    pocket_ui::save_history::guard_external_save_write(
+                        &pocket_ui::save_history::default_root(),
+                        |why| why,
+                        |_| saves::restore(&plan, &storage, &saves_root, now(), &app, &progress).map(Done::SavesRestored),
+                    )
+                }))
             }
         };
         if let Some(job) = job {

@@ -409,7 +409,7 @@ for SH in $SHELLS; do
   rc=$?
   check "$SH: the RG DS Plus (RK3566 image) passes as experimental, without an option" '[ $rc = 0 ] && said "ROCKNIX 20261001 for RK3566" && said "device: Anbernic RG DS Plus, experimental" && said "hasn'"'"'t been tested on one yet"'
   # The one-screen handhelds of src/device_model.rs RK3566_BOARDS pass too (the RG353M by its model, on the RG353P's tree).
-  for one in 'Anbernic RG353M' 'Anbernic RG353V' 'Anbernic RG503' 'Powkiddy RGB30' 'Powkiddy RK2023'; do
+  for one in 'Anbernic RG353M' 'Anbernic RG353V' 'Anbernic RG503' 'Powkiddy RGB30' 'Powkiddy RK2023' 'MINILOONG Pocket1'; do
     make_root
     sed -i 's/SM8250/RK3566/' "$r/etc/os-release"
     printf '%s\000' "$one" >"$r/sys/firmware/devicetree/base/model"
@@ -417,7 +417,15 @@ for SH in $SHELLS; do
     rc=$?
     check "$SH: the $one (RK3566 image) passes as experimental, without an option" '[ $rc = 0 ] && said "device: $one, experimental"'
   done
-  for other in 'Anbernic RG DS' 'Powkiddy x35s' 'Retroid Pocket Mini V2'; do
+  # The MiniLoong Pocket 1 on AURKNIX (a ROCKNIX fork; its os-release says ROCKNIX, RK3566 and its own date): newer than the
+  # tested ROCKNIX, so a note, and the device by its tree's model.
+  make_root
+  sed -i -e 's/SM8250/RK3566/' -e 's/^OS_VERSION=.*/OS_VERSION="20261125"/' "$r/etc/os-release"
+  printf 'MINILOONG Pocket1\000' >"$r/sys/firmware/devicetree/base/model"
+  inst --check
+  rc=$?
+  check "$SH: the MiniLoong Pocket 1 on AURKNIX 20261125 passes as experimental" '[ $rc = 0 ] && said "ROCKNIX 20261125 for RK3566" && said "your ROCKNIX is newer" && said "device: MINILOONG Pocket1, experimental"'
+  for other in 'Anbernic RG DS' 'Powkiddy x35s' 'Powkiddy x55' 'Retroid Pocket Mini V2'; do
     make_root
     sed -i 's/SM8250/RK3566/' "$r/etc/os-release"
     printf '%s\000' "$other" >"$r/sys/firmware/devicetree/base/model"

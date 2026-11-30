@@ -191,6 +191,7 @@ impl EmuChoicePage {
             file_ok: s.file_ok,
             fell_back,
             default_override: s.default_override.as_ref().map(|(e, c)| (e.as_str(), c.as_str())),
+            rocknix_first: crate::hostsys::rocknix_first(&s.system),
         }
     }
 

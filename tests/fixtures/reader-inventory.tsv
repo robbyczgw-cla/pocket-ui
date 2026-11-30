@@ -18,8 +18,7 @@ android/java/xyz/pocketui/app/Extras.java	1	for (String line : read(file(c, "tex
 android/java/xyz/pocketui/app/Extras.java	1	for (int n; (n = in.read(b)) > 0; ) {
 android/java/xyz/pocketui/app/Extras.java	1	return read(file(c, "root")).trim();
 android/java/xyz/pocketui/app/Extras.java	1	static String read(File f) {
-android/java/xyz/pocketui/app/Extras.java	1	try (InputStream in = new java.io.FileInputStream(f)) {
-android/java/xyz/pocketui/app/Extras.java	1	try (InputStream in = new java.io.FileInputStream(keep)) { before.load(in); } catch (java.io.IOException ignored) { }
+android/java/xyz/pocketui/app/Extras.java	2	try (InputStream in = new java.io.FileInputStream(f)) {
 android/java/xyz/pocketui/app/GameCopy.java	3	File[] files=folder.listFiles();
 android/java/xyz/pocketui/app/GameCopy.java	1	File[] folders=content.listFiles();
 android/java/xyz/pocketui/app/GameCopy.java	2	copy.readFully(b,0,n);
@@ -59,6 +58,8 @@ android/java/xyz/pocketui/app/PocketActivity.java	1	try (android.os.ParcelFileDe
 android/java/xyz/pocketui/app/PocketActivity.java	1	try(InputStream in=getAssets().open("core-channel.url");ByteArrayOutputStream out=new ByteArrayOutputStream()){byte[] b=new byte[1024];int n;while((n=in.read(b))!=-1)out.write(b,0,n);
 android/java/xyz/pocketui/app/PocketActivity.java	1	try(InputStream in=getContentResolver().openInputStream(Uri.parse(bios.getJSONObject(i).getString("uri")))){
 android/java/xyz/pocketui/app/PocketActivity.java	1	try(android.os.ParcelFileDescriptor fd=getContentResolver().openFileDescriptor(Uri.parse(document),"r")){
+android/java/xyz/pocketui/app/PocketActivity.java	1	try{return new String(java.nio.file.Files.readAllBytes(f.toPath()),java.nio.charset.StandardCharsets.UTF_8);}catch(IOException|RuntimeException e){return "";}
+android/java/xyz/pocketui/app/PocketActivity.java	1	value = Integer.parseInt(new String(java.nio.file.Files.readAllBytes(file.toPath()), java.nio.charset.StandardCharsets.US_ASCII).trim());
 android/java/xyz/pocketui/app/PocketActivity.java	1	while ((n = in.read(block)) != -1) {
 android/java/xyz/pocketui/app/PocketActivity.java	1	while ((n = in.read(buffer)) != -1) {
 android/java/xyz/pocketui/app/PocketActivity.java	1	while (out.size() <= 262144 && (n = in.read(bytes)) != -1) out.write(bytes, 0, n);
@@ -168,6 +169,9 @@ src/android_games.rs	1	if std::fs::read(&file).ok().as_deref() != Some(package.a
 src/android_games.rs	1	if std::fs::read_to_string(&gamelist).ok().as_deref() != Some(list.as_str()) {
 src/android_games.rs	1	let bytes = std::fs::read(path).ok()?;
 src/android_handheld/files.rs	1	if std::fs::read_to_string(path).ok().as_deref() == Some(systems) {
+src/android_handheld/files.rs	1	let at = std::fs::read_to_string(note_path).ok().and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok()).and_then(|n| n["at"].as_u64()).unwrap_or(0);
+src/android_handheld/files.rs	1	let mut notes: Vec<PathBuf> = std::fs::read_dir(parked_dir(note_path)).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "json")).collect();
+src/android_handheld/files.rs	1	let note = std::fs::read_to_string(note_path).ok().and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok());
 src/android_handheld/files.rs	1	let note = std::fs::read_to_string(path).ok().and_then(|s| serde_json::from_str(&s).ok());
 src/android_handheld/files.rs	1	let picture = crate::image::load_png(note.picture.as_deref()?)?;
 src/android_handheld/files.rs	1	std::fs::read_to_string(data.join("launcher.json")).unwrap_or_default()
@@ -187,6 +191,7 @@ src/app_album.rs	1	AlbumData::read(&self.data_dir, system, path, reads, self.mom
 src/app_album.rs	1	let img = pocket_ui::image::load_jpeg(&f).map(std::rc::Rc::new);
 src/app_album.rs	1	let img = pocket_ui::image::load_jpeg(&f);
 src/app_album.rs	1	photos.iter().rev().take(3).rev().filter_map(|p| pocket_ui::image::load_jpeg(&p.file)).collect()
+src/app_android_extras.rs	1	self.android_extras.asks.open();
 src/app_android_games.rs	1	let mut marked = ag::marked(&std::fs::read_to_string(self.phone_prefs_path()).unwrap_or_default());
 src/app_android_games.rs	1	let old = std::fs::read_to_string(&path).unwrap_or_default();
 src/app_android_games.rs	2	self.android_games.marked = ag::marked(&std::fs::read_to_string(self.phone_prefs_path()).unwrap_or_default());
@@ -388,7 +393,7 @@ src/bin/pocket_fb.rs	1	let Some(request) = brick_picture::Request::read(words) e
 src/bin/pocket_fb.rs	1	let alive = match stream.read(&mut buf) {
 src/bin/pocket_fb.rs	1	let file = std::fs::File::open(path).map_err(|e| format!("{path}: {e}"))?;
 src/bin/pocket_fb.rs	1	let file = std::fs::OpenOptions::new().read(true).write(true).open(path).map_err(|e| format!("{path}: {e}"))?;
-src/bin/pocket_fb.rs	1	let mut fb = Fb::open(&args.fb, args.mode, args.vsync, args.bgr, args.take, positioned)?;
+src/bin/pocket_fb.rs	1	let mut fb = Fb::open(&args.fb, args.mode, args.vsync, args.bgr, args.take, positioned, args.turn)?;
 src/bin/pocket_fb.rs	1	let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
 src/bin/pocket_fb.rs	1	s.read_exact(&mut body).map_err(|e| e.to_string())?;
 src/bin/pocket_fb.rs	1	s.read_exact(&mut head).map_err(|e| e.to_string())?;
@@ -629,6 +634,7 @@ src/emu_choice.rs	3	let cfg = Arc::new(Cfg::choices_only(&std::fs::read_to_strin
 src/emu_choice.rs	1	let profile = std::fs::read_to_string(UI_SHADER_PROFILE).unwrap_or_default();
 src/emu_menu.rs	1	let file = CoreOptionsFile::read(&core_options::file_path(data_dir, system), rom)?;
 src/emu_settings.rs	1	&read(Path::new(SYSTEM_CFG)),
+src/emu_settings.rs	1	BaseFile::PpssppTemplate => ppsspp_template(&read(&files.base(BaseFile::PpssppTemplate)), s.ini.2).unwrap_or_default(),
 src/emu_settings.rs	1	Target::Es { armsx2_ini: Some(p), .. } | Target::DolphinIni(p, _) => read(&files.at(p)),
 src/emu_settings.rs	1	b"CISO" => game_id_at(&read(0x8000, 6)?, 0),
 src/emu_settings.rs	1	b"WBFS" => game_id_at(&read(0x200, 6)?, 0),
@@ -636,6 +642,8 @@ src/emu_settings.rs	1	f => ini_get(&read(&files.base(f)), s.ini.1, s.ini.2).unwr
 src/emu_settings.rs	1	if !game_env(N3DS.platform, &cfg, file).is_empty() && read(Path::new(MANGOHUD_FPS_CONF)) != mangohud_fps_config() {
 src/emu_settings.rs	1	if let Ok(cfg) = std::fs::read_to_string(SYSTEM_CFG) {
 src/emu_settings.rs	1	if let Ok(old) = std::fs::read_to_string(AZAHAR_QT) {
+src/emu_settings.rs	1	if let Ok(old) = std::fs::read_to_string(FLYCAST_CFG) {
+src/emu_settings.rs	1	if let Ok(old) = std::fs::read_to_string(PPSSPP_INI) {
 src/emu_settings.rs	1	let block = read(data + offset, end.checked_sub(offset)?.min(1 << 20) as usize)?;
 src/emu_settings.rs	1	let cfg = read(&files.system_cfg);
 src/emu_settings.rs	2	let cfg = read(Path::new(SYSTEM_CFG));
@@ -644,8 +652,11 @@ src/emu_settings.rs	1	let first = u64_at(&read(0x20, 8)?, 0)?;
 src/emu_settings.rs	1	let head = read(0, 0x60)?;
 src/emu_settings.rs	1	let header = std::fs::File::open(&rom).ok().and_then(|mut f| dolphin_game_id_in(&mut f));
 src/emu_settings.rs	1	let mut ini_old = armsx2_ini.as_deref().map(|p| read(&files.at(p)));
+src/emu_settings.rs	1	let new = ppsspp_launch_config(&old, template.as_deref(), &read(Path::new(SYSTEM_CFG)), file);
 src/emu_settings.rs	1	let old = read(&files.at(p));
 src/emu_settings.rs	1	let profile = read(&Path::new(DOLPHIN_DIR).join("GamecubeControllerProfiles").join(format!("GCPadNew.ini.{name}")));
+src/emu_settings.rs	1	let template = std::fs::read_to_string(PPSSPP_TEMPLATE).ok();
+src/emu_settings.rs	1	let unset = melonds_unset_layout(&read(&files.at(MELONDS_SCRIPT)));
 src/emu_settings.rs	1	r.by_ref().take(len as u64).read_to_end(&mut buf).ok()?;
 src/emu_settings.rs	1	std::fs::read_to_string(p).unwrap_or_default()
 src/emu_settings.rs	1	u64_at(&read(0x28, 8)?, 0)? & !(1 << 63)
@@ -723,6 +734,7 @@ src/game_check.rs	1	let mut it = std::fs::read_dir(dir).into_iter().flatten().fl
 src/game_check.rs	1	match f.read(&mut buf) {
 src/game_check.rs	1	std::fs::File::open(path).ok().map(|f| Box::new(f) as Box<dyn crate::document_check::ReadSeek>)
 src/game_check.rs	1	std::fs::metadata(path).ok().filter(|m| m.is_file()).map(|m| m.len())
+src/game_files.rs	1	.flat_map(|dir| fs::read_dir(&dir).into_iter().flatten().flatten().map(|e| e.path()))
 src/game_files.rs	1	Item { path: p.to_path_buf(), bytes: fs::symlink_metadata(p).map_or(0, |m| m.len()) }
 src/game_files.rs	1	for e in fs::read_dir(&d).into_iter().flatten().flatten() {
 src/game_files.rs	1	for e in fs::read_dir(&dirs[i])?.flatten() {
@@ -734,7 +746,6 @@ src/game_files.rs	1	let Ok(text) = fs::read_to_string(&file) else { return };
 src/game_files.rs	1	let bytes = fs::symlink_metadata(&f).map_or(0, |m| m.len());
 src/game_files.rs	1	let here: Vec<PathBuf> = fs::read_dir(dir).map(|r| r.flatten().map(|e| e.path()).filter(|p| p.is_file()).collect()).unwrap_or_default();
 src/game_files.rs	1	let meta = fs::symlink_metadata(path).map_err(|_| "The game's file is no longer on the SD card.".to_string())?;
-src/game_files.rs	1	let mut out: Vec<PathBuf> = fs::read_dir(&dir)
 src/game_files.rs	1	let mut out: Vec<PathBuf> = fs::read_dir(dir)
 src/game_pictures.rs	1	crate::background_io::read_to_string(missing_file(data_dir, kind, system)).unwrap_or_default().lines().map(str::to_string).collect()
 src/game_pictures.rs	1	let now = crate::background_io::read_to_string(&file).unwrap_or_default();
@@ -771,6 +782,7 @@ src/hostsys.rs	1	let Ok(entries) = std::fs::read_dir(from) else { return };
 src/hostsys.rs	1	let Ok(source) = std::fs::metadata(e.path()) else { continue };
 src/hostsys.rs	1	let mut dirs: Vec<std::path::PathBuf> = crate::background_io::read_dir(&root)
 src/hostsys.rs	1	let mut seeded: std::collections::BTreeMap<String, SeededAsset> = std::fs::read(&record).ok()
+src/hostsys.rs	1	let own_saves = std::fs::read_dir(&saves).is_ok_and(|mut d| d.next().is_some()) && crate::game_files::folder_writable(&saves);
 src/hostsys.rs	1	let text = std::fs::read_to_string(&ini)
 src/hostsys.rs	1	std::fs::read_dir(dir).is_ok_and(|mut d| d.next().is_none())
 src/hw_render.rs	1	let Some(name) = std::fs::read_to_string(&info).ok().and_then(|s| {
@@ -860,10 +872,8 @@ src/logs.rs	1	let mut daemon = Daemon::open(&logs, Sources::system(), FILE_CAP, 
 src/logs.rs	1	let mut dirs: Vec<String> = fs::read_dir(logs)
 src/logs.rs	1	let mut v: Vec<String> = fs::read_dir(dir)
 src/logs.rs	1	let s = fs::read_to_string(path).ok()?;
-src/logs.rs	1	let size = fs::metadata(&path).map_or(0, |m| m.len());
 src/logs.rs	1	let text = fs::read_to_string(logs.join(STATE_FILE)).ok()?;
 src/logs.rs	1	match f.read(&mut buf) {
-src/logs.rs	1	self.file = OpenOptions::new().create(true).append(true).open(&self.path).ok();
 src/low_battery.rs	1	let capacity = std::fs::read_to_string(dir.join("capacity")).ok()?;
 src/low_battery.rs	1	let level = read(dir)?;
 src/low_battery.rs	1	let value = std::fs::read_to_string(dir.join(name)).ok()?.trim().parse::<u32>().ok()?;
@@ -923,6 +933,7 @@ src/pad.rs	1	while unsafe { libc::read(fd, buf.as_mut_ptr().cast(), buf.len()) }
 src/pad_bindings.rs	1	let mut p: Self = std::fs::read(dir.join(FILE)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
 src/pad_bindings.rs	2	let stamp = std::fs::metadata(dir.join(FILE)).and_then(|m| m.modified()).ok();
 src/pad_bridge.rs	1	let file = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).mode(0o600).open(format!("/tmp/pocket-controller-id-{base}.lock"))?;
+src/pad_linux_decode.rs	1	std::fs::read_link(format!("/proc/self/fd/{}", dev.as_raw_fd()))
 src/perf_fan.rs	1	crate::fsutil::read_json_or_backup(&data_dir.join(FILE)).unwrap_or_default()
 src/perf_fan.rs	1	let battery = crate::battery::read(battery_dir, 0);
 src/phone_upload.rs	1	Ok(p) => Response::json(200, &json!({ "ok": true, "path": shown(&inner.cfg.roots, &p.path()), "system": p.system(), "exists": std::fs::symlink_metadata(p.path()).is_ok() })),
@@ -970,11 +981,13 @@ src/players.rs	1	std::fs::read(data_dir.join(FILE)).ok().and_then(|b| serde_json
 src/pocket_sync/log.rs	1	let v: Value = std::fs::read(dir.join(FILE)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
 src/pocket_sync/net.rs	1	(2..).map(|n| p.with_file_name(format!("{stem} ({n}){ext}"))).find(|q| std::fs::symlink_metadata(q).is_err()).unwrap_or(p)
 src/pocket_sync/net.rs	1	.filter_map(|p| std::fs::read(&p).ok().map(|b| (p, sha256_hex(&b))))
+src/pocket_sync/net.rs	1	if let (Ok(ma), Ok(mb)) = (std::fs::symlink_metadata(a), std::fs::symlink_metadata(b)) {
 src/pocket_sync/net.rs	1	if let Ok(f) = std::fs::OpenOptions::new().write(true).open(p) {
 src/pocket_sync/net.rs	1	if let Ok(old) = std::fs::read(&dest) {
 src/pocket_sync/net.rs	1	if std::fs::rename(&p, &b).is_err() && std::fs::copy(&p, &b).is_ok() {
 src/pocket_sync/net.rs	1	if std::fs::symlink_metadata(&p).is_err() {
 src/pocket_sync/net.rs	1	let Some(bytes) = store.path(&l.rel).and_then(|p| std::fs::read(p).ok()).filter(|b| sha256_hex(b) == l.sha) else {
+src/pocket_sync/net.rs	1	let bytes = match std::fs::read(&disk_path) {
 src/pocket_sync/net.rs	1	let bytes = p.as_ref().and_then(|p| std::fs::read(p).ok()).filter(|b| b.len() as u64 <= super::MAX_SAVE);
 src/pocket_sync/net.rs	2	let bytes = std::fs::read(store.path(&l.rel).ok_or(SyncError::Bad)?).map_err(|_| SyncError::Bad)?;
 src/pocket_sync/net.rs	1	let mt = std::fs::metadata(&p)
@@ -983,11 +996,13 @@ src/pocket_sync/net.rs	1	let mut out: Vec<(PathBuf, String)> = std::fs::read_dir
 src/pocket_sync/net.rs	1	let mut v = Versions::open(&path, &self.me.id, &salt).ok()?;
 src/pocket_sync/net.rs	1	let n = r.read_line(&mut l)?;
 src/pocket_sync/net.rs	1	let old: Option<Me> = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()).and_then(|v| {
+src/pocket_sync/net.rs	1	let raw_count = std::fs::read(&src)
 src/pocket_sync/net.rs	1	let v: Value = std::fs::read(dir.join("peers.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
 src/pocket_sync/net.rs	1	match std::fs::read(&p) {
 src/pocket_sync/net.rs	1	r.read_exact(&mut body)?;
 src/pocket_sync/net.rs	1	r.read_line(&mut first)?;
 src/pocket_sync/net.rs	1	std::fs::File::open("/dev/urandom")?.read_exact(&mut b)?;
+src/pocket_sync/net.rs	2	std::fs::File::open(dir)
 src/pocket_sync/net.rs	1	std::fs::read(self.path(rel)?).ok().map(|b| sha256_hex(&b))
 src/pocket_sync.rs	1	None => match Self::read(&crate::fsutil::backup_path(path)) {
 src/pocket_sync.rs	2	let Ok(bytes) = std::fs::read(&path) else { continue };
@@ -1001,9 +1016,12 @@ src/pocket_sync.rs	1	let found = std::fs::read_dir(layout.roms.as_path()).ok().a
 src/pocket_sync.rs	1	let m = std::fs::metadata(p).ok()?;
 src/pocket_sync.rs	1	let m = std::fs::read(path)
 src/pocket_sync.rs	1	let mut hits: Vec<PathBuf> = std::fs::read_dir(dir)
+src/pocket_sync.rs	1	let picked = match std::fs::read_dir(&cur) {
 src/pocket_sync.rs	1	match Self::read(path)? {
 src/pocket_sync.rs	1	std::fs::metadata(path).is_ok_and(|m| {
 src/pocket_sync.rs	1	std::fs::read_dir(dir).into_iter().flatten().flatten().any(|e| {
+src/pocket_sync.rs	1	std::fs::symlink_metadata(&candidate).ok().and_then(|cm| {
+src/pocket_sync.rs	1	std::fs::symlink_metadata(cur.join(n))
 src/pocket_sync_page.rs	1	std::fs::read(dir.join("prefs.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
 src/port_files.rs	2	for entry in std::fs::read_dir(&d).ok()?.flatten() {
 src/port_files.rs	2	let Ok(meta) = std::fs::symlink_metadata(entry.path()) else { continue };
@@ -1116,6 +1134,9 @@ src/rescue.rs	1	let mut entries: Vec<_> = std::fs::read_dir(data_dir)?.flatten()
 src/rescue.rs	1	let text = std::fs::read_to_string(&file).ok()?;
 src/rescue.rs	1	std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
 src/rescue.rs	1	std::fs::read_link(root.join(name)).ok().map(|p| p.to_string_lossy().into_owned())
+src/rocknix_quiet.rs	1	.filter(|u| system.join(u).symlink_metadata().is_ok() && local.join(u).symlink_metadata().is_err())
+src/rocknix_quiet.rs	1	let left = std::fs::read_to_string(pending).unwrap_or_default();
+src/rocknix_quiet.rs	1	let todo = |u: &&str| system.join(u).symlink_metadata().is_ok() && local.join(u).symlink_metadata().is_err();
 src/rom_id.rs	1	crate::background_io::metadata(table_path(data_dir, dat))
 src/rom_id.rs	1	let Ok(now) = crate::background_io::read_to_string(&file) else { continue };
 src/rom_id.rs	1	let len = f.metadata()?.len();
@@ -1147,8 +1168,7 @@ src/rumble.rs	2	_ => std::fs::read_dir("/dev/input")
 src/rumble.rs	1	let fd = unsafe { libc::open(c.as_ptr(), libc::O_RDWR | libc::O_NONBLOCK | libc::O_CLOEXEC) };
 src/rumble.rs	2	let found = Haptics::open();
 src/rumble.rs	1	let found = if crate::device::brick() { Haptics::open_brick() } else { Haptics::open() };
-src/rumble.rs	1	let on = std::fs::read(haptics_file(data_dir))
-src/rumble.rs	1	let v = std::fs::read(haptics_file(data_dir)).ok().and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok());
+src/rumble.rs	1	std::fs::read(haptics_file(data_dir)).ok().and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
 src/run_ahead.rs	1	let khz = |f: &str| std::fs::read_to_string(dir.join(f)).ok()?.trim().parse::<u64>().ok();
 src/run_ahead.rs	1	let text = std::fs::read_to_string(core.with_extension("info")).ok()?;
 src/run_ahead.rs	1	self.clock = Clock::read(&self.clock_root);
@@ -1161,6 +1181,72 @@ src/save_copy.rs	1	let n = file.read(&mut buffer)?;
 src/save_copy.rs	1	let size = std::fs::metadata(&path).map_or(0, |m| m.len());
 src/save_copy.rs	1	let size = std::fs::metadata(&to).map_or(u64::MAX, |m| m.len());
 src/save_copy.rs	1	std::fs::read(data.join(INDEX)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+src/save_history.rs	1	&& e.rtc_stored.as_deref().is_none_or(|r| fs::symlink_metadata(dir.join(r)).is_ok_and(|m| m.is_file()))
+src/save_history.rs	1	&& fs::symlink_metadata(gp.join(MANIFEST)).is_ok_and(|md| md.is_file())
+src/save_history.rs	1	.open(&tmp)
+src/save_history.rs	1	Ok(sha256_bytes(&fs::read(path)?))
+src/save_history.rs	1	Some(fs::read(&p).map_err(|e| RestoreError::Damaged(e.to_string()))?)
+src/save_history.rs	1	Some(fs::read(rtc_path.unwrap()).map_err(|e| RestoreError::BackupFailed(e.to_string()))?)
+src/save_history.rs	1	Some(rp) => match fs::symlink_metadata(rp) {
+src/save_history.rs	1	fs::File::open(d)?.sync_all()?;
+src/save_history.rs	1	fs::read(sram_path).map_err(|e| RestoreError::BackupFailed(e.to_string()))?
+src/save_history.rs	1	fs::read_dir(dir)
+src/save_history.rs	1	fs::symlink_metadata(dir.join(&e.stored)).is_ok_and(|m| m.is_file())
+src/save_history.rs	1	if !candidate.exists() && fs::symlink_metadata(&candidate).is_err() && !reserved.contains(&candidate) {
+src/save_history.rs	1	if !fs::symlink_metadata(&bp).is_ok_and(|md| md.is_dir()) {
+src/save_history.rs	2	if !fs::symlink_metadata(&p).is_ok_and(|m| m.is_file()) {
+src/save_history.rs	1	if !fs::symlink_metadata(&stored_sram).is_ok_and(|m| m.is_file()) {
+src/save_history.rs	1	if fs::symlink_metadata(&cand).is_ok() {
+src/save_history.rs	1	if fs::symlink_metadata(&gp).is_ok_and(|md| md.is_dir())
+src/save_history.rs	1	if fs::symlink_metadata(&mv.from).is_ok_and(|m| m.is_file()) {
+src/save_history.rs	2	if fs::symlink_metadata(&p).is_ok_and(|m| m.is_file()) {
+src/save_history.rs	1	if fs::symlink_metadata(&rtc.from).is_ok_and(|m| m.is_file()) {
+src/save_history.rs	1	if fs::symlink_metadata(&tx.sram.from).is_ok_and(|m| m.is_file()) {
+src/save_history.rs	1	if fs::symlink_metadata(anc).is_ok() {
+src/save_history.rs	1	if let (Ok(ma), Ok(mb)) = (fs::metadata(a), fs::metadata(b)) {
+src/save_history.rs	1	if let (Ok(ma), Ok(mb)) = (fs::symlink_metadata(a), fs::symlink_metadata(b)) {
+src/save_history.rs	1	if let Err(e) = fs::symlink_metadata(&tx_path) {
+src/save_history.rs	1	if let Ok(buckets) = fs::read_dir(&saves_root) {
+src/save_history.rs	1	if let Ok(f) = fs::File::options().write(true).open(path) {
+src/save_history.rs	3	if let Ok(m) = fs::symlink_metadata(&cur) {
+src/save_history.rs	1	if let Ok(md) = fs::symlink_metadata(dir.join(&entry.stored)) {
+src/save_history.rs	1	if let Ok(md) = fs::symlink_metadata(dir.join(rtc)) {
+src/save_history.rs	1	if let Ok(meta) = fs::symlink_metadata(&p) {
+src/save_history.rs	1	if let Ok(root_dev) = fs::symlink_metadata(history_root).map(|m| m.dev()) {
+src/save_history.rs	1	let Ok(games) = fs::read_dir(&bp) else { continue };
+src/save_history.rs	1	let Ok(m) = fs::symlink_metadata(&p) else { continue };
+src/save_history.rs	1	let Ok(m) = fs::symlink_metadata(e.path()) else { continue };
+src/save_history.rs	1	let Ok(rd) = fs::read_dir(&dir) else { continue };
+src/save_history.rs	1	let Ok(rd) = fs::read_dir(dir) else { return 0 };
+src/save_history.rs	1	let Ok(rd) = fs::read_dir(dir) else { return };
+src/save_history.rs	1	let Ok(rd) = fs::read_dir(spool_dir) else { return 0 };
+src/save_history.rs	1	let Ok(text) = fs::read_to_string(real_anc.join(".stignore")) else {
+src/save_history.rs	1	let active_sram_meta = match fs::symlink_metadata(sram_path) {
+src/save_history.rs	1	let bytes = fs::read("/proc/self/mountinfo")
+src/save_history.rs	1	let bytes = fs::read(&path)?;
+src/save_history.rs	2	let bytes = fs::read(&tx_path).map_err(|e| format!("could not read restore journal: {e}"))?;
+src/save_history.rs	1	let d = fs::File::open(dir)?;
+src/save_history.rs	1	let f = fs::OpenOptions::new().create(true).read(true).write(true).open(&lock_path)?;
+src/save_history.rs	1	let has_stfolder = fs::symlink_metadata(real_anc.join(".stfolder")).is_ok();
+src/save_history.rs	1	let has_stignore = fs::symlink_metadata(real_anc.join(".stignore")).is_ok();
+src/save_history.rs	1	let m = fs::symlink_metadata(path)?;
+src/save_history.rs	1	let meta = match fs::symlink_metadata(&path) {
+src/save_history.rs	1	let mlen = fs::symlink_metadata(d.join(MANIFEST))
+src/save_history.rs	1	let ok_rtc = e.rtc_stored.as_deref().is_none_or(|r| fs::symlink_metadata(dir.join(r)).is_ok_and(|md| md.is_file()));
+src/save_history.rs	1	let ok_sram = fs::symlink_metadata(dir.join(&e.stored)).is_ok_and(|md| md.is_file());
+src/save_history.rs	1	let raw = match fs::read(&path) {
+src/save_history.rs	2	let stale = fs::metadata(&path)
+src/save_history.rs	1	let target_sram = fs::read(&stored_sram).map_err(|e| RestoreError::Damaged(e.to_string()))?;
+src/save_history.rs	1	match fs::read_dir(&cur) {
+src/save_history.rs	1	match fs::symlink_metadata(&cur) {
+src/save_history.rs	1	match fs::symlink_metadata(&p) {
+src/save_history.rs	1	match fs::symlink_metadata(&src) {
+src/save_history.rs	4	match fs::symlink_metadata(&tx_path) {
+src/save_history.rs	1	match fs::symlink_metadata(history_root) {
+src/save_history.rs	1	match fs::symlink_metadata(history_root.join(RESTORE_TX)) {
+src/save_history.rs	1	match fs::symlink_metadata(save_root) {
+src/save_history.rs	1	} else if !fs::symlink_metadata(&mv.to).is_ok_and(|m| m.is_file()) {
+src/save_history.rs	1	} else if fs::symlink_metadata(cur.join(wanted)).is_ok() {
 src/save_transfer.rs	1	let Ok(read) = std::fs::read_dir(data.join(folder)) else { continue };
 src/save_transfer.rs	1	let Ok(read) = std::fs::read_dir(dir) else { return };
 src/save_transfer.rs	1	plan.bytes += std::fs::metadata(&path).map_or(0, |m| m.len());
@@ -1181,7 +1267,7 @@ src/screenscraper_manual.rs	1	if crate::background_io::metadata(&list).ok()?.len
 src/screenscraper_manual.rs	1	let text = crate::background_io::read_to_string(&list).ok()?;
 src/screenshot.rs	1	let Ok(entries) = std::fs::read_dir(dir.join(clean(system))) else { return Vec::new() };
 src/screenshot.rs	1	path.symlink_metadata().is_ok_and(|m| m.is_file()).then_some(path)
-src/screenshot.rs	1	while path.symlink_metadata().is_ok() && n < 999 {
+src/screenshot_name.rs	1	while path.symlink_metadata().is_ok() && n < 999 {
 src/search.rs	1	crate::fsutil::read_json_or_backup(&Self::file(data_dir)).unwrap_or_default()
 src/secret.rs	1	if let Err(e) = urandom.read_exact(&mut b) {
 src/secret.rs	2	let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp)?;
@@ -1197,6 +1283,7 @@ src/settings.rs	1	std::fs::read(data_dir.join(FILE)).ok().and_then(|b| serde_jso
 src/settings.rs	1	std::fs::read(data_dir.join(FILE)).ok().and_then(|b| serde_json::from_slice::<Only>(&b).ok()).unwrap_or_default().text_size
 src/settings.rs	1	std::fs::read(p).ok().and_then(|b| serde_json::from_slice::<Only>(&b).ok()).map(|o| o.theme.as_ref().and_then(|t| t.as_str()).is_some_and(|t| RETIRED_LOOKS.contains(&t)))
 src/settings_values.rs	1	let facts = read(&*hw, &net, &data_dir, crate::status_corner::wifi_now());
+src/settings_visibility_snapshot.rs	1	socket.read_exact(&mut request).unwrap();
 src/setup.rs	1	if std::fs::read_to_string(&file).ok().as_deref() != Some(line.as_str()) {
 src/setup.rs	1	let Ok(line) = std::fs::read_to_string(self.data_dir.join(RESUME_FILE)) else { return self };
 src/setup.rs	1	let outcome = session.open(&start);
@@ -1245,6 +1332,8 @@ src/slots.rs	1	source.read_to_end(&mut data).ok()?;
 src/slots.rs	1	std::fs::metadata(state_path(base, slot)).and_then(|m| m.modified()).ok()
 src/slots.rs	1	std::fs::read_to_string(current_file(data_dir, system, stem)).ok().and_then(|s| s.trim().parse::<usize>().ok()).filter(|n| *n < SLOTS).unwrap_or(0)
 src/sockets.rs	1	["/proc/net/tcp", "/proc/net/tcp6"].iter().flat_map(|p| parse(&std::fs::read_to_string(p).unwrap_or_default())).collect()
+src/soft_screen.rs	1	&& std::fs::metadata(e.path()).is_ok_and(|m| m.file_type().is_char_device())
+src/soft_screen.rs	1	std::fs::read_dir(dri).is_ok_and(|d| {
 src/softpatch.rs	1	Ok((rom.to_path_buf(), std::fs::read(rom).map_err(|e| format!("{}: {e}", rom.display()))?))
 src/softpatch.rs	1	let Ok(list) = std::fs::read_dir(base) else { return };
 src/softpatch.rs	1	let patch = std::fs::read(p).map_err(|_| damaged())?;
@@ -1336,14 +1425,22 @@ src/switcher.rs	1	let t = std::fs::metadata(&p).and_then(|m| m.modified()).ok()?
 src/switcher.rs	1	self.cands.frame = std::fs::metadata(file).and_then(|m| m.modified()).ok().map(|t| (file.to_path_buf(), t));
 src/sync.rs	1	crate::fsutil::read_json_or_backup(&data_dir.join(PREFS_FILE)).unwrap_or_default()
 src/sync.rs	1	if let Ok(cfg) = Config::read() {
-src/sync.rs	1	if let Ok(mut cfg) = Config::read() {
+src/sync.rs	1	if let Ok(comm) = std::fs::read_to_string(entry.path().join("comm")) {
+src/sync.rs	1	if let Ok(d) = std::fs::File::open(dir) {
+src/sync.rs	1	if let Ok(f) = std::fs::File::open(cfg_path) {
+src/sync.rs	2	if let Ok(mut cfg) = Config::read() {
+src/sync.rs	1	if let Ok(rd) = std::fs::read_dir("/proc") {
 src/sync.rs	1	let Ok(cfg) = Config::read() else { return Snapshot::default() };
 src/sync.rs	1	let Ok(mut cfg) = Config::read() else { return };
 src/sync.rs	1	let cert = std::fs::read_to_string(on_card(CERT_PEM)).unwrap_or_default();
 src/sync.rs	1	let cfg = Config::read()?;
+src/sync.rs	2	let mut cfg = Config::read().map_err(|e| format!("could not read Syncthing config: {e}"))?;
 src/sync.rs	1	let mut cfg = Config::read()?;
+src/sync.rs	1	let on_disk = Config::read().map_err(|e| format!("could not verify Syncthing pause on card: {e}"))?;
 src/sync.rs	1	let xml = std::fs::read_to_string(on_card(CONFIG_XML)).map_err(|e| format!("{CONFIG_XML}: {e}"))?;
+src/sync.rs	1	match std::fs::read_to_string("/storage/.config/system/configs/system.cfg") {
 src/sync.rs	1	match std::fs::read_to_string(&path) {
+src/sync.rs	2	match std::fs::symlink_metadata(CONFIG_XML) {
 src/sync.rs	1	std::fs::read_to_string(path)
 src/sync_conflicts.rs	1	crate::update::brick_io::Pacer::new().copy(&mut std::fs::File::open(from)?, &mut std::fs::File::create(to)?)?
 src/sync_conflicts.rs	1	if n != std::fs::metadata(from)?.len() {
@@ -1552,6 +1649,7 @@ src/update.rs	1	std::fs::read_to_string(root.join("update-pending")).is_ok_and(|
 src/update.rs	1	sys.read(&resolved).map(|b| String::from_utf8_lossy(&b).into_owned())
 src/update.rs	1	while std::fs::symlink_metadata(root.join(&dir)).is_ok() {
 src/update_hint.rs	1	crate::fsutil::read_json_or_backup(&data.join(FILE)).unwrap_or_default()
+src/update_hint.rs	1	let file = std::fs::OpenOptions::new().create(true).write(true).open(data.join("update-hint.lock"))?;
 src/vfs.rs	1	if path.symlink_metadata().is_ok_and(|m| m.file_type().is_symlink()) {
 src/vfs.rs	1	let fd = libc::open(path, flags | libc::O_CLOEXEC, 0o644 as c_uint);
 src/web/api.rs	1	"exists": std::fs::symlink_metadata(&t).is_ok(),

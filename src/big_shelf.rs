@@ -93,6 +93,8 @@ pub fn group_jump(groups: &[Group], at: usize, forward: bool, held: bool) -> Opt
 pub enum Fix {
     GameCheck,
     AddGames,
+    /// Nothing for the player to fix (e.g. the device has no graphics driver for this game yet).
+    Dismiss,
 }
 
 /// A failed start in plain words: `says` is for the player, `detail` goes small under the file's name.
@@ -109,6 +111,9 @@ pub fn failure(name: &str, system: &str, notice: &str) -> Failure {
     let plain = if system == "ports" { "It may need files that aren't on the card." } else { "The game file may be damaged, or a file it needs isn't on the card." }.to_string();
     if notice.contains("BIOS files come from") {
         return Failure { says: notice.to_string(), detail: None, fix: Fix::AddGames };
+    }
+    if crate::start_failed::why(name, notice) == crate::start_failed::Why::NoGpu {
+        return Failure { says: crate::start_failed::sentence(name, notice), detail: None, fix: Fix::Dismiss };
     }
     if notice.starts_with(&format!("{name} didn't start")) {
         return Failure { says: plain, detail: None, fix: Fix::GameCheck };
@@ -139,6 +144,10 @@ mod tests {
         let f = failure("Metroid", "psx", "This ROM set isn't one the core takes");
         assert_eq!(f.detail.as_deref(), Some("This ROM set isn't one the core takes"), "pocket-core's own reason, small");
         assert_eq!(failure("Metroid", "psx", "BIOS scph.bin missing").fix, Fix::AddGames);
+        let no_gpu = failure("Mario Kart 64", "n64", &crate::fallback::no_gpu_notice("Mario Kart 64"));
+        assert_eq!(no_gpu.fix, Fix::Dismiss);
+        assert!(no_gpu.says.contains("no graphics driver") && !no_gpu.says.contains("damaged"), "{no_gpu:?}");
+        assert_eq!(no_gpu.detail, None);
     }
 
     #[test]

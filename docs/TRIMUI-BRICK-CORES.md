@@ -21,9 +21,12 @@ The 3D cores (`mupen64plus_next`, `ppsspp`, `flycast`; GLES 3, no Vulkan) are bu
 `libGLESv2.so.2` / `libEGL.so.1` (link time only, never shipped) and the pinned Khronos API headers; they run through the GLES context of
 `src/brick_gles.rs`. mupen64plus_next uses its `arm64_cortex_a53_gles3` target (aarch64 dynarec), PPSSPP its libretro CMake target (`USING_GLES2`, ARM64
 JIT, bundled ffmpeg for linux/aarch64), Flycast `-DLIBRETRO=ON -DUSE_GLES=ON`. Their licences are mixed (GPL-2.0-only parts, GPL-3.0 xBRZ), see `NOTICE.md`.
-On the Brick card (Brick and Smart Pro) PPSSPP starts with Frameskip 1 (number of frames, auto frameskip off), the PSP's own
-480x272, the JIT and fast memory (`BRICK_PPSSPP` in `src/core_options.rs`): at full rate it is too slow there, and Chinatown Wars
-plays acceptably with one skipped frame. These are defaults only; a value chosen in Options › Emulator for the game or the console wins.
+On the Brick card (Brick and Smart Pro) PPSSPP starts with Frameskip disabled (auto frameskip off), the PSP's own
+480x272, the JIT and fast memory (`BRICK_PPSSPP` in `src/core_options.rs`): on the Brick, GTA: Chinatown Wars runs at
+full 30 real game fps (60 Hz paced, 8.9 ms core median, 0 missed refreshes in steady state, 0 ALSA xruns, 0 active
+dropped audio frames) with frameskip off, whereas frameskip 1 dropped it to 15.0 visible fps (57.3 ms core median,
+22,063 active dropped audio frames in 60 s). These are defaults only; a value chosen in Options › Emulator for the game
+or the console wins.
 Mupen64Plus-Next starts there with "Color buffer to RDRAM" Off, the threaded renderer and the N64's own resolution (native factor 1,
 ROCKNIX's H700 and RK3326 values; `BRICK_MUPEN64`): GLideN64's copy of each picture back into the N64's memory cost ~2.7 ms a frame on the
 GE8300 and left old pictures in the black frame around the N64 picture, and at 640x480 busy scenes waited for the GPU (Banjo-Kazooie's

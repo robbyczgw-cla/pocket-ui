@@ -262,7 +262,7 @@ fn apply(data: &Path, shots: &Path, shared: &Arc<Shared>, e: Edit) -> Result<(),
         Edit::DeleteScreenshot { system, game, at } => pocket_ui::web::media::apply_delete_shot(shots, &system, &game, &at),
         // The made-up card's game goes as on the Pocket (files, pictures, gamelist entry); no states folder here.
         Edit::DeleteGame { system, path, with_saves } => {
-            let places = pocket_ui::game_files::Places { states: &data.join("states"), data, protected: &[], shared: false, saves_dir: None };
+            let places = pocket_ui::game_files::Places { states: &data.join("states"), data, protected: &[], shared: false, shared_saves: false, saves_dir: None, history: None };
             let plan = pocket_ui::game_files::plan(&system, &path, &places)?;
             pocket_ui::game_files::delete(&plan, with_saves, &[]).map(|_| shared.library_changed())
         }

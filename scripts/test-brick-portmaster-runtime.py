@@ -62,8 +62,10 @@ if a[5]: pathlib.Path(a[5]).write_text("download|"+str(len(data))+"|"+a[3]+"\\n"
         self.env = dict(os.environ, BRICK_APP=str(self.app), BRICK_CARD=str(self.app.parents[1]),
                         BRICK_PORTMASTER_MIN_KB="0", CURL_LOG=str(self.root / "curl.log"),
                         FIXTURES=str(self.fixtures), BRICK_PORTMASTER_MANIFEST=str(self.root / "manifest"),
+                        BRICK_PORTMASTER_EXTRAS=str(self.root / "extras"),
                         PATH=str(self.app / "bin") + ":" + os.environ["PATH"])
         self.manifest()
+        self.extras()
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -91,6 +93,20 @@ if a[5]: pathlib.Path(a[5]).write_text("download|"+str(len(data))+"|"+a[3]+"\\n"
         (self.root / "manifest").write_text("\n".join(
             f"{kind}|{hashlib.sha256((self.fixtures / file).read_bytes()).hexdigest()}|{(self.fixtures / file).stat().st_size}|https://fixtures/{file + '/' + PM_REVISION if kind == 'portmaster' else file}"
             for kind, file in (("python", "python"), ("portmaster", "pm"))) + "\n")
+
+    def extras(self, *entries):
+        """Pinned extras like deploy/brick/portmaster-extras.txt: (kind, fixture file name, its bytes or None = no fixture)."""
+        lines = ["# kind|sha256|size|url"]
+        for kind, file, data in entries:
+            if data is not None:
+                (self.fixtures / file).write_bytes(data)
+            body = data if data is not None else b"never served"
+            lines.append(f"{kind}|{hashlib.sha256(body).hexdigest()}|{len(body)}|https://fixtures/{file}")
+        (self.root / "extras").write_text("\n".join(lines) + "\n")
+
+    def downloads(self):
+        log = self.root / "curl.log"
+        return log.read_text().count('"--download-asset"') if log.exists() else 0
 
     def run_helper(self, command, ok=True):
         shell = shlex.split(os.environ.get("BRICK_PM_TEST_SHELL", "sh"))
@@ -493,6 +509,133 @@ if a[5]: pathlib.Path(a[5]).write_text("download|"+str(len(data))+"|"+a[3]+"\\n"
         self.run_helper("ensure")
         self.assertEqual((self.current() / "PortMaster/gptokeyb").read_text(), "two")
         self.assertEqual((self.root / "curl.log").read_text().count('"--download-asset"'), calls)
+
+    def test_fresh_install_carries_the_extra_libraries_and_tools(self):
+        self.extras(("lib/libmpg123.so.0", "libmpg123", b"mpg123 library"), ("bin/zip", "zip", b"#!/bin/sh\nexit 0\n"))
+        self.run_helper("ensure")
+        self.assertEqual((self.current() / "runtime/lib/libmpg123.so.0").read_bytes(), b"mpg123 library")
+        self.assertEqual((self.current() / "runtime/bin/zip").read_bytes(), b"#!/bin/sh\nexit 0\n")
+        self.assertEqual((self.current() / "EXTRAS.txt").read_text(), (self.root / "extras").read_text())
+        before = self.downloads()
+        self.run_helper("extras")
+        self.assertEqual(self.downloads(), before, "complete extras are never fetched again")
+
+    def test_extras_added_by_an_app_update_never_stop_installed_ports(self):
+        """29.11.2026: Love2D ports, the GameMaker patcher and libpng ports failed on stock firmware for want of libraries
+        the TrimUI PortMaster install provides. Adding them must not invalidate a runtime that players already use."""
+        (self.app / "bin/portmaster-run").write_text('#!/bin/sh\necho started\n')
+        self.run_helper("ensure")
+        installed = (self.current() / "INSTALLED.txt").read_text()
+        self.extras(("lib/libpng16.so.16", "libpng16", b"png library"), ("bin/zip", "zip", b"zip tool"))
+        self.assertIn("ready", self.run_helper("status").stdout)
+        before = self.downloads()
+        self.assertIn("started", self.run_helper("run").stdout)
+        self.assertEqual(self.downloads(), before, "starting a port never downloads")
+        self.run_helper("extras")
+        self.assertEqual(self.downloads(), before + 2)
+        self.assertEqual((self.current() / "runtime/lib/libpng16.so.16").read_bytes(), b"png library")
+        self.assertEqual((self.current() / "runtime/bin/zip").read_bytes(), b"zip tool")
+        self.assertEqual((self.current() / "INSTALLED.txt").read_text(), installed, "the base runtime stays as it was")
+        self.assertFalse((self.current().parent / "previous").exists(), "no second generation for a few small files")
+
+    def test_a_failed_extra_keeps_the_runtime_and_is_retried(self):
+        """Sol review: libpng16 published without the zlib 1.2.9 it needs would fail to load. Nothing is published until
+        every missing extra is checked in the cache; what arrived waits there and is not fetched twice."""
+        (self.app / "bin/portmaster-run").write_text('#!/bin/sh\necho started\n')
+        self.run_helper("ensure")
+        self.extras(("lib/libz.so.1", "libz", b"zlib"), ("lib/libpng16.so.16", "libpng16-offline", None))
+        self.run_helper("extras", ok=False)
+        self.assertFalse((self.current() / "runtime/lib/libz.so.1").exists(), "no half set")
+        self.assertFalse((self.current() / "runtime/lib/libpng16.so.16").exists())
+        self.assertNotEqual((self.current() / "EXTRAS.txt").read_text(), (self.root / "extras").read_text(),
+                            "incomplete extras are retried next time")
+        self.assertFalse(list((self.current() / "runtime/lib").glob("*.new")))
+        self.assertIn("ready", self.run_helper("status").stdout)
+        self.assertIn("started", self.run_helper("run").stdout)
+        self.extras(("lib/libz.so.1", "libz", b"zlib"), ("lib/libpng16.so.16", "libpng16-offline", b"png library"))
+        before = self.downloads()
+        self.run_helper("extras")
+        self.assertEqual(self.downloads(), before + 1, "only the missing file is fetched")
+        self.assertEqual((self.current() / "runtime/lib/libz.so.1").read_bytes(), b"zlib")
+        self.assertEqual((self.current() / "runtime/lib/libpng16.so.16").read_bytes(), b"png library")
+
+    def test_a_file_lost_after_completion_is_restored_by_the_next_install(self):
+        self.extras(("bin/zip", "zip", b"zip tool"))
+        self.run_helper("ensure")
+        (self.current() / "runtime/bin/zip").unlink()
+        self.run_helper("extras")
+        self.assertEqual((self.current() / "runtime/bin/zip").read_bytes(), b"zip tool")
+        (self.current() / "runtime/bin/zip").write_bytes(b"zip")  # cut short by a card repair
+        self.run_helper("extras")
+        self.assertEqual((self.current() / "runtime/bin/zip").read_bytes(), b"zip tool")
+
+    def store(self, *args):
+        """The store's real entry point: `portmaster harbourmaster ARGS`, with a stand-in bridge that records its call."""
+        (self.app / "portmaster/portmaster-bridge.py").write_text(
+            "import sys, pathlib\npathlib.Path(sys.argv[0]).with_name('bridge.log').write_text(' '.join(sys.argv[1:]))\n")
+        r = subprocess.run(["sh", str(self.app / "bin/portmaster"), "harbourmaster", *args], env=self.env, text=True, capture_output=True)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual((self.app / "portmaster/bridge.log").read_text(), " ".join(args), "the store step always runs")
+        return r
+
+    def test_a_catalogue_install_brings_missing_extras_first(self):
+        self.run_helper("ensure")
+        self.extras(("lib/libmpg123.so.0", "libmpg123", b"mpg123 library"), ("bin/zip", "zip", b"zip tool"))
+        before = self.downloads()
+        self.store("--quiet", "--no-colour", "install", "mrrescue.zip")
+        self.assertEqual(self.downloads(), before + 2)
+        self.assertEqual((self.current() / "runtime/lib/libmpg123.so.0").read_bytes(), b"mpg123 library")
+        self.assertEqual((self.current() / "EXTRAS.txt").read_text(), (self.root / "extras").read_text())
+
+    def test_card_installs_removals_and_offline_stores_never_wait_on_extras(self):
+        self.run_helper("ensure")
+        self.extras(("lib/libpng16.so.16", "libpng16-offline", None), ("lib/libmpg123.so.0", "libmpg123-offline", None))
+        before = self.downloads()
+        self.store("--quiet", "--no-colour", "install", str(self.root / "autoinstall/game.zip"))
+        self.store("--quiet", "--no-colour", "uninstall", "game.zip")
+        self.assertEqual(self.downloads(), before, "a card install or a removal never touches the network")
+        r = self.store("--quiet", "--no-colour", "install", "game.zip")
+        self.assertEqual(self.downloads(), before + 1, "offline, the first failed extra ends the attempt")
+        self.assertIn("not here yet", r.stderr)
+        self.assertFalse((self.app.parent / "portmaster/.lock").exists(), "the lock is released")
+
+    def test_a_missing_extra_never_blocks_the_first_runtime_install(self):
+        self.extras(("lib/libdemo.so.1", "libdemo", b"demo library"), ("bin/zip", "zip-404", None),
+                    ("lib/libafter.so.1", "libafter", b"after"))
+        before = self.downloads()
+        self.run_helper("ensure")
+        self.assertEqual(self.downloads() - before, 4, "python, PortMaster, two extras: offline, it stops at the first failure")
+        self.assertFalse((self.current() / "runtime/lib/libafter.so.1").exists())
+        self.assertIn("ready", self.run_helper("status").stdout)
+        self.assertEqual((self.current() / "runtime/lib/libdemo.so.1").read_bytes(), b"demo library")
+        self.assertFalse((self.current() / "runtime/bin/zip").exists())
+        self.assertFalse((self.current() / "EXTRAS.txt").exists(), "an incomplete set is fetched again by the next install")
+
+    def test_shipped_extras_are_pinned_like_the_runtime_and_cover_the_measured_gaps(self):
+        manifest = (ROOT / "deploy/brick/portmaster-manifest.txt").read_text().splitlines()
+        python = next(line.split("|")[3] for line in manifest if line.startswith("python|"))
+        revision = python.split("/TRIMUI_EX/")[1].split("/")[0]
+        base_libs = {line.split("|")[0] for line in manifest if line.startswith("lib/")}
+        kinds = []
+        for line in (ROOT / "deploy/brick/portmaster-extras.txt").read_text().splitlines():
+            if not line or line.startswith("#"):
+                continue
+            kind, checksum, size, url = line.split("|")
+            self.assertRegex(kind, r"^(lib|bin)/[A-Za-z0-9._+-]+$")
+            self.assertRegex(checksum, r"^[0-9a-f]{64}$")
+            self.assertGreater(int(size), 0)
+            self.assertTrue(url.startswith(f"https://raw.githubusercontent.com/kloptops/TRIMUI_EX/{revision}/System/"), url)
+            self.assertTrue(url.endswith("/" + kind.split("/", 1)[1]), url)
+            self.assertNotIn(kind, base_libs, "the base manifest already installs it")
+            kinds.append(kind)
+        self.assertEqual(len(kinds), len(set(kinds)))
+        # Each one stopped a real port on a stock Brick (Love2D, the gmtoolkit patcher, libpng16 ports).
+        for needed in ("lib/libmpg123.so.0", "lib/libpng16.so.16", "lib/libz.so.1", "bin/zip"):
+            self.assertIn(needed, kinds)
+        # A library never arrives (or is renamed into place) before the newer one it needs.
+        for dependency, user in (("lib/libz.so.1", "lib/libpng16.so.16"), ("lib/libunistring.so.2", "lib/libidn2.so.0"),
+                                 ("lib/libtinfo.so.6", "lib/libncursesw.so.6"), ("lib/libgraphite2.so.3", "lib/libharfbuzz.so.0")):
+            self.assertLess(kinds.index(dependency), kinds.index(user), user)
 
     def test_ready_run_exports_runtime(self):
         (self.app / "bin/portmaster-run").write_text('#!/bin/sh\nprintf "%s\\n" "$BRICK_PORTMASTER_HOME" "$BRICK_PORTMASTER_RUNTIME" "$HOME"\n')

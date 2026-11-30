@@ -36,6 +36,8 @@ struct Card {
     host: Option<&'static str>,
     /// `POCKETUI_NET_CLASS` (the port's `/sys/class/net`): with `wlan0` in it, dArkOS's Wi-Fi is there (`darkos::wifi_here`).
     net_class: Option<PathBuf>,
+    /// `POCKETUI_BRICK_STANDALONE=1`: the Brick's own card; false: the same build on NextUI's card (`Card::nextui`).
+    standalone: bool,
 }
 
 impl Card {
@@ -51,7 +53,7 @@ impl Card {
             test_clock::wait_for(|| stub.path.exists(), std::time::Duration::from_secs(2), "Wayland stub listening");
             stub
         });
-        Card { _dir: dir, tmp, stub, device: ("brick", "1024x768"), host: None, net_class: None }
+        Card { _dir: dir, tmp, stub, device: ("brick", "1024x768"), host: None, net_class: None, standalone: true }
     }
 
     /// The same build as the dArkOS port on an RG353M (docs/DARKOS.md): `POCKETUI_HOST=darkos`, 640x480, no Brick card;
@@ -64,6 +66,11 @@ impl Card {
             std::fs::create_dir_all(net.join("wlan0")).unwrap();
         }
         Card { device: ("darkos-rg353m", "640x480"), host: Some("darkos"), net_class: Some(net), ..card }
+    }
+
+    /// The same build on NextUI's card (no `POCKETUI_BRICK_STANDALONE`): NextUI owns Wi-Fi, the clock and the rest there.
+    fn nextui() -> Card {
+        Card { standalone: false, ..Card::new() }
     }
 
     /// The same card on a TrimUI Smart Pro: 1280x720, sticks, no F keys, no slider, no lights page.
@@ -87,7 +94,8 @@ impl Card {
         }
         match self.host {
             Some(host) => cmd.env("POCKETUI_HOST", host).env_remove("POCKETUI_BRICK_STANDALONE"),
-            None => cmd.env("POCKETUI_BRICK_STANDALONE", "1").env_remove("POCKETUI_HOST"),
+            None if self.standalone => cmd.env("POCKETUI_BRICK_STANDALONE", "1").env_remove("POCKETUI_HOST"),
+            None => cmd.env_remove("POCKETUI_BRICK_STANDALONE").env_remove("POCKETUI_HOST"),
         };
         match &self.net_class {
             Some(net) => cmd.env("POCKETUI_NET_CLASS", net),
@@ -294,6 +302,23 @@ fn the_bricks_pages_offer_only_what_the_brick_has() {
     }
     let (pad, _) = card.shot("test-buttons", "en", "normal");
     assert!(pad.lines().any(|l| l == "F1") && pad.lines().any(|l| l == "F2"), "{pad}");
+}
+
+/// Discord 29.11.2026, the Brick's own card on 0.8.0: Settings › System had no Time row although the card sets its zone and clock
+/// (docs/TRIMUI-BRICK-STANDALONE.md). Settings and the Tour kept two lists of what the card keeps, and Time was only on the Tour's.
+/// Every page the card has a part of its own for is a row there; on NextUI's card they stay NextUI's.
+#[test]
+fn the_bricks_own_card_lists_time_and_every_page_it_keeps() {
+    let own = settings_rows(&Card::new());
+    let kept = ["Time", "Wi-Fi", "Remote access (SSH)", "Tailscale", "Updates", "Sync", "Kids mode"];
+    let missing: Vec<&str> = kept.into_iter().filter(|row| !own.contains(*row)).collect();
+    assert!(missing.is_empty(), "rows missing on the Brick's own card: {missing:?}\n{own:#?}");
+    let nextui = settings_rows(&Card::nextui());
+    let there: Vec<&str> = ["Time", "Wi-Fi", "Tailscale", "Sync"].into_iter().filter(|row| nextui.contains(*row)).collect();
+    assert!(there.is_empty(), "NextUI's own rows on its card: {there:?}\n{nextui:#?}");
+    // The page itself works on the card: the zone and the clock, no "not on this device".
+    let time = joined(&Card::new().shot("sys:time", "en", "normal").0);
+    assert!(time.contains("Time zone"), "{time}");
 }
 
 /// The manual on the Brick starts with the Brick (its own card, Roms/…, the power key, updates) and leaves out ROCKNIX's pages.
@@ -522,6 +547,38 @@ fn a_handhelds_start_lights_its_display_on_the_brick() {
     }
 }
 
+#[test]
+fn quick_settings_omit_radios_owned_by_nextui_or_darkos() {
+    for card in [Card::nextui(), Card::darkos(true), Card::darkos(false)] {
+        let state = format!("sys:quick:device={}", card.device.0);
+        let (seen, _) = card.shot(&state, "en", "normal");
+        assert!(seen.lines().any(|line| line.trim() == "Volume"), "{seen}");
+        for radio in ["Wi-Fi", "Bluetooth"] {
+            assert!(!seen.lines().any(|line| line.trim() == radio), "{seen}");
+        }
+    }
+    let (seen, _) = Card::new().shot("sys:quick:device=brick", "en", "normal");
+    assert!(seen.lines().any(|line| line.trim() == "Wi-Fi"), "{seen}");
+}
+
+#[test]
+fn first_start_leaves_the_clock_to_nextui_and_darkos() {
+    let smart_pro = Card { standalone: false, ..Card::smart_pro() };
+    let brick_pro = Card { device: ("brickpro", "1024x768"), ..Card::nextui() };
+    for card in [Card::nextui(), smart_pro, brick_pro, Card::darkos(true), Card::darkos(false)] {
+        let welcome = format!("setup:first:device={}", card.device.0);
+        let (text, _) = card.shot(&welcome, "en", "normal");
+        assert!(!joined(&text).contains("Up next: time zone"), "{text}");
+        let forward = format!("setup:first:a:device={}", card.device.0);
+        let (text, _) = card.shot(&forward, "en", "normal");
+        assert!(text.lines().any(|line| line.trim() == "Your games"), "{text}");
+
+        let back = format!("setup:first:aL:device={}", card.device.0);
+        let (text, _) = card.shot(&back, "en", "normal");
+        assert!(joined(&text).contains("Up next: your games, then pick a look."), "{text}");
+    }
+}
+
 /// The dArkOS port offers no row that does nothing there (dArkOS walk, 20.11.2026: Screen frames, Tailscale, Bluetooth and RomM
 /// were listed and did nothing). dArkOS keeps its own Wi-Fi, Bluetooth, SSH and clock, the port brings no Tailscale and no Syncthing,
 /// RomM can't write into the read-only games folders, and the port's bridge has no GPU path for frames (`darkos::LEAVES_OUT`,
@@ -536,7 +593,7 @@ fn the_darkos_port_lists_no_row_that_does_nothing_there() {
             lines.extend(seen.lines().map(|l| l.trim().to_string()));
         }
     }
-    let dead: Vec<&str> = ["Bluetooth", "Tailscale", "Remote access (SSH)", "Sync", "Time", "RomM", "Screen frames"]
+    let dead: Vec<&str> = ["Bluetooth", "Tailscale", "Remote access (SSH)", "Sync", "Time", "RomM", "Screen frames", "LEDs"]
         .into_iter().filter(|row| lines.contains(*row)).collect();
     assert!(dead.is_empty(), "rows that do nothing on dArkOS: {dead:?}\n{lines:#?}");
     // What works there stays: the way back, the port's own updates, Pocket Sync, the web companion, Wi-Fi (its own page).
@@ -587,8 +644,8 @@ fn the_darkos_port_says_the_starter_pack_does_not_work_there() {
     assert!(home.contains("No games yet") && home.contains("EASYROMS") && !home.contains("Get the starter pack"), "{home}");
 }
 
-/// Every row the dArkOS port's Settings show (each category at its first and its last row), one line each.
-fn darkos_rows(card: &Card) -> std::collections::BTreeSet<String> {
+/// Every row the card's Settings show (each category at its first and its last row), one line each.
+fn settings_rows(card: &Card) -> std::collections::BTreeSet<String> {
     let mut lines = std::collections::BTreeSet::new();
     for g in 0..8 {
         for r in [0, 99] {
@@ -607,7 +664,7 @@ fn the_darkos_port_points_only_at_rows_it_has() {
         let card = Card::darkos(wifi);
         let page = joined(&card.shot("setup:wifi", "en", "normal").0);
         assert!(page.contains("Set up Wi-Fi in dArkOS") && !page.contains("has no Wi-Fi"), "wifi={wifi}: {page}");
-        let rows = darkos_rows(&card);
+        let rows = settings_rows(&card);
         let states = ["web:off", "web:waiting", "achievements:offline", "pockets:nobody", "pockets:what", "starter-home:wifi-off",
             "starter:3:offline", "setup:extras", "updates:unreachable", "updates:no-wifi", "test-buttons:empty", "pc-streaming:none",
             "pc-streaming:missing", "cheats-offline"];

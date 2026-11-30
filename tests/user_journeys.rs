@@ -1124,8 +1124,18 @@ sleep 30
         d.wait(|_| std::fs::read_to_string(&file).is_ok_and(|t| t.split_whitespace().collect::<String>().contains("\"off\":true")));
         // Right turns it back on, the file forgets the Off.
         d.send("right");
-        d.wait_frame(|t| t.lines().any(|l| l == "On"));
+        d.wait_frame(|t| !t.lines().any(|l| l == "Off"));
         d.wait(|_| std::fs::read_to_string(&file).is_ok_and(|t| !t.contains("\"off\"")));
+        // Next row: the anonymous usage switch, On by default, toggles with A and Left/Right and persists.
+        d.send("down");
+        let usage = d.sees("Send anonymous device model and version");
+        assert!(usage.contains("No ID, no game data."), "{usage}");
+        d.send("a");
+        d.wait_frame(|t| t.lines().any(|l| l == "Off"));
+        d.wait(|_| std::fs::read_to_string(&file).is_ok_and(|t| t.split_whitespace().collect::<String>().contains("\"usage_off\":true")));
+        d.send("left");
+        d.wait_frame(|t| !t.lines().any(|l| l == "Off"));
+        d.wait(|_| std::fs::read_to_string(&file).is_ok_and(|t| !t.contains("\"usage_off\"")));
     }
 
     /// 0.3.1: switched Off, a newer version is not said at all (no request, no card).
@@ -3190,6 +3200,78 @@ true
         assert!(text.contains("Empty Demo") && !text.contains("BIOS"), "the notice names the game and the real reason: {text}");
     }
 
+    /// 29.11.2026 (Sol review): POCKET_CORE_SOFTWARE=1 (set on Brick/dArkOS) must never turn a standalone missing-BIOS
+    /// or unrelated early failure into "no graphics driver".
+    #[test]
+    fn standalone_failures_with_software_rendering_keep_bios_and_generic_notices() {
+        // Missing BIOS: default card already has Game Boy (0) and Sega CD / Pocket CD Demo (1).
+        let mut bios_ui = Driver::start("soft-standalone-bios", true, |tmp, cmd| {
+            let bios = tmp.join("empty-bios");
+            std::fs::create_dir_all(&bios).unwrap();
+            cmd.env("POCKET_CORE_SOFTWARE", "1").env("POCKETUI_BIOS", &bios);
+            executable(&tmp.join("run-game"), "#!/bin/sh\nexit 1\n");
+        });
+        bios_ui.sees("Game Boy");
+        bios_ui.send("down\na");
+        bios_ui.sees("Pocket CD Demo");
+        bios_ui.send("a");
+        let bios_msg = bios_ui.sees("BIOS");
+        assert!(bios_msg.contains("bios_CD_U.bin") && !bios_msg.contains("graphics driver"), "{bios_msg}");
+
+        // Unrelated early failure: Xbox (2) keeps its generic didn't-start notice.
+        let mut xbox_ui = Driver::start("soft-standalone-xbox", true, |tmp, cmd| {
+            add_system(tmp, "xbox", "Xbox", ".iso .xbe", &["Broken Demo (USA).iso"]);
+            cmd.env("POCKET_CORE_SOFTWARE", "1");
+            executable(&tmp.join("run-game"), "#!/bin/sh\nexit 1\n");
+        });
+        xbox_ui.sees("Game Boy");
+        xbox_ui.send("down\ndown\na");
+        xbox_ui.sees("Broken Demo");
+        xbox_ui.send("a");
+        let generic_msg = xbox_ui.sees("didn't start");
+        assert!(generic_msg.contains("Broken Demo") && !generic_msg.contains("graphics driver"), "{generic_msg}");
+    }
+
+    /// 29.11.2026 (Sol review): when pocket-core reports NO_GPU_DIAGNOSTIC in Easy mode, pocket-ui shows the
+    /// graphics-driver reason with Close (not damaged-file / Game check) and does not retry RetroArch.
+    #[test]
+    fn easy_mode_no_gpu_shows_graphics_reason_and_does_not_retry() {
+        let mut ui = Driver::start("easy-no-gpu", true, |tmp, cmd| {
+            std::fs::write(tmp.join("data/settings.json"), r#"{"onboarded":true,"seen_version":"9.9.9","theme":"big","motion":"full","art":"off"}"#).unwrap();
+            let cfg = tmp.join("es_systems.cfg");
+            let text = std::fs::read_to_string(&cfg).unwrap().replace(
+                "</command>",
+                "</command><emulators><emulator name=\"retroarch\"><cores><core default=\"true\">gambatte</core></cores></emulator></emulators>",
+            );
+            std::fs::write(cfg, text).unwrap();
+            std::fs::write(tmp.join("host"), "").unwrap();
+            std::fs::write(tmp.join("data/controls-card-seen"), "gb\n").unwrap();
+            cmd.env("POCKETUI_HOST_BIN", tmp.join("host")).env("POCKETUI_STATES", tmp.join("states"));
+            let err_file = tmp.join("pocket-core.error");
+            let diag = pocket_ui::fallback::NO_GPU_DIAGNOSTIC;
+            executable(&tmp.join("run-game"), &format!(r#"#!/usr/bin/env python3
+import os, pathlib
+p = pathlib.Path(__file__ + '.starts')
+n = len(p.read_text()) if p.exists() else 0
+p.write_text('x' * (n + 1))
+pathlib.Path({err_file:?}).write_text({diag:?})
+fd = os.environ.get('POCKET_HANDOFF_FD')
+if fd:
+    os.write(int(fd), b'starting\n')
+    os.close(int(fd))
+raise SystemExit(1)
+"#));
+        });
+        ui.sees("Tobu Tobu Girl");
+        ui.send("a");
+        let text = ui.sees("Your game is fine");
+        let flat = text.replace('\n', " ");
+        assert!(flat.contains("no graphics driver") && !flat.contains("damaged") && !flat.contains("Game check"), "{text}");
+        assert!(text.contains("Close"), "dismiss action shown: {text}");
+        assert_eq!(launches(&ui), 1, "no RetroArch retry for NO_GPU: {}", ui.log());
+        assert!(!ui.log().contains("(emulator retroarch"), "{}", ui.log());
+    }
+
     /// Just Play (docs/CURATOR.md): A on its row starts exactly one game from Home, nothing else in between. The card is
     /// the default one (Curator on, no history); the index is made on a thread, so A is pressed until a game is on its way.
     fn just_play_press(ui: &mut Driver) {
@@ -3704,9 +3786,11 @@ true
         let sheet = ui.sees("Frees 1 KB: 1 file.");
         assert!(sheet.contains("Keep, 1 KB"), "saves kept unless asked: {sheet}");
         assert!(rom.exists(), "the sheet only asks: {sheet}");
+        std::thread::sleep(pocket_ui::game_card::DELETE_A_GUARD + std::time::Duration::from_millis(50));
         ui.send("a");
         let again = ui.sees("Press A again to delete");
         assert!(rom.exists(), "one A is not enough: {again}");
+        std::thread::sleep(pocket_ui::game_card::DELETE_A_GUARD + std::time::Duration::from_millis(50));
         ui.send("a");
         ui.sees("Deleted Tobu Tobu Girl");
         assert!(!rom.exists());
@@ -3992,6 +4076,38 @@ true
         ui.send("a");
         let text = ui.sees("JBL Flip 5 is connected");
         assert!(!text.contains("Couldn't") && !text.contains("Failed"), "{text}");
+    }
+
+    /// RG556 29.11.2026: the D-pad stopped (InputPlumber behind a hung PMIC) while the power key, straight from gpio-keys,
+    /// still came; the open power menu could not reach Restart and the device had to be cut off. Only the power key here:
+    /// held opens the menu, a short press moves to Restart, held again and let go restarts. Nothing sleeps on the way.
+    #[test]
+    fn the_power_key_alone_restarts_from_the_power_menu() {
+        let mut ui = Driver::start("power-key-only", true, |tmp, cmd| {
+            cmd.env("POCKETUI_POWER_KEY", "1")
+                .env("POCKETUI_BACKLIGHT", tmp.join("no-backlight"))
+                .env("POCKETUI_REBOOT_CMD", format!("echo reboot >> '{}'", tmp.join("power.log").display()));
+        });
+        ui.sees("Settings");
+        ui.send("powerdown");
+        ui.wait(|d| d.log().contains("sleep: power key held, power menu"));
+        ui.sees("Power off");
+        ui.send("powerup");
+        ui.wait(|d| d.log().contains("LongEnd"));
+        // Short press: the next entry (Restart), no sleep.
+        ui.send("power");
+        ui.wait(|d| d.log().contains("power key in the power menu: Next"));
+        ui.sees("Power off");
+        // Held: the selected line says what letting go does; let go: Restart runs.
+        ui.send("powerdown");
+        ui.wait(|d| d.log().contains("power key in the power menu: Held"));
+        ui.sees("Let go to confirm");
+        assert!(!ui.card.tmp.join("power.log").exists(), "holding alone runs nothing");
+        ui.send("powerup");
+        ui.wait(|d| d.card.tmp.join("power.log").exists());
+        assert_eq!(std::fs::read_to_string(ui.card.tmp.join("power.log")).unwrap(), "reboot\n");
+        let log = ui.log();
+        assert!(!log.contains("sleep: power key\n") && !log.contains("sleep: suspending"), "nothing slept on the way: {log}");
     }
 
     #[test]

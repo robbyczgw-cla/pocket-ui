@@ -486,6 +486,8 @@ pub struct Setup {
     switching: Option<bool>,
     /// The last scan failed (the radio is on): why. The page says it, never "No networks found".
     scan_err: Option<ScanError>,
+    /// The system sets Wi-Fi up, not this page (`wifi::system_wifi`: the dArkOS port, ConnMan without NetworkManager).
+    system_wifi: bool,
     /// A switch of the radio did not work (what was asked for): said under the title until the radio is as asked or the
     /// next try.
     switch_failed: Option<Notice>,
@@ -620,7 +622,7 @@ pub struct Setup {
     cheat_data: Option<crate::cheat_data::Page>,
     extras_demo_online: Option<bool>,
     extras_touch: std::cell::RefCell<crate::touch::HitMap>,
-    /// The rows of the last "Your games" or "Your handheld" frame, for a finger (`register_touch`, `row_taps`).
+    /// The rows of the last "Your games", "Your handheld", Real box pictures or "How cozy" frame, for a finger (`register_touch`, `row_taps`).
     stage_touch: std::cell::RefCell<crate::touch::HitMap>,
     /// Android's Home app row (`with_home_app`): None where there is no such row (Linux, an app without it); whether
     /// pocket-ui is the Home app now; and A on its row, once for the app, which asks Android (`take_home_app_ask`).
@@ -1630,18 +1632,20 @@ fn stage(step: &Step) -> Option<Only> {
 /// How soon after the last count a press on the games step counts again.
 const RECOUNT_AFTER: Duration = Duration::from_secs(3);
 
-/// How many stages the first start has, for its dots: the welcome with the language, Wi-Fi (the time zone in its place
-/// without a Wi-Fi chip; with Wi-Fi the zone is guessed and only asked inside this stage when the guess is unsure), your
+/// On Android, NextUI and dArkOS both radios and the clock stay with the host.
+fn has_connection_stage() -> bool {
+    !crate::device::hides_here("time")
+}
+
+/// Welcome, the connection stage where available, your games, the look and the cozy choice.
 fn stage_count() -> usize {
-    // Android's handheld view has no Wi-Fi stage (`after_welcome`): the welcome, your games, the look.
-    // And the last one, "How cozy should it be?" (`Step::Cozy`).
-    if crate::device::android_profile() { 4 } else { 5 }
+    if has_connection_stage() { 5 } else { 4 }
 }
 
 /// Which dot a first-start page lights (from 0); `None` for the pages inside a stage (keyboards, lists, the time zone's
 /// picker, Add more…), which keep the screen for their own title.
 fn stage_of(step: &Step) -> Option<usize> {
-    let games = if crate::device::android_profile() { 1 } else { 2 };
+    let games = if has_connection_stage() { 2 } else { 1 };
     match step {
         Step::Welcome => Some(0),
         Step::Wifi => Some(1),
@@ -1709,6 +1713,10 @@ pub(crate) const COVERS_FROM_COMPUTER: &str = "No Wi-Fi here: put box art from a
 /// The Wi-Fi page in the dArkOS port: dArkOS sets Wi-Fi up (its own NetworkManager); pocket-ui uses the connection and
 /// shows it. Offline texts that say "Settings › Connections › Wi-Fi" lead here, a row that is there.
 pub const DARKOS_WIFI: &str = "Set up Wi-Fi in dArkOS. pocket-ui uses the connection dArkOS makes.";
+
+/// The same for a system whose Wi-Fi is ConnMan's (`wifi::connman_only`, AURKNIX): pocket-ui can't join a network there, its
+/// EmulationStation can.
+pub const SYSTEM_WIFI: &str = "Set up Wi-Fi in EmulationStation's network settings. pocket-ui uses that connection.";
 
 /// The Wi-Fi page's status line in the dArkOS port: connected, with wlan0's address, or not.
 pub fn darkos_wifi_status(ip: Option<&str>) -> String {
@@ -1889,6 +1897,7 @@ impl Setup {
             scan_rev: 0,
             switching: None,
             scan_err: None,
+            system_wifi: crate::wifi::system_wifi(),
             switch_failed: None,
             radio_watch: None,
             radio_every: RADIO_LOOK_EVERY,
@@ -2381,10 +2390,17 @@ impl Setup {
             || matches!(&self.step, Step::Portal(p) if p.busy())
     }
 
-    /// No radio of ours on this page: no chip, or the dArkOS port, whose Wi-Fi dArkOS sets up (the page says so and shows the
-    /// connection, `darkos_wifi_status`; nothing is scanned or switched).
+    /// The first start has no Wi-Fi step: no Wi-Fi of ours (`no_wifi`), or Wi-Fi the system sets up (`system_wifi`: AURKNIX's
+    /// ConnMan, where the page could only show the connection; Settings › Connections › Wi-Fi says where to set it up). Box art
+    /// and the other online rows stay there: the network is the system's, but it is one.
+    fn no_wifi_step(&self) -> bool {
+        self.no_wifi || self.system_wifi
+    }
+
+    /// No radio of ours on this page: no chip, or Wi-Fi the system sets up (`system_wifi`: the dArkOS port, AURKNIX's ConnMan;
+    /// the page says where and shows the connection, `darkos_wifi_status`; nothing is scanned or switched).
     fn no_radio(&self) -> bool {
-        self.wifi_adapter_notice.is_some() || self.radio == Radio::Absent || crate::device::darkos_port()
+        self.wifi_adapter_notice.is_some() || self.radio == Radio::Absent || self.system_wifi
     }
 
     /// Asks the shared picture of the Wi-Fi to look again (`net_state`: the radio, the saved networks first, then the
@@ -3188,6 +3204,15 @@ impl Setup {
                     Ok(()) => (format!("{title} was removed."), false),
                     Err(e) => (format!("{title}: {e}"), true),
                 });
+                // A port that can't run here was listed only to be removed: once it is, it leaves the list.
+                if result.is_ok() && !installing && self.ports.iter().any(|p| p.name == name && p.remove_only) {
+                    self.ports.retain(|p| p.name != name);
+                    for tab in [PortTab::Ready, PortTab::OwnFiles] {
+                        let count = self.tab_count(tab);
+                        let sel = &mut self.port_sel[tab.index()];
+                        *sel = (*sel).min(count.saturating_sub(1));
+                    }
+                }
                 // Straight on to what to copy where, if the player is still in the browser.
                 if let (Ok(()), true, false, Some(port), Step::Ports) = (&result, installing, updated, needs_files, &self.step) {
                     self.open_port_files(&port);
@@ -3482,6 +3507,7 @@ impl Setup {
         }
         let updating = !remove && self.update_for(&port);
         let installing = updating || !ports::installed(&port);
+        if installing && port.remove_only { return; }
         self.port_busy = Some(port.title.clone());
         self.port_note = None;
         self.port_progress = None;
@@ -3636,10 +3662,10 @@ impl Setup {
             *sel = (*sel as i32 + n).clamp(0, extras_rows() as i32 - 1) as usize;
             return;
         }
-        // The first start's rows ("Your games", "Your handheld"): a tap selects the row.
+        // The first start's rows ("Your games", "Your handheld", "How cozy"): a tap selects the row.
         if self.row_taps() {
             let len = self.stage_touch.borrow().list_state().map_or(0, |(_, len)| len);
-            if let Step::Found { sel } | Step::Handheld { sel } = &mut self.step {
+            if let Step::Found { sel } | Step::Handheld { sel } | Step::Cozy { sel } = &mut self.step {
                 *sel = (*sel as i32 + n).clamp(0, len.max(1) as i32 - 1) as usize;
             }
             if let Step::Cards(cards) = &mut self.step {
@@ -3660,9 +3686,9 @@ impl Setup {
     }
 
     /// The first start's pages whose rows a finger picks (`stage_touch`, on Android with the hint pills): "Your games" and
-    /// "Your handheld".
+    /// "Your handheld", the Real box pictures page and "How cozy should it be?".
     fn row_taps(&self) -> bool {
-        self.only.is_none() && (matches!(self.step, Step::Found { .. } | Step::Handheld { .. }) || self.on_pictures_page())
+        self.only.is_none() && (matches!(self.step, Step::Found { .. } | Step::Handheld { .. } | Step::Cozy { .. }) || self.on_pictures_page())
     }
 
     /// Your games › Real box pictures (`Mode::Pictures`) is open.
@@ -3838,6 +3864,8 @@ impl Setup {
 
     /// The catalogue has a newer version of `port` than the one installed.
     fn update_for(&self, port: &Port) -> bool {
+        // A newer build of a port that can't run here would replace the working one with one that can't start.
+        if port.remove_only { return false; }
         match &self.fake_updates {
             Some(names) => names.contains(&port.name),
             None => ports::update_available(port),
@@ -3984,13 +4012,13 @@ impl Setup {
 
     /// On from the welcome: Wi-Fi; the time zone where there is no Wi-Fi chip; your games where the system owns both
     fn after_welcome(&mut self) {
-        // Android's handheld view: Android owns Wi-Fi and the clock; your games come next.
-        if crate::device::android_profile() {
+        // The host owns Wi-Fi and the clock; your games come next.
+        if !has_connection_stage() {
             self.zone_asked = true;
             self.enter_found();
             return;
         }
-        if self.no_wifi {
+        if self.no_wifi_step() {
             self.enter_zone();
         } else {
             self.enter_wifi();
@@ -4025,7 +4053,7 @@ impl Setup {
         if std::mem::take(&mut self.zone_from_wifi) {
             self.zone_back_to_wifi();
         } else {
-            self.step = if self.no_wifi { Step::Welcome } else { Step::Wifi };
+            self.step = if self.no_wifi_step() { Step::Welcome } else { Step::Wifi };
         }
     }
 
@@ -4554,7 +4582,7 @@ impl Setup {
             // The time zone belongs to the Wi-Fi stage: back to its page (the welcome where it takes Wi-Fi's place).
             // Seen and left with B: asked once, Continue then goes on (the Time zone row still opens it); a country's list
             // has no row to go on without a city.
-            Step::Zone(_) if !self.no_wifi => {
+            Step::Zone(_) if !self.no_wifi_step() => {
                 self.zone_from_wifi = false;
                 self.zone_asked = true;
                 self.zone_back_to_wifi();
@@ -4566,8 +4594,8 @@ impl Setup {
                 self.step = Step::Welcome;
                 true
             }
-            // Android's handheld view has no Wi-Fi stage (`after_welcome`): back to the welcome.
-            Step::Found { .. } if crate::device::android_profile() => {
+            // Where the host owns connection settings, go straight back to the welcome.
+            Step::Found { .. } if !has_connection_stage() => {
                 self.step = Step::Welcome;
                 true
             }
@@ -4636,7 +4664,8 @@ impl Setup {
         match name {
             "look" | "play" | "wifi" => self.after_welcome(),
             // Opened again as when Wi-Fi was left: a guess that can be trusted is taken, a failed one shows the step.
-            "zone" if self.no_wifi => self.enter_zone(),
+            "zone" if !has_connection_stage() => self.after_welcome(),
+            "zone" if self.no_wifi_step() => self.enter_zone(),
             "zone" => self.enter_zone_auto(),
             "extras" | "games" => self.enter_found(),
             "shelf-look" => self.enter_look(),
@@ -5154,9 +5183,9 @@ impl Setup {
                 let mut lines = vec![
                     if crate::device::android_profile() && !self.handheld_rows().is_empty() {
                         "Up next: your games and your handheld, then pick a look."
-                    } else if crate::device::android_profile() {
+                    } else if !has_connection_stage() {
                         "Up next: your games, then pick a look."
-                    } else if self.no_wifi {
+                    } else if self.no_wifi_step() {
                         "Up next: time zone, your games, then pick a look."
                     } else {
                         "Up next: Wi-Fi, your games, then pick a look."
@@ -5251,7 +5280,14 @@ impl Setup {
                 self.paint_handheld(c, text, sel);
             }
             Step::Cozy { sel } => {
-                crate::cozy_level::paint(c, text, *sel);
+                // Its rows take a finger as Your games' rows do (`row_taps`): a tap selects a level, a second takes it.
+                let hits = crate::cozy_level::paint(c, text, *sel);
+                let mut touch = self.stage_touch.borrow_mut();
+                for &(area, i) in &hits.choices {
+                    touch.row(area, i);
+                }
+                touch.list(hits.sel, hits.choices.len(), 0.0, 0.0);
+                drop(touch);
                 hints(c, text, &[("A", "Finish"), ("B", "Back"), ("START", "Skip")]);
             }
             Step::Play { sel } => {
@@ -5280,10 +5316,11 @@ impl Setup {
                 } else {
                     text.draw(c, Face::Body, line_px, MARGIN + tick, 192, color, &line);
                 }
-                // The dArkOS port: where Wi-Fi is set up instead (`no_radio`), under the connection.
-                if crate::device::darkos_port() {
+                // Wi-Fi the system sets up (`no_radio`): where, under the connection.
+                if self.system_wifi {
                     let mut y = 240;
-                    for l in text.wrap_prose(Face::Body, 24, DARKOS_WIFI, c.w - 2 * MARGIN) {
+                    let where_ = if crate::device::darkos_port() { DARKOS_WIFI } else { SYSTEM_WIFI };
+                    for l in text.wrap_prose(Face::Body, 24, where_, c.w - 2 * MARGIN) {
                         text.draw(c, Face::Body, 24, MARGIN, y, pal().dust, &l);
                         y += crate::type_scale::line(24, 8);
                     }
@@ -6777,7 +6814,7 @@ impl Setup {
         }
         let active = self.entries.iter().find(|e| e.active);
         match (&self.note, self.scanning) {
-            _ if crate::device::darkos_port() => (darkos_wifi_status(crate::wifi::ip().as_deref()), pal().chalk),
+            _ if self.system_wifi => (darkos_wifi_status(crate::wifi::ip().as_deref()), pal().chalk),
             _ if self.no_radio() && crate::device::current().wifi_adapter().is_some() => ("Wi-Fi adapter found, but Wi-Fi is unavailable.".into(), pal().dust),
             _ if self.no_radio() => ("No Wi-Fi on this handheld. Everything else works offline.".into(), pal().dust),
             _ if self.switch_failed.is_some() => (self.switch_failed.as_ref().map_or("", |n| n.line(true)).into(), pal().alert),
@@ -6814,9 +6851,20 @@ impl Setup {
         }
     }
 
+    /// Where the Wi-Fi page's rows start on a screen `w` wide: 232, or below the note where the system sets Wi-Fi up (the note
+    /// is painted at 240, `paint`; the first start's Continue row goes under it, not over it).
+    fn networks_top(&self, text: &mut Text, w: i32) -> i32 {
+        if !self.system_wifi {
+            return 232;
+        }
+        let note = if crate::device::darkos_port() { DARKOS_WIFI } else { SYSTEM_WIFI };
+        240 + text.wrap_prose(Face::Body, 24, note, w - 2 * MARGIN).len() as i32 * crate::type_scale::line(24, 8) + 24
+    }
+
     /// The networks (in reach and saved), then Other network and Wi-Fi country, as spines.
     fn paint_networks(&self, c: &mut Canvas, text: &mut Text) {
-        let (top, row) = (232, crate::type_scale::row(70, 37));
+        let row = crate::type_scale::row(70, 37);
+        let top = self.networks_top(text, c.w);
         let visible = ((c.h - 130 - top) / row).max(1) as usize;
         let first = self.sel.saturating_sub(visible.saturating_sub(1));
         let width = c.w - 2 * MARGIN;
@@ -6874,7 +6922,7 @@ impl Setup {
                     Some(WifiRow::Zone) => ("Time zone".to_string(), self.zone_value(), None),
                     Some(WifiRow::Scan) => ("Scan again".to_string(), if self.scanning { "Scanning…".to_string() } else { String::new() }, None),
                     // Online: on to your games, a step of the first start ("Next", not a game's "Continue").
-                    Some(WifiRow::Continue) if self.entries.iter().any(|e| e.active) => ("Next".to_string(), String::new(), None),
+                    Some(WifiRow::Continue) if self.entries.iter().any(|e| e.active) || (self.system_wifi && crate::wifi::ip().is_some()) => ("Next".to_string(), String::new(), None),
                     Some(WifiRow::Continue) | None => ("Continue offline".to_string(), String::new(), None),
                 },
             };
@@ -7843,6 +7891,19 @@ mod tests {
         assert!(!shelf_setup("l1-zone-settings").only(Only::Wifi).l1_goes_back(), "Settings pages have no stages");
     }
 
+    /// AURKNIX's ConnMan on the MiniLoong Pocket 1 (`system_wifi`): the first start has no Wi-Fi step it could only show the
+    /// connection on, so the time zone comes after the welcome, as without a chip (`no_wifi` stays off: box art is still offered).
+    #[test]
+    fn the_first_start_skips_wifi_the_system_sets_up() {
+        let (mut s, _hw) = setup("first-start-system-wifi", "UTC", None);
+        s.system_wifi = true;
+        assert!(!s.no_wifi, "a Wi-Fi chip: only the step goes");
+        press(&mut s, &[Button::East]);
+        assert_eq!(s.at(), "zone", "the welcome goes on to the time zone");
+        press(&mut s, &[Button::L1]);
+        assert_eq!(s.at(), "welcome", "and back to the welcome, never to a Wi-Fi page");
+    }
+
     /// R36S nav explorer 2026-11-15 (no Wi-Fi, so the time zone card comes after the welcome): Up and Down between
     /// "Looks right" and "Choose another…" moved the selection without the UI sound and the haptic tick, because the
     /// card's row was not part of `ui_mark`. Every device shows the card when the zone is not known.
@@ -8131,6 +8192,46 @@ mod tests {
             press(&mut s, &[Button::East]);
         }
         assert!(seen.len() == 3 && seen[0] != seen[1], "{seen:?}");
+    }
+
+    /// Android's "How cozy should it be?" by touch alone (Mini V2, 0.8.0-android.1, 28.11.2026): a tap on a level row did
+    /// nothing, so Finish took the level the page opened on. A tap on a row selects it, a second tap on it takes that level
+    /// and ends the first start, as on Your games' rows. A child process: the profile is read once.
+    #[test]
+    fn android_cozy_rows_take_a_finger_a_tap_selects_a_second_finishes() {
+        use crate::cozy_level::CozyLevel;
+        use crate::touch::Target;
+        if !crate::device::android_profile() {
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "setup::tests::android_cozy_rows_take_a_finger_a_tap_selects_a_second_finishes", "--nocapture"])
+                .env(crate::device::ANDROID_PROFILE_ENV, "1")
+                .output()
+                .unwrap();
+            let said = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+            assert!(out.status.success() && said.contains("1 passed"), "{said}");
+            return;
+        }
+        for (row, want) in [(0, CozyLevel::Plain), (2, CozyLevel::Everything)] {
+            fresh("android-cozy-touch");
+            let (mut s, _hw) = setup("android-cozy-touch", "UTC", Some(IW_AT));
+            s.enter_look();
+            press(&mut s, &[Button::East]);
+            assert_eq!(s.at(), "how cozy");
+            assert!(matches!(s.step, Step::Cozy { sel: 1 }), "opens on Cozy");
+            assert!(!tap(&mut s, Target::Row(row)), "{want:?}: the first tap only selects");
+            assert!(matches!(s.step, Step::Cozy { sel } if sel == row), "{want:?}: the tap selects the row");
+            assert_eq!(s.take_cozy(), None, "{want:?}: nothing taken yet");
+            assert!(tap(&mut s, Target::Row(row)), "{want:?}: a second tap on it ends the first start");
+            assert_eq!(s.take_cozy(), Some(want));
+        }
+        // The hint pills still work: Finish takes the selected level.
+        fresh("android-cozy-touch-pill");
+        let (mut s, _hw) = setup("android-cozy-touch-pill", "UTC", Some(IW_AT));
+        s.enter_look();
+        press(&mut s, &[Button::East]);
+        assert!(!tap(&mut s, Target::Row(0)));
+        assert!(tap(&mut s, Target::Button(Button::East)), "Finish ends it");
+        assert_eq!(s.take_cozy(), Some(CozyLevel::Plain));
     }
 
     /// "How cozy should it be?" (19.11.2026): A on the look goes there, not to the shelf; it opens on Cozy (a new device),
@@ -9264,6 +9365,44 @@ mod tests {
         assert_eq!(crate::settings_values::Wifi::Absent.label(), "None on this device");
     }
 
+    /// AURKNIX on the MiniLoong Pocket 1: ConnMan, no `nmcli` (`wifi::connman_only`). The page never searches with a program
+    /// that isn't there, so never "Couldn't search for networks": it shows whether the system is connected and says where Wi-Fi
+    /// is set up, as on the dArkOS port.
+    #[test]
+    fn wifi_the_system_sets_up_shows_the_connection_and_where_never_a_failed_scan() {
+        let fake = FakeNet::new(Radio::On);
+        fake.script().scans = std::collections::VecDeque::from([failure(-1, "nmcli: No such file or directory")]);
+        let mut s = setup("wifi-system", "UTC", Some(IW_AT)).0;
+        s.system_wifi = true;
+        let mut s = s.with_net(NetState::inline(fake.clone())).only(Only::Wifi);
+        s.settle();
+        assert_eq!(status(&s), darkos_wifi_status(crate::wifi::ip().as_deref()));
+        assert!(matches!(status(&s).as_str(), "Not connected") || status(&s).starts_with("Connected · "), "{}", status(&s));
+        assert_eq!(fake.scans_run(), 0, "nothing was searched");
+        press(&mut s, &[Button::North, Button::East]);
+        assert_eq!(fake.scans_run(), 0, "X and A search and switch nothing");
+        assert!(s.scan_err.is_none() && s.wifi_rows() == 0);
+        // The first start's page, reached from Add games when offline: its Continue row starts under the note.
+        let mut first = setup("wifi-system-first", "UTC", Some(IW_AT)).0;
+        first.system_wifi = true;
+        let mut first = first.with_net(NetState::inline(fake.clone()));
+        first.enter_wifi();
+        assert_eq!(first.wifi_rows(), 1, "Continue only");
+        let mut text = Text::builtin();
+        let note_end = 240 + text.wrap_prose(Face::Body, 24, SYSTEM_WIFI, 1280 - 2 * MARGIN).len() as i32 * crate::type_scale::line(24, 8);
+        assert!(first.networks_top(&mut text, 1280) >= note_end, "the row is below the note");
+        assert_eq!(s.networks_top(&mut text, 1280), first.networks_top(&mut text, 1280));
+        let mut own = setup("wifi-own", "UTC", Some(IW_AT)).0;
+        own.system_wifi = false;
+        assert_eq!(own.networks_top(&mut text, 1280), 232, "pocket-ui's own page as before, whatever this host has");
+        assert_eq!(fake.scans_run(), 0, "nothing searched there either");
+        for (w, h) in [(960, 720), (1240, 1080)] {
+            let mut px = vec![0u32; (w * h) as usize];
+            s.paint(&mut Canvas::new(&mut px, w, h), &mut Text::builtin());
+            assert!(px.iter().any(|p| *p != px[0]), "{w}x{h} is not blank");
+        }
+    }
+
     #[test]
     fn a_radio_blocked_at_boot_shows_wifi_is_off_with_a_way_to_turn_it_on_never_no_networks() {
         // The player switched it off (the wish is off): nothing but the player turns it on.
@@ -10359,6 +10498,25 @@ mod tests {
         assert_eq!(s.at(), "ports: own files");
         assert!(!s.press(Button::South));
         assert_eq!(s.at(), "extras", "B on the browser goes back to Extras");
+    }
+
+    #[test]
+    fn a_port_listed_only_for_removal_offers_no_update_or_install_and_leaves_after_remove() {
+        let mut s = ports_setup("ports-remove-only");
+        let named = |s: &Setup, name: &str| s.ports.iter().find(|p| p.name == name).cloned().unwrap();
+        // The last row of "Ready to play" (2048, Celeste Classic), so its removal must move the selection.
+        // Never a real uninstall, whatever this machine has in /storage/roms/ports.
+        s.ports.iter_mut().filter(|p| p.name == "cceleste.zip").for_each(|p| { p.remove_only = true; p.launcher = "zz-pocket-ui-test-not-installed.sh".into(); });
+        s.fake_updates = Some(vec!["2048.zip".into(), "cceleste.zip".into()]);
+        assert!(!s.update_for(&named(&s, "cceleste.zip")), "a newer build of a port that can't run here is never offered");
+        assert!(s.update_for(&named(&s, "2048.zip")), "other ports keep their updates");
+        s.port_sel[PortTab::Ready.index()] = 1;
+        assert_eq!(s.selected_port().map(|p| p.name.as_str()), Some("cceleste.zip"));
+        s.toggle_port(false);
+        assert!(s.port_busy.is_none(), "A on a port that is not installed and can't run here does nothing");
+        s.on_event(SetupEvent::PortDone { name: "cceleste.zip".into(), title: "Celeste Classic".into(), result: Ok(()), installing: false, updated: false });
+        assert!(s.ports.iter().all(|p| p.name != "cceleste.zip"), "removed, it leaves the list instead of turning into Install");
+        assert_eq!(s.selected_port().map(|p| p.title.as_str()), Some("2048"), "the selection stays on the list");
     }
 
     #[test]

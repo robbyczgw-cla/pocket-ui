@@ -105,17 +105,23 @@ impl Kind {
     }
 }
 
-/// Where things are: `/storage/roms`, pocket-ui's data folder, and pocket-ui's backups.
+/// Where things are: `/storage/roms`, pocket-ui's data folder, pocket-ui's backups, and save history.
 #[derive(Clone, Debug)]
 pub struct Roots {
     pub roms: PathBuf,
     pub data: PathBuf,
     pub backups: PathBuf,
+    pub history: PathBuf,
 }
 
 impl Roots {
     pub fn device(data: &Path) -> Roots {
-        Roots { roms: PathBuf::from("/storage/roms"), data: data.to_path_buf(), backups: PathBuf::from(crate::backup::ROOT) }
+        Roots {
+            roms: PathBuf::from("/storage/roms"),
+            data: data.to_path_buf(),
+            backups: PathBuf::from(crate::backup::ROOT),
+            history: crate::save_history::default_root(),
+        }
     }
 
     fn states(&self) -> PathBuf {
@@ -158,6 +164,8 @@ pub struct Usage {
     pub auto_states: Vec<AutoState>,
     /// What Earlier's states (`timeline`) take, pictures included: the Save states row says it beside their caps.
     pub earlier: u64,
+    /// What automatic battery-save history (`save_history`) takes; never deleted by Storage's clean-ups.
+    pub save_history: u64,
     /// The logs of earlier starts (`logs/boot-*`).
     pub old_logs: Vec<Folder>,
     /// pocket-ui's backups, newest first.
@@ -184,7 +192,17 @@ impl Usage {
     }
 }
 
-pub use crate::storage_space::{free_space, size};
+pub use crate::storage_space::{free_space, size, size_with_decimal};
+
+/// Format `bytes` using `lang`'s decimal separator (`','` in German/French/…, `'.'` in English/…).
+pub fn size_for(bytes: u64, lang: crate::i18n::Lang) -> String {
+    size_with_decimal(bytes, lang.decimal())
+}
+
+/// Format `bytes` using the current UI language's decimal separator (`crate::i18n::current()`).
+pub fn size_localized(bytes: u64) -> String {
+    size_for(bytes, crate::i18n::current())
+}
 
 /// Walks the card: `roots.roms` and the parts of `roots.data` that grow. `systems` are the ROM folders (games in a
 /// folder of no system count as Everything else). Takes a few seconds on a full card: a thread.
@@ -194,6 +212,8 @@ pub fn measure(roots: &Roots, systems: &[SystemDir]) -> Usage {
     let mut by_system: HashMap<String, u64> = HashMap::new();
     let states = roots.states();
     let backups_parent = roots.backups.parent().map(Path::to_path_buf);
+    let hist_under_bp = backups_parent.as_deref().and_then(|bp| roots.history.strip_prefix(bp).ok().map(Path::to_path_buf));
+    let mut history_walked = false;
     let mut walked: Vec<PathBuf> = Vec::new();
     let mut top: Vec<PathBuf> = match fs::read_dir(&roots.roms) {
         Ok(rd) => rd.flatten().map(|e| e.path()).collect(),
@@ -225,8 +245,40 @@ pub fn measure(roots: &Roots, systems: &[SystemDir]) -> Usage {
             });
         } else if p.file_name().is_some_and(|n| n == "screenshots") {
             walk(&p, &mut u, &mut |u, _, bytes, _| u.add(Kind::Screenshots, bytes));
-        } else if Some(&p) == backups_parent.as_ref() {
-            walk(&p, &mut u, &mut |u, _, bytes, _| u.add(Kind::Backups, bytes));
+        } else if backups_parent.as_deref().is_some_and(|bp| {
+            p == bp
+                || (p.parent() == bp.parent()
+                    && p.file_name()
+                        .and_then(|a| a.to_str())
+                        .zip(bp.file_name().and_then(|b| b.to_str()))
+                        .is_some_and(|(a, b)| a.eq_ignore_ascii_case(b)))
+        }) {
+            let hist = &roots.history;
+            if hist_under_bp.is_some() {
+                history_walked = true;
+            }
+            walk(&p, &mut u, &mut |u, f, bytes, _| {
+                let in_hist = f.starts_with(hist)
+                    || hist_under_bp.as_deref().is_some_and(|rel_h| {
+                        f.strip_prefix(&p).ok().is_some_and(|rel_f| {
+                            let mut fi = rel_f.components();
+                            rel_h.components().all(|hc| {
+                                fi.next().is_some_and(|fc| match (hc, fc) {
+                                    (std::path::Component::Normal(a), std::path::Component::Normal(b)) => a
+                                        .to_str()
+                                        .zip(b.to_str())
+                                        .is_some_and(|(sa, sb)| sa.eq_ignore_ascii_case(sb)),
+                                    _ => hc == fc,
+                                })
+                            })
+                        })
+                    });
+                if in_hist {
+                    u.save_history += bytes;
+                } else {
+                    u.add(Kind::Backups, bytes);
+                }
+            });
         } else if let Some(sys) = systems.iter().find(|s| s.path == p) {
             let mut games = 0;
             walk(&p, &mut u, &mut |u, f, bytes, _| {
@@ -283,6 +335,10 @@ pub fn measure(roots: &Roots, systems: &[SystemDir]) -> Usage {
     if !walked.iter().any(|w| roots.backups.starts_with(w)) {
         // Backups kept outside the games folder (another POCKETUI setup) still count.
         u.add(Kind::Backups, u.backups.iter().map(|b| b.bytes).sum());
+    }
+    if !history_walked && !walked.iter().any(|w| roots.history.starts_with(w)) {
+        // Save history kept outside `/storage/roms` (e.g. dArkOS `/storage/saves/backup/pocket-ui-history`) still counts.
+        walk(&roots.history, &mut u, &mut |u, _, bytes, _| u.save_history += bytes);
     }
     let mut systems: Vec<(String, u64)> = by_system.into_iter().filter(|(_, b)| *b > 0).collect();
     systems.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
@@ -454,6 +510,15 @@ pub fn selection(u: &Usage, cleanup: Cleanup, played: &[Played], now: u64, roots
 /// states folder (never a save), one of pocket-ui's picture folders, an earlier start's logs, one of its backups.
 /// Anything else is skipped and said in the log. Returns the bytes freed (as measured).
 pub fn clean(cleanup: Cleanup, sel: &Selection, roots: &Roots) -> Result<u64, String> {
+    if matches!(cleanup, Cleanup::OldStates(_)) {
+        return crate::save_history::guard_external_save_write(&roots.history, |why| why, |_| {
+            clean_inner(cleanup, sel, roots)
+        });
+    }
+    clean_inner(cleanup, sel, roots)
+}
+
+fn clean_inner(cleanup: Cleanup, sel: &Selection, roots: &Roots) -> Result<u64, String> {
     let states = roots.states();
     let logs = roots.data.join(crate::logs::DIR_NAME);
     let mut failed = 0;
@@ -526,7 +591,7 @@ pub fn check(free: Option<u64>, warned: Warned) -> Check {
 
 /// The notice on the shelf.
 pub fn low_notice(free: u64) -> String {
-    format!("The SD card is nearly full: {} left. Settings › System › Storage shows what takes up space.", size(free))
+    format!("The SD card is nearly full: {} left. Settings › System › Storage shows what takes up space.", size_localized(free))
 }
 
 /// Unix seconds now.
@@ -563,7 +628,12 @@ mod tests {
             self.0.join(rel).exists()
         }
         fn roots(&self) -> Roots {
-            Roots { roms: self.0.join("roms"), data: self.0.join("data"), backups: self.0.join("roms/backup/pocket-ui") }
+            Roots {
+                roms: self.0.join("roms"),
+                data: self.0.join("data"),
+                backups: self.0.join("roms/backup/pocket-ui"),
+                history: self.0.join("roms/backup/pocket-ui-history"),
+            }
         }
         fn systems(&self) -> Vec<SystemDir> {
             [("Game Boy Advance", "gba"), ("PlayStation 2", "ps2"), ("PlayStation", "psx")]
@@ -819,5 +889,38 @@ mod tests {
         assert_eq!(size(740_000), "740 KB");
         assert_eq!(size(312_400_000), "312 MB");
         assert_eq!(size(4_210_000_000), "4.2 GB");
+    }
+
+    #[test]
+    fn save_history_is_measured_separately_and_never_deleted_by_cleanups() {
+        let t = Tree::new("save-history");
+        card(&t);
+        t.put("roms/backup/pocket-ui-history/saves/gba/Alpha-12345678/1000-0.srm", 400);
+        t.put("roms/backup/pocket-ui-history/saves/gba/Alpha-12345678/index.json", 120);
+        let roots = t.roots();
+        let u = measure(&roots, &t.systems());
+        assert_eq!(u.save_history, 520);
+        // Must not be double-counted in Kind::Backups.
+        assert_eq!(u.bytes(Kind::Backups), u.backups.iter().map(|b| b.bytes).sum::<u64>());
+        for c in [Cleanup::OldStates(3), Cleanup::OldBackups, Cleanup::OldLogs, Cleanup::Pictures] {
+            let sel = selection(&u, c, &[], now(), &roots);
+            assert!(sel.paths.iter().all(|p| !p.starts_with(&roots.history)), "cleanup {c:?} touched history");
+            clean(c, &sel, &roots).unwrap();
+        }
+        assert!(t.has("roms/backup/pocket-ui-history/saves/gba/Alpha-12345678/1000-0.srm"));
+
+        // Separate history root outside roms (e.g. dArkOS `/storage/saves/backup/pocket-ui-history`).
+        let ext_hist = t.0.join("saves/backup/pocket-ui-history");
+        t.put("saves/backup/pocket-ui-history/saves/gba/Beta-abcdef01/2000-0.srm", 300);
+        let ext_roots = Roots { history: ext_hist, ..roots };
+        let u_ext = measure(&ext_roots, &t.systems());
+        assert_eq!(u_ext.save_history, 300);
+
+        // OldStates cleanup is refused while a save-history restore journal is pending.
+        let st = t.put("roms/savestates/gba/Hero.pstate.auto.z", 64);
+        fs::write(ext_roots.history.join(".restore-tx.json"), b"{}").unwrap();
+        let sel = Selection { paths: vec![st.clone()], bytes: 64, count: 1 };
+        assert!(clean(Cleanup::OldStates(0), &sel, &ext_roots).is_err());
+        assert!(st.exists(), "auto-state must not be deleted while restore journal is pending");
     }
 }

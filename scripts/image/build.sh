@@ -126,8 +126,10 @@ assemble() {
   VERSION=$1
   EPOCH=$2
   # mtools (new directories) and e2fsprogs (inode and superblock times) take their clock from these, so a
-  # rebuild of the same commit gives the same image.
-  export SOURCE_DATE_EPOCH=$EPOCH E2FSPROGS_FAKE_TIME=$EPOCH
+  # rebuild of the same commit gives the same image. e2fsck reads only E2FSCK_TIME: without it `e2fsck -fy` below wrote
+  # the wall clock into STORAGE's superblock (last write, last checked), and no two builds were byte-equal (0.8.0 rp5
+  # cards of one commit from two build hosts, 28.11.2026).
+  export SOURCE_DATE_EPOCH=$EPOCH E2FSPROGS_FAKE_TIME=$EPOCH E2FSCK_TIME=$EPOCH
   IMG=$W/image.img
   FAT="$IMG@@$((P1_START * 512))"
   E=$W/sd-efi
@@ -357,6 +359,11 @@ assemble() {
   SHIPPED_FONTS=$(sed -n 's/^FONTS="\(.*\)"$/\1/p' /repo/scripts/shipped-fonts.sh)
   [ -n "$SHIPPED_FONTS" ] || die "scripts/shipped-fonts.sh names no font files"
   UNITS=.pocket-seed/.config/system.d
+  # pocket-ui OS leaves ROCKNIX's stats report, rpcbind and wsdd2 off: masked as `systemctl mask` does it, a link to /dev/null
+  # under the unit's name (src/rocknix_quiet.rs has the reasons; cards made before get the same links from pocket-ui).
+  QUIET_UNITS="rocknix-report-stats.timer rocknix-report-stats.service rpcbind.socket rpcbind.service wsdd2.service"
+  QUIET_PATHS=
+  for u in $QUIET_UNITS; do QUIET_PATHS="$QUIET_PATHS /$UNITS/$u"; done
   SEED=$UNITS/essway.service.d
   GAMES_UNIT=$UNITS/rocknix-automount.service.d
   {
@@ -390,6 +397,7 @@ assemble() {
     echo "write $S/storage/pocket-splash.service /$UNITS/pocket-splash.service"
     echo "mkdir /$UNITS/sysinit.target.wants"
     echo "symlink /$UNITS/sysinit.target.wants/pocket-splash.service ../pocket-splash.service"
+    for p in $QUIET_PATHS; do echo "symlink $p /dev/null"; done
     # ROCKNIX settings that differ on this card (updates off, hostname), run once by ROCKNIX's autostart.
     echo "mkdir /.pocket-seed/.config/autostart"
     echo "write $S/storage/pocket-ui-image-defaults /.pocket-seed/.config/autostart/pocket-ui-image-defaults"
@@ -429,7 +437,7 @@ assemble() {
       /pocket-ui/portmaster-setup.sh /pocket-ui/licences /.pocket-seed /.pocket-seed/.config /.pocket-seed/.config/system.d "/$SEED" \
       "/$SEED/10-pocket-ui.conf" "/$UNITS/pocket-splash.service" "/$UNITS/sysinit.target.wants" \
       "/$UNITS/sysinit.target.wants/pocket-splash.service" /.pocket-seed/.config/autostart \
-      /.pocket-seed/.config/autostart/pocket-ui-image-defaults $GAMES_PATHS; do
+      /.pocket-seed/.config/autostart/pocket-ui-image-defaults $QUIET_PATHS $GAMES_PATHS; do
       for field in uid gid; do echo "set_inode_field $p $field 0"; done
       for field in atime mtime ctime crtime; do echo "set_inode_field $p $field @$EPOCH"; done
     done
@@ -446,6 +454,12 @@ assemble() {
   tune2fs -O ^resize_inode "$P2" >/dev/null 2>&1 || die "tune2fs could not take resize_inode off STORAGE"
   e2fsck -fy "$P2" >/dev/null 2>&1 || [ $? = 1 ] || die "e2fsck failed after taking resize_inode off STORAGE"
   e2fsck -fn "$P2" >/dev/null || die "STORAGE file system not clean after writing"
+  # the same commit, the same image: every superblock time is the release's, never the build's clock
+  want=$(date -u -d "@$EPOCH" '+%a %b %e %H:%M:%S %Y')
+  for f in 'Last write time' 'Last checked'; do
+    got=$(TZ=UTC dumpe2fs -h "$P2" 2>/dev/null | sed -n "s/^$f: *//p")
+    [ "$got" = "$want" ] || die "STORAGE superblock '$f' is $got, not the release time $want (E2FSCK_TIME)"
+  done
   grow_image
   dd if="$P2" of="$IMG" bs=512 seek="$P2_START" conv=notrunc status=none
   rm -f "$P2"

@@ -614,7 +614,19 @@ pub(crate) fn interface_in(class: &std::path::Path) -> Option<String> {
 
 /// The Wi-Fi device used for NetworkManager and file sharing in this session.
 fn managed_interface() -> &'static str {
-    crate::device::current().wifi_adapter().unwrap_or("wlan0")
+    managed_for(crate::device::current().wifi_adapter())
+}
+
+/// [`managed_interface`] with the USB adapter found at the start given: that adapter (`wlx…`), else the built-in wlan0.
+pub(crate) fn managed_for(adapter: Option<&str>) -> &str {
+    adapter.unwrap_or("wlan0")
+}
+
+/// The web companion's Wi-Fi interface (`web::net::wifi_iface`): the one NetworkManager joins with
+/// ([`managed_interface`]: the USB adapter found at the start, else wlan0), or `POCKETUI_WIFI_IFACE` where it names
+/// one (the virtual device's stand-in, as [`interface`]); an empty one counts as unset, as it always did here.
+pub fn interface_name() -> String {
+    std::env::var("POCKETUI_WIFI_IFACE").ok().filter(|v| !v.is_empty()).unwrap_or_else(|| managed_interface().to_string())
 }
 
 fn interface() -> std::borrow::Cow<'static, str> {
@@ -637,6 +649,26 @@ pub fn mac() -> Option<String> {
         return None;
     }
     parse_mac(&std::fs::read_to_string(net_device()?.join("address")).ok()?)
+}
+
+/// A ROCKNIX-like system whose Wi-Fi is ConnMan's, without NetworkManager (`connmanctl` there, `nmcli` not): AURKNIX, the ROCKNIX
+/// fork on the MiniLoong Pocket 1. pocket-ui scans and joins with `nmcli` only, so there its Wi-Fi page shows the connection the
+/// system made and says where to set it up (`system_wifi`), as on the dArkOS port. `root` is `/` on the device.
+pub fn connman_only_at(root: &std::path::Path) -> bool {
+    !root.join("usr/bin/nmcli").exists() && root.join("usr/bin/connmanctl").exists()
+}
+
+/// `connman_only_at("/")`, read once (two file checks). Never in the Brick build (the TrimUI cards and the dArkOS port have
+/// their own Wi-Fi paths: a bundled `nmcli` stand-in, `device::darkos_port`).
+pub fn connman_only() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    cfg!(target_os = "linux") && cfg!(not(feature = "brick")) && *ON.get_or_init(|| connman_only_at(std::path::Path::new("/")))
+}
+
+/// Wi-Fi the system sets up, not pocket-ui: the dArkOS port, or ConnMan without NetworkManager (`connman_only`). Nothing is
+/// scanned or switched on the Wi-Fi page there; it shows whether the system is connected.
+pub fn system_wifi() -> bool {
+    crate::device::darkos_port() || connman_only()
 }
 
 #[cfg(target_os = "linux")]
@@ -1044,6 +1076,14 @@ mod imp {
             .spawn(move || {
                 // The address for `ip`, so the UI has it in memory from the first moments.
                 ip_now();
+                // ConnMan's Wi-Fi (`connman_only`, AURKNIX): it reconnects by itself and there is no NetworkManager to repair or
+                // ask; only the address is kept fresh, as below.
+                if super::connman_only() {
+                    loop {
+                        std::thread::sleep(Duration::from_secs(15));
+                        ip_now();
+                    }
+                }
                 let rocknix = || super::read_rocknix_settings(Path::new(SYSTEM_CFG)).0;
                 let w = rocknix();
                 if !w.ssid.is_empty() {
@@ -1720,6 +1760,22 @@ pub fn demo_saved() -> Vec<Saved> {
         Saved { id: "Office".into(), uuid: "7d1e2f30-office".into(), ssid: "Office".into(), active: false, connecting: false, hidden: false },
         Saved { id: "Phone hotspot".into(), uuid: "a1b2c3d4-phone".into(), ssid: "Phone hotspot".into(), active: false, connecting: false, hidden: true },
     ]
+}
+
+#[cfg(test)]
+mod connman_only_tests {
+    /// AURKNIX 20261125's SYSTEM: `usr/bin/connmanctl`, no `usr/bin/nmcli`; ROCKNIX 20261101's the other way round.
+    #[test]
+    fn connman_without_nmcli_is_told_apart_from_rocknix() {
+        let dir = crate::testutil::TestDir::new("connman");
+        let bin = dir.join("usr/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        assert!(!super::connman_only_at(&dir), "neither: not ConnMan's");
+        std::fs::write(bin.join("connmanctl"), "").unwrap();
+        assert!(super::connman_only_at(&dir), "AURKNIX");
+        std::fs::write(bin.join("nmcli"), "").unwrap();
+        assert!(!super::connman_only_at(&dir), "NetworkManager there: pocket-ui's own page");
+    }
 }
 
 #[cfg(test)]

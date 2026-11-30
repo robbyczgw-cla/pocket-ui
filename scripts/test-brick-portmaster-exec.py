@@ -237,6 +237,218 @@ int main(int argc, char **argv) {
             self.assertEqual((root / "tmp/shm").stat().st_mode & 0o7777, 0o1777)
             self.assertEqual((root / "tmp/shm/portmaster/probe").read_text(), "private-portmaster-shm")
 
+    def undo_fixture(self):
+        """Production `undo_root` with umount2/remove replaced and the mount table read from a fixture file.
+        Detaching a point drops it and everything below from the table, as MNT_DETACH does; `remove` records
+        whether any mount below the root was still listed when the tree walk started deleting."""
+        fixture = self.bin / "undo-fixture.c"
+        fixture.write_text(r'''#define _GNU_SOURCE
+#include <stdio.h>
+#include <sys/mount.h>
+int fixture_umount2(const char *point, int flags);
+int fixture_remove(const char *p);
+#define main portmaster_production_main
+#define umount2 fixture_umount2
+#define remove fixture_remove
+#include SOURCE
+#undef remove
+#undef umount2
+#undef main
+static const char *fixture_root, *fixture_busy;
+static int live_mounts_seen_by_walk;
+static int point_of(const char *line, char *at) {
+    const char *p = strchr(line, ' '); if (!p) return 0;
+    const char *e = strchr(++p, ' '); if (!e) return 0;
+    memcpy(at, p, (size_t)(e - p)); at[e - p] = 0; unescape_mount(at); return 1;
+}
+static int below(const char *at, const char *point) { size_t len = strlen(point); return !strncmp(at, point, len) && (at[len] == 0 || at[len] == '/'); }
+static int listed_below(const char *point) {
+    FILE *table = fopen(mount_table, "r"); if (!table) return 0;
+    char line[3 * PATH_MAX], at[3 * PATH_MAX]; int n = 0;
+    while (fgets(line, sizeof line, table)) if (point_of(line, at) && below(at, point)) ++n;
+    fclose(table); return n;
+}
+int fixture_umount2(const char *point, int flags) {
+    if (!(flags & MNT_DETACH) || !(flags & UMOUNT_NOFOLLOW)) { errno = EPERM; return -1; }
+    if (fixture_busy && !strcmp(point, fixture_busy)) { errno = EBUSY; return -1; }
+    // As MNT_DETACH does: the topmost mount at exactly this point goes, with what was mounted below it afterwards;
+    // another mount stacked underneath at the same point stays.
+    FILE *table = fopen(mount_table, "r"); char rows[64][3 * PATH_MAX]; int n = 0, top = -1;
+    char line[3 * PATH_MAX], at[3 * PATH_MAX];
+    while (table && n < 64 && fgets(line, sizeof line, table)) {
+        if (point_of(line, at) && !strcmp(at, point)) top = n;
+        strcpy(rows[n++], line);
+    }
+    if (table) fclose(table);
+    if (top < 0) { errno = EINVAL; return -1; }
+    char kept[64][3 * PATH_MAX]; int k = 0;
+    for (int i = 0; i < n; ++i) {
+        if (i == top || (i > top && point_of(rows[i], at) && below(at, point))) continue;
+        strcpy(kept[k++], rows[i]);
+    }
+    n = k; table = NULL;
+    table = fopen(mount_table, "w"); for (int i = 0; i < n; ++i) fputs(kept[i], table); fclose(table);
+    printf("detached %s\n", point);
+    return 0;
+}
+int fixture_remove(const char *p) {
+    if (listed_below(fixture_root)) live_mounts_seen_by_walk = 1;
+    return remove(p);
+}
+int main(int argc, char **argv) {
+    if (argc < 3) return 2;
+    fixture_root = argv[1]; mount_table = argv[2]; fixture_busy = argc > 3 ? argv[3] : NULL;
+    // What setup() recorded: the card bind (its submount appears below it in the table).
+    if (path(mounts[mounted++], argv[1], "mnt/SDCARD")) return 3;
+    int rc = undo_root(argv[1]);
+    printf("rc %d walk-saw-live-mount %d\n", rc, live_mounts_seen_by_walk);
+    return 0;
+}
+'''.replace("#include SOURCE", "#include " + json.dumps(str(SOURCE))))
+        binary = self.bin / "undo-fixture"
+        subprocess.run(["cc", "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", str(fixture), "-o", str(binary)],
+                       check=True, text=True, capture_output=True, timeout=30)
+        return binary
+
+    def private_root_with_port_mounts(self, scratch):
+        root = Path(scratch) / "portmaster-root-test"
+        for rel, text in {"mnt/SDCARD/Roms/ports/game/save.dat": "card save", "tmp/weston/westonwrap.sh": "runtime",
+                          "tmp/my mount/file": "x", "mnt/SDCARD/pocket-ui/engines/mono/lib": "mono"}.items():
+            (root / rel).parent.mkdir(parents=True, exist_ok=True)
+            (root / rel).write_text(text)
+        table = Path(scratch) / "mounts"
+        table.write_text("/dev/root / ext4 rw 0 0\n"
+                         f"/dev/mmcblk1p1 {root}/mnt/SDCARD vfat rw 0 0\n"
+                         f"/dev/loop1 {root}/mnt/SDCARD/pocket-ui/engines/mono squashfs ro 0 0\n"
+                         f"/dev/loop0 {root}/tmp/weston squashfs ro 0 0\n"
+                         f"tmpfs {root}/tmp/my\\040mount tmpfs rw 0 0\n"
+                         f"/dev/mmcblk1p1 {root}-other/mnt vfat rw 0 0\n")
+        return root, table
+
+    def test_quit_detaches_mounts_the_port_made_inside_its_root_before_any_deletion(self):
+        """29.11.2026 on a stock Brick: Quit on a Westonpack port left its runtime squashfs mounted on the private /tmp
+        (loop0 and the RAM root stayed), and a dummy port that bound a card folder to /tmp, as Rockbox does with its own
+        folder (`bind_directories /tmp/rockbox $GAMEDIR`), had that folder emptied on the card when it ended: only our
+        own binds were undone and the tree walk crossed into the live bind."""
+        binary = self.undo_fixture()
+        with tempfile.TemporaryDirectory(prefix="brick-pm-undo-") as scratch:
+            root, table = self.private_root_with_port_mounts(scratch)
+            out = subprocess.run([str(binary), str(root), str(table)], text=True, capture_output=True, timeout=10)
+            self.assertEqual(out.returncode, 0, out.stderr)
+            self.assertIn("rc 0 walk-saw-live-mount 0", out.stdout)
+            detached = [line.split(" ", 1)[1] for line in out.stdout.splitlines() if line.startswith("detached ")]
+            self.assertIn(f"{root}/tmp/weston", detached)
+            self.assertIn(f"{root}/tmp/my mount", detached)
+            self.assertEqual(table.read_text().splitlines(), ["/dev/root / ext4 rw 0 0", f"/dev/mmcblk1p1 {root}-other/mnt vfat rw 0 0"],
+                             "everything below the root is gone; a neighbour that only shares the prefix is untouched")
+            self.assertFalse(root.exists())
+
+    def test_mounts_go_newest_first_and_odd_names_or_a_cut_table_keep_the_root(self):
+        binary = self.undo_fixture()
+        with tempfile.TemporaryDirectory(prefix="brick-pm-undo-") as scratch:
+            root, table = self.private_root_with_port_mounts(scratch)
+            (root / "tmp/engine\vpack").mkdir()
+            table.write_text(table.read_text() + f"/dev/loop2 {root}/tmp/engine\vpack squashfs ro 0 0\n")
+            out = subprocess.run([str(binary), str(root), str(table)], text=True, capture_output=True, timeout=10)
+            self.assertIn("rc 0 walk-saw-live-mount 0", out.stdout)
+            detached = [line.split(" ", 1)[1] for line in out.stdout.split("\n") if line.startswith("detached ")]
+            self.assertEqual(detached[0], f"{root}/tmp/engine\vpack", "the newest mount goes first, its whole name")
+            self.assertEqual(detached[-1], f"{root}/mnt/SDCARD", "our own card bind, the oldest, goes last")
+        with tempfile.TemporaryDirectory(prefix="brick-pm-undo-") as scratch:
+            root, table = self.private_root_with_port_mounts(scratch)
+            table.write_text(table.read_text() + f"/dev/loop3 {root}/tmp/cut-without-newline")
+            out = subprocess.run([str(binary), str(root), str(table)], text=True, capture_output=True, timeout=10)
+            self.assertIn("rc -1 walk-saw-live-mount 0", out.stdout)
+            self.assertEqual((root / "mnt/SDCARD/Roms/ports/game/save.dat").read_text(), "card save")
+
+    def test_mounts_stacked_on_one_point_are_all_detached(self):
+        binary = self.undo_fixture()
+        with tempfile.TemporaryDirectory(prefix="brick-pm-undo-") as scratch:
+            root, table = self.private_root_with_port_mounts(scratch)
+            (root / "tmp/stack").mkdir()
+            table.write_text(table.read_text() + f"/dev/loop4 {root}/tmp/stack squashfs ro 0 0\n"
+                             f"/dev/mmcblk1p1 {root}/tmp/stack vfat rw 0 0\n")
+            out = subprocess.run([str(binary), str(root), str(table)], text=True, capture_output=True, timeout=10)
+            self.assertIn("rc 0 walk-saw-live-mount 0", out.stdout)
+            detached = [line.split(" ", 1)[1] for line in out.stdout.split("\n") if line.startswith("detached ")]
+            self.assertEqual(detached[:2], [f"{root}/tmp/stack"] * 2, "the covering bind, then the runtime under it")
+            self.assertFalse(root.exists())
+
+    def test_the_supervisor_ends_every_port_through_undo_root_on_a_resolved_root(self):
+        source = SOURCE.read_text()
+        main = source[source.index("int main(int argc, char **argv)"):]
+        self.assertIn("undo_root(root);", main)
+        self.assertEqual(source.count("nftw("), 1, "the only tree walk is the guarded one in undo_root")
+        self.assertIn("realpath(root, resolved)", main, "the kernel lists mount points resolved, the root must match")
+
+    def test_a_mount_that_will_not_detach_keeps_the_whole_private_root(self):
+        binary = self.undo_fixture()
+        with tempfile.TemporaryDirectory(prefix="brick-pm-undo-") as scratch:
+            root, table = self.private_root_with_port_mounts(scratch)
+            out = subprocess.run([str(binary), str(root), str(table), f"{root}/tmp/weston"], text=True, capture_output=True, timeout=10)
+            self.assertIn("rc -1 walk-saw-live-mount 0", out.stdout)
+            self.assertEqual((root / "mnt/SDCARD/Roms/ports/game/save.dat").read_text(), "card save")
+            self.assertEqual((root / "tmp/weston/westonwrap.sh").read_text(), "runtime")
+    def test_ports_get_the_shared_mixer_as_alsa_default_inside_their_root(self):
+        """29.11.2026 on a stock Brick: every port was silent; the firmware's ALSA default is a second dmix on the chip
+        pocket-ui holds. Some port scripts set their own HOME, so the card's .asoundrc alone is not enough: the port root's
+        /etc/asound.conf must be ours, bound over the firmware file inside the root only."""
+        fixture = self.bin / "alsa-fixture.c"
+        fixture.write_text(r'''#define _GNU_SOURCE
+#include <stdio.h>
+#include <sys/mount.h>
+int fixture_mount(const char *from, const char *to, const char *type, unsigned long flags, const void *data);
+#define main portmaster_production_main
+#define mount fixture_mount
+#include SOURCE
+#undef mount
+#undef main
+int fixture_mount(const char *from, const char *to, const char *type, unsigned long flags, const void *data) {
+    (void)type; (void)data;
+    printf("bind %s -> %s %s\n", from, to, flags == MS_BIND ? "MS_BIND" : "other");
+    return 0;
+}
+int main(int argc, char **argv) {
+    if (argc != 5) return 2;
+    setenv("BRICK_CARD", argv[3], 1);
+    setenv("BRICK_PORTMASTER_HOME", argv[2], 1);
+    firmware_asound = argv[4];
+    if (setup(argv[1], argv[2])) { perror("fixture setup"); return 3; }
+    return 0;
+}
+'''.replace("#include SOURCE", "#include " + json.dumps(str(SOURCE))))
+        binary = self.bin / "alsa-fixture"
+        subprocess.run(["cc", "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", str(fixture), "-o", str(binary)],
+                       check=True, text=True, capture_output=True, timeout=30)
+        with tempfile.TemporaryDirectory(prefix="brick-pm-alsa-") as scratch:
+            base = Path(scratch)
+            root, app, card, firmware = base / "root", base / "app", base / "card", base / "asound.conf"
+            for folder in (root, app / "portmaster", app / "bin", card):
+                folder.mkdir(parents=True)
+            (app / "bin/bash").write_text("")
+            (app / "bin/portmaster-exec").write_text("")
+            firmware.write_text("pcm.!default PlaybackDmix\n")
+            ours = app / "portmaster/asound.conf"
+            ours.write_text((ROOT / "deploy/brick/portmaster/asound.conf").read_text())
+            out = subprocess.run([str(binary), str(root), str(app), str(card), str(firmware)], text=True, capture_output=True, timeout=5)
+            self.assertEqual(out.returncode, 0, out.stderr)
+            merged = root / "tmp/asound.conf"
+            self.assertIn(f"bind {merged} -> {root}{firmware} MS_BIND", out.stdout.splitlines())
+            binds = [line.split(" -> ")[1].split()[0] for line in out.stdout.splitlines()]
+            self.assertLess(binds.index(f"{root}/etc"), binds.index(f"{root}{firmware}"), "over the /etc bind, never the firmware file")
+            text = merged.read_text()
+            self.assertTrue(text.startswith("pcm.!default PlaybackDmix\n"), "the firmware's PCMs stay, first")
+            self.assertGreater(text.index('playback.pcm "pocket_port_playback"'), text.index("PlaybackDmix"), "ours comes later and wins")
+            self.assertEqual(firmware.read_text(), "pcm.!default PlaybackDmix\n")
+            # A firmware whose /etc/asound.conf is a symlink: binding would follow it to the host file. Left alone.
+            link_root = base / "link-root"; link_root.mkdir()
+            link = base / "asound-link.conf"; link.symlink_to(firmware)
+            out = subprocess.run([str(binary), str(link_root), str(app), str(card), str(link)], text=True, capture_output=True, timeout=5)
+            self.assertEqual(out.returncode, 0, out.stderr)
+            self.assertNotIn(f"{link_root}{link}", out.stdout)
+        source = SOURCE.read_text()
+        self.assertIn('firmware_asound = "/etc/asound.conf";', source, "the real firmware path, not only the fixture's")
+
     def test_pidof_finds_same_session_across_groups_and_excludes_other_session(self):
         result, expected, outside = self.exercise("pidof")
         self.assertEqual(result["code"], 0, result)

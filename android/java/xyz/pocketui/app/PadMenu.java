@@ -23,6 +23,20 @@ final class PadMenu {
         }
     }
 
+    /**
+     * How long (ms) after the menu closed a row's key goes out (`PadWatch.carryOut`): our overlay had the focus, and Android
+     * takes a moment to hand it back to the emulator's window after `removeView`. 0 = at once (nothing goes to the emulator).
+     */
+    static long waitMs(int what) {
+        switch (what) {
+            // Emulator's own menu: its BACK went at once and landed in our overlay that was still being removed (Mini V2,
+            // Android 13, Dolphin 28.11.2026: the menu never opened, the game ran on).
+            case SAVE: case LOAD: case EMULATOR_MENU: return 250;
+            case TEACH_SAVE: case TEACH_LOAD: return 1500;
+            default: return 0;
+        }
+    }
+
     final int[] rows;
     int sel;
 

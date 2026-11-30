@@ -270,7 +270,7 @@ struct App {
     status: pocket_ui::core_status::Publisher,
     core: Core,
     window: Option<Window>,
-    gfx: Option<Gfx>, #[cfg(feature = "brick")] soft: Option<pocket_ui::soft_screen::SoftScreen>, #[cfg(feature = "brick")] brick_gles: Option<pocket_ui::brick_gles::BrickGles>, #[cfg(feature = "brick")] brick_picture: BrickPicture,
+    gfx: Option<Gfx>, soft: Option<pocket_ui::soft_screen::SoftScreen>, #[cfg(feature = "brick")] brick_gles: Option<pocket_ui::brick_gles::BrickGles>, #[cfg(feature = "brick")] brick_picture: BrickPicture,
     audio: Option<Audio>,
     /// `Audio::open` running on its thread until `resumed` takes the result (instant start).
     audio_opening: Option<std::thread::JoinHandle<Option<Audio>>>,
@@ -416,6 +416,24 @@ impl App {
     }
 
     fn try_create_gfx(&mut self, el: &ActiveEventLoop) -> Result<(), String> { #[cfg(feature = "brick")] if std::env::var_os("POCKET_CORE_SOFTWARE").is_some() { self.soft = Some(pocket_ui::soft_screen::SoftScreen::new(el)?); if hw_render::requested().is_some() { let g = self.core.av.geometry; self.brick_gles = Some(pocket_ui::brick_gles::BrickGles::new((g.max_width, g.max_height))?); } return Ok(()); }
+        // No GPU driver (the RG556 today) or forced software rendering: CPU copy into a wl_shm window, without EGL.
+        // Confirmed missing render node takes precedence over POCKET_CORE_SOFTWARE so retry suppression still holds.
+        #[cfg(not(feature = "brick"))]
+        {
+            let no_gpu = pocket_ui::soft_screen::no_gpu_driver();
+            let forced = pocket_ui::soft_screen::forced_by_env();
+            if no_gpu || forced {
+                if hw_render::requested().is_some() {
+                    if no_gpu {
+                        return Err(pocket_ui::fallback::NO_GPU.into());
+                    }
+                    return Err("software rendering (POCKET_CORE_SOFTWARE) cannot run a 3D core".into());
+                }
+                println!("gfx: CPU copy ({})", if no_gpu { "no GPU render node" } else { "POCKET_CORE_SOFTWARE" });
+                self.soft = Some(pocket_ui::soft_screen::SoftScreen::new(el)?);
+                return Ok(());
+            }
+        }
         pocket_ui::startup::mark("gfx begin");
         let attrs = Window::default_attributes().with_title("pocket-core").with_fullscreen(Some(Fullscreen::Borderless(None)));
         let template = ConfigTemplateBuilder::new().with_alpha_size(0);
@@ -534,10 +552,31 @@ impl App {
         Some((t.elapsed(), self.crt_screen))
     }
 
-    /// The Brick's software picture gets the old-TV switch-on too (`SoftScreen::set_crt`, the GL path's quads filled in
+    /// Aspect ratio, scaling mode, core SET_ROTATION and user orientation for non-Brick software rendering and captures.
+    #[cfg(not(feature = "brick"))]
+    fn soft_geometry(&self) -> (f32, pocket_ui::video::Scaling, u32, u32) {
+        let aspect = Self::display_aspect(&self.core, &self.video_src.0);
+        let core_rot = self.rotate_override.unwrap_or_else(|| self.core.rotation());
+        (aspect, self.video.scaling, core_rot, self.video.orientation.turns())
+    }
+
+    /// Software placement rectangle and combined quarter turns for `frame` on a `view`-sized screen (non-Brick CPU path).
+    #[cfg(not(feature = "brick"))]
+    fn soft_placement(&self, frame: &Frame, view: (u32, u32)) -> ((u32, u32, u32, u32), u32) {
+        let (aspect, scaling, core_rot, user_rot) = self.soft_geometry();
+        let rect = pocket_ui::soft_screen::placement_for((frame.width, frame.height), view, aspect, scaling, core_rot, user_rot);
+        (rect, (core_rot + user_rot) & 3)
+    }
+
+    /// Software pictures get the old-TV/LCD switch-on too (`SoftScreen::set_crt`, the GL path's quads filled in
     /// software), with its hook and its sound as there.
-    #[cfg(feature = "brick")]
-    fn brick_crt(&mut self) {
+    fn soft_crt(&mut self) {
+        if self.crt_on && self.bench.is_none() && self.shown_at.is_none() {
+            if let Some(soft) = self.soft.as_mut() {
+                soft.set_crt_dark();
+            }
+            return;
+        }
         let at = self.switch_on_at();
         let Some(soft) = self.soft.as_mut() else { return };
         if !soft.set_crt(at) && at.is_some() {
@@ -547,7 +586,49 @@ impl App {
 
     fn draw(&mut self) {
         self.quiet_picture = self.hud.quiet();
-        #[cfg(feature = "brick")] self.sync_brick_direct(); #[cfg(feature = "brick")] if self.brick_gles.as_ref().is_some_and(|h| h.direct()) { self.brick_direct_show(); return; } #[cfg(feature = "brick")] if self.soft.is_some() && self.last_frame.is_some() { self.sync_brick_picture(); self.picture_out(DrawPath::Soft); self.brick_crt(); } #[cfg(feature = "brick")] if let (Some(soft), Some(frame)) = (self.soft.as_mut(), self.last_frame.as_ref()) { soft.set_look(&self.hud.look); let over = (!self.brick_picture.on).then(|| self.hud.texts()); self.view = soft.show(frame, over.as_ref()); pocket_ui::fast_switch::first_frame(); self.sync_brick_hud(); return; }
+        #[cfg(feature = "brick")] self.sync_brick_direct();
+        #[cfg(feature = "brick")] if self.brick_gles.as_ref().is_some_and(|h| h.direct()) { self.brick_direct_show(); return; }
+        if self.soft.is_some() && self.last_frame.is_some() {
+            #[cfg(feature = "brick")]
+            {
+                // Preserve Brick's original switch-on timing (`picture_out` sets `shown_at` before `soft_crt`).
+                self.sync_brick_picture();
+                self.picture_out(DrawPath::Soft);
+                self.soft_crt();
+                let over = (!self.brick_picture.on).then(|| self.hud.texts());
+                let shown = {
+                    let soft = self.soft.as_mut().unwrap();
+                    let frame = self.last_frame.as_ref().unwrap();
+                    soft.set_look(&self.hud.look);
+                    soft.show(frame, over.as_ref())
+                };
+                if let Some(view) = shown {
+                    self.view = view;
+                    pocket_ui::fast_switch::first_frame();
+                }
+                self.sync_brick_hud();
+                return;
+            }
+            #[cfg(not(feature = "brick"))]
+            {
+                self.soft_crt();
+                let (aspect, scaling, core_rot, user_rot) = self.soft_geometry();
+                let over = self.hud.texts();
+                let shown = {
+                    let soft = self.soft.as_mut().unwrap();
+                    let frame = self.last_frame.as_ref().unwrap();
+                    soft.set_look(&self.hud.look);
+                    soft.set_geometry(aspect, scaling, core_rot, user_rot);
+                    soft.show(frame, Some(&over))
+                };
+                if let Some(view) = shown {
+                    self.view = view;
+                    self.picture_out(DrawPath::Soft);
+                    pocket_ui::fast_switch::first_frame();
+                }
+                return;
+            }
+        }
         let switch = self.switch_on_at();
         let (Some(window), Some(gfx)) = (&self.window, &mut self.gfx) else { return };
         let size = window.inner_size();
@@ -1189,18 +1270,20 @@ impl App {
 
     /// Tells the pause menu what the core offers: its options with their values, its button names, the layout in use.
     /// Also notes whether the core corrects colours itself (the LCD grid's GBA colours then step back).
-    fn write_snapshot(&mut self) {
+    fn write_snapshot(&mut self) -> bool {
         let (categories, options) = self.core.options_snapshot();
         self.video.core_colour = pocket_ui::pixel_path::corrects_colour(&options);
         let targets = controls::targets_for(&self.video_src.0, &self.core.described_inputs());
+        let retroarch_underlay = core_options::retroarch_underlay(&options, &self.ra_options);
         let file = CoreOptionsFile {
             core: self.core.name.clone(),
             rom: self.video_src.1.to_string_lossy().into_owned(),
             categories,
             options,
             controls: self.mapping.to_file(targets),
+            retroarch_underlay,
         };
-        file.write(&core_options::file_path(&data_dir(), &self.video_src.0));
+        file.write(&core_options::file_path(&data_dir(), &self.video_src.0))
     }
 
     /// Pixel Path (pause menu): what this session's picture and sound go through, measured where it can be, written to
@@ -1995,11 +2078,13 @@ impl App {
         saved.retain(|(k, _)| !ws.iter().any(|(w, _)| w == k));
         saved.splice(0..0, ws.into_iter().map(|(k, v)| (k.to_string(), v)));
         let above: Vec<(&str, &str)> = saved.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
-        let ra = retroarch_beneath(&self.ra_options, &above);
+        let ra = core_options::retroarch_beneath(&self.ra_options, &above);
         saved.extend(ra);
         self.core.reload_options(&saved);
         self.ex.apply_settings(pocket_ui::extras::Settings::from_values(&settings.effective()));
-        self.write_snapshot();
+        if self.write_snapshot() {
+            self.core.take_snapshot_dirty();
+        }
     }
 
     fn status_snapshot(&self, quit: Option<Quit>) -> pocket_ui::core_status::Snapshot {
@@ -2224,12 +2309,11 @@ impl App {
                 CoreCommand::Axis(axis, value) => self.input.sticks(0).set(axis, value),
                 // "opt <key> <value>": a core option changed in the pause menu's Emulator page.
                 CoreCommand::Option(key, value) => {
-                    #[cfg(not(feature = "brick"))]
-                    self.core.set_option(key, value);
+                    let took = self.core.set_option(key, value);
                     #[cfg(feature = "brick")]
-                    {
-                        let took = self.core.set_option(key, value);
-                        println!("core option: {key} = {value} ({})", if took { "the core reads it on its next frame" } else { "not one of the core's values, or already so" });
+                    println!("core option: {key} = {value} ({})", if took { "the core reads it on its next frame" } else { "not one of the core's values, or already so" });
+                    if took && self.write_snapshot() {
+                        self.core.take_snapshot_dirty();
                     }
                 }
                 // "ctl <button> <console button|none>", "ctl stick_dpad on|off", "ctl dpad_stick on|off" or "ctl hold_toggle <console button|none>": the Controls page.
@@ -2265,7 +2349,6 @@ impl App {
     /// Renders the last frame as the screen would show it with the current settings, and writes the
     /// centre at 1:1 plus a whole-screen overview for pocket-ui's pause menu.
     fn preview(&mut self, w: u32, h: u32, seq: u32) {
-        #[cfg(feature = "brick")]
         if self.soft.is_some() {
             self.preview_soft(w, h, seq);
             return;
@@ -2301,7 +2384,11 @@ impl App {
 
     /// The last frame as the screen shows it, whole and full size, for the pause menu's background
     /// (`pocket_ui::preview::SHOT_FILE`): pocket-ui doesn't wait for a screenshot before it shows the menu.
-    fn write_shot(&mut self, seq: u32) { #[cfg(feature = "brick")] if self.soft.is_some() { self.write_shot_soft(seq); return; }
+    fn write_shot(&mut self, seq: u32) {
+        if self.soft.is_some() {
+            self.write_shot_soft(seq);
+            return;
+        }
         let t0 = Instant::now();
         let (sw, sh) = if self.view.0 > 0 { self.view } else { pocket_ui::device::current().screen() };
         let aspect = Self::display_aspect(&self.core, &self.video_src.0);
@@ -2376,7 +2463,7 @@ impl App {
 }
 
 impl ApplicationHandler for App {
-    fn resumed(&mut self, el: &ActiveEventLoop) { #[cfg(feature = "brick")] if self.soft.is_some() { return; }
+    fn resumed(&mut self, el: &ActiveEventLoop) { if self.soft.is_some() { return; }
         if self.gfx.is_none() {
             pocket_ui::startup::mark("loop");
             self.create_gfx(el);
@@ -2410,11 +2497,6 @@ impl ApplicationHandler for App {
 
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
         // Quitting (the window's close request): no more waiting for commands, the loop is about to end.
-        #[cfg(not(feature = "brick"))]
-        if self.gfx.is_none() || el.exiting() {
-            return;
-        }
-        #[cfg(feature = "brick")]
         if self.gfx.is_none() && self.soft.is_none() || el.exiting() {
             return;
         }
@@ -2470,13 +2552,6 @@ impl ApplicationHandler for App {
         }
         PROGRESS.checkpoint();
     }
-}
-
-/// 3D cores run with the options RetroArch's setup gave them (resolution factor, renderer …), the
-/// lowest layer: our curated defaults were already left out of `ra` (see `main`), and so are the
-/// keys `above` sets (the user's saved values, the system's required options).
-fn retroarch_beneath(ra: &[(String, String)], above: &[(&str, &str)]) -> Vec<(String, String)> {
-    ra.iter().filter(|(k, _)| !above.iter().any(|(a, _)| a == k)).cloned().collect()
 }
 
 /// `pocket-core --dump-options <core.so>`: what a core declares, with our curated defaults marked. For curating new cores.
@@ -2863,7 +2938,10 @@ fn main() {
     if let Some(msg) = host.and_then(|h| h.missing_bios_for(&bios_dir, &rom)) {
         fail(&msg);
     }
-    let save_dir = rom.parent().map_or_else(|| PathBuf::from("/storage/roms/misc"), Path::to_path_buf); #[cfg(feature = "brick")] let save_dir = std::env::var_os("POCKET_CORE_SAVE_DIR").map(|d| PathBuf::from(d).join(&system)).inspect(|d| { let _ = std::fs::create_dir_all(d); }).unwrap_or(save_dir);
+    let save_dir = rom.parent().map_or_else(|| PathBuf::from("/storage/roms/misc"), Path::to_path_buf);
+    // PSP: standalone PPSSPP's memory stick for every game, also in a subfolder or on TF2 (`hostsys::psp_memory_stick`).
+    let save_dir = if system == "psp" && !pocket_ui::device::darkos_port() { hostsys::psp_memory_stick(&rom, &bios_dir).unwrap_or(save_dir) } else { save_dir };
+    #[cfg(feature = "brick")] let save_dir = std::env::var_os("POCKET_CORE_SAVE_DIR").map(|d| PathBuf::from(d).join(&system)).inspect(|d| { let _ = std::fs::create_dir_all(d); }).unwrap_or(save_dir);
     let settings = GameSettings::load(&data_dir(), &system, &rom);
     let saved = core_options::saved_from(&settings.values);
     // The user's saved options first (the first match wins), then the ones this system needs.
@@ -2883,8 +2961,7 @@ fn main() {
         pocket_ui::vfs::share_flycast_vmus(&dc_cards);
     }
     let ra_options: Vec<(String, String)> = if hw_render::is_3d_core(core_so) {
-        let curated = core_options::curation(&core_options::core_id(core_so)).defaults;
-        hw_render::retroarch_options(core_so).into_iter().filter(|(k, _)| !curated.iter().any(|(c, _)| c == k)).collect()
+        core_options::filter_retroarch(&core_options::core_id(core_so), hw_render::retroarch_options(core_so))
     } else {
         Vec::new()
     };
@@ -2915,7 +2992,7 @@ fn main() {
         pocket_ui::dc_widescreen::place(&dc_ws, &mut options);
         println!("widescreen: {dc_ws_mode}");
     }
-    let ra = retroarch_beneath(&ra_options, &options);
+    let ra = core_options::retroarch_beneath(&ra_options, &options);
     options.extend(ra.iter().map(|(k, v)| (k.as_str(), v.as_str())));
     // Fill missing keys only, below saved game/console and imported RetroArch choices.
     core_options::add_game_defaults(&mut options, &core_options::core_id(core_so), &rom);
@@ -3018,6 +3095,8 @@ fn main() {
     // restore at the end; uncontended it is one `flock`.
     let perf_lease = pocket_ui::power::Lease::for_game("pocket-core");
     Power::system().recover();
+    // Game rumble for every game (Settings > Controls): off wins over this game's Rumble row.
+    pocket_ui::rumble::load_games_rumble(&data);
     let mut ex = Extras::new(&values, Power::system());
     // Run-ahead looks at the core's RetroArch info file and the system when it is switched on (`run_ahead`).
     ex.ahead.set_core(core_so, &system);
@@ -3093,7 +3172,7 @@ fn main() {
         } else { PathBuf::from(pocket_ui::core_status::FILE) }),
         core,
         window: None,
-        gfx: None, #[cfg(feature = "brick")] soft: None, #[cfg(feature = "brick")] brick_gles: None, #[cfg(feature = "brick")] brick_picture: BrickPicture::default(),
+        gfx: None, soft: None, #[cfg(feature = "brick")] brick_gles: None, #[cfg(feature = "brick")] brick_picture: BrickPicture::default(),
         audio: None,
         audio_opening: Some(audio_opening),
         shown_at: None,
@@ -3202,8 +3281,9 @@ fn main() {
     if let Some(swap) = std::env::var(pocket_ui::swap_note::ENV).ok().filter(|s| !s.trim().is_empty()) {
         app.hud.note(swap);
     }
-    app.write_snapshot();
-    app.core.take_snapshot_dirty();
+    if app.write_snapshot() {
+        app.core.take_snapshot_dirty();
+    }
     // Multi-disc games: the discs for the pause menu's Disc row, known once the game is loaded (`publish_discs`).
     app.publish_discs();
     app.publish_status(None);
@@ -3215,11 +3295,25 @@ fn main() {
     PROGRESS.exiting();
     pocket_ui::fast_switch::mark("event loop left");
     // The Disc row's file ends with the game (a game started meanwhile keeps its own).
-    pocket_ui::disc::forget(&app.video_src.1); #[cfg(feature = "brick")] if let Some(h) = app.brick_gles.as_mut() { h.destroy(); }
-    // RetroArch's order: context_destroy, then retro_unload_game (when `core` drops below), both
-    // with the core's context current.
-    if let Some(Gfx { surface, hw: Some(hw), .. }) = app.gfx.as_mut() {
-        hw.destroy(surface);
+    pocket_ui::disc::forget(&app.video_src.1);
+    let mut hw_context_ok = true;
+    #[cfg(feature = "brick")]
+    if let Some(h) = app.brick_gles.as_mut() {
+        hw_context_ok &= h.destroy();
+    }
+    // Drain our frontend context before tearing down the core's shared context (a swap does not
+    // guarantee GPU completion), then run context_destroy with the core's context current so
+    // retro_unload_game (when `core` drops below) sees RetroArch's order.
+    if let Some(gfx) = app.gfx.as_mut() {
+        hw_context_ok &= drain_frontend_and_destroy_hw(
+            gfx,
+            |g| {
+                if g.context.make_current(&g.surface).is_ok() {
+                    unsafe { glow::HasContext::finish(g.video.gl()) };
+                }
+            },
+            |g| g.hw.as_mut().map_or(true, |hw| hw.destroy(&g.surface)),
+        );
     }
     // Achievements end before the core unloads (they read its memory); an unlock still on its way gets a moment.
     if let Some(a) = app.cheevos.take() {
@@ -3238,6 +3332,9 @@ fn main() {
         if let Some(a) = app.audio.as_mut() {
             a.keep_quantum();
         }
+        // Publish any pending save-history capture to tmpfs BEFORE signaling pocket-ui so the
+        // post-game drain never races ahead of Core::drop.
+        app.core.spool_pending_history();
         pocket_ui::fast_switch::announce_saved();
     }
     if std::env::var_os("POCKET_CORE_TEST").is_some() {
@@ -3264,17 +3361,97 @@ fn main() {
         println!("audio session {{\"schema\":1,\"available\":false,\"reason\":\"audio stream did not open\"}}");
     }
     pocket_ui::fast_switch::mark("system restored, reported");
-    // The core drops first (and writes the battery save), with GL still there for a 3D core, then the window, GL and
-    // the sound stream, as the fields' order had it; a step each, to see which part of a slow teardown it is.
+    // The core drops first (and writes the battery save), with GL still there for a 3D core;
+    // then drain any GL work from unload/deinit, destroy GL/EGL before its native window, and
+    // close the sound stream. If the core's GL context could not be activated above, flush SRAM
+    // without running core unload/deinit against a missing or wrong GL context.
     let (window, gfx, audio) = (app.window.take(), app.gfx.take(), app.audio.take());
-    drop(app);
-    pocket_ui::fast_switch::mark("core unloaded");
-    drop(window);
-    drop(gfx);
-    pocket_ui::fast_switch::mark("window and GL closed");
+    #[cfg(feature = "brick")]
+    let brick_gles = app.brick_gles.take();
+    struct LiveTeardown {
+        app: Option<App>,
+        gfx: Option<Gfx>,
+        window: Option<Window>,
+        #[cfg(feature = "brick")]
+        brick_gles: Option<pocket_ui::brick_gles::BrickGles>,
+    }
+    impl ExitTeardown for LiveTeardown {
+        fn unload_core(&mut self) {
+            drop(self.app.take());
+            pocket_ui::fast_switch::mark("core unloaded");
+        }
+        fn final_hw_finish(&mut self) {
+            if let Some(Gfx { surface, hw: Some(hw), .. }) = self.gfx.as_ref() {
+                hw.finish(surface);
+            }
+        }
+        fn flush_sram_without_unload(&mut self) {
+            eprintln!("[hw] core context unavailable at teardown; flushing SRAM and skipping core GL unload");
+            if let Some(a) = self.app.as_mut() {
+                let _ = a.core.write_sram();
+            }
+        }
+        fn drop_gl(&mut self) {
+            #[cfg(feature = "brick")]
+            drop(self.brick_gles.take());
+            drop(self.gfx.take());
+        }
+        fn drop_window(&mut self) {
+            drop(self.window.take());
+            pocket_ui::fast_switch::mark("window and GL closed");
+        }
+    }
+    let mut teardown = LiveTeardown {
+        app: Some(app),
+        gfx,
+        window,
+        #[cfg(feature = "brick")]
+        brick_gles,
+    };
+    finish_teardown_after_destroy(hw_context_ok, &mut teardown);
     drop(audio);
     pocket_ui::fast_switch::mark("torn down");
     PROGRESS.stop();
+    if !hw_context_ok {
+        // Skip Core::drop (`retro_unload_game`/`retro_deinit`) when the core's GL context was lost.
+        std::mem::forget(teardown);
+        unsafe { libc::_exit(0) };
+    }
+}
+
+/// Drains the frontend's GL context (which samples the core's shared texture and draws the final
+/// frame) before tearing down the core's context.
+fn drain_frontend_and_destroy_hw<C>(
+    ctx: &mut C,
+    frontend_finish: impl FnOnce(&mut C),
+    hw_destroy: impl FnOnce(&mut C) -> bool,
+) -> bool {
+    frontend_finish(ctx);
+    hw_destroy(ctx)
+}
+
+trait ExitTeardown {
+    fn unload_core(&mut self);
+    fn final_hw_finish(&mut self);
+    fn flush_sram_without_unload(&mut self);
+    fn drop_gl(&mut self);
+    fn drop_window(&mut self);
+}
+
+/// Completes exit teardown after `context_destroy`:
+/// - Healthy context: unload core (`retro_unload_game`/`retro_deinit`), drain once more on the
+///   core context, destroy GL/EGL resources, then destroy the native window.
+/// - Lost context: flush SRAM without calling core unload/deinit or GL finish, then destroy GL/EGL
+///   and the native window.
+fn finish_teardown_after_destroy(hw_context_ok: bool, teardown: &mut impl ExitTeardown) {
+    if hw_context_ok {
+        teardown.unload_core();
+        teardown.final_hw_finish();
+    } else {
+        teardown.flush_sram_without_unload();
+    }
+    teardown.drop_gl();
+    teardown.drop_window();
 }
 
 /// The way a picture reached the screen (`App::picture_out`).
@@ -3283,8 +3460,7 @@ enum DrawPath {
     /// GL (`draw`'s swap): `ready` once a real game picture was on it, not a pending one; a boot screen's light was read off
     /// the back buffer before (`boot_screen::Wait::see`).
     Gl { ready: bool },
-    /// The Brick's software picture (`SoftScreen::show`): the last frame, its light read off the frame itself.
-    #[cfg_attr(not(feature = "brick"), allow(dead_code))]
+    /// Software picture (`SoftScreen::show`): the last frame, its light read off the frame itself.
     Soft,
 }
 
@@ -3320,15 +3496,15 @@ mod tests {
     }
 }
 
-/// The pause menu's picture without GL (`POCKET_CORE_SOFTWARE`, the Brick): the last frame placed on the screen the way `soft_screen`
-/// placed it, written as `write_shot` does.
-#[cfg(feature = "brick")]
+/// The pause menu's picture and Picture preview without GL (`soft_screen`: the Brick, RG556 without a GPU render node,
+/// or `POCKET_CORE_SOFTWARE`): the last frame placed with the same aspect ratio and rotation as `SoftScreen::show`.
 impl App {
-    /// The Picture page's live preview on the Brick (pocket-core draws no GL there): the bridge's renderer draws it with the settings as
-    /// the menu has them now; without the GPU path the CPU copy, as the game shows it then.
+    /// The Picture page's live preview without GL: on the Brick the bridge's renderer draws it when active; otherwise
+    /// the CPU copy uses the same placement and rotation as the live picture.
     fn preview_soft(&mut self, w: u32, h: u32, seq: u32) {
         let t0 = Instant::now();
         let (sw, sh) = if self.view.0 > 0 { self.view } else { pocket_ui::device::current().screen() };
+        #[cfg(feature = "brick")]
         if let Some((rgba, _)) = self.brick_direct_shot(sw, sh) {
             let (crop, overview) = pocket_ui::preview::from_screen(&rgba, sw, sh, w, h);
             if let Err(e) = pocket_ui::preview::write(Path::new(pocket_ui::preview::FILE), seq, &[&crop, &overview]) {
@@ -3337,6 +3513,7 @@ impl App {
             println!("preview {seq}: {w}x{h} by the direct way's renderer in {:.1} ms", t0.elapsed().as_secs_f32() * 1000.0);
             return;
         }
+        #[cfg(feature = "brick")]
         if self.brick_picture.on && self.last_frame.is_some() {
             self.sync_brick_picture();
             if self.brick_picture.on && pocket_ui::brick_picture::send_preview(seq, (sw, sh), (w, h)) {
@@ -3349,6 +3526,12 @@ impl App {
             return;
         };
         let mut px = vec![0u32; sw as usize * sh as usize];
+        #[cfg(not(feature = "brick"))]
+        {
+            let (rect, turns) = self.soft_placement(frame, (sw, sh));
+            pocket_ui::soft_screen::blit_placed(frame, &mut px, sw as usize, sh as usize, rect, turns);
+        }
+        #[cfg(feature = "brick")]
         pocket_ui::soft_screen::blit(frame, &mut px, sw as usize, sh as usize);
         let rgba: Vec<u8> = px.iter().flat_map(|p| [(p >> 16) as u8, (p >> 8) as u8, *p as u8, 0xff]).collect();
         let (crop, overview) = pocket_ui::preview::from_screen(&rgba, sw, sh, w, h);
@@ -3362,6 +3545,7 @@ impl App {
         let t0 = Instant::now();
         let (sw, sh) = if self.view.0 > 0 { self.view } else { pocket_ui::device::current().screen() };
         // The direct way's renderer has the game's picture (the bridge's stopped at the screen's hand-over): it draws it, as the bridge would.
+        #[cfg(feature = "brick")]
         if let Some((rgba, game)) = self.brick_direct_shot(sw, sh) {
             let shot = pocket_ui::preview::shot_from_screen(&rgba, sw, sh);
             let game = game.map(pocket_ui::preview::game_rect_image);
@@ -3374,6 +3558,7 @@ impl App {
         }
         // With the GPU's picture path the bridge draws the background with the shaders and the frame (a Picture choice just made shows
         // behind the menu at once); the settings go out first.
+        #[cfg(feature = "brick")]
         if self.brick_picture.on && self.last_frame.is_some() {
             self.sync_brick_picture();
             if self.brick_picture.on && pocket_ui::brick_picture::send_shot(seq, sw, sh) {
@@ -3383,10 +3568,20 @@ impl App {
         }
         let Some(frame) = self.last_frame.as_ref() else { return };
         let mut px = vec![0u32; sw as usize * sh as usize];
-        pocket_ui::soft_screen::blit(frame, &mut px, sw as usize, sh as usize);
+        #[cfg(not(feature = "brick"))]
+        let rect = {
+            let (rect, turns) = self.soft_placement(frame, (sw, sh));
+            pocket_ui::soft_screen::blit_placed(frame, &mut px, sw as usize, sh as usize, rect, turns);
+            rect
+        };
+        #[cfg(feature = "brick")]
+        let rect = {
+            pocket_ui::soft_screen::blit(frame, &mut px, sw as usize, sh as usize);
+            pocket_ui::soft_screen::placement((frame.width, frame.height), (sw, sh))
+        };
         let shot = pocket_ui::preview::Pixels { w: sw, h: sh, px };
-        // The game's rectangle first, as `write_shot` does: where `blit` put it (Zoom crops to it).
-        let game = pocket_ui::preview::game_rect_image(pocket_ui::soft_screen::placement((frame.width, frame.height), (sw, sh)));
+        // The game's rectangle first, as `write_shot` does: where the CPU blit put it (Zoom crops to it).
+        let game = pocket_ui::preview::game_rect_image(rect);
         if let Err(e) = pocket_ui::preview::write(Path::new(pocket_ui::preview::SHOT_FILE), seq, &[&game, &shot]) {
             eprintln!("shot: {e}");
         }
@@ -3522,6 +3717,56 @@ impl App {
     fn brick_direct_shot(&mut self, w: u32, h: u32) -> Option<(Vec<u8>, Option<pocket_ui::preview::GameRect>)> {
         self.sync_brick_direct();
         self.brick_gles.as_mut()?.shot(w, h)
+    }
+}
+
+#[cfg(test)]
+mod teardown_tests {
+    use super::{drain_frontend_and_destroy_hw, finish_teardown_after_destroy, ExitTeardown};
+
+    struct Recorded(Vec<&'static str>);
+
+    impl ExitTeardown for Recorded {
+        fn unload_core(&mut self) { self.0.push("unload_core"); }
+        fn final_hw_finish(&mut self) { self.0.push("final_hw_finish"); }
+        fn flush_sram_without_unload(&mut self) { self.0.push("flush_sram"); }
+        fn drop_gl(&mut self) { self.0.push("drop_gl"); }
+        fn drop_window(&mut self) { self.0.push("drop_window"); }
+    }
+
+    #[test]
+    fn exit_teardown_drains_frontend_destroys_hw_unloads_drains_again_then_drops_gl_before_window() {
+        let mut rec = Recorded(Vec::new());
+        let ok = drain_frontend_and_destroy_hw(
+            &mut rec,
+            |r| r.0.push("frontend_finish"),
+            |r| {
+                r.0.push("hw_destroy");
+                true
+            },
+        );
+        assert!(ok);
+        finish_teardown_after_destroy(ok, &mut rec);
+        assert_eq!(
+            rec.0,
+            ["frontend_finish", "hw_destroy", "unload_core", "final_hw_finish", "drop_gl", "drop_window"]
+        );
+    }
+
+    #[test]
+    fn lost_hw_context_flushes_sram_and_skips_unload_and_final_gl_finish() {
+        let mut rec = Recorded(Vec::new());
+        let ok = drain_frontend_and_destroy_hw(
+            &mut rec,
+            |r| r.0.push("frontend_finish"),
+            |r| {
+                r.0.push("hw_destroy_failed");
+                false
+            },
+        );
+        assert!(!ok);
+        finish_teardown_after_destroy(ok, &mut rec);
+        assert_eq!(rec.0, ["frontend_finish", "hw_destroy_failed", "flush_sram", "drop_gl", "drop_window"]);
     }
 }
 

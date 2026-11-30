@@ -229,7 +229,7 @@ fn is_state_rel(rel: &str) -> bool {
 
 /// Every save on the card, as the saves backup takes them (`backup_saves::on_card`), and on the Brick and dArkOS the
 /// saves' own folder too: (name in the ZIP, path, size, time).
-fn card_files(roots: &Roots, states: bool) -> Vec<(String, PathBuf, u64, u64)> {
+pub(crate) fn card_files(roots: &Roots, states: bool) -> Vec<(String, PathBuf, u64, u64)> {
     let storage = roots.roms.parent().unwrap_or(Path::new("/"));
     let (items, _) = crate::backup_saves::on_card(storage);
     let mut out: Vec<(String, PathBuf, u64, u64)> =
@@ -243,6 +243,8 @@ fn card_files(roots: &Roots, states: bool) -> Vec<(String, PathBuf, u64, u64)> {
 }
 
 /// Saves below `dir` (the Brick's own saves folder), names only and a `stat` per save.
+/// Top-level `backup` (save history, manual backups) is skipped so internal history files are never
+/// listed or zipped as active saves.
 fn walk_saves(base: &Path, dir: &Path, depth: usize, out: &mut Vec<(String, PathBuf, u64, u64)>, budget: &mut usize) {
     let Ok(rd) = std::fs::read_dir(dir) else { return };
     for e in rd.flatten() {
@@ -252,8 +254,11 @@ fn walk_saves(base: &Path, dir: &Path, depth: usize, out: &mut Vec<(String, Path
         *budget -= 1;
         let Ok(t) = e.file_type() else { continue };
         let path = e.path();
-        let hidden = e.file_name().to_string_lossy().starts_with('.');
-        if t.is_dir() && depth > 1 && !hidden {
+        let name = e.file_name();
+        let name = name.to_string_lossy();
+        let hidden = name.starts_with('.');
+        let skipped = dir == base && (name.eq_ignore_ascii_case("backup") || name.eq_ignore_ascii_case("backups") || name.eq_ignore_ascii_case("sync-backups"));
+        if t.is_dir() && depth > 1 && !hidden && !skipped {
             walk_saves(base, &path, depth - 1, out, budget);
         } else if t.is_file() && !hidden && game_files::is_save(&path) {
             if let (Ok(m), Ok(rel)) = (e.metadata(), path.strip_prefix(base)) {
@@ -326,6 +331,11 @@ pub fn zip_of(ctx: &Ctx, req: &Request) -> Result<Response, Response> {
 /// Where the saves backups go: `backup_saves::ROOT` on the card (`roms/backup/pocket-ui-saves`).
 pub fn backup_root(roots: &Roots) -> PathBuf {
     roots.roms.join("backup").join("pocket-ui-saves")
+}
+
+/// Where automatic battery-save history (and its crash-recovery journal) live for these roots.
+fn save_history_root(roots: &Roots) -> PathBuf {
+    roots.saves.as_deref().unwrap_or(&roots.roms).join("backup").join(crate::save_history::DIR_NAME)
 }
 
 /// The base the folder of a target must stay inside: the ROMs folder, the states folder, the saves' own folder.
@@ -590,47 +600,53 @@ fn put_in_place(ctx: &Ctx, staged: &Path, target: &Path, replace: bool, stop: &d
     if stop() {
         return Err(None);
     }
-    let backup = match std::fs::symlink_metadata(target) {
-        Err(_) => None,
-        Ok(m) if !m.is_file() => return Err(Some(Refused::NotAllowed("Something that is not a file has that name.".into()))),
-        // It appeared during the upload (another Pocket's sync).
-        Ok(_) if !replace => return Err(Some(Refused::Exists(format!("{} is there already.", target.file_name().unwrap_or_default().to_string_lossy())))),
-        Ok(m) => {
-            // Paths in a saves backup are relative to the card's top folder (`/storage`); the Brick's own saves folder
-            // may be elsewhere: then relative to `/`.
-            let storage = ctx.roots.roms.parent().and_then(|p| p.canonicalize().ok()).filter(|s| target.starts_with(s)).unwrap_or_else(|| PathBuf::from("/"));
-            let rel = target.strip_prefix(&storage).map_err(|_| Some(Refused::Io("The save's place can't be named.".into())))?.to_string_lossy().into_owned();
-            let item = crate::backup_saves::Item { path: rel.clone(), stored: String::new(), bytes: m.len(), modified: seconds(&m) };
-            let made = crate::backup_saves::create(
-                &storage,
-                &backup_root(&ctx.roots),
-                &[item],
-                crate::backup::Reason::BeforeRestore,
-                crate::recents::now_secs(),
-                crate::update::app_version(),
-                &crate::backup_saves::Progress::default(),
-            )
-            .map_err(|e| Some(Refused::Io(format!("The save that is there could not be backed up, so nothing was changed. {e}"))))?;
-            if made.manifest.unreadable.contains(&rel) || made.manifest.items.is_empty() {
-                let _ = std::fs::remove_dir_all(&made.dir);
-                return Err(Some(Refused::Io("The save that is there could not be read, so nothing was changed.".into())));
+    crate::save_history::guard_external_save_write(
+        &save_history_root(&ctx.roots),
+        |why| Some(Refused::Io(why)),
+        |_| {
+            let backup = match std::fs::symlink_metadata(target) {
+                Err(_) => None,
+                Ok(m) if !m.is_file() => return Err(Some(Refused::NotAllowed("Something that is not a file has that name.".into()))),
+                // It appeared during the upload (another Pocket's sync).
+                Ok(_) if !replace => return Err(Some(Refused::Exists(format!("{} is there already.", target.file_name().unwrap_or_default().to_string_lossy())))),
+                Ok(m) => {
+                    // Paths in a saves backup are relative to the card's top folder (`/storage`); the Brick's own saves folder
+                    // may be elsewhere: then relative to `/`.
+                    let storage = ctx.roots.roms.parent().and_then(|p| p.canonicalize().ok()).filter(|s| target.starts_with(s)).unwrap_or_else(|| PathBuf::from("/"));
+                    let rel = target.strip_prefix(&storage).map_err(|_| Some(Refused::Io("The save's place can't be named.".into())))?.to_string_lossy().into_owned();
+                    let item = crate::backup_saves::Item { path: rel.clone(), stored: String::new(), bytes: m.len(), modified: seconds(&m) };
+                    let made = crate::backup_saves::create(
+                        &storage,
+                        &backup_root(&ctx.roots),
+                        &[item],
+                        crate::backup::Reason::BeforeRestore,
+                        crate::recents::now_secs(),
+                        crate::update::app_version(),
+                        &crate::backup_saves::Progress::default(),
+                    )
+                    .map_err(|e| Some(Refused::Io(format!("The save that is there could not be backed up, so nothing was changed. {e}"))))?;
+                    if made.manifest.unreadable.contains(&rel) || made.manifest.items.is_empty() {
+                        let _ = std::fs::remove_dir_all(&made.dir);
+                        return Err(Some(Refused::Io("The save that is there could not be read, so nothing was changed.".into())));
+                    }
+                    Some(made.dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())
+                }
+            };
+            if stop() {
+                return Err(None);
             }
-            Some(made.dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())
-        }
-    };
-    if stop() {
-        return Err(None);
-    }
-    let placed = if backup.is_some() { std::fs::rename(staged, target) } else { crate::fsutil::rename_no_replace(staged, target) };
-    placed.map_err(|e| {
-        Some(if e.kind() == io::ErrorKind::AlreadyExists {
-            Refused::Exists(format!("{} is there already.", target.file_name().unwrap_or_default().to_string_lossy()))
-        } else {
-            Refused::Io(format!("Can't put the file in place: {e}"))
-        })
-    })?;
-    if let Some(dir) = target.parent().and_then(|d| std::fs::File::open(d).ok()) {
-        let _ = dir.sync_all();
-    }
-    Ok(backup)
+            let placed = if backup.is_some() { std::fs::rename(staged, target) } else { crate::fsutil::rename_no_replace(staged, target) };
+            placed.map_err(|e| {
+                Some(if e.kind() == io::ErrorKind::AlreadyExists {
+                    Refused::Exists(format!("{} is there already.", target.file_name().unwrap_or_default().to_string_lossy()))
+                } else {
+                    Refused::Io(format!("Can't put the file in place: {e}"))
+                })
+            })?;
+            if let Some(dir) = target.parent().and_then(|d| std::fs::File::open(d).ok()) {
+                let _ = dir.sync_all();
+            }
+            Ok(backup)
+        },
+    )
 }
