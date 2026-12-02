@@ -564,6 +564,7 @@ pub fn installed(r: &Runner, system: &str, exists: impl Fn(&Path) -> bool) -> bo
         Kind::Standalone => {
             let script = match (r.emulator.as_str(), system) {
                 ("mednafen", _) => "start_mednafen.sh".to_string(),
+                ("flycast", _) if r.core == "flycast2022-sa" => "start_flycast.sh".to_string(),
                 (_, "gamecube" | "triforce") => "start_dolphin_gc.sh".to_string(),
                 (_, "wii" | "wiiware") => "start_dolphin_wii.sh".to_string(),
                 _ => {
@@ -590,6 +591,8 @@ pub fn rocknix_external_ready(runner: &Runner, system: &str, exists: impl Fn(&Pa
         "azahar" => "/usr/bin/azahar",
         "ppsspp" => "/usr/bin/ppsspp",
         "xemu" => "/usr/bin/xemu",
+        // AURKNIX's start_flycast.sh runs `/usr/bin/${core%-*}`: flycast2022 for this core (MiniLoong Pocket 1).
+        "flycast" if runner.core == "flycast2022-sa" => "/usr/bin/flycast2022",
         _ => return true,
     };
     exists(Path::new(executable))
@@ -602,6 +605,7 @@ pub fn core_label(core: &str) -> String {
     let known = match core {
         "mgba" => "mGBA",
         "gpsp" => "gpSP",
+        "armgba" => "armGBA",
         "vbam" => "VBA-M",
         "vba_next" => "VBA Next",
         "beetle_gba" => "Beetle GBA",
@@ -765,6 +769,12 @@ pub fn label(r: &Runner, emulators: &[EsEmulator]) -> String {
 pub fn note(r: &Runner, system: &str) -> String {
     if system=="nds"&&r.kind()==Kind::PocketCore {
         return "Saved moments stay with the emulator that made them. Choose melonDS to load existing melonDS moments. In-game saves are shared.".into();
+    }
+    // armGBA keeps its own moments (`armgba`): the line says so before the player switches.
+    if r.kind()==Kind::PocketCore && r.core==crate::armgba::CORE {
+        return "pocket-ui's own host with armGBA: continues where you left off, eight save slots, Options and achievements. \
+             Saved moments stay with the emulator that made them; in-game saves are shared."
+            .into();
     }
     match r.kind() {
         // ScummVM, PICO-8, TIC-80: pocket-core runs them without save states, so no slots and no continuing
@@ -1470,6 +1480,36 @@ mod tests {
         assert_eq!(run(&resolve(&legacy, &cfg, Some("Alien Hominid.gba"))), ("retroarch", "mgba", From::Console));
     }
 
+    /// 01.12.2026 (Alex): armGBA is a choice beside the usual core, for a console or for one game, and never the default;
+    /// a saved armGBA on a handheld without it is named at the start (`swap_note`), never dropped quietly.
+    #[test]
+    fn armgba_is_a_choice_beside_the_usual_core_and_never_the_default() {
+        const NONE: &[&str] = &[];
+        for (system, usual, extra) in [("gba", "mgba", NONE), ("gba", "gpsp", crate::h700_gba::CORES), ("gb", "gambatte", NONE), ("gbc", "gambatte", NONE)] {
+            // The fixture lists GBA's ROCKNIX emulators; the Game Boy ones don't change pocket-core's list.
+            let emus = if system == "gba" { emulators(system) } else { Vec::new() };
+            let c = Ctx { pocket_cores: crate::armgba::with_armgba(extra), ..ctx(system, &emus, Some(usual)) };
+            let (game, other) = ("Game.gba", "Other.gba");
+            assert_eq!(run(&resolve(&c, &Cfg::default(), Some(game))), (POCKET_CORE, usual, From::Default), "{system}: the default stays");
+            assert!(choices(&c).contains(&Runner::new(POCKET_CORE, "armgba")), "{system}");
+            assert!(choices(&c).contains(&Runner::new(POCKET_CORE, usual)), "{system}");
+            let cfg = Cfg::parse(&format!("{system}.emulator=pocket-core\n{system}.core=armgba\n"));
+            assert_eq!(run(&resolve(&c, &cfg, Some(game))), (POCKET_CORE, "armgba", From::Console), "{system}");
+            let cfg = Cfg::parse(&format!("{system}[\"{game}\"].emulator=pocket-core\n{system}[\"{game}\"].core=armgba\n"));
+            assert_eq!(run(&resolve(&c, &cfg, Some(game))), (POCKET_CORE, "armgba", From::Game), "{system}");
+            assert_eq!(run(&resolve(&c, &cfg, Some(other))), (POCKET_CORE, usual, From::Default), "{system}: the other games stay");
+            assert_eq!(dropped_choice(&c, &cfg, Some(game)), None);
+        }
+        assert_eq!(label(&Runner::new(POCKET_CORE, "armgba"), &[]), "pocket-core · armGBA");
+        assert!(note(&Runner::new(POCKET_CORE, "armgba"), "gba").contains("in-game saves are shared"));
+        let gba = emulators("gba");
+        let without = ctx("gba", &gba, Some("mgba"));
+        let cfg = Cfg::parse("gba[\"Game.gba\"].emulator=pocket-core\ngba[\"Game.gba\"].core=armgba\n");
+        assert_eq!(resolve(&without, &cfg, Some("Game.gba")).runner, Runner::new(POCKET_CORE, "mgba"));
+        assert_eq!(dropped_choice(&without, &cfg, Some("Game.gba")), Some(Dropped::Core("armgba".into())));
+        assert!(!choices(&without).contains(&Runner::new(POCKET_CORE, "armgba")));
+    }
+
     /// 25.11.2026 (Xbox to xemu for months, AUDIT-071): every saved choice the resolver passes over is named, so the start
     /// can say so (`swap_note`); a choice it honours, or none at all, says nothing.
     #[cfg(not(feature = "brick"))]
@@ -1688,6 +1728,7 @@ mod tests {
             "/storage/cores/vbam_libretro.so",
             "/usr/bin/start_melonds.sh",
             "/usr/bin/start_mednafen.sh",
+            "/usr/bin/start_flycast.sh",
             "/usr/bin/start_dolphin_gc.sh",
             "/usr/bin/start_x64sc.sh",
         ]);
@@ -1697,6 +1738,12 @@ mod tests {
         assert!(installed(&Runner::new("melonds", "melonds-sa"), "nds", fs), "start_<core without -sa>.sh");
         assert!(!installed(&Runner::new("drastic", "drastic-sa"), "nds", fs));
         assert!(installed(&Runner::new("mednafen", "gba"), "gba", fs));
+        assert!(installed(&Runner::new("flycast", "flycast2022-sa"), "dreamcast", fs), "AURKNIX flycast2022-sa uses start_flycast.sh");
+        assert!(!installed(&Runner::new("flycast", "flycast_other-sa"), "dreamcast", fs), "other flycast core names keep core-derived lookup");
+        let aurknix = |p: &Path| ["/usr/bin/start_flycast.sh", "/usr/bin/flycast2022"].iter().any(|f| p == Path::new(f));
+        assert!(rocknix_external_ready(&Runner::new("flycast", "flycast2022-sa"), "dreamcast", aurknix), "AURKNIX: launcher and flycast2022");
+        let no_program = |p: &Path| p == Path::new("/usr/bin/start_flycast.sh");
+        assert!(!rocknix_external_ready(&Runner::new("flycast", "flycast2022-sa"), "dreamcast", no_program), "the launcher alone is not enough");
         assert!(
             installed(&Runner::new("dolphin", "dolphin-qt-gc"), "gamecube", fs),
             "GameCube: Dolphin's own script"

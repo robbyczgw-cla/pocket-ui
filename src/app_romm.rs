@@ -504,9 +504,6 @@ impl App {
         let left = NU_PAD + NU_BTN_PAD;
         let width = c.w - NU_PAD - NU_BTN_PAD - left;
         let short = pocket_ui::kit::short_screen(c.h);
-        let panel_h = (if short { 96 } else { 104 }) + pocket_ui::type_scale::grow(44);
-        pocket_ui::kit::panel(c, NU_PAD, y0 - 10, c.w - 2 * NU_PAD, panel_h);
-        self.text.draw(c, Face::Body, 24, left, y0 + 20, pal().dust, "Status");
         let dots = ".".repeat(1 + (self.started.elapsed().as_millis() / 400 % 3) as usize);
         let (status, colour) = match (&page.error, page.busy, &page.account) {
             (_, Some(b), _) => (format!("{b}{dots}"), pal().dust),
@@ -516,10 +513,17 @@ impl App {
             (None, None, None) => ("Not paired".to_string(), pal().dust),
         };
         let status = self.text.fit(Face::Title, 44, &status, width);
-        // Hanzi and hangul stand taller than capitals: down by the difference, clear of the "Status" label (`Text::cjk_rise`).
+        // Hanzi, hangul and stacked marks stand taller than capitals, and the label's reach below its line grows with the
+        // type: the state goes down by what it needs to stay clear of the "Status" label, the panel with it
+        // (`Text::step_under`; 44 for Latin text).
         let shown = self.text.translated(&status).to_string();
-        let rise = self.text.cjk_rise(Face::Title, 44, &shown);
-        self.text.draw(c, Face::Title, 44, left, y0 + 64 + rise, colour, &status);
+        let label = self.text.translated("Status").to_string();
+        let step = self.text.step_under((Face::Body, 24, &label), (Face::Title, 44, &shown), 44, 6);
+        let lower = step - 44 - self.text.cjk_rise(Face::Title, 44, &shown);
+        let panel_h = (if short { 96 } else { 104 }) + pocket_ui::type_scale::grow(44) + lower;
+        pocket_ui::kit::panel(c, NU_PAD, y0 - 10, c.w - 2 * NU_PAD, panel_h);
+        self.text.draw(c, Face::Body, 24, left, y0 + 20, pal().dust, "Status");
+        self.text.draw(c, Face::Title, 44, left, y0 + 20 + step, colour, &status);
         let mut y = y0 - 10 + panel_h + if short { 30 } else { 44 };
         let mut lines: Vec<(String, u32)> = Vec::new();
         if let Some(e) = &page.error {

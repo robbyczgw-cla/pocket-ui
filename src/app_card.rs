@@ -849,7 +849,7 @@ impl App {
                 let short = system_short(&self.systems, &open.system);
                 open.card.data.battery = card_line(rate, Some(&now), t, &short);
             }
-            None => self.menu_battery = left(rate, Some(&now), t).map(|l| l.line("GBC")),
+            None => self.menu_battery = left(rate, Some(&now), t).map(|l| l.line()),
         }
     }
 

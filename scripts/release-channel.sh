@@ -10,6 +10,7 @@
 #     --hakux       pinned hakuX build folder (Xbox core, licences and source information)
 #     --gba-core    pinned ARM64 gpSP build folder (licence and corresponding source included)
 #     --bsnes-hd    pinned ARM64 bsnes-hd build folder (scripts/build-bsnes-hd.sh; licences and corresponding source included)
+#     --armgba      pinned ARM64 armGBA build folder (scripts/build-armgba.sh; licences and corresponding source included)
 #     --in          the artefacts (default release-out/): bin/pocket-ui and bin/pocket-core (or a ready
 #                   pocket-ui-<v>-aarch64.tar.gz), optional pocket-ui-<v>-rocknix-install.zip,
 #                   pocket-ui-<v>-rp-mini-v2.img.xz, NOTES.txt and store/ (a signed catalog folder)
@@ -46,6 +47,7 @@ NOTES=
 DS_CORE_DIR=
 GBA_CORE_DIR=
 BSNES_HD_DIR=
+ARMGBA_DIR=
 HAKUX_DIR=
 NOTES_FILE=
 PREVIOUS=
@@ -68,6 +70,7 @@ while [ $# -gt 0 ]; do
     --hakux) HAKUX_DIR=$2; shift ;;
     --gba-core) GBA_CORE_DIR=$2; shift ;;
     --bsnes-hd) BSNES_HD_DIR=$2; shift ;;
+    --armgba) ARMGBA_DIR=$2; shift ;;
     --in) IN=$2; shift ;;
     --out) OUT=$2; shift ;;
     --channel) CHANNEL=$2; shift ;;
@@ -79,7 +82,7 @@ while [ $# -gt 0 ]; do
     --os-version) OS_VERSION=$2; shift ;;
     --base-url) BASE_URL=$2; shift ;;
     --allow-foreign-key) FOREIGN=1 ;;
-    -h | --help) sed -n '2,26p' "$0"; exit 0 ;;
+    -h | --help) sed -n '2,27p' "$0"; exit 0 ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
   shift
@@ -230,6 +233,10 @@ else
     sh "$ROOT/scripts/bsnes-hd-files.sh" "$BSNES_HD_DIR" "$S/cores"
     case " $FILES " in *" cores "*) ;; *) FILES="$FILES cores";; esac
   fi
+  if [ -n "$ARMGBA_DIR" ]; then
+    sh "$ROOT/scripts/armgba-files.sh" "$ARMGBA_DIR" "$S/cores"
+    case " $FILES " in *" cores "*) ;; *) FILES="$FILES cores";; esac
+  fi
   if [ -n "$HAKUX_DIR" ]; then
     sh "$ROOT/scripts/hakux-files.sh" "$HAKUX_DIR" "$S/hakux"
     FILES="$FILES hakux"
@@ -268,6 +275,12 @@ if [ -n "$BSNES_HD_DIR" ]; then
     cmp -s "$X/.expected-bsnes/$f" "$X/cores/$f" || die "the app archive lacks the verified bsnes-hd, licence or source: $f"
   done
 fi
+if [ -n "$ARMGBA_DIR" ]; then
+  sh "$ROOT/scripts/armgba-files.sh" "$ARMGBA_DIR" "$X/.expected-armgba"
+  (cd "$X/.expected-armgba" && find . -type f) | while IFS= read -r f; do
+    cmp -s "$X/.expected-armgba/$f" "$X/cores/$f" || die "the app archive lacks the verified armGBA, licence or source: $f"
+  done
+fi
 if [ -n "$HAKUX_DIR" ]; then
   sh "$ROOT/scripts/hakux-files.sh" "$HAKUX_DIR" "$X/.expected-hakux"
   diff -qr "$X/.expected-hakux" "$X/hakux" || die "the app archive lacks the verified hakuX bundle"
@@ -280,6 +293,10 @@ fi
 # The same for Mode 7 HD's bsnes-hd (src/mode7_hd.rs BUNDLED): the app update brings it to cards whose image has none.
 if LC_ALL=C grep -a -q 'cores/bsnes_hd_beta_libretro.so' "$X/pocket-ui"; then
   sh "$ROOT/scripts/bsnes-hd-files.sh" --check "$X/cores" || die "bsnes-hd bundle missing or stale; build scripts/build-bsnes-hd.sh and pass --bsnes-hd"
+fi
+# And for armGBA (src/armgba.rs BUNDLED): the app update brings it to every card.
+if LC_ALL=C grep -a -q 'cores/armgba_libretro.so' "$X/pocket-ui"; then
+  sh "$ROOT/scripts/armgba-files.sh" --check "$X/cores" || die "armGBA bundle missing or stale; build scripts/build-armgba.sh and pass --armgba"
 fi
 rm -rf "$X"
 asset "$GH/$APP"

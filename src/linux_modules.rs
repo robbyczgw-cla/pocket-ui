@@ -188,8 +188,12 @@ pub mod state_file;
 pub mod disc;
 pub mod pause_saves;
 pub mod states;
+/// Continue's freeze guard: a stuck game's Quit keeps the Continue it had (`freeze_guard`).
+pub mod freeze_guard;
 pub mod save_trouble;
 pub mod save_writer;
+// Slot saves, written off pocket-core's game thread (`state_writer`).
+pub mod state_writer;
 pub mod rewind;
 pub mod play_speed;
 pub mod hotkeys;
@@ -216,6 +220,8 @@ pub mod soft_hud;
 pub mod unlock_card;
 pub mod standalone;
 pub mod emu_settings;
+/// The RG556's switchable defaults for ARMSX2, Dolphin and the GPU while they play (`rg556_tuning`).
+pub mod rg556_tuning;
 pub mod fallback;
 /// The start's word when a game plays with something else than chosen or usual (`swap_note`).
 pub mod swap_note;
@@ -223,6 +229,8 @@ pub mod swap_note;
 pub mod stale_controls;
 pub mod first_game;
 pub mod h700_gba;
+/// armGBA, an optional core of pocket-core for Game Boy Advance, Game Boy and Game Boy Color (Runs on), with its own moments.
+pub mod armgba;
 pub mod core_prewarm;
 pub mod emu_choice;
 pub mod emu_choice_page;
@@ -272,6 +280,8 @@ pub mod system_ctl;
 pub mod system_cfg;
 /// The way back when pocket-ui won't start: launcher exit codes, safe mode's rescue page, the dialog before EmulationStation.
 pub mod rescue;
+/// The charge screen: what pocket-ui shows when the bootloader started the device only for the charger (RG556).
+pub mod charge_screen;
 pub mod display;
 pub mod display_out;
 /// Which handheld this is: the Mini V2 (tested) or one of its experimental SM8250 siblings (docs/DEVICES.md).
@@ -348,6 +358,7 @@ pub mod album_eject;
 pub mod case_knows_art;
 /// PlayStation discs recognised by the serial on the disc: the Redump name for covers, pictures and the game facts
 /// (`disc_serial`, the disc half of `rom_id`).
+pub mod arcade_names;
 pub mod disc_serial;
 pub mod library_meta;
 pub mod library_sync;
@@ -404,6 +415,8 @@ pub mod play_history;
 pub mod history_page;
 pub mod startup;
 pub mod on_start;
+// Settings > System > Cartridge mode: a games card with one game starts it at power on; Quit powers off.
+pub mod cartridge;
 pub mod launch_picture;
 /// Android's handheld view: where the games are and the Mobile view's key of each (android/handheld/app_android.rs).
 pub mod android_handheld;

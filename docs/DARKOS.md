@@ -227,6 +227,9 @@ EmulationStation?" (Cancel, Back to EmulationStation).
 `OUT/ports/` goes into `/roms/ports/` (then EmulationStation: Start → Game settings → Update gamelists, or a restart).
 make-port.sh puts the Chinese and Japanese font files into `app/fonts` (`scripts/shipped-fonts.sh`, as the Brick's card);
 `sh deploy/darkos/test-make-port.sh` (in the gate) builds a port from stand-in programs and checks them, byte for byte.
+pocket-ui's own cores go into `app/bin/cores` from `DS_CORE_DIR` (`scripts/build-dsperate.sh`) and `ARMGBA_DIR`
+(`scripts/build-armgba.sh`, glibc 2.17: [HOST.md](HOST.md#armgba-2026-12-01-srcarmgbars)); a pocket-ui that uses one is not
+packed without it. `start.sh` links every core of `app/bin/cores` over dArkOS's own in its private cores folder.
 Remove pocket-ui by deleting `/roms/ports/pocket-ui.sh` and `/roms/ports/pocket-ui/`.
 
 ## When it cannot start

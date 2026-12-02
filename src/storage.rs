@@ -379,10 +379,12 @@ fn walk(dir: &Path, u: &mut Usage, f: &mut dyn FnMut(&mut Usage, &Path, u64, u64
 }
 
 /// Endings of the states nobody saved by hand: Quit's resume state (pocket-core, RetroArch, ARMSX2, Dolphin, Azahar)
-/// and Before load, longest first. Each may carry `.png` (its picture). Never a slot: `.pstate`, `.pstate3`,
+/// Before load and Previous quit, longest first. Each may carry `.png` (its picture). Never a slot: `.pstate`, `.pstate3`,
 /// `.state1`, `.s01`, `.01.p2s`, `.00.cst` are the player's.
 const AUTO_ENDINGS: &[&str] = &[
     ".pstate.auto.z.taken.retry",
+    ".pstate.auto.z.prev",
+    ".pstate.auto.prev",
     ".pstate.auto.z.taken",
     ".pstate.auto.z",
     ".pstate.auto.taken.retry",
@@ -392,8 +394,10 @@ const AUTO_ENDINGS: &[&str] = &[
     ".state.auto",
     ".pocket-auto",
     ".pocket-undo",
+    ".pocket-prev",
     ".auto.cst",
     ".undo.cst",
+    ".prev.cst",
 ];
 
 /// The game an automatic state belongs to (the name before its ending), or None for any other file. Earlier's states
@@ -407,7 +411,7 @@ pub fn auto_state_base(name: &str) -> Option<&str> {
         return (!base.is_empty()).then_some(base);
     }
     // ARMSX2's own numbers for them (`states::ARMSX2_AUTO`, `ARMSX2_UNDO`).
-    [crate::states::ARMSX2_AUTO, crate::states::ARMSX2_UNDO].iter().find_map(|n| core.strip_suffix(&format!(".{n:02}.p2s"))).filter(|b| !b.is_empty())
+    [crate::states::ARMSX2_AUTO, crate::states::ARMSX2_UNDO, crate::states::ARMSX2_PREV].iter().find_map(|n| core.strip_suffix(&format!(".{n:02}.p2s"))).filter(|b| !b.is_empty())
 }
 
 fn note_auto(u: &mut Usage, states: &Path, f: &Path, bytes: u64, modified: u64) {
@@ -751,6 +755,12 @@ mod tests {
             ("SLES-12345 (ABCD1234).98.p2s", "SLES-12345 (ABCD1234)"),
             ("Mario Kart.iso.pocket-auto", "Mario Kart.iso"),
             ("Zelda.3ds.undo.cst", "Zelda.3ds"),
+            // Previous quit (`slots::prev_path`, `states::StateSet`).
+            ("Alpha.pstate.auto.z.prev", "Alpha"),
+            ("Alpha.pstate.auto.z.prev.png", "Alpha"),
+            ("SLES-12345 (ABCD1234).97.p2s", "SLES-12345 (ABCD1234)"),
+            ("Mario Kart.iso.pocket-prev", "Mario Kart.iso"),
+            ("Zelda.3ds.prev.cst", "Zelda.3ds"),
         ] {
             assert_eq!(auto_state_base(name), Some(base), "{name}");
         }

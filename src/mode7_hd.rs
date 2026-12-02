@@ -64,6 +64,8 @@ pub fn offer(class: Option<Class>, screen: (u32, u32)) -> Option<Offer> {
         Class::Sm8550 => 3,
         // The RG556's T820: not measured, the console's Mode 7 stays.
         Class::T820 => return None,
+        // The RG Rotate's T618: not measured either (and beebono's T618 image has no bsnes-hd).
+        Class::T618 => return None,
     };
     Some(Offer { scale, wide: wide_screen(screen) })
 }

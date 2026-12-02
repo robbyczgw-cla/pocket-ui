@@ -265,14 +265,15 @@ impl App {
             };
             let color = if page.message.as_ref().is_some_and(|m| m.1) { pal().alert } else { pal().dust };
             let note = self.text.fit(Face::Body, NU_SMALL, &note, c.w - 144);
-            // At 800 on 960 lines and more; on a shorter screen (the Brick's 768) y=800 was off the picture: there the
-            // keys give up the room for the line above the hints (`setup::paint_keyboard_noted`, its own line left empty).
+            // At 800 on 960 lines and more, and at least 50 under the keys as `setup::paint_keyboard_noted` puts its line:
+            // the RG Rotate's and CubeXX's taller keys end at 865, and at a fixed 800 the line ran into the bottom row. On
+            // a shorter screen (the Brick's 768) y=800 was off the picture: there the keys give up the room for the line
+            // above the hints (`setup::paint_keyboard_noted`, its own line left empty).
             let y = if c.h < 900 {
                 pocket_ui::setup::paint_keyboard_noted(c, &mut self.text, kb, "Pair", "");
                 pocket_ui::kit::content_bottom(c.h) - 10
             } else {
-                pocket_ui::setup::paint_keyboard_with(c, &mut self.text, kb, "Pair");
-                800
+                800.max(pocket_ui::setup::paint_keyboard_with(c, &mut self.text, kb, "Pair") + 50)
             };
             self.text.draw(c, Face::Body, NU_SMALL, 72, y, color, &note);
             pocket_ui::setup::hints(c, &mut self.text, &[("A", "Type"), ("B", "Delete"), ("X", "Shift"), ("Y", "Symbols"), ("START", "Pair")]);

@@ -194,6 +194,11 @@ impl App {
         self.mouse_down = pressed;
         let phase = if pressed { touch::Phase::Down } else { touch::Phase::Up };
         if let Some(ev) = self.mouse_touch(phase, size) {
+            // A click on a notice closes it, as a tap does (`close_notice_touch`): with the page's hint keys gone under
+            // it, a pointer has no other way past it (Sol 02.12.2026).
+            if self.close_notice_touch(&ev) {
+                return;
+            }
             self.touch_event(el, ev);
         }
     }

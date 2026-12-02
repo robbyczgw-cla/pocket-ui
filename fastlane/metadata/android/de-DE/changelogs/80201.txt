@@ -1,0 +1,5 @@
+• armGBA wählbar für Game Boy, Game Boy Color und Game Boy Advance, mit vollem Pausenmenü
+• .7z-Modulspiele stehen wie .zip im Regal
+• Batteriespeicher eines anderen Emulators bleiben vollständig
+• Quadratische Bildschirme wie beim RG Rotate: das pausierte Spiel bleibt hinter dem Pausenmenü an seinem Platz
+• Erster Start erneut ausgeführt: fragt nach keiner Home-App und weist keine Apps von selbst zu

@@ -183,6 +183,13 @@ pub fn game_key(path: &Path, system: &str, gambatte: bool) -> Option<String> {
     Some(format!("{hash:016x}"))
 }
 
+/// Whether a game started with `core` gets Gambatte's key ([`game_key`]): Gambatte's, and armGBA's while Settings → Game
+/// Boy core says Gambatte, as the Mobile view keys every Game Boy game by that setting (`ui::game_key`). So armGBA shares
+/// the in-game save of the core the setting starts, and both views find its moments in one folder (Sol P0, 01.12.2026).
+pub fn gambatte_key(core: &str, gambatte_setting: bool) -> bool {
+    core == "gambatte" || (core == crate::armgba::CORE && gambatte_setting)
+}
+
 fn fnv(start: u64, s: &str) -> u64 {
     s.bytes().fold(start, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100000001b3))
 }
@@ -562,6 +569,27 @@ mod tests {
         // A game the shelf doesn't have keeps Linux's folder.
         let other = crate::slots::base_with(Some(&resolver), "gba", "Unknown");
         assert_eq!(other, crate::slots::base("gba", "Unknown"));
+    }
+
+    /// armGBA's Game Boy key follows Settings → Game Boy core as the Mobile view's does (`ui::game_key`): under Gambatte it
+    /// shares Gambatte's folder (its in-game save) and the shelf finds its moments where the player wrote them; otherwise
+    /// mGBA's (Sol P0 01.12.2026: the handheld view keyed it without Gambatte, the Mobile view with it).
+    #[test]
+    fn armgba_s_game_boy_key_follows_the_setting_in_both_views() {
+        assert!(gambatte_key("gambatte", true) && gambatte_key("gambatte", false));
+        assert!(gambatte_key("armgba", true) && !gambatte_key("armgba", false));
+        assert!(!gambatte_key("mgba", true) && !gambatte_key("melondsds", true));
+        let data = TestDir::new("handheld-states-armgba");
+        let tetris = Path::new("/storage/1234-ABCD/roms/GB/Tetris.gb");
+        for setting in [false, true] {
+            let shelf = StateKeys::of(&games(), setting).base(&data, "gb", "Tetris").unwrap();
+            let key = game_key(tetris, "gb", gambatte_key("armgba", setting)).unwrap();
+            let player = crate::frozen_phone::base_for_core(&data, &key, "Tetris.gb", "armgba");
+            assert_eq!(crate::frozen_phone::namespace(&shelf, "armgba"), player, "Gambatte setting {setting}");
+            // The in-game save: the folder of the core the setting starts.
+            let usual = game_key(tetris, "gb", gambatte_key(if setting { "gambatte" } else { "mgba" }, setting)).unwrap();
+            assert_eq!(key, usual, "Gambatte setting {setting}");
+        }
     }
 
     /// Game Boy's key follows Settings → Game Boy core, as the player's does (review #4): the moments move with it.

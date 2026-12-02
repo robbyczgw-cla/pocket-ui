@@ -35,10 +35,15 @@ ROM hacks and homebrew may have no match, and disc games (PlayStation, Saturn an
   replaced. A small line under them names ScreenScraper. They come with the same lookup as the pictures, so they cost
   nothing of the daily limit.
 - **No account needed.** Press **X** to sign in with a free screenscraper.fr account for a higher daily limit (your
-  password stays on this handheld); X again signs out. The row shows today's lookups and the last run's result.
+  password stays on this handheld); X again signs out. The row shows today's lookups and the last run's result. When
+  ScreenScraper doesn't accept your name or password, the row and the shelf say so until you sign in again; switch
+  ScreenScraper Off and On to go on as a guest instead.
 - **What it sends:** only while it is on, and only to screenscraper.fr: each game's checksum (CRC-32), file size and
   file name, and which console it is for. Without an account it asks as a guest; signed in, your account name and
-  password go along for your higher daily limit. Disc games aren't looked up, so nothing is sent for them.
+  password go along for your higher daily limit. Disc games aren't looked up, so nothing is sent for them. Arcade games
+  are asked for by their set's file name alone (`sf2ce.zip`). Games ScreenScraper doesn't know count against a
+  separate daily allowance, so an arcade folder whose names keep missing stops after a few misses and never uses more
+  than half of it: the rest of your consoles still get their pictures that day.
 - **While it works**, the shelf shows progress through the spine pass ("Getting spines 34 of 120") where the small dot by the
   clock usually is. Without an account it looks up to 1000 games a day; when the day's share is used, the shelf says
   **Spines: more tomorrow** and the rest comes by itself the next day.
@@ -131,6 +136,12 @@ How matching works:
 - **PlayStation 1 & 2 discs:** identified directly from the serial inside `SYSTEM.CNF` (`SLES_556.73`), matching cover,
   screenshots and facts to that exact release ([PlayStation 1 and 2 discs](library-files.md#playstation-1-and-2-discs));
   multi-disc sets show "(Disc 2)".
+- **Arcade sets** (FBNeo, MAME, Neo Geo, CPS folders): a set named like `sf2ce.zip` or `mslug.zip` is looked up under its
+  full title ("Street Fighter II': Champion Edition") from the FBNeo set list (about 2 MB, downloaded once), matched only
+  when the title fits exactly. BIOS files like `neogeo.zip` get no cover. Once that list is on your Pocket, the shelf,
+  the spines, the game card, search and Continue show the title too ("Street Fighter II': Champion Edition" for
+  `sf2ce.zip`), sorted by it; two versions of one game keep their region ("(World 920513)", "(USA 920313)"). A name from
+  your gamelist or RomM comes first, and the file itself is never renamed, so your saves and play time stay with it.
 - Missing matches are remembered so reruns stay fast, and newly checksum-matched games auto-recheck once their console
   list arrives.
 - Got a wrong cover? Open the game card, press Y and choose **Wrong pictures? Look up again**

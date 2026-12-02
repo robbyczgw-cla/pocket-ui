@@ -145,6 +145,10 @@ impl App {
             IdentifyEvent::Done(run) => {
                 let i = &mut self.identify;
                 i.running = false;
+                // A new FBNeo list names the arcade sets ("sf2ce" is "Street Fighter II': Champion Edition"). Kept before
+                // a stop returns: the list is on the card already, so the resumed run won't report it again.
+                i.names_rescan_due |= run.arcade_titles_new
+                    && self.systems.iter().any(|s| pocket_ui::arcade_names::is_arcade(&s.name));
                 if run.stopped {
                     i.due = true;
                     if !pocket_ui::background_io::paused() {
@@ -186,6 +190,8 @@ impl App {
                 pocket_ui::library::names_ready(true);
                 self.identify.names_rescan_due |= changed
                     && self.systems.iter().any(|s| (pocket_ui::disc_serial::dat(&s.name).is_some() || pocket_ui::rom_id::dat_name(&s.name).is_some()) && s.games.iter().any(|g| g.path == path));
+                // An arcade set's lookup may have brought the FBNeo list (the shelf's titles) to the card: read the list again.
+                self.identify.names_rescan_due |= self.systems.iter().any(|s| pocket_ui::arcade_names::is_arcade(&s.name) && s.games.iter().any(|g| g.path == path));
                 self.identify.names = Arc::new(names);
                 if changed {
                     self.names_changed();

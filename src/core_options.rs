@@ -385,6 +385,23 @@ pub fn curation(core: &str) -> Curation {
             hidden: &["mgba_gb_*", "mgba_use_bios", "mgba_skip_bios", "mgba_sgb_borders", "mgba_force_gbp", "mgba_idle_optimization", "mgba_frameskip*"],
             only: &[],
         },
+        // armGBA (optional, Runs on): Game Boy Advance, Game Boy and Game Boy Color. A small set, as for mGBA: frame skip, the
+        // colour correction of each screen, the Game Boy's colours and the BIOS. The core shows only those of the game's
+        // console. Its intro, boot logo and restart combo are off as on the other cores (Console boot screen brings the
+        // intro back, `boot_screen`); L2/R2 and L3 leave fast-forward to pocket-ui's own (pause menu, hotkeys). Its link,
+        // netplay, save-folder and backup options stay hidden: the in-game save is the one every core shares.
+        // Checked against `pocket-core --dump-options` of armGBA 2.1.1 (01.12.2026, 111 options).
+        "armgba" => Curation {
+            defaults: &[
+                ("armgba_skip_bios", "enabled"),
+                ("armgba_gb_boot_rom", "disabled"),
+                ("armgba_restart_buttons", "off"),
+                ("armgba_l2_r2", "turbo"),
+                ("armgba_l3_button", "off"),
+            ],
+            hidden: &[],
+            only: &["armgba_frame_skip", "armgba_color_correction", "armgba_gb_color_correction", "armgba_gb_screen", "armgba_bios"],
+        },
         // NES. Removing the sprite limit stops the flicker many games show, at no cost in accuracy that anyone sees.
         "nestopia" => Curation {
             defaults: &[("nestopia_nospritelimit", "enabled")],
@@ -1500,6 +1517,7 @@ mod tests {
         for (core, prefix) in [
             ("gambatte", "gambatte_"),
             ("mgba", "mgba_"),
+            ("armgba", "armgba_"),
             ("nestopia", "nestopia_"),
             ("snes9x", "snes9x_"),
             ("genesis_plus_gx", "genesis_plus_gx_"),

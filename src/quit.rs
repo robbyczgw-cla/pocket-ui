@@ -95,6 +95,12 @@ impl Escalation {
         Escalation { since: now, term_at: now + grace, kill_at: now + grace + KILL_AFTER, sent: None }
     }
 
+    /// The game didn't end in time and got a signal (cartridge mode then stays on the shelf unless it exited cleanly,
+    /// `app_cartridge`).
+    pub fn signalled(&self) -> bool {
+        self.sent.is_some()
+    }
+
     /// The game is writing its exit save right now: nothing is due yet, up to `SAVE_LIMIT` after Quit. When it is done the game
     /// has `KILL_AFTER`-style room again to close.
     pub fn still_saving(&mut self, now: Instant) {

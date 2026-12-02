@@ -184,7 +184,7 @@ or more entries. Links only appear when you actually own another matching game. 
   Wikidata"), plus "Listed as" if database spelling differs from your filename.
 - **Your game:** status, star rating, play time, sessions, last played, note, visual **Save slots** on the cartridge or
   memory card ([pause menu](pause-menu-saves.md#save-slots-where-i-quit-and-before-load)), "Continue: 2 h ago",
-  [Achievements](achievements.md) progress and live **Battery** estimate ("About 3 h 20 min left, 18% an hour"; see
+  [Achievements](achievements.md) progress and what the game uses of the **Battery** ("About 18% an hour"; see
   [Battery in this game](pause-menu.md#battery-in-this-game)). PortMaster ports also show **Speed** (plus "Busy core?
   Press START" when detected; see [PortMaster ports](performance.md#portmaster-ports)).
 - **Two versions of this game's save:** appears only when [Sync](sync.md) spots a save conflict between devices. Press A

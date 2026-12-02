@@ -101,3 +101,30 @@ pub fn dest_rect(scaling: Scaling, view_w: u32, view_h: u32, src_w: u32, src_h: 
         }
     }
 }
+
+#[cfg(test)]
+mod square_screen_tests {
+    use super::*;
+
+    /// The starting Screen scaling of `system` (`option_table::console_default`, else the row's own default).
+    fn starting(system: &str) -> Scaling {
+        let row = crate::option_table::setting("scaling").expect("the Screen scaling row");
+        Scaling::parse(crate::option_table::console_default(system, "scaling").unwrap_or(row.choices[row.default].value))
+    }
+
+    /// The RG Rotate's 720x720 (the CubeXX's too), whichever way its swivel stands: a GBA game starts at exactly 3x, the
+    /// whole width (720x480), and the DS's two screens stacked (melonDS DS's first layout) as large as fits, 480x720
+    /// (each screen 480x360). Neon's 720x720 table (notes/rgrotate-defaults-neon.md 4, 01.12.2026). A guard, not a fix:
+    /// it passed on main before it was written, and keeps a later scaling or layout change from losing these sizes.
+    #[test]
+    fn on_a_square_720_screen_gba_is_exactly_3x_and_the_stacked_ds_fills_the_height() {
+        let (w, h) = crate::device::from_override("rgrotate").screen();
+        assert_eq!((w, h), (720, 720));
+        let gba = dest_rect(starting("gba"), w, h, 240, 160, 240.0 / 160.0);
+        assert_eq!((gba.x, gba.y, gba.w, gba.h), (0, 120, 720, 480), "GBA: 3x, no scaling seams");
+        let first_layout = crate::core_options::curation("melondsds").defaults.iter().find(|(k, _)| *k == "melonds_screen_layout1").map(|(_, v)| *v);
+        assert_eq!(first_layout, Some("top-bottom"), "the stacked layout comes first");
+        let ds = dest_rect(starting("nds"), w, h, 256, 384, 256.0 / 384.0);
+        assert_eq!((ds.x, ds.y, ds.w, ds.h), (120, 0, 480, 720), "DS stacked: the full height");
+    }
+}

@@ -59,7 +59,8 @@ fn darkos_inputs<'a>(sys: &'a System, path: Option<&Path>, host_bin: bool, fell_
     Inputs {
         pocket_core: host_bin.then(|| sys.emulators.iter().find(|e| e.name == emu_choice::POCKET_CORE)
             .and_then(|e| e.cores.first()).map(String::as_str)).flatten(),
-        pocket_cores: &[],
+        // armGBA where the port carries it (`armgba`).
+        pocket_cores: pocket_ui::armgba::pocket_cores(&sys.name, &[]),
         file_ok: path.is_none_or(|p| hostsys::hosts_file(&sys.name, p)),
         fell_back,
         default_override: None,
@@ -98,7 +99,8 @@ pub(crate) fn inputs_for<'a>(sys: &'a System, path: Option<&Path>, host_bin: boo
     let pocket_core = pocket_core.map(|c| mode7_core(system, path, c));
     Inputs {
         pocket_core,
-        pocket_cores: if gba { pocket_ui::h700_gba::CORES } else { &[] },
+        // armGBA beside them for Game Boy and Game Boy Advance where it is here (`armgba`).
+        pocket_cores: pocket_ui::armgba::pocket_cores(system, if gba { pocket_ui::h700_gba::CORES } else { &[] }),
         file_ok,
         fell_back,
         // PICO-8 without the official binary: RetroArch's fake08 instead of start_pico8.sh (`hostsys`).
@@ -129,7 +131,8 @@ pub(crate) fn inputs_for<'a>(sys: &'a System, path: Option<&Path>, host_bin: boo
     Inputs {
         pocket_core,
         // The Brick lists its pocket-core cores in its own es_systems.cfg (`emu_choice`'s Brick `choices`).
-        pocket_cores: if gba { pocket_ui::h700_gba::CORES } else { &[] },
+        // armGBA beside them for Game Boy and Game Boy Advance where it is here (`armgba`).
+        pocket_cores: pocket_ui::armgba::pocket_cores(system, if gba { pocket_ui::h700_gba::CORES } else { &[] }),
         file_ok,
         fell_back,
         // PICO-8 without the official binary: RetroArch's fake08 instead of start_pico8.sh (`hostsys`).

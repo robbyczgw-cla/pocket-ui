@@ -297,6 +297,12 @@ pub fn labelled(key: &str, value: &str, label: &str) -> String {
 
 /// PCE Fast reads this exact filename; the broader ROCKNIX check accepts other System Cards.
 pub fn missing_bios(system: &str, directory: &Path) -> Option<String> {
+    start_bios(system, directory).map(|(message, _)| message)
+}
+
+/// `missing_bios` with the files it asks for: Game check names the same ones, so it never says "fine" for a game the
+/// Brick's start refuses (`game_check::Input::start_bios`; 02.12.2026: Game check took syscard2.pce for PC Engine CD).
+pub fn start_bios(system: &str, directory: &Path) -> Option<(String, &'static [&'static str])> {
     if crate::device::brick() && standalone() {
         card_missing_bios(system, directory)
     } else {
@@ -304,9 +310,11 @@ pub fn missing_bios(system: &str, directory: &Path) -> Option<String> {
     }
 }
 
-fn card_missing_bios(system: &str, directory: &Path) -> Option<String> {
+/// beetle_pce_fast opens `syscard3.pce` alone: its System Card option (`pce_fast_cdbios`) stands on System Card 3, as
+/// ROCKNIX's start sets it (`boot_screen::PCE_CD`).
+pub(crate) fn card_missing_bios(system: &str, directory: &Path) -> Option<(String, &'static [&'static str])> {
     if system == "pcenginecd" && !directory.join("syscard3.pce").is_file() {
-        Some("PC Engine CD needs a BIOS file in Roms/bios: syscard3.pce".into())
+        Some(("PC Engine CD needs a BIOS file in Roms/bios: syscard3.pce".into(), &["syscard3.pce"]))
     } else {
         None
     }
@@ -460,7 +468,7 @@ mod tests {
     fn pce_fast_requires_the_filename_it_actually_opens() {
         let dir = TestDir::new("brick-pce-bios");
         std::fs::write(dir.join("syscard2.pce"), b"test").unwrap();
-        assert!(card_missing_bios("pcenginecd", &dir).unwrap().contains("syscard3.pce"));
+        assert!(card_missing_bios("pcenginecd", &dir).unwrap().0.contains("syscard3.pce"));
         std::fs::write(dir.join("syscard3.pce"), b"test").unwrap();
         assert!(card_missing_bios("pcenginecd", &dir).is_none());
         assert!(card_missing_bios("pcengine", &dir).is_none());

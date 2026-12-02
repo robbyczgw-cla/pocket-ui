@@ -53,7 +53,7 @@ impl<'a> Command<'a> {
                 match n.as_slice() { [w, h, more @ ..] => Self::Preview(*w, *h, more.first().copied().unwrap_or(0)), _ => Self::Unknown }
             }
             ["save", ..] => Self::Save(slot()),
-            ["load", name @ ("auto" | "undo")] => Self::Load(Load::Named(name)),
+            ["load", name @ ("auto" | "undo" | "prev")] => Self::Load(Load::Named(name)),
             ["restart"] => Self::Restart,
             ["load", name, listed @ ..] if crate::timeline::Name::parse(name).is_some() =>
                 Self::Load(Load::Earlier(name, listed.first().and_then(|t| t.parse().ok()))),
@@ -96,7 +96,7 @@ mod tests {
     #[test]
     fn core_command_legacy_numeric_defaults_and_arity() {
         for (line, want) in [("save", Command::Save(None)), ("save 0", Command::Save(None)),
-            ("save 8 extra", Command::Save(Some(7))), ("load auto", Command::Load(Load::Named("auto"))),
+            ("save 8 extra", Command::Save(Some(7))), ("load auto", Command::Load(Load::Named("auto"))), ("load prev", Command::Load(Load::Named("prev"))),
             ("load auto extra", Command::Load(Load::Slot(None))), ("slot 2 extra", Command::Slot(1)),
             ("preview bad 640 480 ignored 7 99", Command::Preview(640,480,7)),
             ("shot invalid", Command::Shot(0)), ("shot 4294967296", Command::Shot(0)), ("shot 1 extra", Command::Unknown),

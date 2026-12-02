@@ -192,8 +192,9 @@ pub struct Feature {
     pub preview: Preview,
     /// Not wired yet: which branch brings it. Such entries are never shown.
     pub todo: Option<&'static str>,
-    /// "New in this version" only: while the switch is off, the card starts on On and A says this ("Try Retro"), so
-    /// one press tries the feature and B leaves it. None: the card starts on what is set, as everywhere else.
+    /// "New in this version" only: while the switch is off, A says this ("Try Retro") once the player chose On. The card
+    /// itself starts on what is set, as every card (the owner, 02.12.2026: clicking through with A never changes
+    /// anything). None: A says Next or Done.
     pub try_it: Option<&'static str>,
 }
 
@@ -597,7 +598,9 @@ pub static FEATURES: &[Feature] = &[
         enthusiast: Pick::Keep,
         preview: pv::shelf_by_series,
         todo: None,
-        try_it: Some("Turn on"),
+        // No offer: the card starts on what is set (Off), so A clicking through the update's cards keeps Home by console;
+        // Up to On turns it on (the owner, 01.12.2026, after reukiodo turned it on by chance).
+        try_it: None,
     },
     Feature {
         id: "search",
@@ -1104,9 +1107,10 @@ impl Cards {
             (self.picks, self.choice) = (self.switches.screenscraper_show, 0);
             return;
         }
-        let offers = self.offer().is_some();
+        // Every card starts on what is set: A on it as it opens changes nothing (the owner, 02.12.2026, after a
+        // player clicked through the 0.8 cards and found Home by series).
         self.choice = match self.feature().and_then(|f| f.is_on(&self.switches)) {
-            Some(false) if !offers => 1,
+            Some(false) => 1,
             _ => 0,
         };
     }
@@ -1483,10 +1487,17 @@ impl Cards {
         let lines: Vec<String> = text.wrap_prose(Face::Body, 28, line_in(f, crate::device::android_profile()), c.w - 2 * MARGIN).into_iter().take(2).collect();
         // The Real box pictures page: a line with stacked marks (Vietnamese ẫ) goes down by their extra height, clear of
         // the title (`Text::tall_extra`, 0 for Latin letters).
-        let rise = if self.picker() { text.tall_extra(Face::Body, 28, &lines) } else { 0 };
+        // On every card the line goes down, and its two lines apart, by what their letters need where they would meet the
+        // title's or each other's (Vietnamese marks on the square's page at Large text; `Text::lower_under`,
+        // `Text::line_step`, 0 and 38 elsewhere).
+        let shown_title = text.translated(&title).to_string();
+        let lower = lines.first().map_or(0, |l| text.lower_under((Face::Title, 67, &shown_title), (Face::Body, 28, l), 48));
+        let rise = if self.picker() { text.tall_extra(Face::Body, 28, &lines) } else { 0 }.max(lower);
+        let step = text.line_step(Face::Body, 28, &lines, 38);
         for (k, line) in lines.iter().enumerate() {
-            text.draw(c, Face::Body, 28, MARGIN, 208 + rise + k as i32 * 38, pal().dust, line);
+            text.draw(c, Face::Body, 28, MARGIN, 208 + rise + k as i32 * step, pal().dust, line);
         }
+        let rise = rise + (step - 38) * (lines.len() as i32 - 1).max(0);
         // What the feature sends where (`NOTES`), whole, under its line across the page; the preview gives up the height
         // it takes beyond the line's two lines.
         let note_step = crate::type_scale::line(24, 10);
@@ -1991,13 +2002,18 @@ mod tests {
         assert!(!unseen(None, BASELINE), "a dev build of the baseline");
     }
 
-    /// After the update to 0.3.0 the Retro card is one press away from trying it: it starts on On with A saying "Try
-    /// Retro", A switches the style at once, B leaves the style as it was. Elsewhere it starts on what is set.
+    /// After the update to 0.3.0 the Retro card starts on Off, what is set (the owner, 02.12.2026: A clicking through
+    /// changes nothing); Up to On and A says "Try Retro" and switches the style at once; B leaves the style as it was.
     #[test]
-    fn the_retro_card_after_an_update_tries_retro_with_one_press_and_b_leaves_the_style() {
+    fn the_retro_card_after_an_update_starts_on_off_up_tries_retro_and_b_leaves_the_style() {
         let new = || Mode::New { version: "0.3.0".into() };
         let mut c = cards(new(), &["retro_look"]);
-        assert_eq!((c.choice(), c.offer()), (0, Some("Try Retro")), "On is chosen and A says what it does");
+        assert_eq!(c.choice(), 1, "Off is chosen, as set");
+        assert_eq!(c.press(Button::East), Out::Done);
+        assert!(c.take_switches().is_none(), "A on the card as it opens changes nothing");
+        let mut c = cards(new(), &["retro_look"]);
+        c.press(Button::Up);
+        assert_eq!((c.choice(), c.offer()), (0, Some("Try Retro")), "On chosen: A says what it does");
         assert_eq!(c.press(Button::East), Out::Done, "one press, and the card is gone");
         assert_eq!(c.take_switches().map(|s| s.font), Some(FontStyle::Retro), "A switched Style to Retro");
 
@@ -2109,8 +2125,14 @@ mod tests {
         // Not in "Choose for yourself" (`FIRST_START_ASKS`); the Tour doesn't list it (`in_this_build`).
         assert!(!cards(Mode::First, &["screenscraper"]).picker());
 
-        // Shelves by series on its own: A sets Order to By series.
+        // Shelves by series on its own (the owner, 01.12.2026): it starts on Off, what is set, and A clicking through keeps
+        // Home by console; Up to On and A turns it on.
         let mut c = cards(new(), &["shelf_by_series"]);
+        assert_eq!((c.choice(), c.offer()), (1, None), "Off chosen, A says Done");
+        assert_eq!(c.press(Button::East), Out::Done);
+        assert!(c.take_switches().is_none_or(|s| s.shelf_order == ShelfOrder::Console), "A on the card as it opens changes nothing");
+        let mut c = cards(new(), &["shelf_by_series"]);
+        c.press(Button::Up);
         assert_eq!(c.press(Button::East), Out::Done);
         assert_eq!(c.take_switches().map(|s| (s.shelf_order, s.screenscraper)), Some((ShelfOrder::Series, false)));
 
@@ -2150,6 +2172,37 @@ mod tests {
     fn cards(mode: Mode, ids: &[&str]) -> Cards {
         let list = ids.iter().map(|id| by_id(id).unwrap()).collect();
         Cards::new(mode, list, Switches::default(), Vec::new())
+    }
+
+    /// The owner, 02.12.2026: on every card of every kind (first start, Tour, new in this version), A pressed through
+    /// the cards as they open never changes a switch, whatever is set.
+    #[test]
+    fn clicking_through_every_card_with_a_changes_nothing() {
+        let all: Vec<usize> = (0..FEATURES.len()).filter(|&i| FEATURES[i].todo.is_none() && FEATURES[i].switch.is_some()).collect();
+        let modes = [Mode::First, Mode::Tour, Mode::New { version: "9.9.9".into() }];
+        let defaults = Switches::default();
+        let flipped = {
+            let mut s = Switches::default();
+            for &i in &all {
+                let w = FEATURES[i].switch.unwrap();
+                (w.set)(&mut s, !(w.get)(&defaults));
+            }
+            s
+        };
+        for mode in modes {
+            for start in [&defaults, &flipped] {
+                for &i in &all {
+                    let list = if mode == Mode::Tour { vec![BASICS.len() + i] } else { vec![i] };
+                    let mut c = Cards::new(mode.clone(), list, start.clone(), Vec::new());
+                    if c.picker() {
+                        continue; // Its A only ticks a kind; nothing is taken before START (its own tests).
+                    }
+                    c.press(Button::East);
+                    let id = FEATURES[i].id;
+                    assert!(c.take_switches().is_none(), "{mode:?}, {id}: A on the card as it opens changed a switch");
+                }
+            }
+        }
     }
 
     #[test]

@@ -20,9 +20,9 @@ Most consoles also have a [console page](console-pages.md) (press X on the syste
 
 | System | Folders | Emulator core |
 |---|---|---|
-| Game Boy | `gb`, `gbh` | Gambatte |
-| Game Boy Color | `gbc`, `gbch` | Gambatte |
-| Game Boy Advance | `gba`, `gbah`, `gbav` | mGBA; gpSP on [H700 and RK3326](#game-boy-advance-on-h700) and TrimUI Brick/Smart Pro |
+| Game Boy | `gb`, `gbh` | Gambatte; [armGBA](#armgba) to choose |
+| Game Boy Color | `gbc`, `gbch` | Gambatte; [armGBA](#armgba) to choose |
+| Game Boy Advance | `gba`, `gbah`, `gbav` | mGBA; gpSP on [H700 and RK3326](#game-boy-advance-on-h700) and TrimUI Brick/Smart Pro; [armGBA](#armgba) to choose |
 | NES / Famicom | `nes`, `famicom`, `nesh` | Nestopia |
 | Famicom Disk System | `fds` | Nestopia (needs a BIOS, see below) |
 | SNES / Super Famicom | `snes`, `sfc`, `snesh` | Snes9x |
@@ -203,6 +203,26 @@ thumbnail slots and Continue). Games with existing mGBA Continue states or save 
 existing states still load. Switch anytime to **pocket-core · mGBA** under [Runs on](options.md#runs-on); save in-game
 first since save states don't cross cores. Under Auto performance, H700 games run at full CPU speed and restore clocks
 on exit.
+
+### armGBA
+
+**armGBA** is a fast Game Boy Advance, Game Boy and Game Boy Color core with a recompiler built for handheld chips.
+pocket-ui brings it along on pocket-ui OS, the TrimUI Brick and Smart Pro, dArkOS and pocket-ui for Android, and you can
+pick **pocket-core · armGBA** under [Runs on](options.md#runs-on) for a whole console or for one game (on Android also under
+Plays with in the phone layout's Settings). The usual cores stay
+the default (gpSP or mGBA for Game Boy Advance, Gambatte for Game Boy and Game Boy Color).
+
+- **Everything in the pause menu works:** Continue, eight save slots with pictures, Earlier, screen frames, rumble,
+  RetroAchievements, cheats, fast-forward and run-ahead.
+- **Your in-game save is shared.** armGBA reads and writes the same `.srm` as gpSP, mGBA and Gambatte, so your progress
+  in the game comes along when you switch.
+- **Saved moments stay with the core that made them.** armGBA keeps its own Continue, slots and Earlier moments; the
+  ones from gpSP, mGBA or Gambatte stay exactly where they are. When you switch and the game has moments from the other
+  core, a short line at the start says so, and switching back brings them back.
+- **Options → Emulator** shows a short list for armGBA: Frame Skip, the colour correction of each screen, the Game Boy's
+  colours and which GBA BIOS it uses. Its intro, boot logo and restart button combo stay off as on the other cores;
+  [Console boot screen](settings-playing.md#console-boot-screen) brings the intro back when your own BIOS is in `roms/bios`.
+- Very large games (32 MB) take about a second longer to start than on gpSP.
 
 ## On RetroArch
 

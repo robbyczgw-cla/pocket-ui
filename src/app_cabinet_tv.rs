@@ -2,7 +2,8 @@
 //! game's screenshot. It stands at the board's right end, in the showcase; the case out of the shelf keeps clear of
 //! it (`paint_out` reads [`TvState::left`]). Its size follows the screen, not the case, so it doesn't change as the
 //! selection moves: about a fifth of the screen's height, a whole number of screen pixels a template pixel where it is
-//! two or more, left out where its glass would be under 60 px high or the showcase has no room for it.
+//! two or more (on dense 1080-line screens half a step over the next one up, `DENSE_H`), left out where its glass would be under 60 px high or
+//! the showcase has no room for it.
 //! Its place is the cabinet's (`App::cabinet_plan`), the same on every shelf; a handheld game's handheld stands in it
 //! instead (`cabinet_tv::handheld`), the game on its display.
 
@@ -43,6 +44,9 @@ pub(crate) struct TvState {
     pub(crate) place: Option<(i32, i32, i32, i32)>,
     /// What stands there: true for a handheld.
     pub(crate) handheld: bool,
+    /// Where the TV or handheld was painted this frame (x, y, w, h): a handheld wider than the TV reaches into the
+    /// console's empty place (`HAND_WIDE`).
+    pub(crate) drawn: Option<(i32, i32, i32, i32)>,
     /// The evening TV glow for where the TV stands now (`tv_glow`), kept until it moves or the darkness steps.
     glow: Option<pocket_ui::tv_glow::Glow>,
     /// The showcase (prototype, `pocket_ui::showcase`): the game on the glass and since when it is chosen.
@@ -274,6 +278,12 @@ impl TvState {
 
 /// The TV's scale for a screen `w` x `h` with `room` px of showcase above the board: None where it is left out.
 pub(crate) fn tv_scale(w: i32, h: i32, room: i32) -> Option<f32> {
+    tv_scale_with(w, h, room, true)
+}
+
+/// `tv_scale`, `bigger` false: as on screens under `DENSE_H` lines (where the console beside the bigger TV leaves the case too little
+/// room, `paint_cabinet_tv` steps back towards it).
+pub(crate) fn tv_scale_with(w: i32, h: i32, room: i32, bigger: bool) -> Option<f32> {
     let t = cabinet_tv::template();
     let want = (h as f32 * SHARE * super::app_cabinet::show_grow(room)).min(room as f32 - 12.0);
     let f = want / t.body.h as f32;
@@ -283,11 +293,21 @@ pub(crate) fn tv_scale(w: i32, h: i32, room: i32) -> Option<f32> {
     // A 4:3 screen under 900 lines painted natively (the Brick's 1024x768, step 1) rounds up to the next half step: its
     // TV is 0.231 of the height, the Plus's 0.222, and the console beside it (`CONSOLE_H` of it) as large (photos of the
     // Brick, 0.6: rounded down to whole steps the TV was 0.185 and the console 60 lines, with empty room over both).
-    // Other natively painted screens (the Smart Pro's 1280x720, 1280x800, 1080 lines) still round down.
-    let brick_like = pocket_ui::scaled_layout::step() < 2 && h < pocket_ui::media::SHORT_SCREEN_H && w * 3 == h * 4;
+    // A dense screen of 1080 lines and more painted natively (the RG556's and the Pocket 5's 1920x1080 on 5.5", the Mini
+    // V2's 1240x1080 on 3.9"): rounded down, its TV was ~210 lines, a centimetre of glass (Alex 30.11.2026 on the
+    // RG556): it goes half a template pixel over the next whole one (`DENSE_H`), up to `DENSE_WIDE` of the width.
+    // Other natively painted screens (the Smart Pro's 1280x720, 1280x800) still round down.
+    let step = pocket_ui::scaled_layout::step();
+    let brick_like = step < 2 && h < pocket_ui::media::SHORT_SCREEN_H && w * 3 == h * 4;
+    let dense = bigger && step < 2 && h >= DENSE_H && f >= 2.0;
+    if dense {
+        let most = (w as f32 * DENSE_WIDE / t.body.w as f32).min((room - 12) as f32 / t.body.h as f32);
+        let f = (f.ceil() + 0.5).min((most * 2.0).floor() / 2.0);
+        return cabinet_tv::scale_for(w, room, f);
+    }
     let f = if f < 2.0 {
         f
-    } else if pocket_ui::scaled_layout::step() >= 2 {
+    } else if step >= 2 {
         f.ceil()
     } else if brick_like {
         (f * 2.0).ceil() / 2.0
@@ -297,6 +317,49 @@ pub(crate) fn tv_scale(w: i32, h: i32, room: i32) -> Option<f32> {
     // Never more than a quarter of the width: the case out of the shelf needs the rest.
     cabinet_tv::scale_for(w / 4, room, f)
 }
+
+/// A square canvas `w` x `h` (the RG Rotate's and the RG CubeXX's 720x720 panel, laid out at 1440x1440): its TV (`share`
+/// `SQUARE_TV`; a handheld game's handheld in its place `SQUARE_HAND`) in whole template pixels at `share` of the
+/// height, at most what the showcase's `room` holds and never over the
+/// scene's top (`above`: the lines from the board up to it; a library of short cases only, N64 and SNES boxes, has a
+/// taller room than that, and the TV stood under the shelf's position arrows, Sol 01.12.2026); None on every
+/// other canvas. A quarter of the width, the rule of the wide screens, left it at 180x158 of the panel's 720 with half
+/// the showcase empty over it (the owner on the Rotate, 01.12.2026: "Fernseher könnte größer sein").
+/// `paint_cabinet_tv` steps it back for the console beside it and the case out of the shelf.
+pub(crate) fn square_scale(w: i32, h: i32, room: i32, above: i32, share: f32) -> Option<f32> {
+    if w != h {
+        return None;
+    }
+    let t = cabinet_tv::template();
+    let f = (h as f32 * share / t.body.h as f32).floor().min(((room - 12).min(above) as f32 / t.body.h as f32).floor());
+    cabinet_tv::scale_for(w, room, f)
+}
+
+/// The square's TV height as a share of its height (`square_scale`): seven template pixels on 1440 lines (567x497, 284x249
+/// of the panel, as tall as the tallest box), the owner's pick on 01.12.2026 over six.
+const SQUARE_TV: f32 = 0.35;
+/// The box of a handheld game's handheld in the TV's place on the square, as a share of its height: six template pixels
+/// (486x426, 243x213 of the panel; at seven a GBA stood twice the size of its box beside it, the owner chose six for the
+/// handhelds on 01.12.2026). Never larger than the TV's place (`paint_cabinet_tv`).
+const SQUARE_HAND: f32 = 0.30;
+
+/// How much further the case out of the shelf keeps from the square's TV than the 28 px elsewhere (`paint_out`'s margin
+/// less the 12 the showcase reaches under it): 64 of 1440 lines, 32 px of the panel. At 28 the box of a full shelf's
+/// rightmost game stood all but touching the bigger TV (the owner's rule from the TV work: the TV must not come too
+/// close when a game on the right is selected). From a console beside it, low on the board, the usual 28.
+const SQUARE_CLEAR: i32 = 36;
+
+/// Screens this tall and taller painted natively are dense ones (`tv_scale`).
+const DENSE_H: i32 = 1080;
+/// A dense screen's TV is half a template pixel over the next whole one up from `SHARE` (the RG556's 3.34 to 4.5: 365 x
+/// 320 px of 1080 lines; Alex 30.11.2026: 4 too small, 5 too big; 01.12.2026 chose it over 4 and over filling the
+/// showcase), a template pixel 4 and 5 screen pixels by turns as on the Brick.
+/// A dense screen's TV is at most this share of its width (a quarter left the Mini V2's at 3 template pixels).
+const DENSE_WIDE: f32 = 0.33;
+/// A handheld in the TV's place may be this much wider than the TV (a GBA or a PSP is wider than tall: fitted into the
+/// TV's box it stood at two thirds of its height), into the console's place (empty on a handheld's shelf). 1.5 made the
+/// GBA twice its old size, its picture coarsely stretched.
+const HAND_WIDE: f32 = 1.25;
 
 /// The console beside the TV: its height as a share of the TV's, the gap between them, and how wide its place is against
 /// its height (a SNES or PlayStation with its pad stands whole in it; wider ones, the PC Engine, a little lower).
@@ -329,24 +392,68 @@ impl App {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn paint_cabinet_tv(&mut self, c: &mut Canvas, system: &str, rom: &Path, cover: Option<PathBuf>, board_y: i32, room: i32, now: Instant) {
         let case_room = self.case_room(room);
+        // The square keeps the case out of the shelf `SQUARE_CLEAR` further from its bigger TV (not from the low console).
+        let above = board_y - super::app_cabinet::scene_top(c.h);
+        let square = square_scale(c.w, c.h, room, above, SQUARE_TV);
+        let clear_more = if square.is_some() { SQUARE_CLEAR } else { 0 };
         self.cabinet.tv.left = None;
         self.cabinet.tv.place = None;
         self.cabinet.tv.at = None;
+        self.cabinet.tv.drawn = None;
         self.cabinet.tv.console_place = None;
         self.cabinet.tv.console_at = None;
         // The look step's sample cabinet has no TV: it shows how the cases look. Nor with its Cozy extra off.
         if self.sample_cover.is_some() || !pocket_ui::cozy_extras::on(pocket_ui::cozy_extras::Extra::CabinetTv) {
             return;
         }
-        let Some(f) = tv_scale(c.w, c.h, room) else { return };
+        let Some(mut f) = tv_scale(c.w, c.h, room) else { return };
+        // The console beside a dense screen's bigger TV (`DENSE_H`) would leave the case out of the shelf too little room (the Mini V2's
+        // 1240 columns at 4 template pixels): a whole template pixel back at a time, never under the old size.
+        let cw = c.w;
+        let console_fits = |f: f32| {
+            let ph = (cabinet_tv::template().body.h as f32 * f).round();
+            let pw = (cabinet_tv::template().body.w as f32 * f).round() as i32;
+            cw - super::app_cabinet::CAB_X - art::WALL - GAP - pw - CONSOLE_GAP - (ph * CONSOLE_H * CONSOLE_WIDE).round() as i32 >= case_room
+        };
+        if let Some(old) = tv_scale_with(c.w, c.h, room, false) {
+            while f > old && !console_fits(f) {
+                f = (f - 1.0).max(old);
+            }
+        }
+        // The square (`square_scale`): as big as `SQUARE_TV` of its height, a whole template pixel back at a time while
+        // the console that stood beside the usual TV would no longer fit (never under the usual size), or, where none fits
+        // anyway, while the widest case out of the shelf would come closer than `SQUARE_CLEAR` more than elsewhere (`case_room`).
+        if let Some(big) = square {
+            let old = f;
+            let console = console_fits(old);
+            let clear = |f: f32| cw - super::app_cabinet::CAB_X - art::WALL - GAP - (cabinet_tv::template().body.w as f32 * f).round() as i32 >= case_room + clear_more;
+            let mut g = big;
+            while g > old && !(if console { console_fits(g) } else { clear(g) }) {
+                g -= 1.0;
+            }
+            // Never under the old size, nor over the scene's top (a natively painted square's dense TV, `DENSE_H`, could be
+            // taller than the room under the title block, Sol 01.12.2026).
+            f = g.max(old.min(big));
+        }
         let fkey = (f * 100.0).round() as i32;
         // The TV's place: its size at this scale, at the board's right end. A handheld game's handheld stands in it.
         let t = cabinet_tv::template();
         let (pw, ph) = (((t.body.w as f32 * f).round() as i32).max(1), ((t.body.h as f32 * f).round() as i32).max(1));
         let hand = cabinet_tv::handheld(system);
-        let key = (fkey, hand.map_or(0, |(sp, _)| sp as *const _ as usize));
+        let px = c.w - super::app_cabinet::CAB_X - art::WALL - GAP - pw;
+        // The console's place beside the TV: the same on every shelf, so the cases out of the shelf keep clear of it
+        // there too (a handheld's shelf leaves it empty); left out where the widest case would no longer have its room.
+        let (bh, bw) = ((ph as f32 * CONSOLE_H).round() as i32, (ph as f32 * CONSOLE_H * CONSOLE_WIDE).round() as i32);
+        let cx = px - CONSOLE_GAP - bw;
+        let console_place = (cx >= case_room).then_some((cx, board_y - bh, bw, bh));
+        // A handheld's box: the TV's height, and wider into the console's empty place where there is one (`HAND_WIDE`). On the
+        // square a step smaller than the TV where that is bigger (`SQUARE_HAND`), in the TV's place, standing on the board.
+        let fh = if square.is_some() { square_scale(c.w, c.h, room, above, SQUARE_HAND).map_or(f, |g| g.min(f)) } else { f };
+        let (hpw, hph) = if fh < f { ((t.body.w as f32 * fh).round() as i32, (t.body.h as f32 * fh).round() as i32) } else { (pw, ph) };
+        let hw = console_place.map_or(hpw, |_| ((hpw as f32 * HAND_WIDE).round() as i32).min(px + pw - cx));
+        let key = if hand.is_some() { ((fh * 100.0).round() as i32 + 1000 * hw, hand.map_or(0, |(sp, _)| sp as *const _ as usize)) } else { (fkey, 0) };
         if self.cabinet.tv.body.as_ref().is_none_or(|(k, _)| *k != key) {
-            let made = hand.and_then(|(sp, d)| cabinet_tv::handheld_body(sp, d.at, d.fuzz, d.lit, pw, ph));
+            let made = hand.and_then(|(sp, d)| cabinet_tv::handheld_body(sp, d.at, d.fuzz, d.lit, hw, hph));
             let lcd = made.is_some();
             self.cabinet.tv.body = Some((key, Rc::new(made.unwrap_or_else(|| cabinet_tv::body(f)))));
             self.cabinet.tv.handheld = lcd;
@@ -374,11 +481,15 @@ impl App {
         let mut lap = super::app_cabinet::thread_cpu();
         let pic = tv.compose(&body, now);
         self.cabinet.timing.part("tv compose", &mut lap);
-        let px = c.w - super::app_cabinet::CAB_X - art::WALL - GAP - pw;
-        let (x, y) = (px + (pw - pic.w) / 2, board_y - pic.h);
-        tv.left = Some(px);
+        // A handheld wider than the TV stands at the TV's right edge, its left in the console's empty place.
+        let x = if pic.w > pw { px + pw - pic.w } else { px + (pw - pic.w) / 2 };
+        let y = board_y - pic.h;
+        // The place stays the TV's on every shelf: a wider handheld reaches only into the console's place (`hw`), which the
+        // case keeps clear of as well.
+        tv.left = Some(px - clear_more);
         tv.place = Some((px, board_y - ph, pw, ph));
         tv.at = Some((x, y));
+        tv.drawn = Some((x, y, pic.w, pic.h));
         if glow > 0.0 && !lcd {
             let (gx, gy, _, _) = body.glass;
             let centre = (x + gx + gw / 2, y + gy + gh / 2);
@@ -390,12 +501,8 @@ impl App {
             }
         }
         self.cabinet.timing.part("tv glow", &mut lap);
-        // The console's place beside the TV: the same on every shelf, so the cases out of the shelf keep clear of it
-        // there too (a handheld's shelf leaves it empty); left out where the widest case would no longer have its room.
-        let (bh, bw) = ((ph as f32 * CONSOLE_H).round() as i32, (ph as f32 * CONSOLE_H * CONSOLE_WIDE).round() as i32);
-        let cx = px - CONSOLE_GAP - bw;
-        if cx >= case_room {
-            tv.console_place = Some((cx, board_y - bh, bw, bh));
+        if let Some(p) = console_place {
+            tv.console_place = Some(p);
             tv.left = Some(cx);
         }
         let (sdx, sdy, blur, dark) = SHADOW;
@@ -1319,13 +1426,48 @@ mod tests {
                 Some(f) => {
                     let t = cabinet_tv::template();
                     let (tw, th) = (t.body.w as f32 * f, t.body.h as f32 * f);
-                    assert!(th <= room as f32 && tw <= w as f32 / 4.0 + 0.5, "{w}x{h} room {room}: {tw}x{th}");
+                    // A dense screen's TV (`DENSE_H`) may take up to `DENSE_WIDE` of the width, the others a quarter.
+                    let wide = if h >= DENSE_H { DENSE_WIDE } else { 0.25 };
+                    assert!(th <= room as f32 && tw <= w as f32 * wide + 0.5, "{w}x{h} room {room}: {tw}x{th}");
                     assert!(t.glass.3 as f32 * f >= 60.0);
                 }
                 None => assert!(room < 120, "{w}x{h} room {room}: a TV was expected"),
             }
         }
-        assert!(tv_scale(1240, 1080, 420).is_some_and(|f| f.fract() == 0.0), "whole pixels on the Mini V2");
+        assert!(tv_scale(1240, 1080, 420).is_some_and(|f| (f * 2.0).fract() == 0.0), "whole or half template pixels on the Mini V2");
+    }
+
+    #[test]
+    fn on_dense_1080_line_screens_the_tv_is_bigger_in_whole_or_half_template_pixels() {
+        // Alex 30.11.2026 on the RG556 (1920 x 1080 on 5.5"): rounded down, the TV was 213 lines, a centimetre of glass.
+        let t = cabinet_tv::template();
+        pocket_ui::scaled_layout::set_step((1920, 1080), (1920, 1080));
+        for (w, room) in [(1920, 370), (1240, 420)] {
+            let f = tv_scale(w, 1080, room).expect("a TV");
+            assert!(f >= 4.0 && (f * 2.0).fract() == 0.0, "{w}x1080: {f}");
+            if w == 1920 {
+                // Alex 30.11.2026: 4 too small, 5 too big.
+                assert_eq!(f, 4.5, "between 4 and 5 on the RG556");
+            }
+            assert!(t.body.h as f32 * f <= (room - 12) as f32 && t.body.w as f32 * f <= w as f32 * DENSE_WIDE, "{w}x1080: {f}");
+        }
+        // The Smart Pro's 720 lines keep theirs.
+        pocket_ui::scaled_layout::set_step((1280, 720), (1280, 720));
+        assert_eq!(tv_scale(1280, 720, 260), Some(2.0));
+    }
+
+    #[test]
+    fn only_a_square_canvas_gets_the_square_tv() {
+        // The RG Rotate's and the RG CubeXX's 720x720, laid out at 1440x1440: the TV seven template pixels, a handheld in
+        // its place six (`SQUARE_TV`, `SQUARE_HAND`, the owner's pick of 01.12.2026); never more than its showcase holds.
+        let t = cabinet_tv::template();
+        assert_eq!(square_scale(1440, 1440, 520, 508, SQUARE_TV), Some(7.0), "the TV on the square");
+        assert_eq!(square_scale(1440, 1440, 520, 508, SQUARE_HAND), Some(6.0), "a handheld in its place");
+        assert!(square_scale(1440, 1440, 300, 508, SQUARE_TV).is_some_and(|f| t.body.h as f32 * f <= 288.0), "a short showcase");
+        assert!(square_scale(1440, 1440, 700, 400, SQUARE_TV).is_some_and(|f| t.body.h as f32 * f <= 400.0), "never over the scene's top");
+        for (w, h) in [(640, 480), (1280, 960), (1024, 768), (1240, 1080), (1280, 720), (1920, 1080), (1440, 1080)] {
+            assert_eq!(square_scale(w, h, 520, 508, SQUARE_TV), None, "{w}x{h} keeps its rule");
+        }
     }
 
     #[test]

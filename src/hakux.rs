@@ -434,6 +434,8 @@ pub fn playing(status: &str) -> bool {
 /// `<game>.state.auto`, and 98 for "Before load".
 pub const AUTO_SLOT: i32 = -1;
 pub const UNDO_SLOT: i32 = 98;
+/// "Previous quit" (`states::Target::Prev`): the auto state a Quit replaced.
+pub const PREV_SLOT: i32 = 97;
 
 pub fn save_command(slot: i32) -> String {
     format!("SAVE_STATE_SLOT {slot}")

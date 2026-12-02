@@ -315,9 +315,11 @@ pub(crate) fn core_download_poll() -> Option<CoreDownload> {
 }
 
 /// The game's key in the player: the Mobile view's for the same file (`android_handheld::game_key`: the storage provider's
-/// document, Gambatte folded in when it plays a Game Boy game), so both views share its saves and moments.
+/// document, Gambatte folded in when it plays a Game Boy game, armGBA too under the Gambatte setting:
+/// `android_handheld::gambatte_key`), so both views share its saves and moments.
 fn game_key(path: &Path, system: &str, core: &str) -> Option<String> {
-    pocket_ui::android_handheld::game_key(path, system, core == "gambatte")
+    let setting = core == pocket_ui::armgba::CORE && pocket_ui::play_route::gambatte_from_json(&launcher_json());
+    pocket_ui::android_handheld::game_key(path, system, pocket_ui::android_handheld::gambatte_key(core, setting))
 }
 
 /// The BIOS files of `system` in the ROMs folders' `bios` (any case; Dreamcast's in `bios/dc` too), as the Mobile view hands
@@ -441,7 +443,9 @@ pub(crate) fn spawn_game(proxy: EventLoopProxy<UserEvent>, run: &Run, env: &[(&s
     // The game's settings: the player's pause menu reads and writes this view's files (`game_settings`), as pocket-core's does.
     let picture = pocket_ui::android_handheld::GamePicture::load(&data, &run.system, &run.path);
     let fresh = env.iter().any(|(k, _)| *k == pocket_ui::frozen::SKIP_RESUME_ENV);
-    let moment = !fresh && pocket_ui::slots::auto_candidates(&pocket_ui::slots::auto_path(&files.join("states").join(&key).join(stem)), false).iter().any(|f| f.exists());
+    // The chosen core's own moments (DSperate's and armGBA's are apart, `frozen_phone::namespace`): another core's Continue
+    // is no moment this start shows.
+    let moment = !fresh && pocket_ui::slots::auto_candidates(&pocket_ui::slots::auto_path(&pocket_ui::frozen_phone::namespace(&files.join("states").join(&key).join(stem), core)), false).iter().any(|f| f.exists());
     let settings = pocket_ui::android_handheld::launch_settings(&launcher, &view, Some(picture), &pocket_ui::android_handheld::sidecar_cheats(&run.path), moment);
     let hold = env.iter().find(|(k, _)| *k == pocket_ui::startup::HOLD_UNTIL).and_then(|(_, v)| v.parse::<f64>().ok());
     if hold.is_some() {

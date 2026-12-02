@@ -29,6 +29,7 @@ pub mod album;
 pub mod album_paint;
 /// The moment a photo is taken, over the running game: flash, the photo out of the screen's edge (`album_eject`).
 pub mod album_eject;
+pub mod arcade_names;
 pub mod disc_serial;
 /// A game of several discs: the pause menu's Disc row (`disc`), Linux's.
 pub mod disc;
@@ -136,6 +137,8 @@ pub mod rumble;
 
 pub mod frozen;
 pub mod frozen_phone;
+/// armGBA, the optional Game Boy Advance, Game Boy and Game Boy Color core: its own moments beside the others' (`armgba`).
+pub mod armgba;
 pub mod save_transfer;
 pub mod save_copy;
 pub mod save_media;

@@ -18,7 +18,7 @@ Games | Add games | Box art & downloads | Game check | Systems on the shelf | Sh
 System | Updates | Language | Sleep & power | Battery | Time | Storage | Backup & reset | Kids mode
 Help & tools | Manual | Tour | How you like to play | First-start setup | Tools | Report a problem | About
 
-[linux/rg-sp, linux/rg34xx, linux/rg35xx-plus, linux/rg35xx-sp, linux/rgrotate]
+[linux/rgrotate]
 Connections | Wi-Fi | Bluetooth | Tailscale | Remote access (SSH) | Sync | Pocket Sync | Web companion | PC streaming
 Look | Layout | Appearance | Colours | Style | Text size | Motion | Game start animation | Cozy extras | Lived-in shelf
 Screen & sound | Brightness | Volume | Screen colour | Night light | Menu sounds | Case sounds | Photos of big moments
@@ -26,6 +26,16 @@ Controls | Buttons | Controller setup | Test buttons | Haptics | Game rumble
 Playing | On start | Continue where I quit | Console boot screen | Remind me where I was | Screen frames | Over the game | Zoom in the pause menu | Performance | RetroAchievements
 Games | Add games | Box art & downloads | Game check | Systems on the shelf | Shelf space | Curator | Screenshots | From EmulationStation | RomM
 System | Updates | Language | Sleep & power | Battery | Time | Storage | Backup & reset | Kids mode
+Help & tools | Manual | Tour | How you like to play | First-start setup | Tools | Report a problem | About
+
+[linux/rg-sp, linux/rg34xx, linux/rg35xx-plus, linux/rg35xx-sp]
+Connections | Wi-Fi | Bluetooth | Tailscale | Remote access (SSH) | Sync | Pocket Sync | Web companion | PC streaming
+Look | Layout | Appearance | Colours | Style | Text size | Motion | Game start animation | Cozy extras | Lived-in shelf
+Screen & sound | Brightness | Volume | Screen colour | Night light | Menu sounds | Case sounds | Photos of big moments
+Controls | Buttons | Controller setup | Test buttons | Haptics | Game rumble
+Playing | On start | Continue where I quit | Console boot screen | Remind me where I was | Screen frames | Over the game | Zoom in the pause menu | Performance | RetroAchievements
+Games | Add games | Box art & downloads | Game check | Systems on the shelf | Shelf space | Curator | Screenshots | From EmulationStation | RomM
+System | Updates | Language | Sleep & power | Cartridge mode | Battery | Time | Storage | Backup & reset | Kids mode
 Help & tools | Manual | Tour | How you like to play | First-start setup | Tools | Report a problem | About
 
 [linux/flip2, linux/flip2-visionox, linux/mini, linux/miniv2, linux/nova, linux/odin2, linux/odin2mini, linux/odin2portal, linux/rp5, linux/rp5-visionox, linux/rp6, linux/unknown]
@@ -45,7 +55,7 @@ Screen & sound | Brightness | Volume | Screen colour | Night light | Menu sounds
 Controls | Buttons | Controller setup | Test buttons | Haptics | Game rumble | LEDs
 Playing | On start | Continue where I quit | Console boot screen | Remind me where I was | Screen frames | Over the game | Zoom in the pause menu | Performance | RetroAchievements
 Games | Add games | Box art & downloads | Game check | Systems on the shelf | Shelf space | Curator | Screenshots | From EmulationStation | RomM
-System | Updates | Language | Sleep & power | Battery | Time | Storage | Backup & reset | Kids mode
+System | Updates | Language | Sleep & power | Cartridge mode | Battery | Time | Storage | Backup & reset | Kids mode
 Help & tools | Manual | Tour | How you like to play | First-start setup | Tools | Report a problem | About
 
 [linux/rg556]
@@ -65,7 +75,7 @@ Screen & sound | Brightness | Volume | Screen colour | Night light | Menu sounds
 Controls | Buttons | Controller setup | Test buttons | Haptics | Game rumble
 Playing | On start | Continue where I quit | Console boot screen | Remind me where I was | Screen frames | Over the game | Zoom in the pause menu | Performance | RetroAchievements
 Games | Add games | Box art & downloads | Game check | Systems on the shelf | Shelf space | Curator | Screenshots | From EmulationStation | RomM
-System | Updates | Language | Sleep & power | Battery | Time | Storage | Backup & reset | Kids mode
+System | Updates | Language | Sleep & power | Cartridge mode | Battery | Time | Storage | Backup & reset | Kids mode
 Help & tools | Manual | Tour | How you like to play | First-start setup | Tools | Report a problem | About
 
 [linux/rk2023]

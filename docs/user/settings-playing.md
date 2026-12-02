@@ -31,8 +31,10 @@ Settings → Playing → **On start** chooses what greets you on power-on:
 To avoid crash loops, **Last game** only triggers on a clean boot after a normal exit; if a game errored out, pocket-ui
 restarted after a crash, power cut out unexpectedly or you just updated pocket-ui, you land safely on Home instead.
 
-Leaving a game via **Power off** in the power menu always reopens that game next boot regardless of this setting
-([Sleep and power](quick-settings.md#sleep-and-power)).
+Leaving a game via **Power off** in the power menu reopens that game next boot whatever this setting says
+([Sleep and power](quick-settings.md#sleep-and-power)). Only [Cartridge mode](settings-system.md#cartridge-mode) (under
+Settings → System, on handhelds with a second card slot), when it is on, is checked before that and before **On
+start**; its section says when it starts the card's one game and how to reach your shelf instead.
 
 ### Continue where I quit
 

@@ -115,7 +115,9 @@ Aa** at top right). You can re-run setup later in Settings → Help & tools → 
    **pocket-ui for Android** follows this with **Your handheld** (part of the same step, no extra dot): **Start on the
    shelf** makes pocket-ui your Home app, so the handheld starts on the shelf and Home in a game opens its pause menu.
    It is **Off** until you switch it on; Android then asks once with its own question. A line below points to
-   Settings → System → **Android extras** for more. **Next** goes on to the layouts.
+   Settings → System → **Android extras** for more. **Next** goes on to the layouts. When you run the first start
+   again, this page opens on **Next**, and the emulator apps found on **Your games** are only taken when you switch
+   that row on.
 4. **How your games stand.** Previews each shelf layout using your own library (or sample games on an empty card). Use
    Left/Right to compare layouts (Easy notes "One big game at a time, simple menus."). Down once reaches **Order**
    beside the layout's name (**By console**, the start, or **By series**: a shelf for each series, see
@@ -127,7 +129,8 @@ Aa** at top right). You can re-run setup later in Settings → Help & tools → 
    sounds or extras), **Cozy** (the default: opening cases, console start animations and sounds, time-of-day lighting,
    evening TV glow, old-TV switch-on/off, stickers, printed discs and sealed new games) or **Everything** (Cozy plus
    live attract-mode demos on the Cabinet TV for unplayed games, which uses extra battery). Press **A** ("Finish") to
-   enter your shelf, B to go back, or START to finish unchanged. Every effect remains individually toggleable in
+   enter your shelf, B to go back, or START to finish unchanged. When you run the first start again with your own mix
+   of these touches, a fourth row, **As now**, is selected: **A** there keeps every touch exactly as you set it. Every effect remains individually toggleable in
    Settings › Look › [Cozy extras](settings.md#cozy-extras) and Game start animation; **Lived-in shelf** is always
    opt-in there.
 

@@ -1439,20 +1439,28 @@ impl Ui {
             self.region(Area::new(x + ox, y + oy, w, h), label, Action::Link(l));
         }
     }
+    /// The own core that starts `game` now: its choice under Plays with, its console's, else the usual one (Settings →
+    /// Game Boy core), whatever app may take it (`play_route::selected_own_core`).
+    pub fn own_core_of(&self, game: &Game) -> Option<&'static str> {
+        pocket_ui::play_route::selected_own_core(game.system_id, self.prefs.gameboy_gambatte,
+            self.prefs.plays_with_game.get(&game.key).map(String::as_str), self.prefs.plays_with.get(game.system_id).map(String::as_str))
+    }
     fn refresh_card(&mut self) {
         let Some(&index) = self.visible.get(self.selected) else { return };
         self.fill_links(index);
+        // The slots of the core that starts the game (armGBA's are its own, `frozen_phone::namespace`).
+        let mine = self.library.as_ref().map(|l| (game_key(&l.games[index], self.prefs.gameboy_gambatte), self.own_core_of(&l.games[index])));
         let Some(lib) = &mut self.library else { return };
         let game = &lib.games[index];
         lib.cards[index].favorite = self.prefs.favorites.contains(&game.key);
         if super::bundled_core(game.system_id).is_none() {
             return;
         }
-        let key = game_key(game, self.prefs.gameboy_gambatte);
+        let Some((key, core)) = mine else { return };
         let Some(stem) = std::path::Path::new(&game.relative).file_stem() else {
             return;
         };
-        let base = super::data_dir().join("states").join(key).join(stem);
+        let base = pocket_ui::frozen_phone::namespace(&super::data_dir().join("states").join(key).join(stem), core.unwrap_or_default());
         let times: Vec<_> = (0..pocket_ui::slots::SLOTS).map(|i| pocket_ui::slots::saved_at(&base, i)).collect();
         lib.cards[index].saves = Some(pocket_ui::game_card_model::CardSaves {
             system: game.system_id.into(),

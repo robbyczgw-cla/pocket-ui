@@ -125,6 +125,13 @@ their rows. Snapshots:
 `<data>/started-boot`), without a crash notice, and when `<data>/last-game.json` says the game ended normally. In the
 virtual device the boot id never changes: remove `started-boot` to try a "first start".
 
+**Settings → System → Cartridge mode** (`src/cartridge.rs`, `src/app_cartridge.rs`): before On start, after the resume note.
+`cartridge::decide` has the rules (the same crash and first-start rules as On start, plus a button held at the start,
+`EVIOCGKEY` on every input device, read only when the game would start). While it is on and a games card is in, the
+start reads the folders instead of `library-cache.json` (`library_cache::start_fresh`), so a card swapped while off
+never starts the cached game. Journeys: `POCKETUI_GAMES_CARD_ROOT` for the card, `POCKETUI_CARTRIDGE_HELD=1` for a held
+button (`user_journeys::fifo::cartridge_mode_*`).
+
 **Settings → Controls → Buttons → Button layout** (`src/button_layout.rs`; pure shared `ButtonLayout` in `src/button_layout_model.rs`, also used by the Android player's button names): the menus' code and hints speak in four roles on
 `Button::East` (A, confirm), `South` (B, back), `North` (X) and `West` (Y). The setting (Nintendo: as printed; Xbox:
 A and B swapped, X and Y swapped) decides which physical button plays which role. The one place it is applied is the

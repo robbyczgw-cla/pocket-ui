@@ -46,10 +46,13 @@ pub fn base(system: &str, stem: &str) -> PathBuf {
     base_with(RESOLVER.get().map(|f| &**f as &dyn Fn(&str, &str) -> Option<PathBuf>), system, stem)
 }
 
-/// Moments for the selected core; DSperate never overwrites melonDS moments.
+/// Moments for the selected core; DSperate never overwrites melonDS moments, armGBA never another core's.
 pub fn base_for_core(system: &str, stem: &str, core: &str) -> PathBuf {
     let base=base(system,stem);
-    if system=="nds" { crate::ds::state_base(&base,core) } else { base }
+    if system=="nds" { return crate::ds::state_base(&base,core); }
+    #[cfg(not(all(target_os = "android", not(feature = "handheld"))))]
+    if crate::armgba::is_system(system) { return crate::armgba::state_base(&base, core); }
+    base
 }
 
 type Resolver = Box<dyn Fn(&str, &str) -> Option<PathBuf> + Send + Sync>;
@@ -115,6 +118,111 @@ pub fn auto_previews(auto: &Path) -> Vec<PathBuf> {
     auto_candidates(auto, false).into_iter().map(|p| preview_path(&auto_root(&p))).filter(|p| seen.insert(p.clone())).collect()
 }
 
+/// "Previous quit" (`states::Target::Prev`): the Continue a new Auto replaced, one step back ([`prepare_prev`]).
+pub fn prev_path(auto: &Path) -> PathBuf {
+    with_suffix(auto, ".prev")
+}
+
+/// The Continue a new Auto replaces, set aside before the write ([`prepare_prev`]) and made Previous quit only once the new
+/// Auto is on the card ([`commit_prev`]); a write that fails drops what was set aside ([`abort_prev`]). Nothing the next
+/// start or Load relies on moves before then (review SOL 01.12.2026: a move first left a crash or a full card without a
+/// Continue, or without the older Previous quit).
+#[derive(Debug, PartialEq)]
+pub struct PrevPlan {
+    /// The Continue now: Auto itself, or the one this session started from (`taken_auto_path`, retry), or a raw Auto of an
+    /// older version, which the write retires (`auto_written`).
+    from: PathBuf,
+    /// A hard link of `from` when the write replaces that very file.
+    staged: Option<PathBuf>,
+    /// A copy of its picture, which the write replaces.
+    picture: Option<PathBuf>,
+}
+
+/// Where [`prepare_prev`] keeps a Continue and its picture until [`commit_prev`].
+fn staged_prev(auto: &Path) -> PathBuf {
+    with_suffix(&prev_path(auto), ".new")
+}
+
+/// A second name for `from` at `to`: a hard link, no bytes copied. A card without links (exFAT) gets none: a copy of a
+/// state of up to 40 MB could take the room the new one needs (Sol review 01.12.2026), so Previous quit waits there.
+pub fn second_name(from: &Path, to: &Path) -> std::io::Result<()> {
+    let _ = std::fs::remove_file(to);
+    std::fs::hard_link(from, to)
+}
+
+/// Before a session's first new Auto (Quit or sleep): sets aside the Continue it replaces (Auto, or the one this session
+/// started from; never a retry, which may be a state that couldn't be read). None when there is none, or it couldn't be
+/// set aside (then Previous quit stays as it is).
+pub fn prepare_prev(auto: &Path) -> Option<PrevPlan> {
+    let from = auto_candidates(auto, false).into_iter().find(|p| p.is_file())?;
+    let staged = if from == auto {
+        let to = staged_prev(auto);
+        if let Err(e) = second_name(&from, &to) {
+            eprintln!("previous quit: couldn't keep {}: {e}", from.display());
+            return None;
+        }
+        Some(to)
+    } else {
+        None
+    };
+    let picture = with_suffix(&staged_prev(auto), ".png");
+    let picture = std::fs::copy(crate::state_file::resolve(&preview_path(&auto_root(&from))), &picture).is_ok().then_some(picture);
+    Some(PrevPlan { from, staged, picture })
+}
+
+/// The new Auto is on the card: what [`prepare_prev`] set aside becomes Previous quit, with its picture (the Previous quit
+/// before it goes). Call before `auto_written`, which retires the taken and raw ones.
+pub fn commit_prev(auto: &Path, plan: PrevPlan) {
+    let prev = prev_path(auto);
+    crate::fsutil::crash_point("previous quit");
+    let moved = match &plan.staged {
+        Some(staged) => std::fs::rename(staged, &prev),
+        None => crate::state_file::move_file(&plan.from, &prev),
+    };
+    if let Err(e) = moved {
+        eprintln!("previous quit: couldn't keep {}: {e}", plan.from.display());
+        abort_prev(plan);
+        return;
+    }
+    match plan.picture {
+        Some(picture) => {
+            let _ = std::fs::rename(picture, preview_path(&prev));
+        }
+        // A picture of the Previous quit before doesn't belong to this one.
+        None => {
+            let _ = std::fs::remove_file(preview_path(&prev));
+        }
+    }
+}
+
+/// The new Auto didn't reach the card: what was set aside goes; the Continue and Previous quit are as they were.
+pub fn abort_prev(plan: PrevPlan) {
+    for path in plan.staged.into_iter().chain(plan.picture) {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+/// A Quit that kept the Continue (`freeze_guard`): the one this session started from (`resumed`: taken, or its retry after
+/// a crash, `libretro::Core::resumed_ok`; else the taken one on the card) is the next start's again, as if it had never
+/// been taken. Nothing changes when an Auto exists (a sleep wrote one, or the session didn't start from it: then it is
+/// still there). Its file time is kept, so `libretro::Core::resume` still sees a battery save of this session as the
+/// newer one.
+pub fn untake(auto: &Path, resumed: Option<&Path>) {
+    let candidates = auto_candidates(auto, false);
+    if candidates.iter().any(|p| p.is_file() && !is_taken(p)) {
+        return;
+    }
+    let Some(taken) = resumed.filter(|p| p.is_file()).map(Path::to_path_buf).or_else(|| candidates.into_iter().find(|p| p.is_file())) else { return };
+    let back = auto_root(&taken);
+    if let Err(e) = crate::fsutil::rename_no_replace(&taken, &back) {
+        eprintln!("kept Continue: couldn't put {} back: {e}", taken.display());
+    }
+}
+
+fn is_taken(path: &Path) -> bool {
+    auto_root(path) != path
+}
+
 /// "Before load": the state a Load replaced, kept until the next Quit (`clear_undo`).
 pub fn undo_path(base: &Path) -> PathBuf {
     with_suffix(base, ".pstate.undo")
@@ -142,27 +250,36 @@ pub enum Loaded {
 }
 
 /// pocket-core's Load of any state file (a slot, Auto, Before load, an earlier state): the file is read first, what
-/// runs now is kept as Before load (`keep` writes the running game's state and picture to the path it is given), then
-/// the state goes in (`load`). A core that gave up after putting part of the state in place (its battery save among
-/// it) goes back to the Before load just written (`back`), review SOL-02. Loading Before load itself swaps the two:
-/// its file was read before it was replaced.
+/// runs now is kept as Before load (`keep` takes the running game's state and hands it on to be written to the path it
+/// is given, returning those bytes), then the state goes in (`load`). A core that gave up after putting part of the
+/// state in place (its battery save among it) goes back to the Before load just kept (`back`), review SOL-02. Loading
+/// Before load itself swaps the two: its file was read before it was replaced.
 pub fn load_keeping_undo(
     base: &Path,
     state: &Path,
-    keep: impl FnOnce(&Path) -> bool,
+    keep: impl FnOnce(&Path) -> Option<Vec<u8>>,
     load: impl FnOnce(&[u8]) -> Result<(), (bool, String)>,
     back: impl FnOnce(&[u8]) -> Result<(), (bool, String)>,
 ) -> Loaded {
     let Ok(data) = crate::state_file::read(state) else { return Loaded::Unreadable };
-    let undo = undo_path(base);
-    let undo_written = keep(&undo);
-    if !undo_written {
-        return Loaded::UndoUnavailable;
-    }
+    let before = keep(&undo_path(base));
+    load_bytes_keeping_undo(&data, before.as_deref(), load, back)
+}
+
+/// [`load_keeping_undo`] once the state to load is read and what ran is kept (`before`, None: it couldn't be taken):
+/// nothing is loaded without a Before load to go back to. pocket-core keeps `before` in memory until the writer thread
+/// has it on the card (`state_writer::BEFORE_LOAD`), so a Load right after a Save doesn't hold the game for the write
+/// (Brick 30.11.2026: PSP up to 14.5 s).
+pub fn load_bytes_keeping_undo(
+    data: &[u8],
+    before: Option<&[u8]>,
+    load: impl FnOnce(&[u8]) -> Result<(), (bool, String)>,
+    back: impl FnOnce(&[u8]) -> Result<(), (bool, String)>,
+) -> Loaded {
+    let Some(before) = before else { return Loaded::UndoUnavailable };
     let mut load = Some(load);
     let mut back = Some(back);
-    let Ok(before) = crate::state_file::read(&undo) else { return Loaded::UndoUnavailable };
-    match transaction::apply(&data, &before, |bytes| {
+    match transaction::apply(data, before, |bytes| {
         if let Some(load) = load.take() { load(bytes) }
         else { back.take().unwrap()(bytes) }
     }) {
@@ -438,7 +555,7 @@ mod tests {
             load_keeping_undo(
                 base,
                 file,
-                |undo| std::fs::write(undo, &*self.state.borrow()).is_ok(),
+                |undo| std::fs::write(undo, &*self.state.borrow()).is_ok().then(|| self.state.borrow().clone()),
                 |data| match self.refuse {
                     Some(reached) => {
                         if reached {
@@ -462,10 +579,52 @@ mod tests {
         let target = dir.join("old");
         std::fs::write(&target, b"old progress").unwrap();
         let state = std::cell::RefCell::new(b"current progress".to_vec());
-        let result = load_keeping_undo(&dir.join("Game"), &target, |_| false,
+        let result = load_keeping_undo(&dir.join("Game"), &target, |_| None,
             |data| { *state.borrow_mut() = data.to_vec(); Ok(()) }, |_| panic!("nothing was loaded"));
         assert_eq!(*state.borrow(), b"current progress", "a full card must never permit an irreversible load");
         assert_ne!(result, Loaded::Loaded);
+    }
+
+    /// Brick 30.11.2026: a Load right after a Save held a PSP game 14.5 s, the synchronous Before load 5-10 s of it.
+    /// Before load is now handed to the writer thread: the Load goes on with what ran in hand (it can be undone at once),
+    /// before the card has it; the file lands afterwards, whole, with what ran.
+    #[test]
+    fn save_safety_a_load_goes_on_while_before_load_is_still_on_its_way() {
+        use crate::state_writer::{Job, StateWriter, BEFORE_LOAD};
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
+        let dir = TestDir::new("load-undo-async");
+        let b = dir.join("Game");
+        let slot = state_path(&b, 0);
+        std::fs::write(&slot, b"the slot's moment").unwrap();
+        let hold = Arc::new(AtomicBool::new(true));
+        let card = hold.clone();
+        let w = StateWriter::start_with(move |j: &Job| {
+            while card.load(Ordering::SeqCst) {
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+            crate::state_writer::write(&j.path, &j.state, None)
+        });
+        let running = std::cell::RefCell::new(b"what ran".to_vec());
+        let kept = std::cell::RefCell::new(None);
+        let loaded = load_keeping_undo(&b, &slot,
+            |undo| {
+                let now = running.borrow().clone();
+                w.submit(Job { path: undo.to_path_buf(), state: now.clone(), preview: None, slot: BEFORE_LOAD });
+                *kept.borrow_mut() = Some(now.clone());
+                Some(now)
+            },
+            |data| { *running.borrow_mut() = data.to_vec(); Ok(()) },
+            |before| { *running.borrow_mut() = before.to_vec(); Ok(()) });
+        assert_eq!(loaded, Loaded::Loaded, "the Load doesn't wait for the card");
+        assert_eq!(*running.borrow(), b"the slot's moment");
+        assert!(!undo_path(&b).exists() && w.pending(&undo_path(&b)), "Before load is still on its way");
+        assert_eq!(kept.borrow().as_deref(), Some(&b"what ran"[..]), "what ran is in hand before the load");
+        hold.store(false, Ordering::SeqCst);
+        w.wait();
+        assert_eq!(crate::state_file::read(&undo_path(&b)).unwrap(), b"what ran", "Before load lands whole");
+        let done = w.finished();
+        assert!(done.len() == 1 && done[0].slot == BEFORE_LOAD && done[0].result.is_ok(), "{done:?}");
     }
 
     #[test]
@@ -543,5 +702,77 @@ mod tests {
         assert!(saved_at(&b, 4).is_some());
         let (img, _) = load_preview(&b, 4).expect("a filled slot loads even without a preview");
         assert!(img.is_none());
+    }
+
+    /// Previous quit: the Continue a new Auto replaces goes one step back with its picture, only once the new Auto is on
+    /// the card; a write that fails (or a crash before it) leaves the Continue and the older Previous quit as they were.
+    #[test]
+    fn previous_quit_follows_only_a_written_auto() {
+        let dir = TestDir::new("prev-rotate");
+        let auto = auto_path(&dir.join("Game"));
+        let prev = prev_path(&auto);
+        assert_eq!(prepare_prev(&auto), None, "no Continue yet: nothing to keep");
+        crate::state_file::write(&auto, b"monday").unwrap();
+        std::fs::write(preview_path(&auto), b"monday png").unwrap();
+        crate::state_file::write(&prev, b"sunday").unwrap();
+
+        // The write fails (a full card): everything stays.
+        let plan = prepare_prev(&auto).unwrap();
+        assert_eq!(crate::state_file::read(&auto).unwrap(), b"monday", "nothing moved before the write");
+        abort_prev(plan);
+        assert_eq!(crate::state_file::read(&auto).unwrap(), b"monday");
+        assert_eq!(crate::state_file::read(&prev).unwrap(), b"sunday", "the older Previous quit stays");
+        assert!(!staged_prev(&auto).exists());
+
+        // The write goes through (it replaces Auto, as state_writer's atomic write does): monday is Previous quit now.
+        let plan = prepare_prev(&auto).unwrap();
+        crate::state_file::write(&auto, b"tuesday").unwrap();
+        std::fs::write(preview_path(&auto), b"tuesday png").unwrap();
+        commit_prev(&auto, plan);
+        auto_written(&auto);
+        assert_eq!(crate::state_file::read(&prev).unwrap(), b"monday");
+        assert_eq!(std::fs::read(preview_path(&prev)).unwrap(), b"monday png");
+        assert_eq!(crate::state_file::read(&auto).unwrap(), b"tuesday");
+
+        // The session started from it (taken): that one becomes Previous quit after the write, and the taken name goes.
+        std::fs::rename(&auto, taken_auto_path(&auto)).unwrap();
+        let plan = prepare_prev(&auto).unwrap();
+        assert!(taken_auto_path(&auto).exists(), "a crash now still finds the taken Continue");
+        crate::state_file::write(&auto, b"wednesday").unwrap();
+        commit_prev(&auto, plan);
+        auto_written(&auto);
+        assert_eq!(crate::state_file::read(&prev).unwrap(), b"tuesday");
+        assert_eq!(std::fs::read(preview_path(&prev)).unwrap(), b"tuesday png", "the taken one's picture, kept before the write replaced it");
+        assert!(!taken_auto_path(&auto).exists());
+        let set = crate::states::StateSet::pocket_core(&dir.join("Game"));
+        assert_eq!(set.path(crate::states::Target::Prev), Some(prev.as_path()));
+    }
+
+    /// A Quit that kept the Continue: the taken one is Continue's again, with its time; an Auto already there wins.
+    #[test]
+    fn untake_gives_continue_back_its_moment() {
+        let dir = TestDir::new("prev-untake");
+        let auto = auto_path(&dir.join("Game"));
+        crate::state_file::write(&auto, b"good").unwrap();
+        let old = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+        std::fs::File::options().write(true).open(&auto).unwrap().set_modified(old).unwrap();
+        std::fs::rename(&auto, taken_auto_path(&auto)).unwrap();
+        untake(&auto, None);
+        assert_eq!(crate::state_file::read(&auto).unwrap(), b"good");
+        assert!(!taken_auto_path(&auto).exists());
+        assert_eq!(std::fs::metadata(&auto).unwrap().modified().unwrap(), old, "its time stays: a newer battery save still wins");
+        // A sleep wrote an Auto in this session: that one is newer and stays.
+        std::fs::rename(&auto, taken_auto_path(&auto)).unwrap();
+        crate::state_file::write(&auto, b"slept").unwrap();
+        untake(&auto, None);
+        assert_eq!(crate::state_file::read(&auto).unwrap(), b"slept");
+        assert!(taken_auto_path(&auto).exists());
+        // A session that started from the retry after a crash (Sol review 01.12.2026): that one comes back.
+        std::fs::remove_file(&auto).unwrap();
+        std::fs::remove_file(taken_auto_path(&auto)).unwrap();
+        crate::state_file::write(&retry_auto_path(&auto), b"retried").unwrap();
+        untake(&auto, Some(&retry_auto_path(&auto)));
+        assert_eq!(crate::state_file::read(&auto).unwrap(), b"retried");
+        assert!(!retry_auto_path(&auto).exists());
     }
 }

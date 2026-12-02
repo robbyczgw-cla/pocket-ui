@@ -400,13 +400,18 @@ impl Player {
         };
         let rom = document.as_ref().map_or(Path::new(rom), |d| d.path());
         let rom = rom.to_str().ok_or("Invalid ROM path")?;
-        let base = pocket_ui::ds::state_base(&states.join(Path::new(rom).file_stem().unwrap_or_default()), &pocket_ui::frozen_phone::core_of(Path::new(core_path)));
+        // DSperate and armGBA keep their moments apart from the other cores' (`frozen_phone::namespace`).
+        let base = pocket_ui::frozen_phone::namespace(&states.join(Path::new(rom).file_stem().unwrap_or_default()), &pocket_ui::frozen_phone::core_of(Path::new(core_path)));
         // A crashed session's Before load is gone at the next start, as in Linux's resume_moment.
         let undo = pocket_ui::slots::undo::Undo::new(&base);
         undo.clear();
         let alternative = Path::new(core_path).file_name().and_then(|n| n.to_str()) == Some("libgambatte_libretro.so");
+        // armGBA's options (armgba_*) in a file of their own, as Gambatte's: mGBA's stay as they were.
+        let armgba = Path::new(core_path).file_name().and_then(|n| n.to_str()) == Some("libarmgba_libretro.so");
         let options_name = if alternative {
             format!("{system}-gambatte.json")
+        } else if armgba {
+            format!("{system}-armgba.json")
         } else {
             format!("{system}.json")
         };
@@ -515,6 +520,8 @@ impl Player {
         }
         note.extend(pocket_ui::frozen_phone::after_resume(&base, resume, core.resumed_from()));
         if let Some(message)=pocket_ui::ds::note_for_current(&base,&core_id) {note.push(message.into());}
+        // Switched between armGBA and another Game Boy core: where the other moments are (`armgba::note_for_system`).
+        if let Some(message)=pocket_ui::armgba::note_for_system(&system,&base,&core_id) {note.push(message.into());}
         if let Some(message) = play_cards::recovery_note(&core_id, resume) {note.push(message.into());}
         let mark = pocket_ui::frozen::Mark::new(pocket_ui::frozen_phone::EMULATOR, &core_id, Path::new(rom), None);
         if document.is_some() {
@@ -3164,9 +3171,12 @@ impl Player {
             }
         }
         if let Some(list) = list {
-            // The handhelds' menu over the paused game, darkened as Linux's (`paint_game_behind`, 225).
+            // The handhelds' menu over the paused game, darkened as Linux's (`paint_game_behind`, 225). The game where the
+            // screen showed it, in the menu's own pixels (`game_area`): the menu is laid out larger than the window on
+            // a small panel (the RG Rotate's 720x720 on 1440x1440), and the window's pixels left the game a quarter of
+            // the screen in the top left corner behind Options (01.12.2026).
             c.clear(pal().void);
-            if let Some((image, rect)) = self.frame.as_deref().zip(game_rect) {
+            if let Some((image, rect)) = self.frame.as_deref().zip(game_area) {
                 c.blit_scaled(image, rect.x, rect.y, rect.w, rect.h);
                 c.shade_rect(0, 0, w, h, pal().void, 225);
             }
@@ -3874,7 +3884,7 @@ pub extern "system" fn Java_xyz_pocketui_app_PlayerActivity_nativeCreate(
             Ok(mut player) => {
                 // The sidecar came from this game's SAF document. No database is downloaded or shared by name.
                 // Hardcore: no cheats, and no Cheats rows in Options (`achievements::hardcore`).
-                if matches!(player.core.name.as_str(), "mGBA" | "Gambatte" | "Nestopia" | "bsnes") && !player.hardcore() {
+                if matches!(player.core.name.as_str(), "mGBA" | "armGBA" | "Gambatte" | "Nestopia" | "bsnes") && !player.hardcore() {
                     player.cheats = pocket_ui::cheats::CheatMenu::from_text(player.data.join("android-cheats").join(format!("{}.json",player.key)), prefs["cheat_text"].as_str().unwrap_or(""));
                     if let Some(cheats) = &player.cheats { player.core.set_cheats(&cheats.codes()); }
                 }

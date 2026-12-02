@@ -6,7 +6,7 @@
 set -eu
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 # A release build's own DS core folder or channel must not stand in for the stand-ins.
-unset DS_CORE_DIR UPDATE_CHANNEL
+unset DS_CORE_DIR ARMGBA_DIR UPDATE_CHANNEL
 T=$(mktemp -d "${TMPDIR:-/tmp}/darkos-port-test.XXXXXX"); T=$(cd "$T" && pwd)
 trap 'rm -rf "$T"' EXIT
 B=$T/bins
@@ -33,4 +33,16 @@ PY
   then echo "ok   the zip carries app/fonts/$f"
   else echo "FAIL the zip lacks app/fonts/$f or it differs from assets/fonts"; bad=1; fi
 done
+# A pocket-ui that offers armGBA (src/armgba.rs BUNDLED names cores/armgba_libretro.so) is not packed without the verified
+# core, its licences and source: a stand-in core is refused, as no core at all is.
+B2=$T/bins-armgba; cp -R "$B" "$B2"
+printf '#!/bin/sh\n# cores/armgba_libretro.so\nexit 0\n' >"$B2/pocket-ui"
+if POCKETUI_VERSION=9.9.9 sh "$ROOT/deploy/darkos/make-port.sh" "$T/out2" "$B2" 9.9.9 >"$T/make-port2.log" 2>&1; then
+  echo "FAIL make-port.sh packed a pocket-ui that offers armGBA without ARMGBA_DIR"; bad=1
+elif grep -q "armGBA core, source and licences required" "$T/make-port2.log"; then echo "ok   a pocket-ui that offers armGBA needs ARMGBA_DIR"
+else echo "FAIL make-port.sh failed without saying armGBA is missing:"; tail -5 "$T/make-port2.log"; bad=1; fi
+printf "stand-in core\n" >"$B2/cores/armgba_libretro.so"
+if POCKETUI_VERSION=9.9.9 sh "$ROOT/deploy/darkos/make-port.sh" "$T/out3" "$B2" 9.9.9 >"$T/make-port3.log" 2>&1; then
+  echo "FAIL make-port.sh packed an unverified armGBA"; bad=1
+else echo "ok   an unverified armGBA in BINS/cores is refused"; fi
 exit $bad

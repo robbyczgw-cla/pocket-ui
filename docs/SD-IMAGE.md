@@ -13,6 +13,7 @@ test are at the end. Players install it as in [INSTALL-DUAL-BOOT.md](INSTALL-DUA
 scripts/make-image.sh                 # build/image/pocket-ui-<version>-rp-mini-v2.img.xz, .txt, SHA256SUMS
 scripts/check-image.sh build/image/pocket-ui-<version>-rp-mini-v2.img.xz
 sh deploy/image/test-mount-storage.sh # tests of the boot hook: seed and update guard (part of the gate)
+bash scripts/image/test-first-boot-sim.sh # tests of the first-start simulation every image check runs (part of the gate)
 sh deploy/image/test-hooks.sh         # tests of post-flash.sh (Docker, the virtual device's base image)
 ```
 
@@ -31,6 +32,10 @@ ARM64 gpSP output from `scripts/build-gpsp.sh`. `make-image.sh` accepts the same
 COPYING, corresponding source and recipe go into `pocket-ui/releases/<version>/cores/`; the image without this
 option has the same layout as before. Check the resulting image with the explicit packaged-core allowlist
 described in [UPDATE-CHANNEL.md](UPDATE-CHANNEL.md#releasing-step-by-step), keeping source-tree checks core-free.
+
+Every family's image also takes `--armgba BUILD_DIR` (`scripts/build-armgba.sh`, [HOST.md](HOST.md#armgba-2026-12-01-srcarmgbars)):
+armGBA, its licences, corresponding source and recipe beside gpSP in `pocket-ui/releases/<version>/cores/`. A pocket-ui that
+offers armGBA is refused without it (`deploy/gpsp/release-allowlist.txt` for the packaged-core check).
 
 **For the Mini V2 only.** The image boots through GRUB with the Mini V2's device tree; the experimental Pocket 5,
 Flip 2 and Mini V1 need ROCKNIX's own image and the install package ([DEVICES.md](DEVICES.md#installing)). ROCKNIX's
@@ -237,7 +242,10 @@ sh scripts/image/storage-budget.sh BIN_DIR           # do these AArch64 programs
 **Rebuilding for a release**: build the three binaries from the
 exported public commit, then one `make-image.sh` run (Mini V2) and one `make-image-family.sh --family H700 --models "... rg40xx-h-ddr3"`
 run (all H700 models including the DDR3 card; SYSTEM is repacked once per run, about 13 minutes). Every image ends with its own
-`check-image-family.sh` (grow-check from 8 GB to 2 TB included). Then
+`check-image-family.sh` (grow-check from 8 GB to 2 TB included; and the first start simulated, `scripts/image/first-boot-sim.sh`:
+the card's own initramfs hook, `rocknix-automount.service` with the seed's drop-ins and the family's automount on a 16 GB stand-in card
+without root; `/storage/roms` must show every folder of `system-dirs.conf`, and a card with games must stay byte for byte the same over
+two more starts: the Pocket 1 test1 card of 01.12.2026 had 0 folders). Then
 `python3 -I scripts/image/compare-images.py OLD.img.xz NEW.img.xz --work DIR` against the same model of the last release (it takes the
 pocket-ui version folder from the images, so `0.3.0-dryrun` works; the launcher and `portmaster-setup.sh` of the program are allowed
 differences; anything else is a finding to explain from `git diff` of the two public commits), and

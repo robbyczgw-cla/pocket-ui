@@ -53,7 +53,9 @@ Not sure which set you have? Check any `.dat` file, readme or folder name that c
 core above.
 
 **Never rename or unzip arcade ROMs.** Cores identify games strictly by their short ZIP filename (like `sf2.zip`) and
-read the chip dumps inside directly. Stick to `.zip`, as libretro notes `.7z` arcade sets are hit-or-miss.
+read the chip dumps inside directly. Stick to `.zip`, as libretro notes `.7z` arcade sets are hit-or-miss. You don't
+need to rename them for a nice shelf: once the arcade set list is downloaded with your covers, `sf2ce.zip` shows as
+"Street Fighter II': Champion Edition" everywhere (see [Box art](extras.md#box-art)).
 
 ## Parents, clones and BIOS files
 

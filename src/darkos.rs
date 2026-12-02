@@ -68,8 +68,9 @@ pub const BOARDS: &[H700Board] = &[
 /// than none. dArkOS keeps its own Bluetooth, SSH and clock (the stand-ins in `deploy/darkos/hwroot` answer "not available"),
 /// the port brings no Tailscale, Syncthing or ROCKNIX stick-light driver, and start.sh shows each system's games folder read only, so RomM has nowhere
 /// to put a game. Updates stays: the port has its own signed channel. Pocket Sync and the web companion stay, and so does Wi-Fi: its page says
-/// to set Wi-Fi up in dArkOS and shows the connection (`setup::DARKOS_WIFI`), the row the offline texts point to.
-pub const LEAVES_OUT: &[&str] = &["bluetooth", "remote", "tailscale", "sync", "time", "romm", "leds"];
+/// to set Wi-Fi up in dArkOS and shows the connection (`setup::DARKOS_WIFI`), the row the offline texts point to. Cartridge
+/// mode too: the port sees only the card it runs from, so there is no other games card, and dArkOS owns the power off.
+pub const LEAVES_OUT: &[&str] = &["bluetooth", "remote", "tailscale", "sync", "time", "romm", "leds", "cartridge"];
 
 /// What needs the bridge's GPU picture path, which pocket-fb has not here (it runs without `--gl`, `soft_screen` draws the
 /// game): Screen frames (with the pause menu's Picture rows, `brick_profile::picture_rows_out`) and Pixel Path's live strip.
@@ -169,7 +170,7 @@ mod tests {
     /// leaves out what dArkOS keeps or it can't do, and keeps what works (Updates, Pocket Sync, the web companion).
     #[test]
     fn the_port_leaves_out_its_dead_rows_and_keeps_the_rest() {
-        for key in ["bluetooth", "remote", "tailscale", "sync", "time", "romm", "leds"] {
+        for key in ["bluetooth", "remote", "tailscale", "sync", "time", "romm", "leds", "cartridge"] {
             assert!(leaves_out(key, true) && leaves_out(key, false), "{key}");
         }
         assert!(leaves_out("frames", false) && !leaves_out("frames", true), "frames with the GPU path only");

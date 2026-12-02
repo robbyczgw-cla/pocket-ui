@@ -38,7 +38,56 @@ pub const WIDE_FROM: i32 = 1600;
 /// and the lines grow by the screen's height over 830 lines (1080 lines: 1.3, so a category of eight rows and its explanation still fit
 /// without scrolling), at most 1.6; every other screen 1.
 pub fn wide_page(w: i32, h: i32) -> f32 {
-    if w < WIDE_FROM {
+    page_factor(w, h, square_panel(w, h))
+}
+
+/// The canvas `w` x `h` is the square of a 3.95" 720x720 panel (laid out at 1440x1440, `SQUARE_PAGE`): the RG Rotate's
+/// and the RG CubeXX's, the same panel.
+#[cfg(not(all(target_os = "android", not(feature = "handheld"))))]
+pub fn square_panel(w: i32, h: i32) -> bool {
+    w == h && (1400..=1480).contains(&w) && square_720(crate::device::current().model)
+}
+
+/// The Android player's library has no `device::current` (its `device` is device_model.rs): no model of ours names its
+/// screen there, the design's sizes stay (Android's square is feat/android-square-page's).
+#[cfg(all(target_os = "android", not(feature = "handheld")))]
+pub fn square_panel(_w: i32, _h: i32) -> bool {
+    false
+}
+
+/// The handhelds with the 3.95" 720x720 panel: the RG Rotate (T618) and the RG CubeXX (H700). Only sizes change there, not
+/// the canvas: the CubeXX keeps its 1440x1440 painted natively at 2:1 (docs/H700-SCALED-LAYOUT.md "CubeXX").
+pub fn square_720(model: Option<crate::device::Model>) -> bool {
+    match model {
+        Some(crate::device::Model::RgRotate) => true,
+        Some(crate::device::Model::H700(b)) => b.key == "rgcubexx",
+        _ => false,
+    }
+}
+
+/// A key of an on-screen keyboard, `px` high in the design, on a canvas `w` x `h`: `SQUARE_PAGE` times taller on the
+/// 720x720 square (`square_panel`: the Rotate's keys are tapped too, and the square has the room under them), `px`
+/// everywhere else.
+pub fn keyboard_key(px: i32, w: i32, h: i32) -> i32 {
+    if square_panel(w, h) { (px as f32 * SQUARE_PAGE).round() as i32 } else { px }
+}
+
+/// The pages of the 3.95" 720x720 panel (`wide_page`, `square_panel`: the Anbernic RG Rotate, and the RG CubeXX since
+/// 01.12.2026 with the same panel), laid out at 1440x1440, about 20 design pixels
+/// a millimetre, against the RG35XX Plus's 18 (3.5", 1280x960), the Brick's 15.75 (3.2", 1024x768) and the RG556's 15.8
+/// (5.48", 1920x1080, whose pages are 1.3 larger still). In Large text a Settings row filled half the square and its type
+/// stood at 1.7 mm (the Brick's Normal: 2.0 mm, the RG556's pages: 2.3 mm; the owner on the Rotate, 01.12.2026: "everything
+/// too small"). 1.3, as the RG556's: Body 28 in Large is 40 px there (2.0 mm, the Brick's Normal), a Settings row 91 and
+/// eight of them still fit with the explanation; the page is 1108 design pixels wide, more letters a line than the
+/// Brick's 1024 in Large.
+pub const SQUARE_PAGE: f32 = 1.3;
+
+/// `wide_page` on a screen `w` x `h`, `square`: the 720x720 panel's canvas (`square_panel`, `SQUARE_PAGE`; an HDMI
+/// picture or any other size keeps the usual rule).
+pub fn page_factor(w: i32, h: i32, square: bool) -> f32 {
+    if square {
+        SQUARE_PAGE
+    } else if w < WIDE_FROM {
         1.0
     } else {
         (h as f32 / 830.0).clamp(1.0, 1.6)
@@ -313,6 +362,17 @@ mod tests {
         assert_eq!(wide_page(1280, 720), 1.0, "the Smart Pro (painted at 1707x960)");
         assert!((wide_page(1920, 1080) - 1.3).abs() < 0.01 && wide_page(2400, 1080) == wide_page(1920, 1080));
         assert_eq!(wide_page(3840, 2160), 1.6, "at most");
+        assert_eq!(page_factor(1440, 1440, true), SQUARE_PAGE, "the 720x720 panel, laid out at 1440x1440");
+        assert_eq!(page_factor(1440, 1440, false), 1.0, "a square of another handheld keeps the design");
+        assert!(!square_panel(1920, 1080) && !square_panel(1280, 960), "other canvases are never the 720x720 square");
+        // The Android player's library has no device table (`device_model.rs`, no `from_override`).
+        #[cfg(not(all(target_os = "android", not(feature = "handheld"))))]
+        {
+            let h700 = |key: &str| crate::device::from_override(key).model;
+            assert!(square_720(Some(crate::device::Model::RgRotate)) && square_720(h700("rgcubexx")), "the Rotate and the CubeXX");
+            assert!(!square_720(h700("rg35xx-plus")) && !square_720(h700("rg28xx")) && !square_720(None), "the other H700s");
+        }
+        assert_eq!((keyboard_key(82, 1920, 1080), keyboard_key(62, 1280, 960)), (82, 62));
         set(TextSize::Normal);
         {
             let _wide = panel(wide_page(1920, 1080));

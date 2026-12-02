@@ -3,12 +3,19 @@
 # seconds only in sleep), reads the card, the services and sysfs, and with --owner-ok drives pocket-ui through its FIFO. Prints one line per check:
 #   RESULT <PASS|FAIL|SKIP> <id> <detail>        CAP <name> <file> <stride> <y>        INFO <text>        DONE
 # It writes only below <card>/.pocket-ui-test/smoke and /tmp, plus a per-game settings file for its own test game (removed again).
-# Never: reboot, suspend, sound on, pkill. Sound (owner's rule, 04.11.): the run starts only when the speaker and jack switches are off and the
+# Never: reboot, sound on, pkill; no suspend unless --allow-suspend (below). Sound (owner's rule, 04.11.): the run starts only when the speaker and jack switches are off and the
 # DAC is 0 (else FAIL 0-mute and nothing else runs); a watcher puts them back off every second for the whole run (each time it had to is a FAIL);
 # at the end the Brick must be muted AND dark (the power press over the FIFO, the dark state), checked. With --owner-ok the panel is kept dim
 # (brick-hw bl-set, raw 3) while pocket-ui has it on: the picture checks read the framebuffer, not the light.
+# The run ends with its session (30.11.2026: a run went on through a Brick suspend and kept muting): when the ssh session that
+# started it is gone, after --max-seconds of wall time (suspended time counts) or on SIGPIPE/HUP, it ends its own game, stops the
+# mute watcher and leaves the screen as it is (no power press without a session). The watcher ends with this script, even after
+# a kill -9. --heartbeat (brick-smoke.sh): a line on stdin every few seconds; EOF or none for SMOKE_HB_GRACE s (30) = the session
+# is gone, also when the TCP connection is only half open. The dark state and the wake always go over pocket-ui's FIFO words
+# `dark`/`wake` (no suspend whatever sleep.json says); the power key itself is pressed only with --allow-suspend (5-power-key:
+# Sleep must suspend, by the kernel's suspend counter, and wake within SMOKE_SUSPEND_WAIT s; Screen off must only darken).
 # Tests: scripts/test-brick-smoke.sh runs this file against a fake tree (R=<dir> moves /sys /proc /tmp /mnt /dev below it).
-#   smoke-device.sh [--owner-ok] [--rom FILE] [--system gb] [--expect-version V]
+#   smoke-device.sh [--owner-ok] [--allow-suspend] [--max-seconds N] [--heartbeat] [--rom FILE] [--system gb] [--expect-version V]
 
 R=${R:-}
 SYS=$R/sys; PROC=$R/proc
@@ -28,10 +35,13 @@ DIM=${SMOKE_DIM:-3}
 CPUF=$SYS/devices/system/cpu/cpufreq
 LEDS=$SYS/class/led_anim
 STEP=${SMOKE_STEP:-1}            # seconds per wait step (the host test makes it small)
-OWNER=0; ROM=; SYSTEM=gb; EXPECT=
+OWNER=0; ROM=; SYSTEM=gb; EXPECT=; ALLOW_SUSPEND=0; MAXS=${SMOKE_MAX:-540}; HB=0
 while [ $# -gt 0 ]; do
   case $1 in
     --owner-ok) OWNER=1 ;;
+    --allow-suspend) ALLOW_SUSPEND=1 ;;
+    --max-seconds) MAXS=$2; shift ;;
+    --heartbeat) HB=1 ;;
     --rom) ROM=$2; shift ;;
     --system) SYSTEM=$2; shift ;;
     --expect-version) EXPECT=$2; shift ;;
@@ -41,7 +51,22 @@ done
 
 res() { printf 'RESULT %s %s %s\n' "$1" "$2" "$3"; }
 info() { printf 'INFO %s\n' "$*"; }
-nap() { sleep "$(awk -v s="$STEP" -v k="${1:-1}" 'BEGIN { print s * k }')"; }   # k steps (STEP is seconds, the host test makes it small)
+# --- the session: the process that started this run (sshd's child on the Brick); SMOKE_SESSION for the host test
+MAIN=$$; SESSION=${SMOKE_SESSION:-$PPID}
+now() { s=$(date +%s); [ -z "${SMOKE_NOW_FILE:-}" ] || s=$((s + $(cat "$SMOKE_NOW_FILE" 2>/dev/null || echo 0))); echo "$s"; }   # wall time (suspend counts)
+START=$(now)
+HB_GRACE=${SMOKE_HB_GRACE:-30}
+in_time() { [ $(( $(now) - START )) -lt "$MAXS" ]; }
+hb_ok() { [ "$HB" = 0 ] || { [ ! -e "$WORK/hb.eof" ] && [ $(( $(now) - $(cat "$WORK/hb" 2>/dev/null || echo 0) )) -le "$HB_GRACE" ]; }; }
+session_ok() { kill -0 "$SESSION" 2>/dev/null && in_time && hb_ok; }
+why_lost() { if ! kill -0 "$SESSION" 2>/dev/null; then echo "its ssh session (pid $SESSION) is gone"
+  elif ! in_time; then echo "the run took over $MAXS s (wall time, a suspend counts)"
+  else echo "no heartbeat from the dev machine for over $HB_GRACE s (the connection is gone or half open)"; fi; }
+LOST=
+nap() {   # k steps (STEP is seconds, the host test makes it small); ends the run when its session is gone or the time is up
+  sleep "$(awk -v s="$STEP" -v k="${1:-1}" 'BEGIN { print s * k }')"
+  session_ok || { LOST=$(why_lost); exit 3; }
+}
 rd() { tr -d ' \r\n' <"$1" 2>/dev/null; }                 # a sysfs value without blanks, empty if unreadable
 num() { v=$(rd "$1"); case $v in '' | *[!0-9]*) echo 0 ;; *) echo "$v" ;; esac; }
 
@@ -66,13 +91,22 @@ ticks() { # pid -> utime+stime (clock ticks)
 }
 game_running() { [ -n "$(pids_of pocket-core)" ]; }
 bl_now() { num "$BL"; }
+# --- the short power press on this card: "sleep" (a real suspend, the Brick card's default) or "screen_off"
+power_key() { k=$(sed -n 's/.*"power_button"[ ]*:[ ]*"\([a-z_]*\)".*/\1/p' "$STATE/sleep.json" 2>/dev/null | head -n 1); echo "${k:-sleep}"; }
+key_sleeps() { [ "$(power_key)" != screen_off ]; }
+# dark/wake without suspending: pocket-ui's own FIFO words when the key would suspend, the key when it only darkens
+# dark/wake never through the key: sleep.json may be unreadable or overridden by a backup (Sol P1), the words never suspend
+go_dark() { send "$FIFO" dark; }
+go_wake() { send "$FIFO" wake; }
+suspends() { # the kernel's successful suspends, or nothing when this kernel does not show them
+  sed -n 's/^success: *//p' "$SYS/kernel/debug/suspend_stats" 2>/dev/null | head -n 1 | grep . || tr -d ' \n' <"$SYS/power/suspend_stats/success" 2>/dev/null; }
 
 # --- the FIFO, opened without waiting (a pocket-ui that is gone must not hang the check)
 send() { # file word...
   f=$1; shift
   [ -p "$f" ] || [ -e "$f" ] || return 1
   ( echo "$*" >"$f" ) & wp=$!
-  nap 1
+  sleep "$STEP"
   kill "$wp" 2>/dev/null
   return 0
 }
@@ -80,10 +114,11 @@ waitfor() { # seconds condition
   n=0
   while [ $n -lt "$1" ]; do
     eval "$2" && return 0
-    nap 1; n=$((n + 1))
+    if [ -n "$CLEANING" ]; then sleep "$STEP"; else nap 1; fi; n=$((n + 1))
   done
   eval "$2"
 }
+CLEANING=
 
 # --- the CPU clusters
 cluster_dump() { # one line per cluster: name governor max (the current speed moves, so it is not part of a comparison)
@@ -188,39 +223,63 @@ muted() { [ "$(mix 'HpSpeaker Switch')" = off ] && [ "$(mix 'Headphone Switch')"
 mute_now() { for c in 'HpSpeaker Switch' 'Headphone Switch'; do "$AMIXER" -c 0 -q cset name="$c" off >/dev/null 2>&1; done; "$AMIXER" -c 0 -q cset name='DAC volume' 0,0 >/dev/null 2>&1; }
 
 # --- clean-up on every way out: end a game we started, remove the settings file we wrote, then the Brick dark and muted (checked)
-GAME=0; SETFILE=; WATCH=
+GAME=0; SETFILE=; WATCH=; HBPID=
 cleanup() {
-  trap - EXIT INT TERM HUP
-  if [ $GAME = 1 ] && game_running; then send "$CORECMD" quit nosave; waitfor 15 '! game_running'; fi
+  trap - EXIT INT TERM HUP; trap "" PIPE   # in the clean-up a closed stdout must not kill us half-way
+  CLEANING=1
+  # No session: nobody reads stdout (a write would raise SIGPIPE again); say it in a file on the card, touch no screen.
+  if [ -z "$LOST" ] && ! session_ok; then LOST=$(why_lost); fi
+  # best effort: a card that went read-only must not stop the clean-up at this redirection (Sol P2)
+  if [ -n "$LOST" ]; then if { : >>"$WORK/lost.log"; } 2>/dev/null; then exec >>"$WORK/lost.log" 2>&1; else exec >/dev/null 2>&1; fi
+    echo "$(date '+%F %T') smoke-device ended: $LOST"; fi
+  # our test game, also one that 'play' started but whose core is not up yet (Sol P1): wait for it, then end it
+  if [ $GAME = 1 ]; then game_running || waitfor 40 'game_running'; if game_running; then send "$CORECMD" quit nosave; waitfor 15 '! game_running'; fi; fi
   [ -z "$SETFILE" ] || rm -f "$SETFILE" 2>/dev/null
   if [ -n "$WATCH" ]; then
-    # Dark at the end, always: the dark state over the FIFO (a press on a dark screen would only wake it, so only when it is on).
-    if [ "$(bl_now)" != 0 ] && [ -p "$FIFO" ]; then send "$FIFO" power; waitfor 10 '[ "$(bl_now)" = 0 ]'; fi
-    touch "$WORK/mute.stop"; nap 2; kill "$WATCH" 2>/dev/null
+    # Dark at the end: the dark state over the FIFO (a press on a dark screen would only wake it, so only when it is on); never
+    # the key when it suspends (go_dark), never without a session (a Brick that just woke from a suspend is the owner's).
+    if [ -z "$LOST" ] && [ "$(bl_now)" != 0 ] && [ -p "$FIFO" ]; then go_dark; waitfor 10 '[ "$(bl_now)" = 0 ]'; fi
+    touch "$WORK/mute.stop"; sleep 1; kill "$WATCH" 2>/dev/null; rm -f "$WORK/watch.pid"
     muted || mute_now
     if muted; then res PASS 9-end-muted "$(sound_state)"; else res FAIL 9-end-muted "STILL NOT MUTED: $(sound_state)"; fi
-    if [ "$(bl_now)" = 0 ]; then res PASS 9-end-dark "backlight 0, pocket-ui in its dark state"; else res FAIL 9-end-dark "the screen is STILL ON ($(bl_now)): press the power key on the Brick"; fi
+    if [ -n "$LOST" ]; then res SKIP 9-end-dark "ended without its session ($LOST): the screen was left as it was"
+    elif [ "$(bl_now)" = 0 ]; then res PASS 9-end-dark "backlight 0, pocket-ui in its dark state"; else res FAIL 9-end-dark "the screen is STILL ON ($(bl_now)): press the power key on the Brick"; fi
     # Still (night runs: silent, dark, still): the test games run with rumble off and nothing here writes the motor; its pin must be 0.
     m=$SYS/class/gpio/gpio227/value
     if [ ! -e "$m" ] || [ "$(num "$m")" = 0 ]; then res PASS 9-end-still "motor pin 0 (the test games ran with rumble off)"; else res FAIL 9-end-still "the motor pin reads $(rd "$m")"; fi
     n=$(grep -c . "$WORK/mute.log" 2>/dev/null); n=${n:-0}
     if [ "$n" = 0 ]; then res PASS 9-sound-stayed-off "the watcher never had to mute"; else res FAIL 9-sound-stayed-off "something switched the sound on $n time(s) during the run, muted again at once ($(tail -n 1 "$WORK/mute.log"))"; fi
   fi
-  echo DONE
+  [ -z "$HBPID" ] || kill "$HBPID" 2>/dev/null   # a half-open connection never sends EOF to the reader
+  [ -n "$LOST" ] || echo DONE
 }
-trap cleanup EXIT INT TERM HUP
+trap cleanup EXIT INT TERM
+# stdout gone or a hang-up: nobody reads us any more; a further write would be one more SIGPIPE (default action: die mid-clean-up)
+# exit, not cleanup: a handler that returns would resume the interrupted step after the clean-up (Sol P1); EXIT cleans up
+trap 'LOST="its output was closed (SIGPIPE)"; exit 3' PIPE
+trap 'LOST="hang-up (SIGHUP)"; exit 3' HUP
 mkdir -p "$WORK"
+rm -f "$WORK/hb" "$WORK/hb.eof"
+if [ "$HB" = 1 ]; then
+  now >"$WORK/hb"
+  # an asynchronous list gets /dev/null as stdin unless redirected: hand it ours on fd 7
+  exec 7<&0
+  ( while read -r _; do now >"$WORK/hb"; done; : >"$WORK/hb.eof" ) <&7 &
+  HBPID=$!
+  exec 7<&- 0</dev/null
+fi
 # ============================== 0. sound off before anything, and a watcher for the whole run
 if ! muted; then res FAIL 0-mute "sound is not off ($(sound_state)): nothing was run. Mute first: both switches off, DAC 0"; exit 1; fi
 res PASS 0-mute "$(sound_state)"
 rm -f "$WORK/mute.stop" "$WORK/mute.log"
-( while [ ! -e "$WORK/mute.stop" ]; do
+# The watcher lives only as long as this script and its session (30.11.: one outlived its run and muted on through a suspend).
+( while [ ! -e "$WORK/mute.stop" ] && kill -0 "$MAIN" 2>/dev/null && in_time; do
     muted || { echo "$(date +%H:%M:%S) $(sound_state)" >>"$WORK/mute.log"; mute_now; }
     # --owner-ok at night: the panel dim while pocket-ui has it on (the picture checks read the framebuffer)
     [ "$OWNER" = 1 ] && [ "$(bl_now)" != 0 ] && "$HW" bl-set "$DIM" >/dev/null 2>&1
     sleep 1
   done ) &
-WATCH=$!
+WATCH=$!; echo "$WATCH" >"$WORK/watch.pid"
 guard_list "$WORK/guard.before"
 
 # ============================== 1. the card's version
@@ -263,7 +322,7 @@ check_leds 4-lights "menu, Lights=Off"
 
 # A Brick left dark (the end state of every session) is woken for 5 and 6 (dim, see above); the clean-up darkens it again.
 if [ "$OWNER" = 1 ] && [ -p "$FIFO" ] && ! game_running && [ "$(bl_now)" = 0 ]; then
-  send "$FIFO" power
+  go_wake
   if waitfor 10 '[ "$(bl_now)" != 0 ]'; then info "woken from the dark state for 5 and 6"; else info "did not wake from the dark state"; fi
 fi
 # ============================== 5. the dark screen, started the way pocket-ui does it (its FIFO)
@@ -275,9 +334,10 @@ elif [ "$(bl_now)" = 0 ]; then res SKIP 5-dark "the screen is dark already"
 else
   before=$(cluster_dump | tr '\n' ';')
   DARKENED=1
-  send "$FIFO" power
-  if waitfor 10 '[ "$(bl_now)" = 0 ]'; then res PASS 5-dark-goes-dark "backlight 0 after the short power press over the FIFO"
-  else res FAIL 5-dark-goes-dark "backlight still $(bl_now) 10 s after 'power'"; fi
+  how="pocket-ui's FIFO 'dark' (the power key itself only with --allow-suspend)"
+  go_dark
+  if waitfor 10 '[ "$(bl_now)" = 0 ]'; then res PASS 5-dark-goes-dark "backlight 0 after $how"
+  else res FAIL 5-dark-goes-dark "backlight still $(bl_now) 10 s after $how"; fi
   nap 3
   if game_running; then check_clusters 5-dark-clock "dark, a game waiting" dark; else check_clusters 5-dark-clock "dark menu" dark-menu; fi
   check_leds 5-dark-lights "dark, Lights=Off"
@@ -297,14 +357,45 @@ else
   if [ -z "$t0" ]; then res FAIL 5-dark-load "no pocket-ui/pocket-fb/pocket-core process to measure"
   elif [ -n "$bad" ]; then res FAIL 5-dark-load "busy while dark:$bad (all:$shown)"
   else res PASS 5-dark-load "idle over ${win} s:$shown"; fi
-  # wake: the power key again (a dark Brick card wakes only by it)
-  send "$FIFO" power
-  waitfor 10 '[ "$(bl_now)" != 0 ]' || { send "$FIFO" power; waitfor 10 '[ "$(bl_now)" != 0 ]'; }
+  # wake: the power key again (a dark Brick card wakes only by it), or 'wake' when the key would suspend
+  go_wake
+  waitfor 10 '[ "$(bl_now)" != 0 ]' || { go_wake; waitfor 10 '[ "$(bl_now)" != 0 ]'; }
   if [ "$(bl_now)" != 0 ]; then DARKENED=0; res PASS 5-wake "backlight back at $(bl_now)"; else res FAIL 5-wake "still dark"; fi
   nap 3
   check_clusters 5-wake-clock "awake again" menu
   check_leds 5-wake-lights "awake again, Lights=Off"
   [ "$(cluster_dump | tr '\n' ';')" = "$before" ] || info "clusters before: $before"
+  # The power key itself: only with --allow-suspend (a hand on Power; Wi-Fi and this session may drop for a while).
+  # Sleep: a pass is the kernel's suspend counter one higher (a clock jump only where the kernel shows no counter) and the panel
+  # lit again within SMOKE_SUSPEND_WAIT s of wall time. Screen off: Power must only darken. The run's deadline still holds.
+  if [ "$ALLOW_SUSPEND" != 1 ]; then res SKIP 5-power-key "the power key is pressed only with --allow-suspend (short Power: $(power_key))"
+  elif [ "$(bl_now)" = 0 ]; then res SKIP 5-power-key "the screen is dark (the wake above failed)"
+  elif ! key_sleeps; then
+    send "$FIFO" power
+    if waitfor 10 '[ "$(bl_now)" = 0 ]'; then res PASS 5-power-key "Screen off: Power darkened the screen"; go_wake; waitfor 10 '[ "$(bl_now)" != 0 ]'
+    else res FAIL 5-power-key "Screen off: the screen stayed on after Power"; fi
+  else
+    info "5-power-key: pressing Power (Sleep): the Brick suspends; wake it with a short press on Power"
+    lim=${SMOKE_SUSPEND_WAIT:-120}; c0=$(suspends); HB_GRACE=$((HB_GRACE + lim))
+    # measured from before the press: the Brick freezes right after it, inside send's own short wait
+    t0=$(now); a=$t0; gap=0; woke=0
+    send "$FIFO" power
+    while [ $(( $(now) - t0 )) -lt "$lim" ]; do
+      in_time || { LOST=$(why_lost); exit 3; }
+      sleep "$STEP"; b=$(now)
+      [ $((b - a)) -le 3 ] || gap=$((gap + b - a)); a=$b
+      c1=$(suspends)
+      if [ -n "$c0" ] && [ -n "$c1" ]; then [ "$c1" -gt "$c0" ] && [ "$(bl_now)" != 0 ] && { woke=1; break; }
+      else [ "$gap" -gt 0 ] && [ "$(bl_now)" != 0 ] && { woke=1; break; }; fi
+    done
+    HB_GRACE=${SMOKE_HB_GRACE:-30}; session_ok || { LOST=$(why_lost); exit 3; }
+    if [ -n "$c0" ] && [ -n "$c1" ]; then ev="suspend counter $c0 -> $c1"; sus=$([ "$c1" -gt "$c0" ] && echo 1 || echo 0)
+    else ev="no suspend counter, clock jump ~$gap s"; sus=$([ "$gap" -gt 0 ] && echo 1 || echo 0); fi
+    if [ $woke = 1 ]; then res PASS 5-power-key "suspended and woke ($ev), backlight $(bl_now), $(( $(now) - t0 )) s in all"
+    elif [ "$sus" = 1 ]; then res FAIL 5-power-key "suspended ($ev) but the screen was still dark after $lim s"
+    elif [ "$(bl_now)" = 0 ]; then go_wake; res FAIL 5-power-key "Power only darkened the screen ($ev): sleep.json says Sleep"
+    else res FAIL 5-power-key "no suspend within $lim s after Power ($ev)"; fi
+  fi
 fi
 
 # ============================== 6. a short test game: the clock in play, a picture option, Over the game

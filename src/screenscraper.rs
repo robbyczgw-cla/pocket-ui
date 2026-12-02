@@ -55,6 +55,13 @@ pub fn credit_shown() -> String {
 pub const MAX_MEDIA_BYTES: u64 = 12 << 20;
 /// Requests without an answer in a row after which a run stops (`covers::GIVE_UP_AFTER`).
 pub const GIVE_UP_AFTER: usize = 3;
+/// Misses in a row after which an arcade folder's sets are not asked for by name any more this run
+/// (`arcade_names`): a folder of names ScreenScraper doesn't use would otherwise spend the day's unknown games, and with
+/// them every other system's look-ups.
+pub const ARCADE_MISSES: usize = 10;
+/// An arcade folder whose sets on the card ScreenScraper has missed this many times, and found none of, is not asked
+/// for by name again (until its files change): two runs' worth of [`ARCADE_MISSES`].
+pub const ARCADE_HOLD: usize = 2 * ARCADE_MISSES;
 /// How long a 429 ("too many threads/requests") is waited out before the request is tried again.
 pub const BUSY_WAIT: Duration = Duration::from_secs(30);
 /// How often a request answered 429 is tried again before the run stops.
@@ -339,6 +346,11 @@ pub fn system_id(system: &str) -> Option<u32> {
         "cdi" => 133,
         "dos" => 135,
         "neogeo" => 142,
+        // Arcade sets: by their set's name (`romnom`), under ScreenScraper's arcade ("Mame") and its Capcom boards.
+        "arcade" | "fbneo" | "fbn" | "mame" => 75,
+        "cps1" => 6,
+        "cps2" => 7,
+        "cps3" => 8,
         "supervision" => 207,
         "pokemini" => 211,
         "tic-80" | "tic80" => 222,
@@ -379,8 +391,15 @@ fn stamp(rom: &Path) -> Option<(u64, u64)> {
 
 /// The identity of a game file: from `rom_id`'s cache when it has the file, else worked out here (the same reading).
 /// None for what has no checksum (a disc system, a rar, a zip of several games, a file over `rom_id::MAX_HASH`).
+/// An arcade set has none that counts (its zip's packing is the packer's): it is asked for by its set's name only
+/// ([`Client::game_by_name`]), its size keeps the index line to this file (`crc` 0).
 pub fn identity(system: &str, rom: &Path, sums: Option<&crate::rom_id::Cache>) -> Option<Identity> {
     let name = rom.file_name()?.to_str()?.to_string();
+    if crate::arcade_names::is_arcade(system) {
+        crate::arcade_names::set_of(rom)?;
+        let (size, _) = stamp(rom)?;
+        return Some(Identity { crc: 0, size, alt: None, name });
+    }
     let ext = rom.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).unwrap_or_default();
     crate::rom_id::dat_name(system)?;
     if matches!(ext.as_str(), "zip" | "7z") {
@@ -772,7 +791,8 @@ impl Refusal {
         matches!(self, Refusal::QuotaToday | Refusal::UnknownToday | Refusal::DayDone)
     }
 
-    fn code(self) -> &'static str {
+    /// The short name the day's file and the log use.
+    pub fn code(self) -> &'static str {
         match self {
             Refusal::Busy => "busy",
             Refusal::DevRefused => "dev",
@@ -1185,6 +1205,22 @@ impl Index {
 
     pub fn set(&mut self, stem: &str, id: &Identity, entry: Entry) {
         self.files.insert(stem.to_string(), (id.crc, id.size, entry));
+    }
+
+    /// Of the files `present` (stem and size of each on the card now), at least `n` ScreenScraper didn't know and none it
+    /// did. Lines of files that are gone or changed don't count: a new pack in the folder starts afresh.
+    pub fn only_misses(&self, n: usize, present: &HashMap<String, u64>) -> bool {
+        let mut misses = 0;
+        for (stem, (_, size, e)) in &self.files {
+            if present.get(stem) != Some(size) {
+                continue;
+            }
+            match e {
+                Entry::Missing => misses += 1,
+                Entry::Found { .. } => return false,
+            }
+        }
+        misses >= n
     }
 
     /// Forgets a file ("Look up again" on the game card).
@@ -1630,6 +1666,28 @@ impl<'a> Client<'a> {
         self.get_as(if new_game { Booking::Game } else { Booking::Ask }, "jeuInfos.php", &params, stop)
     }
 
+    /// An arcade set by its set's name alone (`romnom` "sf2ce.zip"): no checksum and no size, which are the zip's and
+    /// would only make ScreenScraper miss it (each miss counts against the day's unknown games).
+    pub fn game_by_name(&mut self, system_id: u32, name: &str, new_game: bool, stop: &(dyn Fn() -> bool + Sync)) -> Result<Option<Reply>, Refusal> {
+        let params = [("systemeid", system_id.to_string()), ("romtype", "rom".to_string()), ("romnom", name.to_string())];
+        self.get_as(if new_game { Booking::Game } else { Booking::Ask }, "jeuInfos.php", &params, stop)
+    }
+
+    /// Misses may still be spent on guesses by name (arcade sets): under half of the day's unknown games used, the rest
+    /// kept for the games asked for by their checksum, which ScreenScraper nearly always knows. While no answer has said
+    /// the day's limits (a guest's first look-ups) only the day's first request: the few probes of such a day
+    /// ([`PROBES`]) are not spent on guesses that bring no limits back.
+    pub fn misses_to_spare(&self) -> bool {
+        let l = &self.ledger;
+        if l.day != french_day(self.clock.unix()) {
+            return true;
+        }
+        if l.per_day == 0 {
+            return l.probes == 0;
+        }
+        l.ko_per_day == 0 || l.ko < l.ko_per_day / 2
+    }
+
     /// Downloads one picture into `dest` (by way of `<dest>.part`) unless something is there; kept only as a PNG
     /// pocket-ui will decode. Paced like every request, and no faster than the account's download speed. `Ok(None)`:
     /// stopped (Off, a game started), the download given up at once; [`Got::Nothing`] only for ScreenScraper's own
@@ -1786,7 +1844,8 @@ pub struct Run {
     pub found: usize,
     /// Pictures saved.
     pub pictures: usize,
-    /// Games left out because they have no checksum (discs, rar) or a system ScreenScraper has no id for.
+    /// Games left out because they have no checksum (discs, rar) or a system ScreenScraper has no id for, and arcade
+    /// sets not asked for by name (not a set, a BIOS, a folder that keeps missing: `ARCADE_MISSES`).
     pub no_checksum: usize,
     /// Games a guest's brake held back for tomorrow (`GUEST_GAMES_PER_DAY`): not looked up today; the pictures of the
     /// games already known still came.
@@ -1862,13 +1921,19 @@ pub fn run_until(
     };
     let sums = crate::rom_id::Cache::load(data_dir);
     let mut indexes: HashMap<String, Index> = HashMap::new();
+    // Arcade sets asked for by name (`arcade_names`): the FBNeo list once, and each folder's misses in a row this run.
+    let mut sets: Option<Option<HashMap<String, String>>> = None;
+    let mut arcade_misses: HashMap<String, usize> = HashMap::new();
+    let mut present: HashMap<String, HashMap<String, u64>> = HashMap::new();
     let total = todo.len();
     for (done, (sys, rom)) in todo.into_iter().enumerate() {
         if stop() {
             run.ended = Ended::Stopped;
             break;
         }
-        let (Some(system_id), Some(id)) = (system_id(sys), identity(sys, rom, Some(&sums))) else {
+        let by_name = crate::arcade_names::is_arcade(sys);
+        let hopeless = by_name && !crate::arcade_names::worth_asking(sys, rom, sets.get_or_insert_with(|| crate::arcade_names::load_table(data_dir)).as_ref());
+        let (false, Some(system_id), Some(id)) = (hopeless, system_id(sys), identity(sys, rom, Some(&sums))) else {
             run.no_checksum += 1;
             progress(Progress { done: done + 1, total, pictures: run.pictures });
             continue;
@@ -1876,10 +1941,27 @@ pub fn run_until(
         let stem = rom.file_stem().and_then(|s| s.to_str()).unwrap_or_default().to_string();
         let index = indexes.entry(sys.clone()).or_insert_with(|| Index::load(data_dir, sys));
         // While no answer has said the day's limit (a new handheld's first run over an index from a card), a known game
-        // is asked for again: its answer says the limit, before any picture goes on a guess.
+        // is asked for again: its answer says the limit, before any picture goes on a guess. Not an arcade set it
+        // didn't know: asked by name again it would only miss again.
         let in_index = index.get(&stem, &id).cloned();
         let was_known = in_index.is_some();
-        let known = if client.limit_known() { in_index } else { None };
+        let known = if client.limit_known() || (by_name && in_index == Some(Entry::Missing)) { in_index } else { None };
+        // An arcade folder whose names keep missing (another naming, a folder of something else) stops costing the day's
+        // unknown games: after `ARCADE_MISSES` misses in a row this run, and for good once `ARCADE_HOLD` of its files on
+        // the card missed and none was found (until they change); never past half of the day's unknown games
+        // (`misses_to_spare`, asked below once the account's counts are read: counts read before that are stale, and a
+        // failed read must not hold the folder back for the day).
+        let held_back = by_name && known.is_none() && {
+            let here = present.entry(sys.clone()).or_insert_with(|| {
+                games.iter().filter(|(s, _)| s == sys).filter_map(|(_, r)| Some((r.file_stem()?.to_str()?.to_string(), stamp(r)?.0))).collect()
+            });
+            arcade_misses.get(sys).is_some_and(|&n| n >= ARCADE_MISSES) || index.only_misses(ARCADE_HOLD, here)
+        };
+        if held_back {
+            run.no_checksum += 1;
+            progress(Progress { done: done + 1, total, pictures: run.pictures });
+            continue;
+        }
         let entry = match known {
             Some(e) => e,
             None => {
@@ -1888,6 +1970,13 @@ pub fn run_until(
                     Ok(false) => return Run { ended: Ended::Stopped, ..run },
                     Ok(true) => {}
                 }
+                // The account's counts are read now (`ssuserInfos`): a day already half spent on unknown games asks no
+                // arcade set by name.
+                if by_name && !client.misses_to_spare() {
+                    run.no_checksum += 1;
+                    progress(Progress { done: done + 1, total, pictures: run.pictures });
+                    continue;
+                }
                 let mut asked = None;
                 let mut held = false;
                 // The file as it is, then without its copier header (asked only when the first is not known). The first
@@ -1895,7 +1984,12 @@ pub fn run_until(
                 // pictures of known games go on under the day's requests); a known game asked again only to learn the
                 // day's limit is not a new one.
                 for (i, (crc, size)) in std::iter::once((id.crc, id.size)).chain(id.alt).enumerate() {
-                    match client.game(system_id, crc, size, &id.name, i == 0 && !was_known, stop) {
+                    let asked_now = if by_name {
+                        client.game_by_name(system_id, &id.name, !was_known, stop)
+                    } else {
+                        client.game(system_id, crc, size, &id.name, i == 0 && !was_known, stop)
+                    };
+                    match asked_now {
                         Ok(Some(Reply::Held)) => {
                             held = true;
                             break;
@@ -1921,6 +2015,15 @@ pub fn run_until(
                     run.held += 1;
                 } else {
                     run.asked += 1;
+                }
+                if by_name {
+                    match asked {
+                        Some(Entry::Missing) => *arcade_misses.entry(sys.clone()).or_default() += 1,
+                        Some(Entry::Found { .. }) => {
+                            arcade_misses.remove(sys);
+                        }
+                        None => {}
+                    }
                 }
                 let Some(entry) = asked else {
                     progress(Progress { done: done + 1, total, pictures: run.pictures });
@@ -1948,6 +2051,11 @@ pub fn run_until(
                     Err(why) => return end(client, run, why),
                     Ok(false) => return Run { ended: Ended::Stopped, ..run },
                     Ok(true) => {}
+                }
+                // A picture's 404 counts as an unknown game too: an arcade set's wait for a day with misses to spare
+                // (the account's counts read first).
+                if by_name && !client.misses_to_spare() {
+                    break;
                 }
                 match client.download(media_system, *game, face, media, &path(data_dir, face, sys, rom), stop) {
                     Err(why) => return end(client, run, why),

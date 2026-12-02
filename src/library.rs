@@ -214,10 +214,18 @@ pub fn load_with(es_systems: &Path, gamelists: Option<&Gamelists>) -> Result<Vec
             // punctuation keeps its own spelling.
             // A cartridge's name waits until the app has had its checksums read once (`names_ready`): the first list of a
             // start stays as quick as ever and never waits for the checksum file.
-            let identifiable = crate::disc_serial::dat(&name).is_some() || (crate::rom_id::dat_name(&name).is_some() && NAMES_READY.load(std::sync::atomic::Ordering::Relaxed));
+            // An arcade set ("sf2ce.zip") shows its title from the FBNeo list on the card (`arcade_names::shelf_titles`):
+            // "Street Fighter II': Champion Edition", read from the card only; before the list's first download, the
+            // file's name.
+            let arcade = crate::arcade_names::is_arcade(&name);
+            let identifiable = arcade || crate::disc_serial::dat(&name).is_some() || (crate::rom_id::dat_name(&name).is_some() && NAMES_READY.load(std::sync::atomic::Ordering::Relaxed));
             if let Some(g) = gamelists.filter(|_| identifiable) {
                 let identifiable: Vec<(String, PathBuf)> = games.iter().filter(|g| !from_list.contains(&g.path)).map(|g| (name.clone(), g.path.clone())).collect();
-                take_known_names(&mut games, &crate::rom_id::known(g.data_dir, &identifiable));
+                if arcade {
+                    take_arcade_titles(&mut games, &crate::arcade_names::shelf_titles(&crate::arcade_names::known(g.data_dir, &identifiable)));
+                } else {
+                    take_known_names(&mut games, &crate::rom_id::known(g.data_dir, &identifiable));
+                }
             }
             games.sort_by_key(|g| g.name.to_lowercase());
             tell_apart(&mut games, numbered_titles);
@@ -260,6 +268,15 @@ fn take_known_names(games: &mut [Game], known: &crate::rom_id::Names) {
             if crate::covers::normalize(&proper) != crate::covers::normalize(&game.name) {
                 game.name = proper;
             }
+        }
+    }
+}
+
+/// The arcade sets' titles (`arcade_names::shelf_titles`, by path, already as shown) onto `games`.
+fn take_arcade_titles(games: &mut [Game], titles: &crate::rom_id::Names) {
+    for game in games.iter_mut() {
+        if let Some(title) = titles.get(&game.path) {
+            game.name = title.clone();
         }
     }
 }
@@ -1018,6 +1035,42 @@ mod tests {
         assert_eq!(names, ["Advance Wars", "Golden Sun"]);
     }
 
+    /// Lead 01.12.2026 (after Boktai EU .7z was missing on Android): the TrimUI Brick's list named .7z for N64 only, so a
+    /// GBA, SNES or other cartridge game packed as .7z was left off the Brick's shelf and counted as a misfiled file.
+    /// pocket-core unpacks a .7z as it does a .zip (at most 64 MB unpacked, `archive::MAX_ROM`). Arcade sets, DOS and
+    /// disc systems stay as they are.
+    #[test]
+    fn the_brick_takes_7z_wherever_a_cartridge_system_takes_zip() {
+        let dir = TestDir::new("brick-7z");
+        let roms = dir.join("roms");
+        let cfg = dir.join("es_systems.cfg");
+        let brick = include_str!("../deploy/brick/es_systems.cfg");
+        std::fs::write(&cfg, brick.replace("<path>/storage/roms/", &format!("<path>{}/", roms.display()))).unwrap();
+        for (folder, file) in [("gba", "Boktai - The Sun Is in Your Hand (Europe).7z"), ("snes", "Demon's Crest (USA).7Z")] {
+            std::fs::create_dir_all(roms.join(folder)).unwrap();
+            std::fs::write(roms.join(folder).join(file), b"7z").unwrap();
+        }
+        let catalog = super::all_systems(&cfg).unwrap();
+        assert_eq!(super::misfiled_count(&catalog), 0, "a .7z in a cartridge folder is no stray");
+        let shelf = super::load(&cfg).unwrap();
+        for (system, title) in [("gba", "Boktai"), ("snes", "Demon's Crest")] {
+            let s = shelf.iter().find(|s| s.name == system).unwrap_or_else(|| panic!("{system} on the shelf"));
+            assert!(s.games.iter().any(|g| g.name.contains(title)), "{system}: {:?}", s.games);
+        }
+        // The class: every system that takes .zip takes .7z, but arcade sets, DOS and disc systems.
+        let discs = ["cue", "chd", "iso", "cdi", "gdi", "pbp", "m3u"];
+        for s in &catalog {
+            let takes = |t: &str| s.extensions.iter().any(|e| e == t);
+            let arcade_or_dos = ["fbn", "neogeo", "cps1", "cps2", "cps3", "pc"].contains(&s.id.as_str());
+            if takes("zip") && !arcade_or_dos && !discs.iter().any(|d| takes(d)) {
+                assert!(takes("7z"), "{}: a cartridge system that takes .zip leaves its .7z games out", s.id);
+            }
+            if arcade_or_dos {
+                assert!(!takes("7z"), "{}: arcade sets and DOS games stay zips", s.id);
+            }
+        }
+    }
+
     #[test]
     fn all_systems_lists_every_game_system_without_games() {
         let dir = TestDir::new("allsys");
@@ -1108,6 +1161,51 @@ mod tests {
         std::fs::write(roms.join("gamelist.xml"), b"\xff\xfe<<<not xml & garbage").unwrap();
         let broken = load_with(&cfg, Some(&Gamelists { data_dir: &data, places: &places })).unwrap();
         assert_eq!(names(broken), ["kof98", "Mslug", "sf2ce", "Tetris"]);
+    }
+
+    /// An FBNeo rompack (RG35XX Plus check 02.12.2026): with the FBNeo list on the card, the shelf shows each set's
+    /// title, not "sf2ce"; a gamelist's name still comes first, a set the list lacks keeps its file name, a file named
+    /// like a game keeps its name, and the shelf is in the order of the titles. Nothing on the card is renamed.
+    #[test]
+    fn an_arcade_set_shows_its_title_and_a_gamelist_name_comes_first() {
+        use super::{load_with, Gamelists};
+        let dir = TestDir::new("arcade-titles-lib");
+        let roms = dir.join("fbneo");
+        std::fs::create_dir_all(&roms).unwrap();
+        let files = ["sf2ce.zip", "kof98.zip", "mslug.zip", "dino.zip", "pocketdragonz.zip", "Bomb Jack (World).zip"];
+        for f in files {
+            std::fs::write(roms.join(f), b"x").unwrap();
+        }
+        std::fs::write(roms.join("gamelist.xml"), "<gameList><game><path>./mslug.zip</path><name>My Metal Slug</name></game></gameList>").unwrap();
+        let data = dir.join("data");
+        std::fs::create_dir_all(data.join("identify")).unwrap();
+        std::fs::write(
+            data.join("identify/FBNeo - Arcade Games.sets.tsv"),
+            "dino\tCadillacs and Dinosaurs (World 930201)\n\
+             kof98\tThe King of Fighters '98 - The Slugfest / King of Fighters '98 - Dream Match Never Ends (NGM-2420)\n\
+             mslug\tMetal Slug - Super Vehicle-001\n\
+             sf2ce\tStreet Fighter II': Champion Edition (World 920513)\n",
+        )
+        .unwrap();
+        let cfg = dir.join("es_systems.cfg");
+        std::fs::write(&cfg, format!("<systemList><system><name>fbneo</name><fullname>Final Burn Neo</fullname><path>{}</path><extension>.zip</extension></system></systemList>", roms.display())).unwrap();
+        let places = crate::gamelist::Locations::none();
+        let list = load_with(&cfg, Some(&Gamelists { data_dir: &data, places: &places })).unwrap();
+        let names: Vec<&str> = list[0].games.iter().map(|g| g.name.as_str()).collect();
+        assert_eq!(
+            names,
+            ["Bomb Jack", "Cadillacs and Dinosaurs", "My Metal Slug", "Pocketdragonz", "Street Fighter II': Champion Edition", "The King of Fighters '98 - The Slugfest"],
+            "titles, in their order"
+        );
+        let sf2 = list[0].games.iter().find(|g| g.name.starts_with("Street Fighter")).unwrap();
+        assert_eq!(sf2.path, roms.join("sf2ce.zip"), "the game is still its file");
+        for f in files {
+            assert!(roms.join(f).is_file(), "{f} stays as it is");
+        }
+        // Without the list (offline before its first download): the file names, as before.
+        std::fs::remove_file(data.join("identify/FBNeo - Arcade Games.sets.tsv")).unwrap();
+        let list = load_with(&cfg, Some(&Gamelists { data_dir: &data, places: &places })).unwrap();
+        assert!(list[0].games.iter().any(|g| g.name == "sf2ce"), "{:?}", list[0].games);
     }
 
     /// A system the list gives no full name ("snes" with no `<fullname>`) is named as the player knows it everywhere a

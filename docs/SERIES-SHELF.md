@@ -1,8 +1,10 @@
 # Shelves by series
 
-Settings › Look › Layout › **Order: By series** (settings.json `"shelf_order": "series"`; By console when unset): Home's
-systems make way for one shelf per game series, and X on one opens its series card in place of the console page. The
-player's side is in [user/playing.md](user/playing.md#shelves-by-series).
+Settings › Look › Layout › **Order: By series** (settings.json `"shelf_order": "series"`; By console when unset): one
+shelf per game series the player has two or more games of, ahead of Home's systems, and X on one opens its series card
+in place of the console page. Every other game stays on its console's shelf (reukiodo, 01.12.2026: one Crazy Taxi is a
+Dreamcast game; until 0.8.1 they stood together on "One of a kind" and the systems were gone). The player's side is in
+[user/playing.md](user/playing.md#shelves-by-series).
 
 ## Where a game stands (`src/series_shelf.rs`)
 
@@ -15,17 +17,19 @@ one file per system, never a request), then the series its title gives where the
 1. The first candidate that is one of `series_facts::ALL` by name or alias (matched as `connections::key` matches
    series): aliases put sub-series on their big series' shelf ("Super Mario Land" on Super Mario's).
 2. Else the first candidate that another title of the library shares.
-3. Else One of a kind (`series_shelf::ONE_OF_A_KIND`). A group of one title once counted also goes there: one game on
-   two systems is one title.
+3. Else none: the game stays on its console's shelf. So does a group of one title once counted: one game on two
+   systems is one title.
 
 A shelf is ordered by release year, then the number in the series (`Entry::number`, ScreenScraper's `numeros` once its
-cache has them), then by name; games without a year last. Shelves by name ("The" does not count), One of a kind last.
+cache has them), then by name; games without a year last. Shelves by name ("The" does not count).
 
 The App (`src/app_series.rs`) filters the arrangement in Home's rebuild (`Index::series_shelves`): hidden systems
-(Systems on the shelf) and games in Shelf space's crate are off; a series left with one title moves to One of a kind.
-`Item::Series(i)` stands where the systems stood (`series_home`), A opens `Screen::Series(i)` (a mixed list like
+(Systems on the shelf) and games in Shelf space's crate are off; a series left with one title goes, its game back on its
+console. `Item::Series(i)` stands before the systems (`series_home`), A opens `Screen::Series(i)` (a mixed list like
 Favourites: the system is on the spine and label), the cabinet gets `ShelfKey::Series(i)` shelves
-(`Cabinet::build_keyed`), each game in its own console's case.
+(`Cabinet::build_keyed`) before the systems', each game in its own console's case. A system keeps the games on no series'
+shelf (`App::on_console_shelf`, from `SeriesUi::grouped`, the files on the series' shelves): its Home row and count, its
+list (`Screen::Games`) and its cabinet shelf; a system left with none goes from Home.
 
 Home is by series only when chosen, the look is Shelf, Split or Cabinet (not Easy, not Kids Mode) and the index is
 there: until then Home is by console, so it is never empty or waiting.
@@ -68,10 +72,11 @@ its front large above the shelf (`App::stand_pic`, `stand_front`).
 ## The series card (`src/series_page.rs`)
 
 `series_page::parts` lists what the card says, top to bottom: the story (`Facts::story`) or what the card is (a
-series without facts, One of a kind, One of a kind while no series was found), the series' facts (Since, Main games or
-the library's Years, You have "n of m main games", Consoles), the key games with "On your Pocket" on the owned ones,
-then the player's games with year and console; "No games yet" for an empty list. B back, A the shelf's games,
-Up/Down and L1/R1 scroll. Drawn with the console page's pieces (`console_page::scrolled`, `row`, `heading`).
+series without facts), the series' facts (Since, Main games or the library's Years, You have "n of m main games",
+Consoles), the key games with "On your Pocket" on the owned ones, then the player's games with year and console; "No
+games yet" for an empty list. B back, A the shelf's games, Y "By console" (`Out::ByConsole`, `App::series_by_console`:
+Order By console at once and saved, as the Layout row does it, Home with a console selected; where a player who turned
+series on by chance looks, reukiodo 01.12.2026), Up/Down and L1/R1 scroll. Drawn with the console page's pieces (`console_page::scrolled`, `row`, `heading`).
 
 ## The facts (`src/series_facts.rs`, `series_facts_data.rs`)
 

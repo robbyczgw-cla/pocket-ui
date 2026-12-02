@@ -930,6 +930,60 @@ impl Text {
         lines.iter().map(|l| self.cjk_rise(face, px, l.as_ref())).max().unwrap_or(0)
     }
 
+    /// The baseline distance from a small label `over` to the line `under` drawn below it (both `(face, px, text)`, as
+    /// shown: translated by the caller, as for `cjk_rise`): the layout's own `design` step plus `under`'s `cjk_rise`, or more when the
+    /// label's lowest ink and the line's highest ink would touch or overlap: then `air` pixels apart. A panel's "Status" over its
+    /// state set the step by Latin heights; on the 720x720 square's page (`type_scale::SQUARE_PAGE`) at Large text the
+    /// hanzi, hangul and Vietnamese marks under "状态", "상태", "Trạng thái" ran into "关", "꺼짐", "Tắt" (02.12.2026).
+    pub fn step_under(&mut self, (fa, pa, over): (Face, u32, &str), (fb, pb, under): (Face, u32, &str), design: i32, air: i32) -> i32 {
+        let rise = self.cjk_rise(fb, pb, under);
+        let (below, above) = (self.ink_below(fa, pa, over), self.ink_above(fb, pb, under));
+        // Where the ink already clears, the design's step stays (the Latin layouts don't move); else `air` between them.
+        if design + rise > below + above { design + rise } else { below + above + air }
+    }
+
+    /// The step from each of `lines` (one paragraph, all `face` at `px`, as shown) to the next: the page's own `design`
+    /// step wherever one line's ink below its baseline and the next one's above it clear each other, else 4 px between
+    /// them. Lines stepped by a fixed design distance ran into each other where the type grows past the design (the
+    /// 720x720 square's page at Large text: hanzi, hangul, kana and Vietnamese marks, 02.12.2026); Latin layouts and the
+    /// sizes the design was made for keep their step.
+    pub fn line_step<S: AsRef<str>>(&mut self, face: Face, px: u32, lines: &[S], design: i32) -> i32 {
+        // One line has no step to keep; else each line measured once: its reach above and below, then pair by pair.
+        if lines.len() < 2 {
+            return design;
+        }
+        let ink: Vec<(i32, i32)> = lines.iter().map(|l| (self.ink_above(face, px, l.as_ref()), self.ink_below(face, px, l.as_ref()))).collect();
+        ink.windows(2).map(|w| w[0].1 + w[1].0).filter(|need| *need >= design).map(|need| need + 4).fold(design, i32::max)
+    }
+
+    /// How much lower than its `design` distance under `over` the line `under` has to stand so their ink keeps 4 px
+    /// apart (both `(face, px, text)` as shown); 0 where it already clears (`line_step`'s rule for two different faces:
+    /// a heading over its first line).
+    pub fn lower_under(&mut self, (fa, pa, over): (Face, u32, &str), (fb, pb, under): (Face, u32, &str), design: i32) -> i32 {
+        let need = self.ink_below(fa, pa, over) + self.ink_above(fb, pb, under);
+        if need >= design { need + 4 - design } else { 0 }
+    }
+
+    /// How far `s`'s ink reaches below its baseline at `px` (as painted, `type_scale::px`); `s` as given.
+    fn ink_below(&mut self, face: Face, px: u32, s: &str) -> i32 {
+        let px = crate::type_scale::px(px);
+        s.chars().filter(|c| !c.is_whitespace()).map(|ch| -self.glyph(face, px, ch).0.ymin).max().unwrap_or(0).max(0)
+    }
+
+    /// How far `s`'s ink reaches above its baseline at `px` (as painted, `type_scale::px`); `s` as given.
+    fn ink_above(&mut self, face: Face, px: u32, s: &str) -> i32 {
+        let px = crate::type_scale::px(px);
+        s.chars()
+            .filter(|c| !c.is_whitespace())
+            .map(|ch| {
+                let m = &self.glyph(face, px, ch).0;
+                m.height as i32 + m.ymin
+            })
+            .max()
+            .unwrap_or(0)
+            .max(0)
+    }
+
     fn width_raw(&mut self, face: Face, px: u32, s: &str) -> i32 {
         s.chars().map(|ch| self.glyph(face, px, ch).0.advance_width).sum::<f32>().round() as i32
     }

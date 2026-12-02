@@ -171,8 +171,10 @@ impl Model {
     /// Native game audio at the long 1024-frame PipeWire cycle and the 64 ms ALSA ring (`platform::linux_audio`):
     /// the H700 class, and the RG556 on pocket-ui OS for RG556. Its kernel runs the four Cortex-A55 only for now, and at
     /// a 256 cycle (5.3 ms) the speaker crackled in games (27.11.2026; POCKET_CORE_QUANTUM=1024 helped on the device).
+    /// The RG Rotate too, until measured on the device: its T618 plays through the same Unisoc VBC/AGDSP path as the RG556
+    /// (base618's hardware.md: a stall when the PCM is first opened), so it starts at the long cycle that held there.
     pub fn large_audio_quantum(self) -> bool {
-        self.h700_class() || self == Model::Rg556
+        self.h700_class() || self == Model::Rg556 || self == Model::RgRotate
     }
 
     /// PipeWire's quantum is never changed by pocket-ui or pocket-core: the card's 1024 (ROCKNIX sets none on the RG556; the
@@ -218,14 +220,16 @@ impl Device {
     /// suspend is unproven on its firmware, so "sleep" is the screen off with the game paused (docs/TRIMUI-BRICK-STANDALONE.md).
     /// Nor the RG556: our 6.18 kernel has no suspend for its chip yet, and on the bootloader's picture (simpledrm) there is
     /// no backlight, so the screen goes dark through sway (`output * power off`: simpledrm clears the picture to black).
+    /// Nor the RG Rotate (alpha, lead 2026-12-02): suspend and resume on beebono's 7.1 kernel are not proven on the device yet
+    /// (release gate B6), so the power button and idle turn only the screen off, as on the RG556.
     #[cfg(not(feature = "brick"))]
     pub fn screen_off_only(&self) -> bool {
-        self.is_sm8550() || self.model == Some(Model::Rg556)
+        self.is_sm8550() || self.model == Some(Model::Rg556) || self.model == Some(Model::RgRotate)
     }
 
     #[cfg(feature = "brick")]
     pub fn screen_off_only(&self) -> bool {
-        self.is_sm8550() || self.model == Some(Model::Rg556) || { #[cfg(feature = "brick")] { matches!(self.model, Some(Model::Brick(_))) } #[cfg(not(feature = "brick"))] { false } }
+        self.is_sm8550() || self.model == Some(Model::Rg556) || self.model == Some(Model::RgRotate) || { #[cfg(feature = "brick")] { matches!(self.model, Some(Model::Brick(_))) } #[cfg(not(feature = "brick"))] { false } }
     }
 
     /// The Snapdragon 8 Gen 2 handhelds (Adreno 740).
@@ -597,6 +601,31 @@ pub fn wifi_or<'a>(wifi: &'a str, none: &'a str) -> &'a str {
     if no_wifi_chip() { none } else { wifi }
 }
 
+/// Below this much memory (`MemTotal`, KiB) a Pocket counts as a 1 GB board (H700, RK3326, Brick, RG DS Plus, the 1 GB
+/// RK3566s): one shows about 0.9 GB, a 2 GB board about 1.9 GB. No swap on any of them.
+pub const SMALL_MEMORY_KB: u64 = 1536 << 10;
+
+/// This Pocket's memory in KiB from sysinfo(2) (what `/proc/meminfo` calls `MemTotal`), asked once; None when unknown.
+pub fn mem_total_kb() -> Option<u64> {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    static TOTAL: OnceLock<Option<u64>> = OnceLock::new();
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    return None;
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    *TOTAL.get_or_init(|| {
+        // SAFETY: a plain C struct of numbers, all zero is a valid value.
+        let mut info: libc::sysinfo = unsafe { std::mem::zeroed() };
+        // SAFETY: sysinfo(2) fills the struct it is given and touches nothing else.
+        let ok = unsafe { libc::sysinfo(&mut info) } == 0;
+        ok.then(|| info.totalram as u64 * info.mem_unit.max(1) as u64 / 1024).filter(|kb| *kb > 0)
+    })
+}
+
+/// A Pocket with about 1 GB of memory ([`SMALL_MEMORY_KB`]); unknown: no.
+pub fn small_memory() -> bool {
+    mem_total_kb().is_some_and(|kb| kb < SMALL_MEMORY_KB)
+}
+
 /// This device and its Wi-Fi capability, read once at startup.
 pub fn current() -> &'static Device {
     DEVICE.get_or_init(|| {
@@ -648,7 +677,9 @@ pub const ANDROID_HIDES: &[&str] = &["leds", "haptics", "sync", "tailscale", "to
     // reads it from this view's settings and the BIOS from its private folder (`boot_screen`, `document_library::player_bios`).
     "zoom_pause", "over_game", "remember_quit", "quit_without_saving", "pixel_path", "pixel_path_live", "run_ahead",
     // The photo moment over the game is pocket-core's GL overlay (`album_eject`): Photos of big moments has no Also in play there.
-    "moment_in_play"];
+    "moment_in_play",
+    // Cartridge mode: one storage, no second card, and Android powers itself off (`cartridge`).
+    "cartridge"];
 
 pub use crate::option_table::{game_setting_out_in, ANDROID_PLAYER_SETTINGS};
 
@@ -1039,6 +1070,15 @@ mod tests {
         assert!(from_override("odin2mini").screen_off_only() && from_override("odin2mini").is_sm8550());
     }
 
+    /// The RG Rotate alpha: suspend on its 7.1 kernel is unproven (gate B6), so sleep is the screen off, as on the RG556 (a real
+    /// suspend that does not come back would leave a player with a dark handheld and a flat battery).
+    #[test]
+    fn the_rg_rotate_sleeps_with_the_screen_off_only() {
+        assert!(from_override("rgrotate").screen_off_only());
+        assert!(from_override("rg556").screen_off_only());
+        assert!(!from_override("miniv2").screen_off_only());
+    }
+
     #[test]
     fn classic_has_touch_and_safe_cooling_without_stick_lights() {
         let d = identify("Retroid Pocket Classic Rev Q\0", b"retroid,pocket-classic\0qcom,sm4450\0");
@@ -1182,6 +1222,8 @@ mod tests {
         assert!(Model::Rg556.fixed_audio_quantum() && !Model::H700(&H700_BOARDS[0]).fixed_audio_quantum() && !Model::MiniV2.fixed_audio_quantum());
         assert!(Model::Rg556.large_audio_quantum() && Model::H700(&H700_BOARDS[0]).large_audio_quantum());
         assert!(!Model::MiniV2.large_audio_quantum() && !Model::Pocket5.large_audio_quantum(), "the Snapdragons keep the short cycle");
+        // The RG Rotate (Unisoc AGDSP like the RG556): the long cycle until measured, but its quantum may change (not fixed).
+        assert!(Model::RgRotate.large_audio_quantum() && !Model::RgRotate.fixed_audio_quantum());
         assert!(!d.android_beside());
         assert_eq!(d.prompt_style(), crate::button_prompts::PromptStyle::Nintendo, "Anbernic: plain letters");
         assert_eq!(d.about_line().as_deref(), Some("Anbernic RG556 (experimental)"));
@@ -1195,7 +1237,8 @@ mod tests {
         assert_eq!(d.model, Some(Model::RgRotate));
         assert_eq!(from_override("rgrotate").model, Some(Model::RgRotate));
         assert_eq!(identify("", b"sprd,ums512-1h10\0sprd,ums512\0").model, None, "another T618 board stays unknown");
-        assert!(d.experimental() && !Model::RgRotate.played_on() && !d.screen_off_only() && !d.is_sm8550());
+        // Sleep is the screen off only until suspend on its 7.1 kernel is proven (alpha gate B6, lead 2026-12-02).
+        assert!(d.experimental() && !Model::RgRotate.played_on() && d.screen_off_only() && !d.is_sm8550());
         assert_eq!((d.screen(), d.panel_size()), ((720, 720), (720, 720)));
         assert!(d.has_touch() && d.has_wifi() && !d.has_sticks() && !d.has_fan() && !d.android_beside());
         assert!(!Model::RgRotate.small_chip());

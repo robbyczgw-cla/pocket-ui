@@ -233,6 +233,24 @@ and `bench` / `ra` next to it (see the header of `scripts/syscheck.sh`), then se
   (start it before the game, then `echo "press A 150" > /tmp/vpad.cmd`). Stop it before restarting
   pocket-ui, which would otherwise read it as a second pad.
 
+### Slot saves beside the game
+
+A slot save (pause menu Save, the save shortcut) takes the core's state on the game thread (`retro_serialize` has to
+run there) and hands it to `StateWriter` (`src/state_writer.rs`), whose thread writes the preview picture and the state
+(`state_file::write`: temporary file, `fsync`, rename, folder `fsync`). The game goes on meanwhile: on the TrimUI Brick
+the card write of a 16 MB N64 state took 2.4 s and of a 40 MB PSP state 10 s (deep test 29.11.2026). "Saved to slot n"
+comes when the state is on the card. A newer save to the same slot drops one still waiting and queues last; at most one waits
+beside the one being written. Every Load, the exit, sleep (`autosave`) and switch saves wait for pending writes first, so a
+slot is never read or left behind half-way; each write that lands while they wait counts as progress for the stall
+guard, and a Load whose slot failed to save stops with "Couldn't save slot n" instead of loading the older state. Before load goes the same way: every Load takes the running state on the game
+thread first (no Load without it; none taken, the Load is refused as before), keeps it in pocket-core's memory and hands
+it to the writer, then loads; a Load right after a Save no longer holds the game for that write too (Brick 30.11.2026:
+PSP up to 14.5 s, 5-10 s of it Before load). Until the card has it, and for the rest of the session if the write failed,
+Load → Before load reads the copy in memory; the pause menu lists Before load while it is on its way (`PENDING_MARK`).
+Before load lives only for the session (cleared at the start and at Quit), so the memory copy is as good as the file.
+The exit state stays written on the game thread.
+Measure: `cargo test --lib state_writer::tests::measure -- --ignored --nocapture`.
+
 ### When a save can't be written
 
 `SaveWriter` (`src/save_writer.rs`) keeps the outcome of the newest write of each file (`.srm`, `.rtc`). A failed one
@@ -500,7 +518,7 @@ Everything below is chosen in pocket-ui's pause menu (HOME tap) and applied to t
 
 **Save slots** (`src/slots.rs`). Eight per game plus the auto-resume state, in `/storage/roms/savestates/<system>/`:
 `<game>.pstate` (slot 1, the file that always existed), `.pstate1` … `.pstate7` (slots 2 to 8), each with a `.png`
-preview, `<game>.pstate.auto.z` and `<game>.pstate.undo` ("Before load", written before every Load and dropped at
+preview, `<game>.pstate.auto.z` and `<game>.pstate.undo` ("Before load", taken before every Load, written by the writer thread, and dropped at
 quit; `src/states.rs`). Save and Load share one slot; Left/Right on either row steps through them, the
 preview and a row of eight dots (filled = has a state) follow. The slot last used is remembered per game in
 `<data>/slots/<system>/<game>`, so the menu and the hotkeys always agree. Commands: `save [n]`, `load [n]`, `slot n`
@@ -1481,6 +1499,23 @@ keeps 2x (`mode7_hd::offer`). The SM8550's 3x is still an estimate. Original's p
 heavier HD runs have none, looks like the CPU clocking down under the light load (a finding for the player's pacing, not for
 Mode 7). The card (Linux, bsnes-hd with its threads) is still to be measured. Retro Game Corps' widescreen guide (2023): 2x
 slowed down on the AYN Odin (SD845) and the Retroid Pocket 3+ under Android RetroArch.
+
+## armGBA (2026-12-01, `src/armgba.rs`)
+
+pocket-ui's own armGBA (`scripts/build-armgba.sh`, `scripts/armgba-files.sh`): armGBA v2.1.1 by MagnominusGit
+(a70182a, GPL-2.0-or-later, with mGBA-derived MPL-2.0 and SameBoy-derived MIT parts) as an optional GBA, Game Boy and Game Boy
+Color core. Built with zig 0.17.0 through `scripts/brick-build-cores.sh` (CMake target `armgba_libretro`,
+`-DARMGBA_JIT=ON -DARMGBA_SDL=OFF`, no Armulators submodule) for glibc 2.17, so one build serves every ROCKNIX package and
+image, the Brick's card and dArkOS; zlib 1.3.1 (pinned) is linked in statically. The recompiler's `__builtin___clear_cache`
+is replaced by `scripts/brick-clear-cache.h`, as for PicoDrive and DSperate (zig's does not sync the instruction cache on
+aarch64-linux). 1.45 MB, needs only libc, libm and libpthread, the same bytes from two fresh work folders. It lies in `cores/`
+beside the programs (`armgba::BUNDLED`, `POCKETUI_ARMGBA_CORE` for tests) in every ROCKNIX package, image and app update
+(`--armgba BUILD_DIR`; the builders refuse a pocket-ui that names the bundled path without it), in `app/cores/` on the Brick's
+card and in `app/bin/cores/` of the dArkOS port (`ARMGBA_DIR`). Not yet started on a handheld.
+armGBA starts any file it is given and draws a white picture forever for a blank one (a copy of zeros, Android device
+check 01.12.2026), where mGBA refuses it: `Core::load` refuses a blank file for armGBA (`armgba::is_blank`: empty, or only
+zeros or only 0xFF in its first and last 512 bytes) before the core sees it, so both say the game couldn't start. No
+header rule of ours: armGBA reads more than mGBA (link pair files, Mega Duck, Xploder carts, patches it applies itself).
 
 ## Dreamcast widescreen (2026-11-26, `src/dc_widescreen.rs`)
 

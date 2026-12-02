@@ -460,6 +460,32 @@ pub struct Input {
     pub h700: bool,
     /// Names, checksums and the player's games, to find one game in several versions ([`Versions`]).
     pub versions: Versions,
+    /// This handheld's own start check for a BIOS, where it asks for less than `hostsys` accepts ([`start_bios_here`]).
+    pub start_bios: StartBios,
+}
+
+/// A start's BIOS check: the message the start gives and the files it opens, for a system it refuses to start.
+#[cfg(not(all(target_os = "android", not(feature = "handheld"))))]
+pub type StartBios = fn(&str, &Path) -> Option<(String, &'static [&'static str])>;
+
+/// The BIOS check of this handheld's start: the Brick's own (`brick_profile::start_bios`: PC Engine CD wants
+/// syscard3.pce there, where ROCKNIX takes any System Card), else none beyond `hostsys`.
+#[cfg(not(all(target_os = "android", not(feature = "handheld"))))]
+pub fn start_bios_here() -> StartBios {
+    #[cfg(feature = "brick")]
+    {
+        crate::brick_profile::start_bios
+    }
+    #[cfg(not(feature = "brick"))]
+    {
+        no_start_bios
+    }
+}
+
+/// No start check beyond `hostsys`'s.
+#[cfg(not(all(target_os = "android", not(feature = "handheld"))))]
+pub fn no_start_bios(_: &str, _: &Path) -> Option<(String, &'static [&'static str])> {
+    None
 }
 
 /// Collects the findings and how far the work has come.
@@ -529,6 +555,12 @@ impl Run<'_> {
                 self.hashes(&id, line)?;
             }
             let wanted: Vec<&'static str> = crate::hostsys::find(&id).map_or(Vec::new(), |s| s.bios.iter().flat_map(|b| b.files.iter().copied()).collect());
+            // The handheld's own start asks for less (the Brick's PC Engine CD: syscard3.pce only): what it refuses is
+            // missing here too, never "fine" for a game that won't start.
+            if let Some((message, files)) = (self.input.start_bios)(&id, &self.input.bios_dir) {
+                self.absent(&id, files, message, false)?;
+                continue;
+            }
             match crate::systems_grid::details(&info, &self.input.bios_dir).1 {
                 Bios::Needed { missing: Some(message), .. } => {
                     let optional = crate::hostsys::find(&id).is_some_and(|s| s.default_without_bios);
@@ -654,7 +686,10 @@ impl Run<'_> {
             if is_litter(&path) || !meta.is_file() || !files.iter().any(|k| k.size == meta.len()) {
                 continue;
             }
-            if let Some(k) = crc_of(&path, self.stop)?.and_then(|crc| known_as(files, meta.len(), crc)) {
+            // Only a file the start reads: on the Brick a good syscard2.pce is no PC Engine CD BIOS (Sol 02.12.2026: it
+            // said "Rename syscard2.pce to syscard2.pce").
+            let read = |k: &&Known| wanted.iter().any(|w| w.rsplit('/').next().is_some_and(|b| b.eq_ignore_ascii_case(k.name)));
+            if let Some(k) = crc_of(&path, self.stop)?.and_then(|crc| known_as(files, meta.len(), crc)).filter(read) {
                 return Some(Some((path, k.name.to_string())));
             }
         }
@@ -1416,7 +1451,7 @@ mod tests {
                 .map(|s| (s.id.clone(), scan(s)))
                 .filter(|(_, g)| !g.is_empty())
                 .collect();
-            Input { catalog: self.catalog.clone(), shelf, bios_dir: self.roms().join("bios"), roms: self.roms(), h700, versions: Versions::default() }
+            Input { catalog: self.catalog.clone(), shelf, bios_dir: self.roms().join("bios"), roms: self.roms(), h700, versions: Versions::default(), start_bios: no_start_bios }
         }
 
         fn report(&self) -> Report {
@@ -1542,7 +1577,7 @@ mod tests {
         let r = c.report();
         assert_eq!((r.total, r.ready, r.findings.len()), (0, 0, 0));
         // No folders at all.
-        let i = Input { catalog: Vec::new(), shelf: Vec::new(), bios_dir: c.dir.join("nope/bios"), roms: c.dir.join("nope"), h700: false, versions: Versions::default() };
+        let i = Input { catalog: Vec::new(), shelf: Vec::new(), bios_dir: c.dir.join("nope/bios"), roms: c.dir.join("nope"), h700: false, versions: Versions::default(), start_bios: no_start_bios };
         assert_eq!(check(&i, &AtomicBool::new(false), &mut |_, _, _| {}).unwrap().findings, Vec::new());
     }
 
@@ -1660,6 +1695,36 @@ mod tests {
         let r = c.report();
         assert_eq!(only(&r, Group::Bios)[0].what, "This BIOS file is empty.");
         assert_eq!(r.ready, 0);
+    }
+
+    /// Brick device check 02.12.2026: Game check took syscard2.pce (or 1, or gexpress) for PC Engine CD and said all is
+    /// well, but the Brick's start (beetle_pce_fast) opens syscard3.pce alone and refused the game. Missed before: Game
+    /// check's tests knew only `hostsys`'s list, never a handheld whose start asks for less. Now Game check asks the
+    /// Brick's own start check: every other System Card is "BIOS missing: syscard3.pce" there, and fine elsewhere.
+    #[cfg(feature = "brick")]
+    #[test]
+    fn game_check_on_the_brick_asks_for_the_bios_its_start_opens() {
+        for other in ["syscard2.pce", "syscard1.pce", "gexpress.pce"] {
+            let mut c = Card::new("pce-brick");
+            let roms = c.roms();
+            c.catalog.push(sys(&roms, "pcenginecd", "PC Engine CD", &["cue", "chd"]));
+            c.put("pcenginecd/Ys.chd", b"x");
+            c.put(&format!("bios/{other}"), &[1; 32]);
+            // ROCKNIX's start takes any System Card: no BIOS finding there.
+            let rocknix = check(&c.input(false), &AtomicBool::new(false), &mut |_, _, _| {}).unwrap();
+            assert!(only(&rocknix, Group::Bios).iter().all(|f| f.what != "PC Engine CD: BIOS missing."), "{other}: {:?}", rocknix.findings);
+            // The Brick's start: syscard3.pce or nothing.
+            let brick = Input { start_bios: |s, d| crate::brick_profile::card_missing_bios(s, d), ..c.input(false) };
+            let r = check(&brick, &AtomicBool::new(false), &mut |_, _, _| {}).unwrap();
+            let bios = only(&r, Group::Bios);
+            let missing = bios.iter().find(|f| f.what == "PC Engine CD: BIOS missing.").unwrap_or_else(|| panic!("{other}: {bios:?}"));
+            assert!(missing.todo.contains("syscard3.pce"), "{other}: names the file the start opens: {}", missing.todo);
+            assert_eq!(r.ready, 0, "{other}: the game can't start on the Brick");
+            // With syscard3.pce the Brick is fine.
+            c.put("bios/syscard3.pce", &[1; 32]);
+            let r = check(&brick, &AtomicBool::new(false), &mut |_, _, _| {}).unwrap();
+            assert!(only(&r, Group::Bios).iter().all(|f| f.what != "PC Engine CD: BIOS missing."), "{other}+syscard3: {:?}", r.findings);
+        }
     }
 
     #[test]
@@ -1948,7 +2013,7 @@ mod tests {
         let names: Vec<&str> = systems.iter().map(|s| s.name.as_str()).collect();
         assert_eq!(names.len(), 2, "two shelves: {names:?}");
         let shelf = systems.iter().map(|s| (s.name.clone(), s.games.iter().map(|g| g.path.clone()).collect())).collect();
-        let input = Input { catalog: crate::library::all_systems(&es).unwrap(), shelf, bios_dir: roms.join("bios"), roms: roms.clone(), h700: false, versions: Versions::default() };
+        let input = Input { catalog: crate::library::all_systems(&es).unwrap(), shelf, bios_dir: roms.join("bios"), roms: roms.clone(), h700: false, versions: Versions::default(), start_bios: no_start_bios };
         let r = check(&input, &AtomicBool::new(false), &mut |_, _, _| {}).unwrap();
         let mut hidden: Vec<PathBuf> = only(&r, Group::Twice).iter().filter_map(|f| f.fix.as_ref().map(|Fix::Hide(p)| p.clone())).collect();
         hidden.sort();

@@ -45,6 +45,72 @@ pub fn retro_list_w(w: i32, need: i32) -> i32 {
     (need.clamp(least, most.max(least)) + u - 1) / u * u
 }
 
+/// The main page is arranged for the 720x720 square (`type_scale::square_panel`: the RG Rotate, the RG CubeXX). The
+/// landscape arrangement (the rows at the left, a window half the screen wide in the middle of the height) left the
+/// square's lower third empty and the paused game small (the owner on the RG Rotate, 01.12.2026: "Platzausnutzung
+/// weird?"). The picture is the whole screen, square there: the rows stay at the top left, the window beside them is a
+/// square, its top on the first row's, the line under it (the owner's choice of two, 01.12.2026). The split between
+/// them is `square_split`'s (the owner's choice B, 02.12.2026). Every other canvas keeps the landscape arrangement.
+pub fn square_main(w: i32, h: i32) -> bool {
+    type_scale::square_panel(w, h)
+}
+
+/// The square's window from the room it has: `room_w` across, `room_h` down, the frame `r` round it; the inside keeps the
+/// screen's shape (`w` x `h`) and is as large as both allow. Returns the inside's width and height.
+fn square_inside(room_w: i32, room_h: i32, r: i32, w: i32, h: i32) -> (i32, i32) {
+    let iw = (room_w - 2 * r).min((room_h - 2 * r) * w / h.max(1)).max(1);
+    (iw, (iw * h / w.max(1)).max(1))
+}
+
+/// The room under the main page's window for its slots and the line under it (two lines), before the hints.
+fn note_tail() -> i32 {
+    48 + 34 + type_scale::line(SMALL, 8) + type_scale::px(SMALL) as i32 / 3 + 12
+}
+
+/// The square's picture inside its frame: 53 % of the screen's width (`square_split`).
+const SQUARE_PICTURE: i32 = 53;
+/// The rows' type on the square, in hundredths of the design's size: at most the 1280x720 pause menu's for the same
+/// lines of screen (its 46 px of 720 lines; the square's 1440 lines are 720 of the panel: twice the design), at least
+/// `SQUARE_LEAST_TYPE` (the room's 1.3 was too small: the owner on the 0.8.2 video, 02.12.2026).
+const SQUARE_MOST_TYPE: i32 = 200;
+const SQUARE_LEAST_TYPE: i32 = 165;
+/// The least the square's picture gives up for the rows' type (`square_split`): 40 % of the width. Past that the type
+/// steps down again, to the room's 1.3 at the least (a name still wider is fitted, as before).
+const SQUARE_LEAST_PICTURE: i32 = 40;
+
+/// The split of the square (`square_main`) between the rows and the window (the owner on the 0.8.2 video, 02.12.2026:
+/// the picture huge beside rows in three tenths of the screen, their type almost too small; his choice B of five): the
+/// window's picture `SQUARE_PICTURE` of the width, the rows the largest type from `SQUARE_MOST_TYPE` down that leaves
+/// every name whole beside it. Where even `SQUARE_LEAST_TYPE` is too wide (German, Spanish), the window gives up width,
+/// down to `SQUARE_LEAST_PICTURE`, before the type steps down further. Their values don't count (a long one is fitted, as beside every window): Disc's "2 of 3" or a stop of
+/// Load would move the window. `lead`: from the rows' left edge to a name (Retro: the icon at twice its size, as every
+/// row on the square is taller than 80), `tail`: from a name's end to the column's right edge. Returns the rows' type
+/// factor (for `type_scale::panel`) and their width.
+fn square_split(text: &mut Text, rows: &[MainRow], w: i32, lead: i32, tail: i32, gap: i32, r: i32) -> (f32, i32) {
+    let names = |text: &mut Text, k: i32| {
+        let _type = type_scale::panel(k as f32 / 100.0);
+        let mut need = 0;
+        for row in rows {
+            let angle_w = if row.opens { SMALL as i32 / 2 + text.width(Face::Body, FONT, ">") } else { 0 };
+            need = need.max(text.width(Face::Body, FONT, &row.label) + angle_w);
+        }
+        lead + need + tail
+    };
+    let room = |picture: i32| w - 2 * PAD - gap - (w * picture / 100 + 2 * r);
+    let mut k = SQUARE_MOST_TYPE;
+    while k > SQUARE_LEAST_TYPE && names(text, k) > room(SQUARE_PICTURE) {
+        k -= 5;
+    }
+    if names(text, k) <= room(SQUARE_PICTURE) {
+        return (k as f32 / 100.0, room(SQUARE_PICTURE));
+    }
+    let least = (type_scale::SQUARE_PAGE * 100.0).round() as i32;
+    while k > least && names(text, k) > room(SQUARE_LEAST_PICTURE) {
+        k -= 5;
+    }
+    (k as f32 / 100.0, names(text, k).clamp(room(SQUARE_PICTURE), room(SQUARE_LEAST_PICTURE)))
+}
+
 /// First index of a scrolled window of `visible` rows that keeps `sel` inside it.
 pub fn window_start(sel: usize, visible: usize, len: usize) -> usize {
     if len <= visible {
@@ -57,10 +123,21 @@ pub fn window_start(sel: usize, visible: usize, len: usize) -> usize {
 /// The status corner (time, Wi-Fi while connected, battery) in a pill at the top right of a page; returns the pill's
 /// left edge.
 pub fn status_pill(c: &mut Canvas, text: &mut Text, corner: &Corner) -> i32 {
-    let pill = crate::status_corner::Pill { right: c.w - PAD, top: kit::header_top(c.h), h: kit::header_pill(c.h), px: SMALL, pad: BTN_PAD };
+    let pill = header_pill(c.w, c.h);
     // For tests/brick_proportions.rs: the header's band, from the top edge to where the rows may start.
     crate::shares::mark("header", 0, 0, c.w, kit::header_bottom(c.h));
     pill.paint(c, text, corner, pal().pill, pal().soft)
+}
+
+fn header_pill(w: i32, h: i32) -> crate::status_corner::Pill {
+    crate::status_corner::Pill { right: w - PAD, top: kit::header_top(h), h: kit::header_pill(h), px: SMALL, pad: BTN_PAD }
+}
+
+/// Where `status_pill` puts the pill's left edge on a canvas `w` x `h`, without painting it (`w - PAD` when nothing is
+/// shown): a line beside the title stops short of it at any page factor and text size.
+pub fn status_pill_left(w: i32, h: i32, text: &mut Text, corner: &Corner) -> i32 {
+    let pill = header_pill(w, h);
+    pill.layout(corner, |s| text.width(Face::Body, SMALL, s)).map_or(pill.right, |(_, left)| left)
 }
 
 /// The line under the main page's title while the game's saves fail: a small dot in the alert colour, then the words,
@@ -90,6 +167,71 @@ pub fn menu_note(c: &mut Canvas, text: &mut Text, note: &str, room: i32) {
     let top = c.h / 2 - (lines.len() as i32 - 1) * line_h / 2;
     for (i, line) in lines.iter().enumerate() {
         text.draw_right(c, Face::Body, SMALL, c.w - PAD - BTN_PAD, top + i as i32 * line_h, page_note(), line);
+    }
+}
+
+/// The line under the square's window (`finish_main`), in the interface's language, and its size. The lead, 02.12.2026:
+/// "played 42 / min today" tore a number from its unit under the narrower window. Whole on one line where it fits.
+/// The paused game's line (`paused_here`) stays on one line: its part after " · " ("Played 42 min today": the menu
+/// says it is paused; every language keeps the " · "), then a size or two smaller (Retro's pixel letters step down by
+/// whole pixels, about a third at a time, so that comes last). Every other line (a save's name and age, Quit's words)
+/// keeps all its words and its size, on up to three lines (Sol: "La vez anterior" went missing, and a German save's
+/// date lost its time on two): the square's window is at most 53 % wide, so its foot stands far above the hints.
+/// Never broken between a number and the word after it (`glue_numbers`).
+fn note_lines(text: &mut Text, note: &str, room: i32) -> (u32, Vec<String>) {
+    let shown = text.translated(note).to_string();
+    let fits = |text: &mut Text, px: u32, s: &str| as_is(text, |t| t.width(Face::Body, px, s)) <= room;
+    if fits(text, SMALL, &shown) {
+        return (SMALL, vec![shown]);
+    }
+    if !note.starts_with("Paused here · ") {
+        return (SMALL, as_is(text, |t| t.wrap_prose_at_most(Face::Body, SMALL, &glue_numbers(&shown), room, 3)));
+    }
+    let short = shown.split_once(" · ").map_or_else(|| shown.clone(), |(_, rest)| capitalised(rest));
+    for px in [SMALL, SMALL * 11 / 12, SMALL * 5 / 6] {
+        if fits(text, px, &short) {
+            return (px, vec![short]);
+        }
+    }
+    let px = SMALL * 5 / 6;
+    (px, as_is(text, |t| t.wrap_prose_at_most(Face::Body, px, &glue_numbers(&short), room, 2)))
+}
+
+/// `s` with its first letter a capital ("played 42 min today" standing alone).
+fn capitalised(s: &str) -> String {
+    let mut chars = s.chars();
+    chars.next().map_or_else(String::new, |first| first.to_uppercase().chain(chars).collect())
+}
+
+/// `f` with `text` painting strings as they are (already in the interface's language).
+fn as_is<R>(text: &mut Text, f: impl FnOnce(&mut Text) -> R) -> R {
+    let translating = text.translating();
+    text.set_translate(false);
+    let result = f(text);
+    text.set_translate(translating);
+    result
+}
+
+/// `s` with a no-break space after every number a word follows ("42 min", "1 h"): a line never ends between them.
+fn glue_numbers(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut prev = ' ';
+    for ch in s.chars() {
+        out.push(if ch == ' ' && prev.is_ascii_digit() { '\u{a0}' } else { ch });
+        prev = ch;
+    }
+    out
+}
+
+/// `msg` in the page's quiet colour, wrapped and centred in the box (x, y, w, h): the square's window place without a
+/// window (`square_main`).
+fn centred_lines(c: &mut Canvas, text: &mut Text, (x, y, w, h): (i32, i32, i32, i32), msg: &str, px: u32) {
+    let lines = text.wrap_prose(Face::Body, px, msg, w - 2 * BTN_PAD);
+    let line_h = type_scale::line(px, px as i32 / 3);
+    let first = y + h / 2 + type_scale::mid(px) - (lines.len() as i32 - 1) * line_h / 2;
+    for (i, line) in lines.iter().enumerate() {
+        let lw = text.width(Face::Body, px, line);
+        text.draw(c, Face::Body, px, x + (w - lw) / 2, first + i as i32 * line_h, page_note(), line);
     }
 }
 
@@ -212,6 +354,8 @@ pub struct MainOut {
     /// The line under the window: its left edge, width and first baseline, and how wide it may wrap.
     note_at: Option<(i32, i32, i32, i32)>,
     list_w: i32,
+    /// The square's window place, frame included (`square_main`), with a window or without.
+    square_at: Option<(i32, i32, i32, i32)>,
 }
 
 /// The main page over a canvas the caller has darkened (the paused game behind it), up to the window's picture. Then
@@ -274,6 +418,20 @@ pub fn paint_main(c: &mut Canvas, text: &mut Text, v: &MainPage) -> MainOut {
     // Retro: its window's frame (four frame pixels above and below the rows) and a gap stay clear of the hints too;
     // six rows in Spanish Large ran into the hint bar on 1024x768.
     let frame_room = if retro { 6 * retro::U } else { 0 };
+    let square = square_main(c.w, c.h);
+    // The window's frame.
+    let r = if retro { 16 } else { 12 };
+    let u = retro::U;
+    // The square: the rows' type and width (`square_split`); their rows as much taller as their type is larger than
+    // the room's, and half of what the text size adds (`type_scale::row`). The rows are painted at that size.
+    let (rows_k, square_w) = if square {
+        let lead = if retro { 10 * u + retro::ICON * 2 + 4 * u } else { BTN_PAD };
+        square_split(text, v.rows, c.w, lead, if retro { RETRO_ROW_END } else { BTN_PAD }, if retro { RETRO_GAP } else { 40 }, r)
+    } else {
+        (type_scale::panel_factor(), 0)
+    };
+    let rows_type = square.then(|| type_scale::panel(rows_k));
+    let pill = if square { (PILL as f32 * rows_k / type_scale::SQUARE_PAGE).round() as i32 + type_scale::row(PILL, FONT) - (PILL as f32 * rows_k).round() as i32 } else { pill };
     let step = pill.min((c.h - band_top - band - below_title - 24 - frame_room) / v.rows.len().max(1) as i32);
     let top = below_title + 24;
     // Retro: the rows' window and the room its icons take before each name. The window is as wide as its longest
@@ -281,23 +439,33 @@ pub fn paint_main(c: &mut Canvas, text: &mut Text, v: &MainPage) -> MainOut {
     // least half the screen less 80 and at most what leaves the preview window a third of the screen
     // (`retro_list_w`); "Sichern & Ende" in Large ran into its frame on 640x480, "Load Where I quit" under the preview.
     // The icon two frame pixels after the bar's cursor, the name four after the icon.
-    let u = retro::U;
     let icon_k = (2 * step.min(80) / 80).max(1);
     let icon_x = pad + 10 * u;
     let text_x = if retro { icon_x + retro::ICON * icon_k + 4 * u } else { pad + BTN_PAD };
-    let list_w = if retro {
+    // The widest row: its name, its value at rest (`chips`: the longest it can show) and its angle.
+    let mut widest = |chips: bool| {
         let mut need = 0;
         for row in v.rows {
-            let rest = row.widest.clone();
-            let chip_w = rest.map_or(0, |t| SMALL as i32 / 2 + text.width(Face::Body, FONT, &t));
+            let chip_w = row.widest.as_ref().filter(|_| chips).map_or(0, |t| SMALL as i32 / 2 + text.width(Face::Body, FONT, t));
             let angle_w = if row.opens { SMALL as i32 / 2 + text.width(Face::Body, FONT, ">") } else { 0 };
             need = need.max(text.width(Face::Body, FONT, &row.label) + chip_w + angle_w);
         }
-        retro_list_w(c.w, text_x + need + RETRO_ROW_END - pad)
-    } else {
-        0
+        need
+    };
+    let list_w = match (retro, square) {
+        // The square: the rows take what `square_split` leaves them, the window the rest.
+        (_, true) => {
+            if retro { (square_w + u - 1) / u * u } else { square_w }
+        }
+        (true, false) => {
+            let need = widest(true);
+            retro_list_w(c.w, text_x + need + RETRO_ROW_END - pad)
+        }
+        (false, false) => 0,
     };
     let list_top = top - 4 * retro::U;
+    // For tests/square_pause.rs: the rows' column (as wide as the widest row needs where it is measured, else half).
+    crate::shares::mark("pause-rows", pad, top, if list_w > 0 { list_w } else { c.w / 2 - pad }, v.rows.len() as i32 * step);
     if retro {
         retro::frame(c, pad, list_top, list_w, v.rows.len() as i32 * step + 8 * u, pal().pill);
         retro::frame_lines_are_no_text(c, pad, list_top, list_w, v.rows.len() as i32 * step + 8 * u);
@@ -307,7 +475,7 @@ pub fn paint_main(c: &mut Canvas, text: &mut Text, v: &MainPage) -> MainOut {
         let y = top + i as i32 * step;
         let label_w = text.width(Face::Body, FONT, label);
         let baseline = y + step / 2 + type_scale::mid(FONT);
-        out.rows.push(Area::new(pad, y, if retro { list_w } else { c.w / 2 - pad }, step));
+        out.rows.push(Area::new(pad, y, if retro || square { list_w } else { c.w / 2 - pad }, step));
         // Save and Load show their state: the slot ("3" at rest, "‹ 3 ›" when selected), or on Load also "Auto" and
         // "Undo"; Disc the disc chosen ("1 of 3", "‹ 2 of 3 ›").
         let chip = row.chip.as_ref().map(|name| {
@@ -317,6 +485,9 @@ pub fn paint_main(c: &mut Canvas, text: &mut Text, v: &MainPage) -> MainOut {
             let room = if retro {
                 // Retro: inside the rows' window, whatever is selected (it ran under the preview, Retro clip).
                 pad + list_w - RETRO_ROW_END - (text_x + label_w + SMALL as i32 / 2)
+            } else if square {
+                // The square: inside the rows' width, whatever is selected (the window stands beside it).
+                pad + list_w - BTN_PAD - (pad + BTN_PAD + label_w + SMALL as i32 / 2)
             } else if beside {
                 c.w - pad - (c.w / 2 + 24) - 16 - (pad + BTN_PAD + label_w + SMALL as i32 / 2) - BTN_PAD
             } else {
@@ -370,27 +541,38 @@ pub fn paint_main(c: &mut Canvas, text: &mut Text, v: &MainPage) -> MainOut {
         }
     }
 
+    drop(rows_type);
+    // The square's window (`square_main`): beside the rows, its top on the first row's (Retro: on the rows' window's),
+    // as large as the room at their right and above the line allows. Its place holds the line beside the rows and
+    // Quit's words while no window shows.
+    let square_at = square.then(|| {
+        let left = pad + list_w + if retro { RETRO_GAP } else { 40 };
+        let oy = if retro { list_top } else { top };
+        let (iw, ih) = square_inside(c.w - pad - left, kit::hint_bar_top(c.h) - oy - note_tail(), r, c.w, c.h);
+        (c.w - pad - iw - 2 * r, oy, iw, ih)
+    });
+    out.square_at = square_at.map(|(x, y, iw, ih)| (x, y, iw + 2 * r, ih + 2 * r));
     // Right: a dark window, half the screen, with the save's preview or a message.
     if let Some(win) = &v.window {
         // A little lower with larger text (Settings → Text size), so the note under it keeps clear of the hints.
         let (hw, hh) = (c.w / 2, c.h / 2 - 5 * type_scale::grow(SMALL));
-        let r = if retro { 16 } else { 12 };
         // The strip borrows its height from the picture. Together they still need room for two note lines
         // before the hint pill (native 1024x768 with German/Large otherwise hides the save's age).
-        let note_tail = 48 + 34 + type_scale::line(SMALL, 8) + type_scale::px(SMALL) as i32 / 3 + 12;
-        let (top, bottom) = (kit::header_bottom(c.h) + 16, crate::kit::hint_bar_top(c.h));
-        let hh = hh.min((bottom - top - 2 * r - note_tail).max(1));
+        let note_tail = note_tail();
+        let (win_top, bottom) = (kit::header_bottom(c.h) + 16, crate::kit::hint_bar_top(c.h));
+        let hh = hh.min((bottom - win_top - 2 * r - note_tail).max(1));
         // Under the picture the slots (`app_save_media`): the slim row in the dots' 28 px, or with "Memory card in
         // the pause menu" the medium, for which the picture gives up its height but those 28 px; the note and
         // everything around stay where they were.
         // Retro: beside the rows' window, a gap of six frame pixels, as wide as that leaves.
         let hw = if retro { hw.min(c.w - pad - 2 * r - (pad + list_w + RETRO_GAP)) } else { hw };
-        let strip_h = (win.strip_h)(hw + 2 * r);
         let ox = c.w - pad - hw - 2 * r;
         let centred = (c.h - hh - 2 * r) / 2;
         // Retro: its top on the rows' window's, so the two windows line up.
         let centred = if retro { list_top } else { centred };
-        let oy = centred.min(bottom - hh - 2 * r - note_tail).max(top);
+        let oy = centred.min(bottom - hh - 2 * r - note_tail).max(win_top);
+        let (ox, oy, hw, hh) = square_at.unwrap_or((ox, oy, hw, hh));
+        let strip_h = (win.strip_h)(hw + 2 * r);
         let hh = hh + 28 - strip_h;
         if retro {
             retro::frame(c, ox, oy, hw + 2 * r, hh + 2 * r, pal().pill);
@@ -418,8 +600,9 @@ pub fn paint_main(c: &mut Canvas, text: &mut Text, v: &MainPage) -> MainOut {
         note_y += strip_h + 6;
         // Centred under the window, as wide as the screen leaves on both sides of its middle, on a second line
         // if it is wider (larger text).
-        // Retro: within the window's width (it ran to 10 px from the screen's edge).
-        let room = if retro { hw + 2 * r } else { 2 * (c.w - 8 - (ox + hw / 2 + r)) };
+        // Retro: within the window's width (it ran to 10 px from the screen's edge); the square's too, in both looks
+        // (German in Large ran to 8 px from its edge; `note_lines` shortens it instead).
+        let room = if retro || square { hw + 2 * r } else { 2 * (c.w - 8 - (ox + hw / 2 + r)) };
         out.note_at = Some((ox, hw + 2 * r, note_y, room));
     }
     out.list_w = list_w;
@@ -431,16 +614,33 @@ pub fn paint_main(c: &mut Canvas, text: &mut Text, v: &MainPage) -> MainOut {
 pub fn finish_main(c: &mut Canvas, text: &mut Text, hits: &mut HitMap, v: &MainPage, out: &MainOut) {
     let (pad, retro, list_w) = (PAD, retro::on(), out.list_w);
     if let (Some(win), Some((ox, ww, note_y, room))) = (&v.window, out.note_at) {
-        for (k, line) in text.wrap_prose_at_most(Face::Body, SMALL, &win.note, room, 2).iter().enumerate() {
-            let w = text.width(Face::Body, SMALL, line);
-            text.draw(c, Face::Body, SMALL, ox + (ww - w) / 2, note_y + k as i32 * type_scale::line(SMALL, 8), page_note(), line);
+        if out.square_at.is_some() {
+            // The square: on one line (`note_lines`); the lines are in the interface's language already.
+            let (px, lines) = note_lines(text, &win.note, room);
+            as_is(text, |text| {
+                for (k, line) in lines.iter().enumerate() {
+                    let w = text.width(Face::Body, px, line);
+                    text.draw(c, Face::Body, px, ox + (ww - w) / 2, note_y + k as i32 * type_scale::line(SMALL, 8), page_note(), line);
+                }
+            });
+        } else {
+            for (k, line) in text.wrap_prose_at_most(Face::Body, SMALL, &win.note, room, 2).iter().enumerate() {
+                let w = text.width(Face::Body, SMALL, line);
+                text.draw(c, Face::Body, SMALL, ox + (ww - w) / 2, note_y + k as i32 * type_scale::line(SMALL, 8), page_note(), line);
+            }
         }
     }
     if let Some(msg) = v.quitting {
-        text.draw_right(c, Face::Body, FONT, c.w - pad - BTN_PAD, c.h / 2, page_note(), msg);
+        match out.square_at {
+            // The square: in the window's place (it stood in the middle of a half-empty screen).
+            Some(at) if v.window.is_none() => centred_lines(c, text, at, msg, FONT),
+            _ => text.draw_right(c, Face::Body, FONT, c.w - pad - BTN_PAD, c.h / 2, page_note(), msg),
+        }
         return;
     }
-    if let Some(note) = &v.note {
+    if let (Some(note), Some(at)) = (&v.note, out.square_at) {
+        centred_lines(c, text, at, note, SMALL);
+    } else if let Some(note) = &v.note {
         let room = if retro { c.w - PAD - BTN_PAD - (pad + list_w + RETRO_GAP) } else { c.w / 2 - PAD };
         menu_note(c, text, note, room);
     }
@@ -965,5 +1165,58 @@ mod tests {
         assert_eq!(main_hints(None, true, true, true), [("START", "Quick settings"), ("SELECT", "Recent games"), ("B", "Back"), ("A", "Open")]);
         assert_eq!(main_hints(Some("Slot"), false, true, true), [("< >", "Slot"), ("SELECT", "Recent games"), ("B", "Back"), ("A", "OK")]);
         assert_eq!(main_hints(Some("Disc"), false, false, false), [("< >", "Disc"), ("B", "Back"), ("A", "OK")]);
+    }
+
+    /// The line under the square's window stays on one line in every language, look and text size, and a number never
+    /// ends a line before its unit (the lead on the 0.8.2 square pause, 02.12.2026: "played 42 / min today").
+    #[test]
+    fn the_square_s_line_under_the_picture_is_one_line_in_every_language() {
+        use crate::font_style::{for_this_thread, FontStyle, RetroLetters};
+        assert_eq!(glue_numbers("played 1 h 05 min today"), "played 1\u{a0}h 05\u{a0}min today");
+        assert_eq!(capitalised("heute 42 min gespielt"), "Heute 42 min gespielt");
+        assert_eq!(capitalised("今日已玩"), "今日已玩");
+        // The window's width on the square in B (`square_split`), Retro's frame round it: the narrowest it gets in
+        // English; German and Spanish narrow it a little more, so a tenth less.
+        let room = 1440 * SQUARE_PICTURE / 100 * 9 / 10;
+        let mut text = Text::builtin().following_font();
+        let mut bad = Vec::new();
+        for style in [FontStyle::Barlow, FontStyle::Retro] {
+            let _style = for_this_thread(style, RetroLetters::default());
+            for size in [type_scale::TextSize::Normal, type_scale::TextSize::Large] {
+                let was = type_scale::get();
+                type_scale::set(size);
+                let _square = type_scale::panel(type_scale::SQUARE_PAGE);
+                for lang in crate::i18n::Lang::ALL {
+                    let _l = crate::i18n::for_this_thread(lang);
+                    for note in [paused_here(Some(42 * 60), 300), paused_here(None, 3900)] {
+                        let (px, lines) = note_lines(&mut text, &note, room);
+                        let wide = lines.iter().map(|l| as_is(&mut text, |t| t.width(Face::Body, px, l))).max().unwrap_or(0);
+                        let torn = lines.iter().any(|l| l.trim_end().ends_with(|c: char| c.is_ascii_digit()));
+                        if lines.len() != 1 || wide > room || torn {
+                            bad.push(format!("{style:?} {size:?} {lang:?} {note:?}: {lines:?} at {px} px, {wide} of {room}"));
+                        }
+                    }
+                }
+                type_scale::set(was);
+            }
+        }
+        assert!(bad.is_empty(), "{}", bad.join("\n"));
+    }
+
+    /// A save's line under the square's window keeps every word (Sol: "La vez anterior · …" lost the save's name when
+    /// it was shortened like the paused game's line), on two or three lines where one is too narrow.
+    #[test]
+    fn the_square_s_other_lines_under_the_picture_keep_every_word() {
+        let mut text = Text::builtin().following_font();
+        text.set_translate(false);
+        let note = "Previous quit · saved on 2 December at 18:30, 3 hours ago";
+        let (px, lines) = note_lines(&mut text, note, 500);
+        assert_eq!(px, SMALL, "{lines:?}");
+        assert!(lines.len() == 2 && lines[0].starts_with("Previous quit"), "{lines:?}");
+        // Three lines where two don't hold it, the time included (Sol: German Retro Large lost "14:02").
+        let note = "Slot 1 · replaces the save from 23 October 2026, 14:02, played for 3 hours";
+        let (_, lines) = note_lines(&mut text, note, 360);
+        assert!(lines.len() == 3 && lines.iter().any(|l| l.contains("14:02")) && !lines.concat().contains('…'), "{lines:?}");
+        assert!(!lines.iter().any(|l| l.trim_end().ends_with(|c: char| c.is_ascii_digit())), "a number torn from its word: {lines:?}");
     }
 }

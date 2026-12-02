@@ -35,6 +35,9 @@ pub enum Class {
     /// so no system has a row yet (`range` is None for all of them, the core's own option stays); it is a class of its own,
     /// not the SM8250's, because its GPU is a Mali on Panfrost, not an Adreno.
     T820,
+    /// Unisoc T618 (2x Cortex-A75 + 6x Cortex-A55, Mali-G52 MC2 on Panfrost): the Anbernic RG Rotate. Not measured, so no
+    /// system has a row yet (until measured on the device), like the T820; its own class because its GPU is a far smaller Mali.
+    T618,
 }
 
 /// The chip class of a handheld, None where the row stays out.
@@ -43,6 +46,7 @@ pub fn class(model: Option<Model>) -> Option<Class> {
         Model::MiniV2 | Model::MiniV1 | Model::Pocket5 | Model::Flip2 => Some(Class::Sm8250),
         Model::Pocket6 | Model::Nova | Model::Odin2 | Model::Odin2Mini | Model::Odin2Portal => Some(Class::Sm8550),
         Model::Rg556 => Some(Class::T820),
+        Model::RgRotate => Some(Class::T618),
         _ => None,
     }
 }
@@ -239,6 +243,12 @@ mod tests {
             assert_eq!(range(Class::T820, sys), None, "T820 {sys}: not measured");
         }
         assert_eq!(crate::mode7_hd::offer(Some(Class::T820), (1920, 1080)), None);
+        // The RG Rotate's T618 likewise (until measured on the device): the core's own option stays, no Mode 7 HD.
+        assert_eq!(class(Some(Model::RgRotate)), Some(Class::T618));
+        for sys in ["n64", "psp", "dreamcast", "psx", "snes", "gba"] {
+            assert_eq!(range(Class::T618, sys), None, "T618 {sys}: not measured");
+        }
+        assert_eq!(crate::mode7_hd::offer(Some(Class::T618), (720, 720)), None);
         // Weak or unmeasured chips: no row, nothing set, whatever the system.
         let weak = [Some(Model::H700(&H700_BOARDS[0])), Some(Model::Rk3566(&RK3566_BOARDS[0])), Some(Model::RgDsPlus), Some(Model::PocketClassic), None];
         for m in weak {

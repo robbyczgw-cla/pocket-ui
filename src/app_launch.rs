@@ -28,6 +28,16 @@ pub(crate) struct Pending {
 impl App {
     pub(crate) fn queue_launch(&mut self, system: String, name: String, path: PathBuf) {
         if self.pending_launch.is_some() { return; }
+        // One game at a time, whatever plays it: a start while a game runs is refused, as one while a start is being
+        // prepared is just above. RG556 01.12.2026: a second ARMSX2 started beside the first, and the new game's resume
+        // talked to the old process over the same PINE socket. Switching games ends the running one first, through the
+        // pause menu's saving Quit (the switcher, `switch_to`); every `launch` after a game ended comes after `running` was
+        // taken (retry, options restart, the switcher's next game).
+        if let Some(run) = &self.running {
+            println!("launch refused: {} still runs ({}), not starting {}", run.path.display(), run.emulator, path.display());
+            pocket_ui::ui_sound::refuse();
+            return;
+        }
         let asked = pocket_ui::startup::clock_ms();
         if pocket_ui::startup::is_r36s_n64(&system) {
             println!("n64 launch: requested at uptime_ms={asked:.0}");
@@ -281,7 +291,8 @@ fn prepare(name: &str, game: &frozen::Game, data: &std::path::Path, kids: bool, 
     } else { frozen::at_launch(game, shown) };
     let wait = shown && !hosted && standalone::auto_states(system, emulator, core, path).is_some();
     let resumable = frozen::is_frozen(game, &frozen::resume_files(game));
-    let preview = hosted && pocket_ui::launch_picture::source(data, system, path).is_some();
+    // The core's own moments (armGBA, DSperate), as the picture is painted from them (`launch_picture::prepare_for_core`).
+    let preview = hosted && pocket_ui::launch_picture::source_for_core(data, system, path, core).is_some();
     pocket_ui::trace::step("launch frozen checked");
     if matches!(at, frozen::AtLaunch::Fresh(_)) && !hosted { standalone::skip_next_resume(); }
     // Phone games: Runs on › D-pad as RetroArch's remap for this game (`j2me_keys`).
@@ -303,7 +314,9 @@ fn prepare(name: &str, game: &frozen::Game, data: &std::path::Path, kids: bool, 
     // With PPSSPP on its own, which has Options but no session (`emu_settings::launch_emu`).
     emu_settings::launch(emu_settings::launch_emu(standalone::session().map(|s| s.emu), system, emulator, core), system, path);
     if pixel { pocket_ui::pixel_standalone::prefetch(); }
-    let env = emu_settings::launch_env(system, path);
+    let mut env = emu_settings::launch_env(system, path);
+    // The RG556's ARMSX2/Dolphin defaults, each switchable in <data>/rg556-tuning (`rg556_tuning`); nothing elsewhere.
+    if !hosted { env.extend(pocket_ui::rg556_tuning::before_start(data, system, standalone::session().map(|s| s.emu), path)); }
     pocket_ui::trace::step("launch environment ready");
     pocket_ui::on_start::note_started(data, path);
     (Outcome::Ready { at, wait, resumable, preview, env, note, controls }, keeper)

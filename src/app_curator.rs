@@ -2322,7 +2322,7 @@ fn save_states(system: &str, path: &Path) -> usize {
     let system = pocket_ui::region_pairs::own_system(system, path);
     let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or_default();
     let base = pocket_ui::slots::base(system, stem);
-    let bases = if system == "nds" { vec![base.clone(), pocket_ui::ds::state_base(&base, "dsperate")] } else { vec![base] };
+    let bases = if system == "nds" { vec![base.clone(), pocket_ui::ds::state_base(&base, "dsperate")] } else { pocket_ui::armgba::bases(system, &base) };
     let slots: usize = bases.iter().map(|base| pocket_ui::slots::filled(base).iter().filter(|f| **f).count()).sum();
     let auto = bases.iter().filter(|base| pocket_ui::state_file::exists(&pocket_ui::slots::auto_path(base))).count();
     let retroarch = pocket_ui::slots::states_dir().join(system).join(format!("{stem}.state")).exists() as usize;

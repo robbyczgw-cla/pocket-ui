@@ -463,6 +463,19 @@ builds), for Options > Picture > Mode 7 on cards whose system has no bsnes-hd of
 SameBoy by Lior Halphon (MIT). The release's `cores/bsnes-hd/` folder contains both licence texts, the corresponding
 source and the build recipe (`scripts/build-bsnes-hd.sh`). The emulator remains a separate dynamically loaded library.
 
+## Bundled armGBA
+
+The ROCKNIX packages, images and app updates, the TrimUI Brick card and the dArkOS port include armGBA by MagnominusGit
+(GPL-2.0-or-later), revision a70182ade0ff4e8eef3f0c987627739e0aa12401 (v2.1.1) from https://github.com/MagnominusGit/armGBA,
+as an optional Game Boy Advance, Game Boy and Game Boy Color emulator. As armGBA credits them, it contains code from mGBA
+by Jeffrey Pfau and contributors (MPL-2.0) and from SameBoy by Lior Halphon (MIT), and the Mega Duck laptop parts from
+Super Junior SameDuck by bbbbbr (Expat). zlib 1.3.1 by Jean-loup Gailly and Mark Adler (zlib licence, revision
+51b7f2abdade71cd9bb0e7a373ef2610ec6f9daf) is linked into it. The release's `cores/armgba/` folder contains the licence texts,
+the corresponding source of both and the build recipe (`scripts/build-armgba.sh`). The emulator remains a separate dynamically
+loaded library. pocket-ui for Android carries the same revision in its APK, built with the Android NDK as its other cores
+(`android/cores.lock.json`, `scripts/android/build-cores.py`) against Android's own zlib; Android lists its licence texts
+under Licences and its corresponding source is part of the APK's core source offer.
+
 ## Controller mapping data
 
 `assets/controllers/gamecontrollerdb.txt` is an altered subset of the Linux records from

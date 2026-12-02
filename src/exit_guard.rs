@@ -62,6 +62,14 @@ impl Progress {
         self.state.lock().unwrap().last = Instant::now();
     }
 
+    /// Slow work outside a frame finished one of its parts (a slot save reached the card while a Load waits for it):
+    /// progress as at the end of `work`, and a command queued meanwhile gets its patience from here.
+    pub fn progressed(&self) {
+        let mut s = self.state.lock().unwrap();
+        s.last = Instant::now();
+        if s.request.is_some() { s.request = Some(s.last); }
+    }
+
     pub fn request(&self) {
         let mut s = self.state.lock().unwrap();
         if !s.exiting {

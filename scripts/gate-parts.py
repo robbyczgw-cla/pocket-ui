@@ -14,6 +14,9 @@ translation lines the change touched (optional; without it a translation change 
   i18n_matrix=0|1          German/Spanish snapshot matrix
   android=0|1              the Android page tests of the library (android_02_tests, android_eject_tests); android_skip='a b' names
                            the ones this gate leaves to the nightly run
+  text_lane=0|1 why_text=<path> text_suites='a b' text_tests='x y'   visible text changed (a translation table, an Android page, a Settings page, the manual, the
+                           state lists): the Android fit tests in all three languages, the Brick text-fit cases (Smart Pro Large
+                           text) and the cheap release text checks (TEXT_LANE_TESTS) run in this gate, not first in the release's pre
 The merge gate runs every layout matrix it picks as a sample (scripts/gate.sh sets POCKETUI_TEST_QUICK: a dozen states, one size,
 the longest language, plus the states the change adds). The nightly run and the release check use GATE_FULL=1: every suite with its
 whole matrix, the time budgets alone, the timing tier, Brick and Android (docs/dev/merge-gate.md, "What runs where").
@@ -105,6 +108,21 @@ ANDROID_TESTS = ["android_02_tests", "android_eject_tests"]
 ANDROID_SOURCES = ["src/android_02_tests.rs", "src/android_phones_tests.rs", "src/android_drawer_tests.rs", "src/android_eject_tests.rs"]
 # Text and layout sources: what the text-fit suites and the Android pages both read.
 TEXT_SOURCE = re.compile(r"^(assets/fonts/|assets/i18n/(?!skip\.txt$)|src/(text|textfit|type_scale|font|letters|name_lines|kit|layouts|scaled_layout|wiki_text|auto_texts|i18n)|tests/i18n)")
+# Visible text (30.11.2026: one feature's new strings went red 5 times, twice only in the release's pre stage, ~50 min each:
+# the Spanish Android switch cut on a phone, a new snapshot state without its page name). New UI text needs a German line (a
+# gate check), so a translation table catches every new or edited string literal; the Android pages and the Settings painters
+# catch new rows with old strings. A change here runs the text lane (scripts/gate.sh): the Android fit tests in en/de/es
+# (POCKETUI_TEST_ALL_LANGS), the Brick text-fit stage and TEXT_LANE_TESTS.
+TEXT_LANE = re.compile(r"^(assets/i18n/(?!skip\.txt$)[^/]+\.tsv$|docs/user/[^/]+\.md(\.inc)?$|android/src/|"
+                       r"src/android(?!_[a-z0-9_]*tests\.rs$|_(?:core_run|cores|modules|wake)\.rs$)[a-z0-9_]*\.rs$|"
+                       r"src/(app_settings_groups|settings_values|update_page|app_update_hint|app_where)\.rs$|"
+                       r"tests/(i18n-states|layout-risk-states)\.txt$)")
+# The release's text-fit checks (scripts/pre-release.sh "text-fit", #[ignore]) cheap enough for the merge gate: the state names
+# (where_states, ~25 s), the smallest panel (960x544) and the no-Wi-Fi walk. The Large-text matrix runs as its sample.
+TEXT_LANE_TESTS = ["every_snapshot_state_names_the_page_it_painted", "every_state_renders_at_960x544_without_panicking",
+                   "every_page_on_a_handheld_without_wifi",
+                   "every_language_in_large_text_on_every_panel_size_nothing_overlaps_or_runs_off_the_picture"]
+TEXT_LANE_SUITES = ["where_states", "small_screen", "no_wifi_walk", "text_size"]
 # Paths that define the gate, the build or every test: these run the complete gate.
 FULL = re.compile(r"^(Cargo\.(toml|lock)|build\.rs|rust-toolchain(\.toml)?|\.cargo/|\.config/|tests/common/|"
                   r"scripts/(gate|test-gate|test-timing)[^/]*$)")
@@ -177,6 +195,7 @@ def touches_android(name, modules):
 
 def parts(root, names):
     heavy, why_shell, shell = set(), "", 0
+    why_text, text_brick = "", 0
     brick = i18n = android = 0
     modules = android_modules(root)
     keys = changed_keys(root)
@@ -220,6 +239,11 @@ def parts(root, names):
                 heavy.add(suite)
         if BRICK.search(name):
             brick = 1
+        if TEXT_LANE.match(name) or (TEXT_SOURCE.match(name) and not name.startswith("tests/")):
+            why_text = why_text or name
+            # Text only the Android app draws never reaches the Brick's screens.
+            if not name.startswith(("android/", "src/android")):
+                text_brick = 1
     # The Brick stage follows Brick paths only (14.11., both test audits: 30 % of all merge-gate seconds, in 74 % of the gates). A
     # font, a layout source, a translation or the manual leave it to the nightly run and the release check; an overlong text on the
     # Brick's screens is found there, before any release. `cargo check --features brick` stays in every gate (compile-first).
@@ -229,11 +253,20 @@ def parts(root, names):
         # the timing tier stay with the nightly run.
         return {"tier": "full", "heavy": " ".join(sorted(present & set(HEAVY))), "skip": " ".join(sorted(present & set(BUDGET))),
                 "nightly_tests": " ".join(NIGHTLY_TESTS), "shell_tests": shell, "why_shell": why_shell,
-                "brick_full": 1, "brick_text": 1, "i18n_matrix": 1, "android": 1, "android_skip": ""}
+                "brick_full": 1, "brick_text": 1, "i18n_matrix": 1, "android": 1, "android_skip": "",
+                "text_lane": 1 if why_text else 0, "why_text": why_text,
+                "text_suites": " ".join(sorted(present & set(TEXT_LANE_SUITES))) if why_text else "",
+                "text_tests": " ".join(TEXT_LANE_TESTS) if why_text else ""}
+    # The text lane runs the Brick's text-fit cases (Smart Pro Large text, 30.11.2026) when the text can reach the Brick; the
+    # Android page tests keep their own rule above (a translation line Android never draws leaves them to the nightly run).
+    brick_text = 1 if text_brick else brick
     return {"tier": "fast", "heavy": " ".join(sorted(heavy)), "skip": " ".join(sorted(present & set(HEAVY + BUDGET) - heavy)),
             "nightly_tests": " ".join(NIGHTLY_TESTS), "shell_tests": shell, "why_shell": why_shell,
-            "brick_full": brick, "brick_text": brick, "i18n_matrix": i18n, "android": android,
-            "android_skip": "" if android else " ".join(n for n in ANDROID_TESTS)}
+            "brick_full": brick, "brick_text": brick_text, "i18n_matrix": i18n, "android": android,
+            "android_skip": "" if android else " ".join(n for n in ANDROID_TESTS),
+            "text_lane": 1 if why_text else 0, "why_text": why_text,
+            "text_suites": " ".join(sorted(present & set(TEXT_LANE_SUITES))) if why_text else "",
+            "text_tests": " ".join(TEXT_LANE_TESTS) if why_text else ""}
 
 
 if __name__ == "__main__":

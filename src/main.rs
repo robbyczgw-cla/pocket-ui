@@ -146,6 +146,7 @@ mod app_starter;
 mod app_screenscraper;
 /// Settings → Connections → USB file transfer, and a games card coming or going.
 mod app_games_card;
+mod app_cartridge;
 /// Pixel Path: the pause menu's graded chain of a game's picture and sound (docs/CURATOR.md).
 mod app_pixel_path;
 /// The pause menu at once: pocket-core paused before it is covered, its picture after the menu is up.
@@ -202,6 +203,7 @@ mod app_update_status;
 mod app_card_update;
 mod app_storage;
 // Safe mode (the rescue page) and the dialog before EmulationStation (`pocket_ui::rescue`).
+mod app_charge;
 mod app_rescue;
 // Settings → Tour and "New in this version": the feature cards outside the first start (`pocket_ui::features`).
 mod app_tour;
@@ -565,6 +567,8 @@ enum Opens {
     GameRumble,
     /// A switch, not a page: Home or the last game when the Pocket starts (`on_start`).
     OnStart,
+    /// A switch, not a page: a games card with one game starts it, Quit powers off (`App::cartridge`, `pocket_ui::cartridge`).
+    Cartridge,
     /// A switch, not a page: whether the pause menu's Quit keeps a resume point (`App::remember_quit`).
     RememberQuit,
     /// A switch, not a page: "Where was I?" after a long break (`App::remind_where`, `pocket_ui::where_was_i`).
@@ -756,6 +760,7 @@ const SETTINGS_GROUPS: [(&str, &[SettingsRow]); 8] = [
         ("Home app", Opens::HomeApp, "On: your handheld starts on the shelf, and Home in a game brings its pause menu. Android asks once."),
         (app_android_extras::SETTINGS_NAME, Opens::AndroidExtras, "Optional: more of Android with Shizuku, a one-time ADB grant or root. Nothing changes until you set it up."),
         (app_sleep_power::SETTINGS_NAME, Opens::SleepPower, "When the screen goes off and the device sleeps, and the power button."),
+        ("Cartridge mode", Opens::Cartridge, "A games card with one game starts it at power on. Quit powers off."),
         ("Battery", Opens::Battery, "Battery history, time left, what each game uses."),
         ("Time", Opens::Time, "Time zone, date and network time."),
         (app_storage::SETTINGS_NAME, Opens::Storage, "What takes up space on the SD card, and what can go."),
@@ -1302,6 +1307,10 @@ struct QuickMenu {
     achievements: Option<pocket_ui::achievements::snapshot::Snapshot>,
     /// Settings → Curator → Pixel Path is on: the menu lists it (`app_pixel_path.rs`).
     pixel_item: bool,
+    /// Cartridge mode's game (`app_cartridge`): the menu has Shelf, and Quit powers off.
+    cartridge: bool,
+    /// Shelf was chosen: the quit under way keeps the Pocket on. B on the save question before it (`QuitUnsaved`) clears it.
+    to_shelf: bool,
     /// The Pixel Path page while it is open; its reader thread ends when this drops.
     pixel: Option<pocket_ui::pixel_path_page::PixelPathPage>,
     /// Two or more controllers can play this pocket-core game: the menu lists Players (`app_players.rs`).
@@ -1459,7 +1468,7 @@ impl QuickMenu {
 
     fn items(&self) -> Vec<MainItem> {
         let base = main_items(self.hosted, self.saves, self.achievements.is_some());
-        arrange_items(base, self.earlier.is_some(), self.hosted && self.zoom_row, self.disc.is_some(), self.pixel_item, self.players_item)
+        arrange_items(base, self.earlier.is_some(), self.hosted && self.zoom_row, self.disc.is_some(), self.pixel_item, self.players_item, self.cartridge)
     }
 
     /// The selected row of the main page.
@@ -1481,9 +1490,14 @@ fn retro_icon(item: MainItem) -> pocket_ui::retro::Icon {
         MainItem::Options => Icon::Options,
         MainItem::Achievements | MainItem::Players => Icon::Playing,
         MainItem::PixelPath | MainItem::Zoom => Icon::Look,
+        MainItem::Shelf => Icon::Games,
         MainItem::Quit => Icon::Quit,
     }
 }
+
+/// Quit in cartridge mode's game (`app_cartridge`): it powers off, saving the moment where Quit saves it.
+const CARTRIDGE_QUIT_SAVES: &str = "Save & power off";
+const CARTRIDGE_QUIT: &str = "Power off";
 
 /// The rows of the pause menu's main page. Actions are matched on these, never on the label text.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -1504,6 +1518,9 @@ enum MainItem {
     Players,
     /// The frozen picture 2x or 3x as large, moved with the D-pad (`app_zoom`), pocket-core games.
     Zoom,
+    /// Cartridge mode's game only (`app_cartridge`): ends the game as Quit does and keeps the Pocket on, on the shelf
+    /// (Quit powers off there).
+    Shelf,
     /// Ends the game, with or without a new resume state (Settings > Continue where I quit, `without_saving`);
     /// in-game saves are written either way. The one Quit, as in NextUI's menu.
     Quit,
@@ -1527,6 +1544,7 @@ impl MainItem {
             MainItem::PixelPath => "Pixel Path",
             MainItem::Players => "Players",
             MainItem::Zoom => "Zoom",
+            MainItem::Shelf => "Shelf",
             MainItem::Quit => "Quit",
         }
     }
@@ -1571,7 +1589,7 @@ fn main_items(hosted: bool, saves: pocket_ui::pause_saves::Saves, achievements: 
 /// game with more than one, after Save and Load, before Options (`app_disc`); Pixel Path, when switched on in Settings,
 /// before Quit; Players, with a second controller, before Pixel Path and Quit. Android's player keeps the same order
 /// (`pause_list::order`, tests `the_main_page_is_linux_s_in_android_s_player`).
-fn arrange_items(mut items: Vec<MainItem>, earlier: bool, zoom: bool, disc: bool, pixel: bool, players: bool) -> Vec<MainItem> {
+fn arrange_items(mut items: Vec<MainItem>, earlier: bool, zoom: bool, disc: bool, pixel: bool, players: bool, shelf: bool) -> Vec<MainItem> {
     if !earlier {
         items.retain(|i| *i != MainItem::Earlier);
     }
@@ -1590,6 +1608,11 @@ fn arrange_items(mut items: Vec<MainItem>, earlier: bool, zoom: bool, disc: bool
     if players {
         let at = items.iter().position(|i| matches!(i, MainItem::PixelPath | MainItem::Quit)).unwrap_or(items.len());
         items.insert(at, MainItem::Players);
+    }
+    // Cartridge mode's game: Shelf right before Quit, which powers off there (`app_cartridge`).
+    if shelf {
+        let at = items.iter().position(|i| *i == MainItem::Quit).unwrap_or(items.len());
+        items.insert(at, MainItem::Shelf);
     }
     items
 }
@@ -1940,6 +1963,14 @@ struct App {
     /// Settings → Playing → Console boot screen (settings.json's `boot_screen`): pocket-core reads it itself at a game's start;
     /// this is the switch's state (`pocket_ui::boot_screen`).
     boot_screen: bool,
+    /// Settings → System → Cartridge mode (`pocket_ui::cartridge`, `app_cartridge`).
+    cartridge: bool,
+    /// The game cartridge mode started at power on, while it runs: its Quit powers off. None after the pause menu's
+    /// Shelf, and for every other game.
+    cartridge_run: Option<PathBuf>,
+    /// The older-saves spool's drain started after the last game (`save_history::drain_spool_in_background`): cartridge
+    /// mode's power off waits for it, so the tmpfs copy of a save it replaced is on the card first.
+    spool_drain: Option<std::thread::JoinHandle<()>>,
     /// Settings → Screen & sound → Photos of big moments (settings.json's `moment_photos`, Off unless switched on): pocket-core and the
     /// Android player read it themselves at a game's start (`pocket_ui::album`); this is the switch's state.
     moment_photos: bool,
@@ -2021,7 +2052,8 @@ impl App {
         let recents = self.recents.list.iter().enumerate().filter(|(_, r)| self.recent_visible(r)).map(|(i, _)| i);
         let mut systems = shelf::visible_systems(self.systems.iter().map(|s| s.name.as_str()), &self.hidden);
         // Shelf space: a system shows while one of its games is on the shelf; the rest are in the crate (`app_crate`).
-        systems.retain(|&s| self.systems[s].games.iter().any(|g| self.shelf_space.on_shelf(&g.path)));
+        // By series: while one of them is on no series' shelf (`app_series::on_console_shelf`).
+        systems.retain(|&s| self.systems[s].games.iter().any(|g| self.shelf_space.on_shelf(&g.path) && self.on_console_shelf(&g.path)));
         let home = Item::with_crate(Item::with_apps(Item::home(recents.take(RECENTS_ON_HOME), !self.favorite_items().is_empty(), systems), self.streaming && self.streaming_on), self.shelf_space_on());
         let home = Item::with_curator(home, self.curator_home_rows(), self.theme != Theme::Cabinet);
         // "Search" above Continue in the list looks (`app_search`); the cabinet opens it with Up on its top shelf.
@@ -2038,15 +2070,22 @@ impl App {
         if !self.systems.is_empty() {
             self.starter.looking_around = false;
         }
-        // By series: the series' shelves made again for Home (`app_series`).
-        if self.screen == Screen::Home {
+        // By series: the series' shelves made again for Home (`app_series`), and for a console's or a series' list: a game
+        // put into the crate from it leaves its series, and a series of one goes back to its console (Sol 01.12.2026; the
+        // Cabinet's shelves are those lists, its player may never pass Home). Not while the index is let go during a game
+        // (big libraries on small devices): the open series stays as it was until the index is back (Sol 01.12.2026).
+        let index_back = !self.curator.connections.index.is_empty();
+        if self.screen == Screen::Home || (index_back && matches!(self.screen, Screen::Games(_) | Screen::Series(_))) {
             self.series_before_home();
         }
         self.items = match self.screen {
             Screen::Home if self.kids_live() => self.kids_items(),
             Screen::Home if self.big_on() => self.big_items(),
             Screen::Home => self.home_items(),
-            Screen::Games(s) => (0..self.systems[s].games.len()).filter(|&g| self.shelf_space.on_shelf(&self.systems[s].games[g].path)).map(|g| Item::Game(s, g)).collect(),
+            Screen::Games(s) => (0..self.systems[s].games.len())
+                .filter(|&g| self.shelf_space.on_shelf(&self.systems[s].games[g].path) && self.on_console_shelf(&self.systems[s].games[g].path))
+                .map(|g| Item::Game(s, g))
+                .collect(),
             Screen::Favorites => self.favorite_items(),
             Screen::Crate => self.crate_items(),
             Screen::Series(i) => self.series_items(i),
@@ -2242,6 +2281,11 @@ impl App {
             return self.kids_resume(note);
         }
         let first = on_start::first_start_this_boot(&self.data_dir, pocket_ui::logs::boot_id().as_deref());
+        // Settings > System > Cartridge mode: the games card's one game, or the shelf for a held button (`app_cartridge`).
+        match self.cartridge_at_start(first, note.is_some()) {
+            app_cartridge::AtStart::Started | app_cartridge::AtStart::Shelf => return,
+            app_cartridge::AtStart::NotMine => {}
+        }
         let last = on_start::last_game(&self.data_dir);
         // The first recent game Home shows (`home_items`).
         let recent = self.recents.list.iter().find(|r| self.recent_visible(r)).cloned();
@@ -2257,6 +2301,7 @@ impl App {
         match (on_start::decide(&facts), note, recent) {
             (Decision::Resume, Some(r), _) => {
                 println!("resuming {} after power off or sleep", r.path.display());
+                self.cartridge_resumed(&r.path);
                 self.launch(r.system, r.name, r.path);
             }
             (Decision::Continue, _, Some(r)) => {
@@ -2466,6 +2511,10 @@ impl App {
         pocket_ui::h700_gba::preload();
         // Asked to stop (Quit in the menu, or the grace period ran out) is no failure.
         let quit_requested = self.menu.as_ref().is_some_and(|m| m.quitting) || self.quit.is_some();
+        // Cartridge mode (`app_cartridge`): the pause menu's Shelf, and a game that had to be signalled and didn't exit
+        // cleanly (its exit save may be lost) keep the Pocket on.
+        let to_shelf = self.menu.as_ref().is_some_and(|m| m.to_shelf);
+        let signalled = self.quit.as_ref().is_some_and(|q| q.signalled());
         // Options applied by a restart: the emulator closed after writing the resume state.
         let reapply = self
             .reapply
@@ -2503,7 +2552,13 @@ impl App {
         pocket_ui::trace::step("exit sound ready");
         self.frozen_note_session(&run);
         // An error nobody asked for: Settings > On start doesn't start this game by itself next time.
-        pocket_ui::on_start::note_ended(&self.data_dir, &run.path, !ok && !quit_requested);
+        // A standalone emulator closed by Quit often exits non-zero (ARMSX2: 1 on its second SIGTERM,
+        // `on_start::ended_failed`): not counted as failed. The log says only that (Sol review 01.12.: a hang or crash
+        // during the quit ends the same way).
+        if !ok && quit_requested {
+            println!("game exit status not ok after Quit: not counted as a failed game (ARMSX2 always ends so)");
+        }
+        pocket_ui::on_start::note_ended(&self.data_dir, &run.path, pocket_ui::on_start::ended_failed(ok, quit_requested));
         // pocket-core's reason for not starting, else a save that didn't reach the card at the end (`save_trouble`);
         // after a standalone emulator, a parked save state that couldn't go back.
         // The start's swap notice (`swap_note`) stays up through an emulator of the system's own, under its own news.
@@ -2515,6 +2570,9 @@ impl App {
         } else {
             standalone_notice.or(swap)
         };
+        // Cartridge mode: a message about this game (a save that failed) keeps the Pocket on; the switch-off's line below doesn't.
+        // The start's swap notice (an emulator stood in) is news, no trouble: it doesn't keep the Pocket on (Sol review 30.11.).
+        let to_read = self.notice.as_ref().is_some_and(|n| !self.swap_told.contains(n.text()));
         // The start resumed this game after a switch-off after sleeping: why it was off, now on the shelf.
         self.switched_off_after_game();
         // A run that failed at once never put the game on the screen (`fallback::never_started`): it is no play
@@ -2603,7 +2661,10 @@ impl App {
         // starts again to apply its options: its saves stay held until it really ends.
         if !retry && reapply.is_none() {
             #[cfg(target_os = "linux")]
-            pocket_ui::save_history::drain_spool_in_background();
+            {
+                // Cartridge mode waits for it before its power off (`app_cartridge`, Sol review 30.11.).
+                self.spool_drain = pocket_ui::save_history::drain_spool_in_background();
+            }
             self.sync_after_game(&run.path);
             // Pocket-to-Pocket sync: the saves go to the paired Pockets (`app_pocket_sync.rs`).
             self.pocket_sync_after_game();
@@ -2660,6 +2721,9 @@ impl App {
         if never_started && !retry && reapply.is_none() {
             self.begin_failed_start(&run.path, &run.system, &run.name, ran);
         }
+        // Cartridge mode: its game ended well, so the Pocket powers off (`app_cartridge`); not before the switcher's next game.
+        let ended_well = if signalled { ok } else { ok || quit_requested };
+        self.cartridge_game_ended(&run.path, app_cartridge::Ended { well: ended_well, never_started, again: retry || reapply.is_some(), to_shelf, to_read });
         if retry {
             let path = run.path.clone();
             self.launch(run.system, run.name, run.path);
@@ -2921,6 +2985,8 @@ impl App {
             emu_note: None,
             achievements,
             pixel_item,
+            cartridge: self.cartridge_in_play(),
+            to_shelf: false,
             pixel: None,
             players_item: self.players_item(),
             players: None,
@@ -2940,7 +3006,7 @@ impl App {
         // The battery in this game, from memory (`battery_games`): microseconds, no file or sysfs read.
         self.menu_battery = self.running.as_ref().and_then(|r| {
             let key = pocket_ui::battery_games::Key::new(&r.system, &r.path, &r.emulator);
-            pocket_ui::battery_history::game_left(&key).map(|l| l.line(&system_short(&self.systems, &r.system)))
+            pocket_ui::battery_history::game_left(&key).map(|l| l.line())
         });
         self.big_menu_opened();
         pocket_ui::trace::step("menu: built");
@@ -3035,7 +3101,11 @@ impl App {
             }
             return;
         }
-        let loadable = menu.saved.is_some();
+        // A first save of this slot still on its way to the card (pocket-core's writer): Load goes through, pocket-core
+        // waits for it (Sol review 30.11.).
+        let loadable = menu.saved.is_some()
+            || (menu.item() == MainItem::Load
+                && menu.states.as_ref().zip(menu.shown()).is_some_and(|(st, t)| st.target_path(t).is_some_and(pocket_ui::state_writer::pending_on_card)));
         match b {
             Button::Up | Button::Down => {
                 // Wraps like every other menu: Up from the top reaches Quit in one press.
@@ -3089,8 +3159,24 @@ impl App {
             // START is the way to the quick settings (brightness, volume, fan) from anywhere in the menu: 1 press
             // instead of 7. Not while SELECT is held: SELECT + START is pocket-core's quit.
             Button::Start if !self.pad.is_pressed(Button::Select) => self.open_quick_settings_over_game(),
+            // Cartridge mode's Shelf: Quit as it is for any game, the Pocket staying on (`app_cartridge`).
+            // The choice lives on this menu: Keep playing closes it, B on the save question clears it, Quit anyway keeps it
+            // (Sol review P2).
+            b if b == CONFIRM && menu.item() == MainItem::Shelf => {
+                menu.sel = menu.items().iter().position(|i| *i == MainItem::Quit).unwrap_or(menu.sel);
+                menu.to_shelf = true;
+                println!("cartridge mode: Shelf chosen");
+                self.menu_input(b);
+                // Quit refused (a RetroArch state still being written, Sol recheck P2): the menu stays on its main page, not
+                // quitting, and the choice is taken back. The save question keeps it until its answer.
+                if let Some(m) = self.menu.as_mut().filter(|m| !m.quitting && m.page == Page::Main) {
+                    m.to_shelf = false;
+                }
+            }
             b if b == CONFIRM => match menu.item() {
                 MainItem::Continue => self.resume_game(None),
+                // Handled above, before this match.
+                MainItem::Shelf => {}
                 MainItem::Save if fill_on && app_save_media::fills(menu) => self.begin_save_fill(),
                 MainItem::Save => self.resume_game(Some(SaveAction::Save)),
                 // From the start, Load's last stop (pocket-core).
@@ -3404,17 +3490,10 @@ impl App {
             }
             (Page::Standalone { mut sel }, b) if matches!(b, Button::Left | Button::Right) || b == CONFIRM => {
                 if let Some(set) = menu.emu_set.as_mut() {
-                    if set.is_more(sel) {
-                        if b == CONFIRM || b == Button::Right {
-                            set.open_more();
-                            sel = 0;
-                        } else {
-                            pocket_ui::ui_sound::refuse();
-                        }
-                    } else if set.is_advanced(sel) {
-                        menu.want_advanced = b == CONFIRM;
-                    } else if !set.step(sel, if b == Button::Left { -1 } else { 1 }) {
-                        pocket_ui::ui_sound::refuse();
+                    match standalone_press(set, &mut sel, b) {
+                        StandalonePress::Done => {}
+                        StandalonePress::Advanced => menu.want_advanced = true,
+                        StandalonePress::Refused => pocket_ui::ui_sound::refuse(),
                     }
                 }
                 Page::Standalone { sel }
@@ -3483,6 +3562,7 @@ impl App {
                     match target {
                         Target::Auto => "auto".to_string(),
                         Target::Undo => "undo".to_string(),
+                        Target::Prev => "prev".to_string(),
                         Target::Slot(n) => n.to_string(),
                     }
                 )),
@@ -3570,6 +3650,9 @@ impl App {
     /// game is showing: between the settings and the longest explanation of the group, so the
     /// images keep their size while the selection moves.
     fn preview_layout(&mut self, w: i32, h: i32) -> Option<preview::Layout> {
+        // At the page factor the pause menu paints it with (`paint_menu`: a wide screen's, the RG Rotate's), or the
+        // picture asked of pocket-core has another size than the box it is shown in.
+        let _wide = pocket_ui::type_scale::panel(pocket_ui::type_scale::wide_page(w, h));
         self.picture_page(w, h).map(|(_, layout)| layout)
     }
 
@@ -3670,6 +3753,8 @@ impl App {
         let item = items.get(sel).copied().unwrap_or(MainItem::Continue);
         let has_states = items.contains(&MainItem::Save);
         let quit_saves = quit_saves(menu.without_saving, menu.saves);
+        // Cartridge mode's game: Quit powers off, Shelf keeps the Pocket on (`app_cartridge`).
+        let cartridge = menu.cartridge;
         let (applying, emu_note) = (menu.applying, menu.emu_note.clone());
         // Where Save and Load can't do anything: the line that says where saving is (`pause_saves`); the Disc row.
         let (saves_line, disc) = (menu.saves.line(), menu.disc);
@@ -3729,7 +3814,12 @@ impl App {
                     _ => None,
                 };
                 // Quit says what it does: it saves the moment unless Continue where I quit is off (or there is nothing to save).
-                MainRow { label: row.shown(quit_saves).to_string(), icon: retro_icon(row), enabled, opens: row.opens_page(), chip, widest, arrows: i == sel && (steps(row) || row == MainItem::Disc) }
+                let label = match row {
+                    MainItem::Quit if cartridge && quit_saves => CARTRIDGE_QUIT_SAVES,
+                    MainItem::Quit if cartridge => CARTRIDGE_QUIT,
+                    _ => row.shown(quit_saves),
+                };
+                MainRow { label: label.to_string(), icon: retro_icon(row), enabled, opens: row.opens_page(), chip, widest, arrows: i == sel && (steps(row) || row == MainItem::Disc) }
             })
             .collect();
         // Right: a dark window, half the screen, with the save's preview or a message, the slots and a line under it.
@@ -3767,7 +3857,10 @@ impl App {
         // The emulator saves only inside the game (`pause_saves`): said where the player decides, beside Continue,
         // Options and Quit, instead of Save and Load rows that would do nothing.
         let note = match item {
+            MainItem::Shelf => Some("Quits to your shelf. Your handheld stays on.".to_string()),
             MainItem::Quit if saves_line.is_some() => saves_line.map(str::to_string),
+            MainItem::Quit if cartridge && quit_saves => Some("Powers off. The next start continues from this moment.".to_string()),
+            MainItem::Quit if cartridge => Some("Powers off. In-game saves are kept.".to_string()),
             MainItem::Quit if without_saving => Some("Doesn't save where you are. In-game saves are kept.".to_string()),
             MainItem::Quit if quit_saves => Some("Next time, A continues from this moment.".to_string()),
             MainItem::Continue | MainItem::Options => saves_line.map(str::to_string),
@@ -4229,7 +4322,7 @@ impl App {
                     Some(SettingsPage::List(sel))
                 }
                 // On or off: A, Left and Right switch it the same way (`flip_settings_switch`).
-                Opens::Haptics | Opens::GameRumble | Opens::RememberQuit | Opens::RemindWhere | Opens::ZoomInPause | Opens::LivedIn | Opens::BootScreen => {
+                Opens::Haptics | Opens::GameRumble | Opens::RememberQuit | Opens::RemindWhere | Opens::ZoomInPause | Opens::LivedIn | Opens::BootScreen | Opens::Cartridge => {
                     self.flip_settings_switch(SETTINGS[sel].1);
                     Some(SettingsPage::List(sel))
                 }
@@ -4281,6 +4374,9 @@ impl App {
                 }
                 // The first start again over Settings; it ends on Home (`finish_setup`).
                 Opens::FirstStart => {
+                    // The zone this handheld has is its owner's before the first start looks at it again (the startup's
+                    // note runs on a thread and may not be written yet): a run again re-guesses nothing.
+                    self.sys.shared_hw().keep_zone_as_chosen();
                     self.setup = Some(self.new_setup().again());
                     None
                 }
@@ -4408,7 +4504,7 @@ impl App {
                 self.step_moment_photos(matches!(b, Button::Right));
                 Some(SettingsPage::List(sel))
             }
-            (Some(SettingsPage::List(sel)), Button::Left | Button::Right) if matches!(SETTINGS[sel].1, Opens::Haptics | Opens::GameRumble | Opens::RememberQuit | Opens::RemindWhere | Opens::ZoomInPause | Opens::LivedIn | Opens::BootScreen) => {
+            (Some(SettingsPage::List(sel)), Button::Left | Button::Right) if matches!(SETTINGS[sel].1, Opens::Haptics | Opens::GameRumble | Opens::RememberQuit | Opens::RemindWhere | Opens::ZoomInPause | Opens::LivedIn | Opens::BootScreen | Opens::Cartridge) => {
                 self.flip_settings_switch(SETTINGS[sel].1);
                 Some(SettingsPage::List(sel))
             }
@@ -4790,7 +4886,14 @@ impl App {
         let samples = history.recent(now, battery::KEEP);
         let current = battery::read(&battery::dir(), now);
         let curve = pocket_ui::battery_history::curve();
-        let (headline, sub) = battery::describe(current.as_ref(), pocket_ui::battery_estimate::estimate_with(samples, now, curve.as_ref()).as_ref());
+        let gauge = pocket_ui::battery_estimate::Gauge { full_mah: pocket_ui::battery_history::full_mah(), sleep_tag: history.sleep_tag() };
+        // Plugged in or out since the newest sample (taken once a minute): the reading now decides charger or battery, so
+        // the headline never says a time left on the charger.
+        let estimate = match current.filter(|c| samples.last().is_some_and(|l| l.plugged() != c.plugged() && c.t >= l.t)) {
+            Some(c) => pocket_ui::battery_estimate::estimate_full(&[c], now, None, gauge),
+            None => pocket_ui::battery_estimate::estimate_full(samples, now, curve.as_ref(), gauge),
+        };
+        let (headline, sub) = battery::describe(current.as_ref(), estimate.as_ref());
 
         let mut x = left;
         if let Some(s) = &current {
@@ -4887,8 +4990,11 @@ impl App {
         let title_w = self.text.width(Face::Title, 50, "Manual");
         let place = format!("{} of {}   {}", self.manual.page + 1, manual::pages().len(), manual::title(manual::pages()[self.manual.page].1));
         let x = left + title_w + 36;
-        // Not under the clock and battery pill.
-        let place = self.text.fit(Face::Body, NU_SMALL, &place, c.w - pad - 260 - x);
+        // Not under the clock and battery pill: 24 px short of its left edge, as a title is (`sheet_header`). A fixed 260
+        // for the pill ran into a charging pill's "100%, charging" on the RG Rotate's larger page (Sol 01.12.2026).
+        let corner = self.status_corner();
+        let pill_left = pocket_ui::pause_page::status_pill_left(c.w, c.h, &mut self.text, &corner);
+        let place = self.text.fit(Face::Body, NU_SMALL, &place, pill_left - 24 - x);
         self.text.draw(c, Face::Body, NU_SMALL, x, pad + 56, pal().dust, &place);
         let (sel, len) = self.manual.touch_rows();
         self.hits.list(sel, len, 0.0, manual::STEP as f32);
@@ -4978,6 +5084,7 @@ impl App {
                 self.forget_shelf_row();
             }
             Opens::BootScreen => self.boot_screen = !self.boot_screen,
+            Opens::Cartridge => self.cartridge = !self.cartridge,
             _ => return,
         }
         if !matches!(opens, Opens::Haptics | Opens::GameRumble) {
@@ -5001,6 +5108,7 @@ impl App {
             zoom_in_pause: self.zoom_in_pause,
             lived_in: self.lived_in,
             boot_screen: self.boot_screen,
+            cartridge: self.cartridge,
             moment_photos: self.moment_photos,
             moment_in_play: self.moment_in_play,
             big_shelf: false,
@@ -5367,7 +5475,10 @@ impl App {
                 }
             }
             let actions_end = top + (actions.len() as i32 + 1) * r + r / 3 + if tight { 0 } else { r } + 8;
-            let step = (if tight { 36 } else { 40 }) * px as i32 / NU_SMALL as i32;
+            // The design's step, or more where the lines' letters would meet (`Text::line_step`: the square's page at Large),
+            // measured on the lines as `draw` shows them.
+            let shown: Vec<String> = lines.iter().map(|l| self.text.translated(l).to_string()).collect();
+            let step = self.text.line_step(Face::Body, px, &shown, (if tight { 36 } else { 40 }) * px as i32 / NU_SMALL as i32);
             let fit = (((pocket_ui::kit::hint_bar_top(c.h) - 30) - actions_end - 30) / step + 1).max(1) as usize;
             if lines.len() <= fit || i + 1 == layouts.len() {
                 if lines.len() > fit {
@@ -5450,6 +5561,9 @@ impl App {
         }
         self.onboarded = true;
         self.save_settings();
+        // The zone the first start left is the owner's from now on: a later run of it from Settings re-guesses nothing.
+        let hw = self.sys.shared_hw();
+        std::thread::spawn(move || hw.keep_zone_as_chosen());
         // Games may have been copied during setup.
         let mut added = 0;
         if let Ok(systems) = library::load_shown(&self.es_systems, &self.data_dir) {
@@ -5837,6 +5951,9 @@ impl App {
         }
         // Set again by whatever paints the notice this frame (Home, or `paint_notice_over_page`).
         self.notice_painted = false;
+        // A notice in front owns A and B (`app_messages::close_notice_pad`): no hint bar of the page under it promises
+        // them ("A Play" under "Press A to close."), as the bar gives way for a toast (`kit::HintsHidden`).
+        let _hints = pocket_ui::kit::HintsHidden::new(self.notice_over_page_now());
         // The cases' tap areas too: they are the Cabinet's only while this frame paints it, never under Settings.
         self.cabinet_frame_begin();
         // Cozy's way back from a game: where it is (`app_cabinet::eject_tick`).
@@ -6449,8 +6566,8 @@ impl App {
             }
             Item::System(s) => {
                 let sys = &self.systems[s];
-                // Shelf space: the games on the shelf (the rest are in the crate).
-                let n = sys.games.iter().filter(|g| self.shelf_space.on_shelf(&g.path)).count();
+                // Shelf space: the games on the shelf (the rest are in the crate); by series, those on no series' shelf.
+                let n = sys.games.iter().filter(|g| self.shelf_space.on_shelf(&g.path) && self.on_console_shelf(&g.path)).count();
                 let count = if n == 1 { "1 game".to_string() } else { format!("{n} games") };
                 (sys.fullname.clone(), sys.name.clone(), count.clone(), count)
             }
@@ -7694,13 +7811,13 @@ fn snapshot(app: &mut App, args: &[String]) {
         "controls" => Page::Controls { sel: n(0) },
         "cheats" | "cheats-more" | "cheats-only" | "cheats-empty" | "cheats-get" | "cheats-downloading" | "cheats-offline" | "cheats-unavailable" => Page::Cheats { sel: n(0) },
         "achievements-list" => Page::Achievements { sel: n(0) },
-        "ps2-options" | "gc-options" | "wii-options" | "3ds-options" | "psp-options" | "psx-options" | "n64-options" | "dreamcast-options" | "nds-options" | "gopher64-options" | "xemu-options" | "dsperate-options" | "gc-more" | "wii-more" => Page::Standalone { sel: n(0) },
+        "ps2-options" | "gc-options" | "wii-options" | "3ds-options" | "psp-options" | "psx-options" | "psx-options-1gb" | "n64-options" | "dreamcast-options" | "nds-options" | "gopher64-options" | "xemu-options" | "dsperate-options" | "supermodel-options" | "gc-more" | "wii-more" => Page::Standalone { sel: n(0) },
         _ => Page::Main,
     };
     // "slot-<save|load|auto|undo|empty>:<system>[:nocover][:card]": the same slot page for a game of that system, its
     // slim row in the medium's plastic (`app_save_media`; `:card` the full medium beside its blocks, as with Memory card
     // in the pause menu on), with a made-up cover (`:nocover` without, the console's picture in the slots).
-    let (slot_state, slot_system) = match state.split_once(':').filter(|(n, _)| matches!(*n, "slot-save" | "slot-load" | "slot-auto" | "slot-undo" | "slot-empty" | "slot-restart")) {
+    let (slot_state, slot_system) = match state.split_once(':').filter(|(n, _)| matches!(*n, "slot-save" | "slot-load" | "slot-auto" | "slot-prev" | "slot-undo" | "slot-empty" | "slot-restart")) {
         Some((n, rest)) => (n.to_string(), Some((rest.split(':').next().unwrap_or("gbc").to_string(), !rest.split(':').any(|p| p == "nocover"), rest.split(':').any(|p| p == "card")))),
         None => (state.clone(), None),
     };
@@ -7712,7 +7829,8 @@ fn snapshot(app: &mut App, args: &[String]) {
         app.save_media_snapshot(system, *cover, *card);
     }
     // Slot pages: the third slot of eight, with slots 1, 3 and 6 filled; "slot-empty" is slot 4. "slot-auto" and
-    // "slot-undo" are Load on its first two entries (the auto state, "Before load"); "slot-one" is Azahar's single slot.
+    // "slot-undo" are Load on its first two entries (the auto state, "Before load"); "slot-prev" is Load on Previous quit
+    // (filled only there, after the auto state); "slot-one" is Azahar's single slot.
     let demo_dir = tmp.join("states");
     let _ = std::fs::remove_dir_all(&demo_dir);
     let _ = std::fs::create_dir_all(&demo_dir);
@@ -7720,31 +7838,36 @@ fn snapshot(app: &mut App, args: &[String]) {
     let demo_states = StateSet {
         auto: vec![demo_dir.join("auto")],
         undo: demo_dir.join("undo"),
+        prev: demo_dir.join("prev"),
         slots: (1..=if one_slot { 1 } else { 8 }).map(|n| demo_dir.join(format!("slot{n}"))).collect(),
     };
     let mut fill = vec![demo_states.undo.clone(), demo_states.auto[0].clone()];
     fill.extend(demo_states.slots.iter().enumerate().filter(|(i, _)| [0, 2, 5].contains(i)).map(|(_, p)| p.clone()));
+    if state == "slot-prev" {
+        fill.push(demo_states.prev.clone());
+    }
     for f in fill {
         let _ = std::fs::write(&f, b"x");
     }
     let (sel, slot) = match state.as_str() {
         "achievements-menu" => (4, 0),
         "slot-save" => (1, 2),
-        "slot-load" | "slot-auto" | "slot-undo" | "slot-restart" => (2, 2),
+        "slot-load" | "slot-auto" | "slot-prev" | "slot-undo" | "slot-restart" => (2, 2),
         "slot-empty" => (2, 3),
         "slot-one" => (1, 0),
         _ => (if page == Page::Main { 3 } else { 0 }, 0),
     };
     let load_at = match state.as_str() {
         "slot-auto" => 0,
-        "slot-undo" => 1,
+        "slot-undo" | "slot-prev" => 1,
         "slot-restart" => demo_states.load_targets().len(),
         _ => slot + 2,
     };
-    let shows_state = state != "slot-restart" && slot == 2 || matches!(state.as_str(), "slot-auto" | "slot-undo" | "slot-one");
+    let shows_state = state != "slot-restart" && slot == 2 || matches!(state.as_str(), "slot-auto" | "slot-prev" | "slot-undo" | "slot-one");
     let preview = shows_state.then(|| args.get(2).and_then(|p| image::load_image(std::path::Path::new(p)))).flatten();
     let minutes = match state.as_str() {
         "slot-auto" => 42,
+        "slot-prev" => 2 * 24 * 60,
         "slot-undo" => 1,
         _ => 7,
     };
@@ -7788,6 +7911,8 @@ fn snapshot(app: &mut App, args: &[String]) {
     // "hardcore-menu", or ":hardcore" / ":hardcore-ask" after a state: RetroAchievements' Hardcore holds (`app_achievements`).
     let hard = name == "hardcore-menu" || state.split(':').any(|p| p == "hardcore");
     let hard_ask = state.split(':').any(|p| p == "hardcore-ask");
+    // ":cartridge": cartridge mode's game, with Shelf and a Quit that powers off (`app_cartridge`).
+    let cartridge = state.split(':').any(|p| p == "cartridge");
     settings.hardcore = hard;
     app.menu = Some(QuickMenu {
         sel,
@@ -7817,7 +7942,7 @@ fn snapshot(app: &mut App, args: &[String]) {
         // "ps2-options:<row>[:<step>]": a PS2, GameCube, Wii, 3DS or PSP (PPSSPP) game's options, the row's value stepped by <step>.
         emu_set: match name {
             _ if game_standalone => Some(emu_settings::Menu::demo(standalone::Emu::Armsx2, "ps2")),
-            "ps2-options" | "gc-options" | "wii-options" | "3ds-options" | "psp-options" | "psx-options" | "n64-options" | "dreamcast-options" | "nds-options" | "gopher64-options" | "xemu-options" | "dsperate-options" | "gc-more" | "wii-more" => {
+            "ps2-options" | "gc-options" | "wii-options" | "3ds-options" | "psp-options" | "psx-options" | "psx-options-1gb" | "n64-options" | "dreamcast-options" | "nds-options" | "gopher64-options" | "xemu-options" | "dsperate-options" | "supermodel-options" | "gc-more" | "wii-more" => {
                 let (emu, system) = match name {
                     "ps2-options" => (standalone::Emu::Armsx2, "ps2"),
                     "wii-options" | "wii-more" => (standalone::Emu::Dolphin, "wii"),
@@ -7830,9 +7955,11 @@ fn snapshot(app: &mut App, args: &[String]) {
                     "gopher64-options" => (standalone::Emu::OptionsOnly(standalone::OptionsOnly::Gopher64), "n64"),
                     "xemu-options" => (standalone::Emu::OptionsOnly(standalone::OptionsOnly::Xemu), "xbox"),
                     "dsperate-options" => (standalone::Emu::OptionsOnly(standalone::OptionsOnly::Dsperate), "nds"),
+                    "supermodel-options" => (standalone::Emu::OptionsOnly(standalone::OptionsOnly::Supermodel), "model3"),
                     _ => (standalone::Emu::Dolphin, "gamecube"),
                 };
-                let mut m = emu_settings::Menu::demo(emu, system);
+                // "psx-options-1gb": the PlayStation page of a 1 GB Pocket (Software and 1x only).
+                let mut m = if name == "psx-options-1gb" { emu_settings::Menu::demo_1gb() } else { emu_settings::Menu::demo(emu, system) };
                 // As the pause menu offers it (ARMSX2 and Dolphin only): Game rumble, on.
                 m.offer_game_rumble(true);
                 // "gc-more" and "wii-more": the page behind "More…".
@@ -7852,6 +7979,8 @@ fn snapshot(app: &mut App, args: &[String]) {
         // "achievements-menu" (the item selected) and "achievements-list:<row>": a made-up game's list.
         achievements: (name.starts_with("achievements-") || name == "hardcore-menu").then(|| pocket_ui::achievements::snapshot::Snapshot { hardcore: hard, ..app_achievements::demo_snapshot() }),
         pixel_item: false,
+        cartridge,
+        to_shelf: false,
         pixel: None,
         players_item: false,
         players: None,
@@ -10196,6 +10325,18 @@ fn main() {
             }
             app_rescue::run(data_dir);
         }
+        // The charge screen (`charge_screen`, docs/CHARGE-SCREEN.md): the bootloader started the device only for the
+        // charger. Its own small app, as safe mode, before anything else is read or started.
+        let snap = args.iter().position(|a| a == "--snapshot").map(|i| &args[i + 1..]);
+        let charge_snap = snap.and_then(|s| s.first()).is_some_and(|st| st == "charge" || st.starts_with("charge:"));
+        if charge_snap || (snap.is_none() && !pocket_ui::device::android_profile() && pocket_ui::charge_screen::wanted_now()) {
+            let data_dir = PathBuf::from(std::env::var("POCKETUI_DATA").unwrap_or_else(|_| "/storage/.config/pocket-ui".into()));
+            pocket_ui::i18n::set(pocket_ui::settings::language(&data_dir));
+            match snap {
+                Some(s) if charge_snap => return app_charge::snapshot(s),
+                _ => app_charge::run(data_dir),
+            }
+        }
     }
     #[cfg(target_os = "linux")]
     if !std::env::args().any(|a| a == "--snapshot") {
@@ -10262,7 +10403,12 @@ fn main() {
         let (es_systems, data_dir) = (es_systems.clone(), data_dir.clone());
         std::thread::spawn(move || {
             let t0 = Instant::now();
-            let loaded = pocket_ui::library_cache::start(&data_dir, std::path::Path::new(&es_systems));
+            // Cartridge mode with a games card in: the card as it is now, not the list of the last start (`cartridge`).
+            let loaded = if pocket_ui::cartridge::fresh_list_at_start(&data_dir) {
+                pocket_ui::library_cache::start_fresh(&data_dir, std::path::Path::new(&es_systems))
+            } else {
+                pocket_ui::library_cache::start(&data_dir, std::path::Path::new(&es_systems))
+            };
             if let Ok(start) = &loaded {
                 let (systems, from) = (start.systems(), if matches!(start, pocket_ui::library_cache::Start::Cached { .. }) { "from the cache" } else { "from the folders" });
                 println!("library: {} systems, {} games, read in {:?} ({from})", systems.len(), systems.iter().map(|s| s.games.len()).sum::<usize>(), t0.elapsed());
@@ -10707,6 +10853,9 @@ fn main() {
         lived_in: settings.lived_in,
         series: app_series::SeriesUi::with_order(settings.shelf_order),
         boot_screen: settings.boot_screen,
+        cartridge: settings.cartridge,
+        cartridge_run: None,
+        spool_drain: None,
         moment_photos: settings.moment_photos,
         moment_in_play: settings.moment_in_play,
         album_since: None,
@@ -10750,6 +10899,10 @@ fn main() {
     if !app.onboarded {
         // Back at the step the last start reached (a restart or a crash in the first-start setup).
         app.setup = Some(app.new_setup().resume());
+    } else {
+        // Set up before pocket-ui noted chosen zones (ROCKNIX's own New York line): the zone it has stays the owner's.
+        let hw = app.sys.shared_hw();
+        std::thread::spawn(move || hw.keep_zone_as_chosen());
     }
     app.rebuild();
     pocket_ui::startup::mark("rebuild");
@@ -10772,6 +10925,10 @@ fn main() {
         app.library_system_list_check();
         // The look for an update file on the card, only where a journey names one (`app_card_update`).
         app.card_update_start();
+        // Cartridge mode's start, where a journey switched it on (`app_cartridge`; the rest of the real start is skipped).
+        if app.cartridge {
+            app.cartridge_at_start(true, false);
+        }
         if settings_damaged {
             app.warn(pocket_ui::settings::DAMAGED_NOTE);
         }
@@ -10948,6 +11105,68 @@ fn main() {
     #[cfg(target_os = "linux")]
     drop(h700_volume);
     std::process::exit(app.exit_code);
+}
+
+/// What a press did on a standalone emulator's options page (Options of a PS2, GameCube, Wii or 3DS game).
+#[derive(Debug, PartialEq, Eq)]
+enum StandalonePress {
+    Done,
+    /// "Advanced…": back to the game, which opens the emulator's own menu.
+    Advanced,
+    Refused,
+}
+
+/// A press on a standalone emulator's options page. "More…" and "Advanced…" show a "›", so Right opens them like A, as on
+/// every "›" row; Left there is refused (RG556 01.12.2026: Right on "Advanced…" did nothing, not even a refusal sound,
+/// and Alex never reached ARMSX2's menu). Every other row steps its value.
+fn standalone_press(set: &mut emu_settings::Menu, sel: &mut usize, b: Button) -> StandalonePress {
+    let opens = b == CONFIRM || b == Button::Right;
+    if set.is_more(*sel) {
+        if !opens {
+            return StandalonePress::Refused;
+        }
+        set.open_more();
+        *sel = 0;
+        StandalonePress::Done
+    } else if set.is_advanced(*sel) {
+        if opens { StandalonePress::Advanced } else { StandalonePress::Refused }
+    } else if set.step(*sel, if b == Button::Left { -1 } else { 1 }) {
+        StandalonePress::Done
+    } else {
+        StandalonePress::Refused
+    }
+}
+
+#[cfg(test)]
+mod standalone_press_tests {
+    use super::{emu_settings, standalone, standalone_press, Button, StandalonePress, CONFIRM};
+
+    /// Every "›" row of every standalone emulator's options opens on Right as on A; Left there is refused, never silent.
+    #[test]
+    fn right_opens_advanced_and_more_like_a_on_every_standalone_emulator() {
+        let mut seen_advanced = 0;
+        for (emu, system) in [(standalone::Emu::Armsx2, "ps2"), (standalone::Emu::Dolphin, "gamecube"), (standalone::Emu::Dolphin, "wii"), (standalone::Emu::Azahar, "3ds")] {
+            let rows = emu_settings::Menu::demo(emu, system).len();
+            for row in 0..rows {
+                let probe = emu_settings::Menu::demo(emu, system);
+                let (adv, more) = (probe.is_advanced(row), probe.is_more(row));
+                if !adv && !more {
+                    continue;
+                }
+                seen_advanced += adv as usize;
+                for b in [CONFIRM, Button::Right] {
+                    let (mut set, mut sel) = (emu_settings::Menu::demo(emu, system), row);
+                    let got = standalone_press(&mut set, &mut sel, b);
+                    let want = if adv { StandalonePress::Advanced } else { StandalonePress::Done };
+                    assert_eq!(got, want, "{system} row {row} on {b:?}");
+                }
+                let (mut set, mut sel) = (emu_settings::Menu::demo(emu, system), row);
+                assert_eq!(standalone_press(&mut set, &mut sel, Button::Left), StandalonePress::Refused, "{system} row {row} on Left");
+                assert_eq!(sel, row, "Left keeps the row");
+            }
+        }
+        assert!(seen_advanced > 0, "the demo menus have an \"Advanced…\" row");
+    }
 }
 
 #[cfg(test)]
@@ -11365,6 +11584,7 @@ mod pause_parity_tests {
         (MainItem::Zoom, "Linux only: a row of its own only with Big text or Settings → Playing → Zoom in the pause menu, settings the player hasn't; Options → Zoom is there"),
         (MainItem::PixelPath, "feature missing on Android: Pixel Path (its own pause-menu page) isn't in the player"),
         (MainItem::Players, "feature missing on Android: the player has no Players page"),
+        (MainItem::Shelf, "Linux only: cartridge mode's game (`app_cartridge`); Android has no cartridge mode"),
     ];
 
     fn android_item(i: MainItem) -> Option<pocket_ui::pause_list::Item> {
@@ -11378,7 +11598,7 @@ mod pause_parity_tests {
             MainItem::Options => Item::Options,
             MainItem::Achievements => Item::Achievements,
             MainItem::Quit => Item::Quit,
-            MainItem::Zoom | MainItem::PixelPath | MainItem::Players => return None,
+            MainItem::Zoom | MainItem::PixelPath | MainItem::Players | MainItem::Shelf => return None,
         })
     }
 
@@ -11392,7 +11612,7 @@ mod pause_parity_tests {
             for disc in [false, true] {
                 for achievements in [false, true] {
                     let at = format!("earlier {earlier}, disc {disc}, achievements {achievements}");
-                    let linux = arrange_items(main_items(true, pocket_ui::pause_saves::Saves::Slots, achievements), earlier, true, disc, true, true);
+                    let linux = arrange_items(main_items(true, pocket_ui::pause_saves::Saves::Slots, achievements), earlier, true, disc, true, true, true);
                     for (item, why) in MAIN_NOT_ON_ANDROID {
                         assert!(linux.contains(item), "{at}: {item:?} is no Linux row here");
                         assert!(why.starts_with("Linux only") || why.starts_with("feature missing on Android"), "{why}");

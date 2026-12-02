@@ -83,6 +83,8 @@ pub enum OptionsOnly {
     Xemu,
     /// Nintendo DS: DSperate on its own (`dsperate-sa`); pocket-core's `dsperate` core is another route.
     Dsperate,
+    /// Sega Model 3: Supermodel (`supermodel-sa`), whose rows pocket-ui writes into its Supermodel.ini before each start.
+    Supermodel,
 }
 
 impl Emu {
@@ -323,8 +325,8 @@ pub fn launch(system: &str, emulator: &str, core: &str, rom: &Path, data_dir: &P
     migrate(&session, data_dir);
     // A slot parked by a Save or Load that pocket-ui didn't see through (Azahar's quick slot, Dolphin's `.s00`, SOL-04)
     // goes back before anything passes through it again.
-    if let Some((quick, auto, undo)) = transit_of(&session) {
-        azahar::recover(&quick, &auto, &undo);
+    if let Some((quick, auto, undo, prev)) = transit_of(&session) {
+        azahar::recover_from(&quick, &auto, &[&undo, &prev]);
     }
     // "Before load" of a session that didn't end with a Quit is gone with it.
     clear_undo(&session);
@@ -341,14 +343,14 @@ pub fn launch(system: &str, emulator: &str, core: &str, rom: &Path, data_dir: &P
 
 /// The emulator slot our own states pass through, parked meanwhile (`azahar::park`), with the auto and undo states
 /// that pass: Azahar's quick slot, Dolphin's `.s00`. None for ARMSX2 (PINE saves by number) or without state names.
-fn transit_of(s: &Session) -> Option<(PathBuf, PathBuf, PathBuf)> {
+fn transit_of(s: &Session) -> Option<(PathBuf, PathBuf, PathBuf, PathBuf)> {
     let states = s.states()?;
     let quick = match s.emu {
         Emu::Azahar => states.slots.first()?.clone(),
         Emu::Dolphin => StateSet::dolphin_transit(&s.system, s.base.as_deref()?),
         Emu::Armsx2 | Emu::Hakux | Emu::OptionsOnly(_) => return None,
     };
-    Some((quick, states.auto.first()?.clone(), states.undo.clone()))
+    Some((quick, states.auto.first()?.clone(), states.undo.clone(), states.prev.clone()))
 }
 
 /// The game ended (by any route).
@@ -458,8 +460,12 @@ pub fn set_performance(level: &str) -> bool {
             }
         }
     }
+    // Read before the lock: the RG556 holds its GPU at the top clock at Performance (`rg556_tuning`, switchable).
+    let floor = crate::rg556_tuning::gpu_floor();
     let Ok(mut p) = POWER.lock() else { return false };
-    let ok = p.get_or_insert_with(|| Power::with_root("/", PERFORMANCE_RESTORE)).set_standalone(mode);
+    let power = p.get_or_insert_with(|| Power::with_root("/", PERFORMANCE_RESTORE));
+    power.set_gpu_floor(floor);
+    let ok = power.set_standalone(mode);
     println!("standalone: performance {level}: {}", if ok { "set" } else { "not possible here" });
     ok
 }
@@ -634,9 +640,14 @@ pub fn quit(pgid: Option<i32>, frame: Option<Image>, save: bool) {
         let Some(_turn) = turn(&s) else { return };
         let started = Instant::now();
         println!("standalone: quitting {:?}{}, at most {:?}", s.emu, if save { "" } else { " without saving" }, quit_worst_of(s.emu, save));
-        if quit_steps(s.emu, save).next() == Some(Step::SaveResume) && save_target(&s, Target::Auto) {
-            write_preview(&s, Target::Auto, frame);
-            println!("standalone: resume state written after {:?}", started.elapsed());
+        if quit_steps(s.emu, save).next() == Some(Step::SaveResume) {
+            match save_resume(&s, frame.as_ref(), Path::new(crate::freeze_guard::ARMSX2_LOG)) {
+                Resumed::Written => {
+                    write_preview(&s, Target::Auto, frame);
+                    println!("standalone: resume state written after {:?}", started.elapsed());
+                }
+                Resumed::Kept | Resumed::Failed => {}
+            }
         }
         // "Before load" ends with a Quit.
         clear_undo(&s);
@@ -651,7 +662,97 @@ pub fn quit(pgid: Option<i32>, frame: Option<Image>, save: bool) {
 pub fn save_resume_state() -> bool {
     let Some(s) = current() else { return false };
     let Some(_turn) = turn(&s) else { return false };
-    save_target(&s, Target::Auto)
+    // A stuck game keeps the Continue it had: that one is the state the next start resumes from.
+    save_resume(&s, None, Path::new(crate::freeze_guard::ARMSX2_LOG)) != Resumed::Failed
+}
+
+/// What [`save_resume`] did.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Resumed {
+    Written,
+    /// The game looked stuck: the Continue it had stays (`freeze_guard`).
+    Kept,
+    Failed,
+}
+
+/// The session whose Continue has been moved to Previous quit already (a sleep's save, then the Quit's): only the
+/// Continue the session found becomes Previous quit, never one of its own.
+static PREV_KEPT_FOR: Mutex<Option<u64>> = Mutex::new(None);
+
+/// The state the next start resumes from (Quit, sleep, an options restart), with Continue's freeze guard
+/// (`freeze_guard`): a game that looks stuck keeps the Continue it had and the shelf says so; else the new one is written
+/// and the Continue it replaced becomes Previous quit (once per session). `log`: ARMSX2's emulog. Called with the
+/// session's [`Turn`] held.
+fn save_resume(s: &Session, frame: Option<&Image>, log: &Path) -> Resumed {
+    // hakuX: RetroArch writes its states in place, so a second name (`slots::second_name`) would change with it; it keeps
+    // no Previous quit.
+    let places = s.state_path(Target::Auto).zip(s.state_path(Target::Prev)).filter(|_| s.emu != Emu::Hakux);
+    resume_guarded(s.emu, s.id, frame, log, places, || save_target(s, Target::Auto))
+}
+
+/// [`save_resume`] with the emulator's save given (`save`, true when the new Continue is on the card) and the places
+/// of Continue and Previous quit.
+fn resume_guarded(emu: Emu, id: u64, frame: Option<&Image>, log: &Path, places: Option<(PathBuf, PathBuf)>, save: impl FnOnce() -> bool) -> Resumed {
+    // Only a Continue that exists can be kept.
+    if places.as_ref().is_some_and(|(auto, _)| auto.is_file()) && stuck(emu, frame, log) {
+        crate::freeze_guard::note_kept_standalone(true);
+        return Resumed::Kept;
+    }
+    let mut kept_for = PREV_KEPT_FOR.lock().unwrap_or_else(|e| e.into_inner());
+    let staged = places.filter(|_| *kept_for != Some(id)).and_then(|(auto, prev)| stage_prev(&auto, &prev).map(|staged| (staged, prev)));
+    if !save() {
+        // The Continue and Previous quit are as they were.
+        for path in staged.iter().flat_map(|((state, picture), _)| [Some(state.clone()), picture.clone()]).flatten() {
+            let _ = std::fs::remove_file(path);
+        }
+        return Resumed::Failed;
+    }
+    crate::freeze_guard::note_kept_standalone(false);
+    *kept_for = Some(id);
+    if let Some(((state, picture), prev)) = staged {
+        match std::fs::rename(&state, &prev) {
+            Ok(()) => match picture {
+                Some(p) => { let _ = std::fs::rename(p, crate::slots::preview_path(&prev)); }
+                None => { let _ = std::fs::remove_file(crate::slots::preview_path(&prev)); }
+            },
+            Err(e) => println!("standalone: previous quit: {e}"),
+        }
+    }
+    Resumed::Written
+}
+
+/// Whether the running game looks stuck by what its emulator reports (`freeze_guard`); only ARMSX2 reports enough.
+/// `frame`: the picture the pause menu opened on (None before a sleep).
+fn stuck(emu: Emu, frame: Option<&Image>, log: &Path) -> bool {
+    if emu != Emu::Armsx2 {
+        return false;
+    }
+    let Some(text) = crate::freeze_guard::read_tail(log) else { return false };
+    let picture = crate::freeze_guard::Picture::of_image(frame);
+    let stuck = crate::freeze_guard::armsx2_stuck(&text, picture);
+    let intervals = crate::freeze_guard::intervals_since_load(&text);
+    println!("standalone: freeze guard: {} ({} PerfLog intervals since the last load, newest {:?}, picture {picture:?})",
+        if stuck { "stuck, the Continue stays" } else { "running" }, intervals.len(), intervals.last());
+    stuck
+}
+
+/// Before the save: a second name for the Continue (`auto`) beside Previous quit (`prev`), and a copy of its picture, so
+/// the save can replace both. ARMSX2, Dolphin and Azahar put a new state in place by renaming, which leaves the second
+/// name the old one. None when there is no Continue or it couldn't be kept.
+fn stage_prev(auto: &Path, prev: &Path) -> Option<(PathBuf, Option<PathBuf>)> {
+    if !auto.is_file() {
+        return None;
+    }
+    let mut staged = prev.as_os_str().to_owned();
+    staged.push(".new");
+    let staged = PathBuf::from(staged);
+    if let Err(e) = crate::slots::second_name(auto, &staged) {
+        println!("standalone: previous quit: couldn't keep {}: {e}", auto.display());
+        return None;
+    }
+    let picture = crate::slots::preview_path(&staged);
+    let picture = std::fs::copy(crate::slots::preview_path(auto), &picture).is_ok().then_some(picture);
+    Some((staged, picture))
 }
 
 /// ARMSX2's slot number of a state (`StateSet::armsx2`).
@@ -659,6 +760,7 @@ fn armsx2_slot(target: Target) -> u8 {
     match target {
         Target::Auto => crate::states::ARMSX2_AUTO,
         Target::Undo => crate::states::ARMSX2_UNDO,
+        Target::Prev => crate::states::ARMSX2_PREV,
         Target::Slot(n) => n,
     }
 }
@@ -668,6 +770,7 @@ fn hakux_slot(target: Target) -> i32 {
     match target {
         Target::Auto => crate::hakux::AUTO_SLOT,
         Target::Undo => crate::hakux::UNDO_SLOT,
+        Target::Prev => crate::hakux::PREV_SLOT,
         Target::Slot(n) => i32::from(n),
     }
 }
@@ -1341,14 +1444,21 @@ mod azahar {
 
     /// After pocket-ui stopped in the middle of a Quit save or a resume: the quick slot back in place, a
     /// resume state written meanwhile kept as such. A link of the auto or undo state (a load) just goes.
+    #[cfg(test)]
     pub(super) fn recover(quick: &Path, auto: &Path, undo: &Path) {
+        recover_from(quick, auto, &[undo]);
+    }
+
+    /// [`recover`] where a Load may also have linked one of `loads` (Before load, Previous quit) into the slot: such a
+    /// link just goes, it is no new save (Sol review 01.12.2026: Previous quit renamed over a newer Continue).
+    pub(super) fn recover_from(quick: &Path, auto: &Path, loads: &[&Path]) {
         let backup = backup_of(quick);
         if !backup.exists() {
             return;
         }
         if quick.exists() {
             // Losing either is fine for the slot: the rename below puts the parked slot over whatever stays.
-            if same_file(quick, auto) || same_file(quick, undo) {
+            if same_file(quick, auto) || loads.iter().any(|l| same_file(quick, l)) {
                 let _ = std::fs::remove_file(quick);
             } else if let Err(e) = std::fs::rename(quick, auto) {
                 eprintln!("standalone: the resume state in {} stays unnamed: {e}", quick.display());
@@ -1945,12 +2055,14 @@ pub fn save_and_close(pgid: Option<i32>, frame: Option<Image>, done: impl FnOnce
     let Some(s) = current().filter(|s| quit_plan(s.emu).first() == Some(&Step::SaveResume)) else { return done(false) };
     std::thread::spawn(move || {
         let Some(_turn) = turn(&s) else { return done(false) };
-        let saved = save_target(&s, Target::Auto);
-        if saved {
+        // As Quit: a stuck game restarts from the Continue it had (with the new settings), the shelf says so later.
+        let saved = save_resume(&s, frame.as_ref(), Path::new(crate::freeze_guard::ARMSX2_LOG));
+        if saved == Resumed::Written {
             write_preview(&s, Target::Auto, frame);
         }
-        done(saved);
-        if saved {
+        let restart = saved != Resumed::Failed;
+        done(restart);
+        if restart {
             close(s.emu, pgid);
         }
     });
@@ -1985,14 +2097,16 @@ mod guest {
             }
         }
 
-        /// Start of the emulator's process name (`comm`; `/usr/bin/cemu`, `/usr/bin/rpcs3-sa`, `/usr/bin/vita3k-sa`).
+        /// Start of the emulator's process name (`comm`; `/usr/bin/cemu`, `/usr/bin/rpcs3-sa`, `/usr/bin/vita3k-sa`). Vita3K:
+        /// both ROCKNIX builds, `vita3k-sa` and Vita3K+ `vita3kplus-sa` (psvita's default from ROCKNIX 20261201), so the
+        /// performance profile, `emulator_running` and Quit find either.
         pub fn process(self) -> &'static str {
             match self {
                 Guest::Cemu => "cemu",
                 Guest::Rpcs3 => "rpcs3-sa",
                 // No process of one name: `quit_port` works on the whole group.
                 Guest::Port => "",
-                Guest::Vita3k => "vita3k-sa",
+                Guest::Vita3k => "vita3k",
             }
         }
     }
@@ -2322,7 +2436,14 @@ mod tests {
         assert_eq!(Guest::detect("wiiu", "cemu"), Some(Guest::Cemu));
         assert_eq!(Guest::detect("ps3", "rpcs3"), Some(Guest::Rpcs3));
         assert_eq!(Guest::detect("psvita", "vita3k"), Some(Guest::Vita3k));
-        assert_eq!(Guest::Vita3k.process(), "vita3k-sa");
+        // ROCKNIX 20261201: Vita3K+ (`vita3kplus-sa`) is psvita's default, beside `vita3k-sa`; nothing else is taken.
+        for comm in ["vita3k-sa", "vita3kplus-sa"] {
+            assert!(process_name_matches(comm, Guest::Vita3k.process()), "{comm}");
+            assert!(emulator_running_with(|name| process_name_matches(comm, name)), "{comm} is a running emulator");
+        }
+        for comm in ["Vita3K", "start_vita3k.sh", "runemu.sh"] {
+            assert!(!process_name_matches(comm, Guest::Vita3k.process()), "{comm}");
+        }
         assert_eq!(Guest::detect("psvita", "retroarch"), None);
         assert_eq!(Guest::detect("ps3", "retroarch"), None);
         assert_eq!(Guest::detect("wii", "dolphin"), None);
@@ -2667,7 +2788,8 @@ mod tests {
             Some((
                 PathBuf::from("/storage/roms/savestates/wii/Game.iso.s00"),
                 PathBuf::from("/storage/roms/savestates/wii/Game.iso.pocket-auto"),
-                PathBuf::from("/storage/roms/savestates/wii/Game.iso.pocket-undo")
+                PathBuf::from("/storage/roms/savestates/wii/Game.iso.pocket-undo"),
+                PathBuf::from("/storage/roms/savestates/wii/Game.iso.pocket-prev")
             ))
         );
         azahar::recover(&transit, &auto, &undo);
@@ -2683,6 +2805,16 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&transit).unwrap(), "PLAYER-A");
         assert_eq!(std::fs::read_to_string(&undo).unwrap(), "UNDO");
         assert_eq!(std::fs::read_to_string(&auto).unwrap(), "AUTO-B", "the auto state is not replaced by the undo");
+        // The same while loading Previous quit (Sol review 01.12.2026): its link is no new save either.
+        let prev = transit.with_file_name("Game.iso.pocket-prev");
+        std::fs::write(&prev, "PREV").unwrap();
+        let backup = azahar::park(&transit).unwrap();
+        std::fs::hard_link(&prev, &transit).unwrap();
+        assert!(backup.is_some());
+        azahar::recover_from(&transit, &auto, &[&undo, &prev]);
+        assert_eq!(std::fs::read_to_string(&transit).unwrap(), "PLAYER-A");
+        assert_eq!(std::fs::read_to_string(&prev).unwrap(), "PREV");
+        assert_eq!(std::fs::read_to_string(&auto).unwrap(), "AUTO-B", "the Continue is not replaced by Previous quit");
     }
 
     #[test]
@@ -3196,5 +3328,71 @@ mod tests {
         // If this fails the core has been updated with save states: the pause menu then offers them (`Session::states`),
         // so the device test of docs/XBOX.md "Save states" has to be done first.
         assert!(!crate::hakux::states_supported(include_str!("../deploy/hakux/hakux_libretro.info")));
+    }
+
+    /// Continue's freeze guard against a fake ARMSX2 (RG556 01.12.2026): its save writes slot 99 as PINE's would, its
+    /// emulog says what the real one said. One test: the session marker for Previous quit is process-wide.
+    #[test]
+    fn a_stuck_armsx2_keeps_the_continue_and_a_running_one_keeps_the_previous() {
+        let dir = crate::testutil::TestDir::new("freeze-guard-armsx2");
+        let auto = dir.join("SLES-53303 (72DFC7D6).99.p2s");
+        let prev = dir.join("SLES-53303 (72DFC7D6).97.p2s");
+        let places = || Some((auto.clone(), prev.clone()));
+        let (running, hung) = (dir.join("emulog-running.txt"), dir.join("emulog-hung.txt"));
+        std::fs::write(&running, "[   32.3370] PerfLog: 41.2 fps | EE 47% GS 30% VU 20% GPU 32% | frame 1243\n[   62.6580] PerfLog: 50.0 fps | EE 48% GS 30% VU 19% GPU 33% | frame 2759\n").unwrap();
+        std::fs::write(&hung, "[    2.4603] OSD [LoadStateFromSlot]: Loaded state from slot 99.\n[   32.3054] PerfLog: 49.7 fps | EE 15% GS 2% VU 0% GPU 0% | frame 1496\n[   62.5659] PerfLog: 49.3 fps | EE 15% GS 2% VU 0% GPU 0% | frame 2989\n").unwrap();
+        let menu = Image { w: 8, h: 8, px: vec![0x00_60_70_a0; 64] };
+        // The fake emulator's Save: slot 99 gets the game as it is now.
+        // ARMSX2's save (libzip: a temporary file renamed over the slot; with BackupSavestate the old one is renamed first).
+        let saves = |what: &'static str| { let auto = auto.clone(); move || { let tmp = auto.with_extension("tmp"); std::fs::write(&tmp, what).unwrap(); std::fs::rename(&tmp, &auto).unwrap(); true } };
+        std::fs::write(&auto, "monday").unwrap();
+        std::fs::write(crate::slots::preview_path(&auto), "monday png").unwrap();
+        let _ = crate::freeze_guard::take_kept_standalone();
+
+        // Playing: the Continue it replaces is Previous quit, with its picture; a second save of the session (sleep,
+        // then Quit) leaves Previous quit as the Continue the session found.
+        assert_eq!(resume_guarded(Emu::Armsx2, 900_001, Some(&menu), &running, places(), saves("tuesday")), Resumed::Written);
+        assert_eq!(std::fs::read_to_string(&prev).unwrap(), "monday");
+        assert_eq!(std::fs::read_to_string(crate::slots::preview_path(&prev)).unwrap(), "monday png");
+        assert_eq!(resume_guarded(Emu::Armsx2, 900_001, Some(&menu), &running, places(), saves("tuesday night")), Resumed::Written);
+        assert_eq!(std::fs::read_to_string(&prev).unwrap(), "monday", "the session's own save never becomes Previous quit");
+        assert_eq!(std::fs::read_to_string(&auto).unwrap(), "tuesday night");
+        assert_eq!(crate::freeze_guard::take_kept_standalone(), None);
+
+        // Stuck (the next session loaded it and the game stood): nothing is saved, the Continue stays, the shelf says so.
+        let never = || -> bool { panic!("a stuck game's state must not be saved") };
+        assert_eq!(resume_guarded(Emu::Armsx2, 900_002, Some(&menu), &hung, places(), never), Resumed::Kept);
+        assert_eq!(std::fs::read_to_string(&auto).unwrap(), "tuesday night");
+        assert_eq!(std::fs::read_to_string(&prev).unwrap(), "monday");
+        assert_eq!(crate::freeze_guard::take_kept_standalone(), Some(crate::freeze_guard::KEPT));
+        assert_eq!(crate::freeze_guard::take_kept_standalone(), None, "once");
+        // The pause menu's picture was black (a loading screen): not judged on one signal less.
+        let black = Image { w: 8, h: 8, px: vec![0; 64] };
+        let one_interval = dir.join("emulog-one.txt");
+        std::fs::write(&one_interval, "[   32.3054] PerfLog: 49.7 fps | EE 15% GS 2% VU 0% GPU 0% | frame 1496\n").unwrap();
+        assert_eq!(resume_guarded(Emu::Armsx2, 900_003, Some(&black), &one_interval, None, || true), Resumed::Written);
+
+        // The emulator's save fails ("memory card is busy"): the Continue and Previous quit stay, nothing is left over.
+        assert_eq!(resume_guarded(Emu::Armsx2, 900_004, Some(&menu), &running, places(), || false), Resumed::Failed);
+        assert_eq!(std::fs::read_to_string(&auto).unwrap(), "tuesday night");
+        assert_eq!(std::fs::read_to_string(&prev).unwrap(), "monday");
+        let mut names: Vec<_> = std::fs::read_dir(&*dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        names.sort();
+        assert!(names.iter().all(|n| !n.contains(".new")), "{names:?}");
+        // The save goes through after that: the session's Continue moves back now, the emulator's save replaced it by a
+        // rename (a new file), so the second name kept the old one.
+        let renames = || { let auto = auto.clone(); move || { let tmp = auto.with_extension("tmp"); std::fs::write(&tmp, "thursday").unwrap(); std::fs::rename(&tmp, &auto).unwrap(); true } };
+        assert_eq!(resume_guarded(Emu::Armsx2, 900_004, Some(&menu), &running, places(), renames()), Resumed::Written);
+        assert_eq!(std::fs::read_to_string(&prev).unwrap(), "tuesday night");
+        assert_eq!(std::fs::read_to_string(&auto).unwrap(), "thursday");
+
+        // No Continue yet: there is nothing to keep, the game's state is written whatever the log says.
+        let first = dir.join("SLUS-00001 (00000000).99.p2s");
+        let first_places = Some((first.clone(), dir.join("SLUS-00001 (00000000).97.p2s")));
+        let writes = { let first = first.clone(); move || { std::fs::write(&first, "x").unwrap(); true } };
+        assert_eq!(resume_guarded(Emu::Armsx2, 900_006, Some(&menu), &hung, first_places, writes), Resumed::Written);
+
+        // Dolphin reports nothing: it is never judged, whatever the ARMSX2 log says.
+        assert_eq!(resume_guarded(Emu::Dolphin, 900_005, Some(&menu), &hung, None, || true), Resumed::Written);
     }
 }

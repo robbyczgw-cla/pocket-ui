@@ -22,6 +22,12 @@ frame. A NEON version (bit for bit the same) was tried and was not faster on the
 16.5 vs 16.4 ms at 720×720): the reduction waits on memory, reading the freshly painted canvas back, not on arithmetic.
 Less memory traffic (paint a band, halve it while it is still in the cache) would be the way to go faster.
 
+Since 01.12.2026 the CubeXX's pages and keyboard keys are 1.3 larger, as the RG Rotate's with the same panel
+(docs/DESIGN.md "The 720x720 square"): only `type_scale` sizes, the canvas stays 1440x1440 painted natively at 2:1. The
+frame bench (`POCKETUI_FRAME_BENCH=1`, the Air's aarch64 container, three runs, median) moved Settings, Screen & sound,
+Options and the pause menu by +3 to +54 µs (0.08 to 0.31 ms a frame); Home, whose code is unchanged, moved by -3 to +13 %
+between the same runs, so that is noise level. Not yet measured on the CubeXX itself.
+
 Moves through 300 games (`bench-shelf:<look>:gbc`, 240 moves), p50 / p95 in ms:
 
 | Panel | Split | Shelf | Cabinet |

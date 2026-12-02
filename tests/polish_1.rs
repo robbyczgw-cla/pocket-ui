@@ -315,6 +315,9 @@ fn every_spine_of_the_systems_shelf_has_one_kind_of_name() {
 fn a_battery_with_nothing_measured_says_only_its_percent() {
     // The pause menu's line is made of `battery_games::Left`: until a rate is measured it is the charge alone.
     use pocket_ui::battery_games::Left;
-    assert_eq!(Left::Measuring(83).line("GBA"), "83%");
-    assert!(!Left::Measuring(5).line("GBA").contains("enough play"));
+    assert_eq!(Left::Measuring(83).line(), "83%");
+    assert!(!Left::Measuring(5).line().contains("enough play"));
+    // With a measured time it is still the percent alone: the time left lives on the Battery page.
+    let time = Left::Time { secs: 3 * 3600, basis: pocket_ui::battery_games::Basis::Game, percent: 62 };
+    assert_eq!(time.line(), "62%");
 }

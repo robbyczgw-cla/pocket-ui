@@ -188,6 +188,14 @@ pub fn start(data_dir: &Path, es_systems: &Path) -> Result<Start, String> {
     library::load_shown(es_systems, data_dir).map(|systems| Start::Scanned { systems, key })
 }
 
+/// `start` without the cache: the folders as they are now, the list then written for the next start. Cartridge mode with a
+/// games card in (`cartridge::fresh_list_at_start`): a card swapped while the Pocket was off must not start the game the
+/// cache remembers.
+pub fn start_fresh(data_dir: &Path, es_systems: &Path) -> Result<Start, String> {
+    let key = enabled().then(|| Key::now(es_systems)).flatten();
+    library::load_shown(es_systems, data_dir).map(|systems| Start::Scanned { systems, key })
+}
+
 /// What reading the folders again found.
 #[derive(Debug, PartialEq)]
 pub enum Rescan {

@@ -25,6 +25,11 @@ enum Family {
     H700,
     /// The RG DS Plus's RK3568 and the RK3566 handhelds (four Cortex-A55): DS full speed on DraStic, N64/PSP/Dreamcast only some games.
     Rk3566,
+    /// The RG Rotate's Unisoc T618 (2x Cortex-A75 + 6x Cortex-A55, Mali-G52 MC2): up to Dreamcast, PSP, N64 and DS fine;
+    /// Saturn, GameCube, Wii and PS2 only some games. Public T618 lists and RG Rotate reviews (Neon,
+    /// notes/rgrotate-defaults-neon.md, 01.12.2026: Saturn 85-90 %, GameCube 60-70 % under Android, PS2 40-50 % under
+    /// AetherSX2; beebono's own T618 Dolphin config runs at 0.5x with VISkip), until measured on the device.
+    T618,
 }
 
 fn family(model: Model) -> Option<Family> {
@@ -34,9 +39,9 @@ fn family(model: Model) -> Option<Family> {
         // The R36S's Cortex-A35 is slower than the H700's A53: the same systems get the note.
         Model::H700(_) | Model::Rk3326(_) => Some(Family::H700),
         Model::RgDsPlus | Model::Rk3566(_) => Some(Family::Rk3566),
-        // The RG Rotate's T618 (2x A75 + 6x A55) and the RG556's T820 (4x A76 + 4x A55, render_scale::Class::T820) are not
-        // measured: no family yet.
-        Model::PocketClassic | Model::RgRotate | Model::Rg556 => None,
+        Model::RgRotate => Some(Family::T618),
+        // The RG556's T820 (4x A76 + 4x A55, render_scale::Class::T820) is not measured: no family yet.
+        Model::PocketClassic | Model::Rg556 => None,
         #[cfg(feature = "brick")] Model::Brick(_) => None,
     }
 }
@@ -47,6 +52,8 @@ const TABLE: &[(Family, &[&str])] = &[
     (Family::Sd8Gen2, &["ps2", "gamecube", "xbox", "ps3", "wiiu", "psvita"]),
     (Family::H700, &["n64", "psp", "dreamcast", "nds", "saturn"]),
     (Family::Rk3566, &["n64", "psp", "dreamcast", "saturn"]),
+    // No 3DS: no T618 source says how it plays (Neon's table lists it without one).
+    (Family::T618, &["saturn", "gamecube", "wii", "ps2"]),
 ];
 
 /// The note for `system` on `model` (None: an unknown handheld, a system without a caution).
@@ -95,6 +102,16 @@ mod tests {
     #[test]
     fn rg_ds_plus_gets_it_on_the_heavier_systems_but_not_on_ds() {
         assert_eq!(systems(Some(Model::RgDsPlus)), ["n64", "psp", "dreamcast", "saturn"]);
+    }
+
+    /// The RG Rotate's T618 (until measured on the device): the heavy systems of its image, not N64, PSP, Dreamcast or DS,
+    /// which public T618 lists put at nearly every game.
+    #[test]
+    fn rg_rotate_gets_it_on_saturn_and_the_big_emulators_only() {
+        assert_eq!(systems(Some(Model::RgRotate)), ["saturn", "ps2", "gamecube", "wii"]);
+        for sys in ["n64", "psp", "dreamcast", "nds", "psx", "gba"] {
+            assert_eq!(note_for(Some(Model::RgRotate), sys), None, "{sys}");
+        }
     }
 
     #[test]

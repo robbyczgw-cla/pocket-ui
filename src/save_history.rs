@@ -1877,6 +1877,11 @@ fn auto_park_moves(states_dir: &Path, system: &str, rom_stem: &str, now: u64) ->
             bases.push(dsperate);
         }
     }
+    // armGBA's moments are apart from the other Game Boy cores' (`armgba::state_base`): a restored save parks them too.
+    #[cfg(not(all(target_os = "android", not(feature = "handheld"))))]
+    if crate::armgba::is_system(system) {
+        bases.push(crate::armgba::state_base(&base, crate::armgba::CORE));
+    }
     let mut moves = Vec::new();
     let mut reserved = Vec::new();
     let mut seen_from = Vec::new();
@@ -2837,14 +2842,14 @@ pub fn drain_spool(spool_dir: &Path) -> usize {
 
 /// Drain [`default_spool_dir`] on a detached background thread so `pocket-ui` startup and the
 /// post-game shelf return never wait on SD-card I/O.
-pub fn drain_spool_in_background() {
+pub fn drain_spool_in_background() -> Option<std::thread::JoinHandle<()>> {
     let dir = default_spool_dir();
     if !dir.exists() {
-        return;
+        return None;
     }
-    let _ = std::thread::Builder::new().name("save-history-drain".into()).spawn(move || {
+    std::thread::Builder::new().name("save-history-drain".into()).spawn(move || {
         let _ = drain_spool(&dir);
-    });
+    }).ok()
 }
 
 #[derive(Default)]

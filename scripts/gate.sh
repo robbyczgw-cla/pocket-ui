@@ -181,7 +181,7 @@ fi
 # Android compile checks, and the shell suites when a script or a path they read changed. The timing tier, the full Brick
 # tier, the German/Spanish matrix and the other slow suites run when the change touches them, every night on
 # main (tools/nightly-gate.sh) and before a release (scripts/release-check.sh): GATE_FULL=1 runs all of it.
-tier=full heavy= skip= nightly_tests= parts_ran=0 brick_full=1 brick_text=1 i18n_matrix=1 android=1 android_skip=
+tier=full heavy= skip= nightly_tests= parts_ran=0 brick_full=1 brick_text=1 i18n_matrix=1 android=1 android_skip= text_lane=0 why_text= text_suites= text_tests=
 if [ "$docs_only" -eq 0 ] && [ "$comments_only" -eq 0 ] && [ -n "$changed" ] && [ -z "${GATE_FULL:-}" ] && [ -f scripts/gate-parts.py ]; then
     # The English text of the translation lines the change touched: scripts/gate-parts.py sends a translation-only change to
     # the Android page tests only when one of those texts is drawn from a source Android uses. A remote gate gets the file
@@ -202,19 +202,21 @@ fi
 # The layout matrices (text_size, long_titles, the name and search suites, the German/Spanish snapshots) run as their sample in
 # the merge gate: a dozen states, one size, the longest language, plus the states the change adds to tests/i18n-states.txt
 # (a remote gate: .gate-states from tools/remote-gate.sh). Their whole matrix runs nightly and in the release check (GATE_FULL=1).
-unset POCKETUI_TEST_QUICK POCKETUI_TEST_STATES
+unset POCKETUI_TEST_QUICK POCKETUI_TEST_STATES POCKETUI_TEST_ALL_LANGS
 if [ -z "${GATE_FULL:-}" ] && [ "$docs_only" -eq 0 ] && [ "$comments_only" -eq 0 ] && [ -n "$changed" ]; then
     if [ -f .gate-states ]; then new_states=$(cat .gate-states)
     elif [ -n "${base:-}" ] && [ -f scripts/quick-tests.py ]; then new_states=$(python3 scripts/quick-tests.py --states "$base" 2>/dev/null) || new_states=
     else new_states=; fi
     export POCKETUI_TEST_QUICK=1 POCKETUI_TEST_STATES="$new_states"
     echo "gate: layout matrices as their sample (POCKETUI_TEST_QUICK; $(printf '%s' "$new_states" | grep -c .) added states too; the whole matrix runs nightly)"
+    # The text lane (gate-parts.py TEXT_LANE): visible text changed, so the Android fit tests walk en/de/es, not German only.
+    [ "$text_lane" -ne 1 ] || export POCKETUI_TEST_ALL_LANGS=1
 fi
 if [ "$tier" = fast ] || [ "$parts_ran" -eq 1 ]; then
     brick_what=check
     [ "$brick_text" -ne 1 ] || brick_what="text-fit cases"
     [ "$brick_full" -ne 1 ] || brick_what=tests
-    echo "gate: $tier tier (GATE_FULL=1 runs everything); slow suites run: ${heavy:-none}; Brick $brick_what; Android page tests $([ "$android" -eq 1 ] && echo yes || echo "no (nightly)"); shells $([ "$shell_tests" -eq 1 ] && echo "yes ($why_shell)" || echo no)"
+    echo "gate: $tier tier (GATE_FULL=1 runs everything); slow suites run: ${heavy:-none}; Brick $brick_what; Android page tests $([ "$android" -eq 1 ] && echo yes || echo "no (nightly)"); shells $([ "$shell_tests" -eq 1 ] && echo "yes ($why_shell)" || echo no); text lane $([ "$text_lane" -eq 1 ] && echo "yes ($why_text)" || echo no)"
     echo "gate: left to the nightly run: the time budgets, the timing tier, the layout matrices beyond their sample${skip:+; suites $skip}${nightly_tests:+; $(echo $nightly_tests | wc -w) single tests (gate-parts.py NIGHTLY_TESTS)}"
 fi
 # Check every Rust configuration before any test or lane can start. In particular,
@@ -514,7 +516,8 @@ if [ "$trc" -eq 0 ] && [ "$docs_only" -eq 0 ] && [ "$has_brick" -eq 1 ] && { [ "
     for suite in brick_settings_walk text_size long_titles search_titles nav_explorer data_sources; do
         [ "$trc" -eq 0 ] || break
         [ -f "tests/$suite.rs" ] || continue
-        [ "$brick_full" -eq 1 ] || case $suite in search_titles|nav_explorer|data_sources) continue ;; esac
+        # Only the text-fit cases without a Brick path (the text lane, gate-parts.py): the long game names wait for the nightly run.
+        [ "$brick_full" -eq 1 ] || case $suite in search_titles|nav_explorer|data_sources|long_titles) continue ;; esac
         case $suite in
             nav_explorer)
                 # libtest's filters are ORed: every present/future Brick case, plus the Smart Pro's walks.
@@ -526,6 +529,32 @@ if [ "$trc" -eq 0 ] && [ "$docs_only" -eq 0 ] && [ "$has_brick" -eq 1 ] && { [ "
         esac
         nice -n "$nice_increment" cargo test $pflag --features brick --test "$suite" $filter -q >>"$T" 2>&1 || trc=1
     done
+fi
+# The text lane (30.11.2026, gate-parts.py TEXT_LANE): a change to visible text also runs the release's cheap text-fit checks
+# (#[ignore], scripts/pre-release.sh "text-fit"): state names, the 960x544 panel, the no-Wi-Fi walk and the Large-text matrix as
+# its sample. Before, these went red first in the release's pre stage (~50 min per restart).
+text_lane_s=0
+if [ "$trc" -eq 0 ] && [ "$docs_only" -eq 0 ] && [ "$text_lane" -eq 1 ]; then
+    text_targets=
+    for suite in $text_suites; do text_targets="$text_targets --test $suite"; done
+    if [ -n "$text_targets" ] && [ -n "$text_tests" ]; then
+        text_started=$(date +%s)
+        # libtest ORs the names and passes a binary without a match: every named check must still exist (a rename would
+        # drop it unseen). --list runs nothing.
+        # shellcheck disable=SC2086
+        text_list=$(nice -n "$nice_increment" cargo test $pflag $text_targets -q -- --ignored --list $text_tests 2>&1) \
+            || { trc=1; printf '%s\n' "$text_list" >>"$T"; }
+        text_missing=
+        for t in $text_tests; do printf '%s\n' "$text_list" | grep -q "^$t: test\$" || text_missing="$text_missing $t"; done
+        if [ "$trc" -eq 0 ] && [ -n "$text_missing" ]; then
+            echo "GATE: text lane: no test named$text_missing (scripts/gate-parts.py TEXT_LANE_TESTS)"
+            trc=1
+        fi
+        # shellcheck disable=SC2086  # pflag, the targets and the test names are words
+        [ "$trc" -ne 0 ] || nice -n "$nice_increment" cargo test $pflag $text_targets -q -- --ignored $text_tests >>"$T" 2>&1 || trc=1
+        text_lane_s=$(( $(date +%s) - text_started ))
+        echo "gate: text lane ($why_text): release text checks $text_lane_s s$([ "$trc" -eq 0 ] || echo ", RED")"
+    fi
 fi
 brick_done=$(date +%s)
 # No timing assertion runs while a lane or its compiler may still be active.

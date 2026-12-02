@@ -41,23 +41,28 @@ zone in [Settings → System → Time](settings-system.md#system). Loading an ol
 
 ## Save slots, Where I quit and Before load
 
-Every game has **eight save slots** (the 3DS has one, see below) and two states of its own that never
+Every game has **eight save slots** (the 3DS has one, see below) and three states of its own that never
 touch them:
 
 | | Written by | Where it is |
 |---|---|---|
 | **Slots 1 to 8** | **Save**, and only Save | Save and Load |
 | **Where I quit** | Quit and sleep (not Quit with **Continue where I quit** off; that one leaves the older moment here) | Load, first in the list |
-| **Before load** | every Load, just before it | Load, after Where I quit, until you quit |
+| **Previous quit** | the Quit or sleep that replaced Where I quit: the one before moves here | Load, right after Where I quit |
+| **Before load** | every Load, just before it | Load, after Where I quit and Previous quit, until you quit |
 
 With Save selected, press **Left/Right** to choose the slot (the number appears next to it, as
-"‹ 3 ›"). With Load selected, **Left/Right** walks through what can be loaded: Where I quit, Before load
-(only while there is one), then slots 1 to 8, and last **From the start** (pocket-ui's own host, also in pocket-ui for Android's pause menu of a game started from the Handheld view). Load starts on Where I quit
+"‹ 3 ›"). With Load selected, **Left/Right** walks through what can be loaded: Where I quit, Previous quit and Before load
+(each only while there is one), then slots 1 to 8, and last **From the start** (pocket-ui's own host, also in pocket-ui for Android's pause menu of a game started from the Handheld view). Load starts on Where I quit
 when there is one.
 
 - **Where I quit** ("Where I quit · today 14:02" under the picture): the moment you left the game, which the next start
   continues from (not with Continue where I quit off) (see [continuing](playing.md#continuing-where-you-left-off)). It is not one of your slots.
   Sleeping writes it too.
+- **Previous quit** is the Where I quit before the last one, kept one step back. If a game continued into a moment that
+  went wrong (it hangs, or you quit at a bad spot), Load → Previous quit takes you to the moment before it. Each new
+  session's first Quit or sleep moves the old Where I quit here once the new one is safely on the card; the one that was
+  here goes. Not on Xbox, and PS2, GameCube, Wii and 3DS keep none on a games card formatted exFAT.
 - **Before load** keeps what you were playing just before a Load replaced it, so a Load you did
   not mean can be undone: Load, then Load again and pick "Before load". It lasts until you quit.
   A Quit after a Load saves the game as it is then (Where I quit); Before load is not kept after that.
@@ -70,8 +75,8 @@ On the right you see:
 - the preview of the entry (the picture at the moment it was saved), or "Empty" for an empty slot
 - under it, a slim row of eight small blocks in the plastic of what the game saved to back then (the PlayStation's
   grey card, the PS2's black one, the Dreamcast's white VMU, the GameCube's, a cartridge's own colour): a block with a
-  save shows the game's cover, the ring marks the slot Save or Load is on (no ring while Load is on Where I quit or Before
-  load). The whole memory card or cartridge remains on the game's info page and the box's back
+  save shows the game's cover, the ring marks the slot Save or Load is on (no ring while Load is on Where I quit, Previous quit or
+  Before load). The whole memory card or cartridge remains on the game's info page and the box's back
 - above the keys: "Slot 3 · replaces the save from today 14:02" (on Save), "Slot 3 · saved
   yesterday 21:10" (on Load), "Slot 3 · empty" (on Save; on Load: "No save in slot 3 yet"), "Where I quit · today 14:02" or
   "Before load · today 14:05" (real times)

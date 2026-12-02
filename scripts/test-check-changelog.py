@@ -214,6 +214,120 @@ class CheckChangelog(unittest.TestCase):
         self.assertIn("FINDING\tvetoed", out)
         self.assertEqual(tree.changelog.read_text(encoding="utf-8"), text)
 
+    def test_fix_moves_a_line_the_rebase_put_into_a_published_section_to_unreleased(self):
+        # 30.11./01.12.2026: a branch made before the cut wrote under [Unreleased]; the cut renamed that section, so the rebase
+        # put the line into the published one, and --fix put the section back without it: four lines lost on main.
+        good = with_unreleased(PUBLISHED_TEXT)
+        line = "- **Branch fix.** Written before the cut.\n"
+        tree = self.tree(good.replace("- **Old fix.**", line + "- **Old fix.**"))
+        main = tree.root / "main-CHANGELOG.md"
+        main.write_text(good, encoding="utf-8")
+        rc, out = tree.run("--fix", "--no-vetoed", "--good-file", str(main))
+        self.assertEqual(rc, 0, out)
+        self.assertIn("FIXED\tmoved", out)
+        self.assertEqual(tree.changelog.read_text(encoding="utf-8"),
+                         good.replace("- **New fix.** Only on main.\n", "- **New fix.** Only on main.\n" + line))
+
+    def test_fix_moves_lines_into_missing_unreleased_headings_in_order(self):
+        # Every kind of place: an Added line while [Unreleased] has only Fixed, and no [Unreleased] at all.
+        line = "- **Branch thing.** Written before the cut.\n"
+        only_fixed = UNRELEASED.split("### Fixed")[0].split("### Added")[0] + "### Fixed" + UNRELEASED.split("### Fixed")[1]
+        for unreleased, want in (
+                (only_fixed, "## [Unreleased]\n\n### Added\n\n" + line + "\n### Fixed\n\n- **New fix.** Only on main.\n\n"),
+                ("", "## [Unreleased]\n\n### Added\n\n" + line + "\n")):
+            with self.subTest(unreleased=unreleased[:20]):
+                good = with_unreleased(PUBLISHED_TEXT, unreleased)
+                tree = self.tree(good.replace("- **Old feature.**", line + "- **Old feature.**"))
+                main = tree.root / "main-CHANGELOG.md"
+                main.write_text(good, encoding="utf-8")
+                rc, out = tree.run("--fix", "--no-vetoed", "--good-file", str(main))
+                self.assertEqual(rc, 0, out)
+                self.assertEqual(tree.changelog.read_text(encoding="utf-8"), with_unreleased(PUBLISHED_TEXT, want))
+
+    def test_fix_after_a_real_rebase_over_the_cut_keeps_the_branch_line(self):
+        # The whole path with git: branch off before the cut, main cuts [0.5.2], the branch rebases onto it, --fix runs.
+        import subprocess
+        work = tempfile.TemporaryDirectory()
+        self.addCleanup(work.cleanup)
+        root = Path(work.name)
+        env = dict(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL="/dev/null", HOME=str(root), PATH=__import__("os").environ["PATH"],
+                   GIT_AUTHOR_NAME="t", GIT_COMMITTER_NAME="t", GIT_AUTHOR_EMAIL="t@invalid", GIT_COMMITTER_EMAIL="t@invalid")
+
+        def git(*args):
+            return subprocess.run(["git", *args], cwd=root, env=env, check=True, capture_output=True, text=True).stdout
+        cl = root / "CHANGELOG.md"
+        git("init", "-q", "-b", "main")
+        cl.write_text(with_unreleased(PUBLISHED_TEXT), encoding="utf-8")
+        git("add", ".")
+        git("commit", "-qm", "base")
+        git("checkout", "-qb", "branch")
+        line = "- **Branch fix.** Written before the cut.\n"
+        cl.write_text(cl.read_text(encoding="utf-8").replace("- **New fix.** Only on main.\n", "- **New fix.** Only on main.\n" + line),
+                      encoding="utf-8")
+        git("commit", "-qam", "branch line")
+        git("checkout", "-q", "main")
+        cut = with_unreleased(PUBLISHED_TEXT, "## [Unreleased]\n\n" + UNRELEASED.replace("[Unreleased]", "[0.5.2] - 2026-11-30"))
+        cl.write_text(cut, encoding="utf-8")
+        tag = root / "tag.md"
+        tag.write_text(cut, encoding="utf-8")
+        record = root / "published.txt"
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(cc.main([str(cl), "--published", str(record), "--record", "v0.5.2", "--from-file", str(tag)]), 0)
+        git("commit", "-qam", "cut 0.5.2")
+        before = git("rev-parse", "HEAD").strip()
+        git("checkout", "-q", "branch")
+        git("rebase", "-q", "main")
+        self.assertIn(line, cl.read_text(encoding="utf-8").split("## [0.5.2]")[1].split("## [0.5.1]")[0],
+                      "the rebase no longer puts the line into the published section; this test reproduces nothing")
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = cc.main([str(cl), "--published", str(record), "--fix", "--no-vetoed", "--good-ref", before])
+        self.assertEqual(rc, 0, out.getvalue())
+        self.assertEqual(cl.read_text(encoding="utf-8"), cut.replace("## [Unreleased]\n\n", "## [Unreleased]\n\n### Fixed\n\n" + line + "\n", 1))
+
+    def fixed(self, changelog, good, *extra):
+        tree = self.tree(changelog)
+        main = tree.root / "main-CHANGELOG.md"
+        main.write_bytes(good.encode("utf-8") if isinstance(good, str) else good)
+        rc, out = tree.run("--fix", "--no-vetoed", "--good-file", str(main), *extra)
+        return rc, out, tree.changelog.read_bytes().decode("utf-8")
+
+    def test_fix_moves_no_line_the_branch_start_had(self):
+        # Sol 01.12.: a line main took out (or reworded) at the cut, revived by a union, must not come back as new.
+        good = with_unreleased(PUBLISHED_TEXT)
+        broken = good.replace("- **Old fix.**", "- **A rejected line.**\n- **Old fix.**")
+        tree = self.tree(broken)
+        main, start = tree.root / "main.md", tree.root / "start.md"
+        main.write_text(good, encoding="utf-8")
+        start.write_text(good.replace("- **New fix.** Only on main.\n", "- **New fix.** Only on main.\n- **A rejected line.**\n"),
+                         encoding="utf-8")
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = cc.fix(broken.encode(), cc.read_published(tree.record)[0], [good.encode()], [start.read_bytes()])
+        self.assertEqual(rc[0].decode(), good)
+
+    def test_fix_moves_only_entries_and_keeps_bytes(self):
+        good = with_unreleased(PUBLISHED_TEXT)
+        # a continuation line would join another entry: not moved (the queue's guard keeps a branch's own line instead)
+        rc, out, text = self.fixed(good.replace("- **Old fix.** Shipped in 0.5.1.\n", "- **Old fix.** Shipped in 0.5.1.\n  Now offline too.\n"), good)
+        self.assertEqual(text, good)
+        # a copy of a line the file has stays the only one where it was
+        rc, out, text = self.fixed(good.replace("- **Old feature.**", "- **New fix.** Only on main.\n- **Old feature.**"), good)
+        self.assertEqual(text, good)
+        # [Unreleased] without a final newline, and CRLF files
+        tail = PUBLISHED_TEXT + "\n## [Unreleased]\n\n### Fixed\n\n- Main"
+        rc, out, text = self.fixed(tail.replace("- **Old fix.**", "- Branch\n- **Old fix.**"), tail)
+        self.assertTrue(text.endswith("- Main\n- Branch\n"), text[-60:])
+        crlf = good.replace("\n", "\r\n")
+        tree = self.tree("")
+        tree.changelog.write_bytes(crlf.replace("- **Old fix.**", "- **Branch.**\r\n- **Old fix.**").encode())
+        main = tree.root / "main.md"
+        main.write_bytes(crlf.encode())
+        (tree.root / "tag-CHANGELOG.md").write_bytes(PUBLISHED_TEXT.replace("\n", "\r\n").encode())
+        tree.run("--record", "v0.5.1", "--from-file", str(tree.root / "tag-CHANGELOG.md"))
+        rc, out = tree.run("--fix", "--no-vetoed", "--good-file", str(main))
+        self.assertEqual(tree.changelog.read_bytes().decode(), crlf.replace("Only on main.\r\n\r\n## [0.5.1]", "Only on main.\r\n- **Branch.**\r\n\r\n## [0.5.1]"))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=1)

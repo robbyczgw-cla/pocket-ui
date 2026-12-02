@@ -36,6 +36,20 @@ Supersedes the slot choices of the sections below ("Save = slot 1, Quit/resume =
   every load, hotkey or menu.
 Device checks: see the report of this change (Dolphin slot stepping and the `.s00` transit, ARMSX2 slots 98/99, Azahar's
 undo through the quick slot).
+- **Previous quit and the freeze guard** (`src/freeze_guard.rs`, 2026-12-01, after two ARMSX2 hangs on the RG556 were
+  written into slot 99 by Quit): before a session's first Auto (Quit, sleep, options restart) the Auto it replaces gets a
+  second name beside Previous quit (`slots::second_name`: a hard link; none on a card without links, exFAT; its picture copied),
+  which becomes Previous quit (`states::Target::Prev`: ARMSX2 slot 97, `.pocket-prev`, `<rom>.prev.cst`, pocket-core
+  `.pstate.auto.z.prev`) only once the new Auto is on the card; a failed save drops it (`standalone::resume_guarded`,
+  `slots::prepare_prev`/`commit_prev`/`abort_prev`; pocket-core's taken Continue is renamed after the write). This relies
+  on the emulators replacing a state by rename (ARMSX2: libzip's temporary file, its `.backup` rename; Dolphin and Azahar:
+  our `move_file`); hakuX's RetroArch writes in place, so it keeps no Previous quit. Before that, the guard, only when a
+  Continue exists: ARMSX2's PerfLog (upstream `PerformanceMetrics.cpp`, every 30 s) at full speed (≥ 45 fps: pocket-ui's
+  SIGSTOP pause pulls it down) with GPU 0 % and GS ≤ 5 % for the newest two such reports after the last "Loaded state"
+  line, no report after them showing drawing, the pause menu's picture not dark. pocket-core: `freeze_guard::Watch` in
+  `step` (30 s still picture of play, 3 presses on 2 buttons with Start, lit; software frames only; rewind, fast-forward,
+  Load and restart reset it). Stuck: no save at all, a Quit renames pocket-core's taken Continue back (`slots::untake`),
+  the shelf's notice `freeze_guard::KEPT`. Dolphin, Azahar and hakuX are never judged.
 - **One action at a time, for one game** (review N4 / SOL-03 / SOL-12, 2026-10-23): Save, Load, Quit, the resume load
   after a start, the save before sleep and power-off, the save of an options restart and the setting hotkeys / "Advanced…"
   chord each take a turn (`standalone::turn`, one mutex) and wait for the action before to finish, so Dolphin's slot steps
@@ -83,7 +97,12 @@ There is also a `libretro-core` nightly; pocket-core can't host it until it offe
   `deploy/pine.py` speaks it from SSH. State files: `/storage/roms/savestates/ps2/<serial> (<CRC>).NN.p2s`.
   - Save = slot 1 (ARMSX2's own default slot), Quit/resume = slot 0. Save takes ~0.6 s.
   - Quit: save slot 0 → SIGTERM (ARMSX2 shuts the VM down, memory cards flushed) → wait until PINE reports no VM →
-    second SIGTERM ends the process (`-bigpicture` without `-batch` would otherwise stay in its game list).
+    second SIGTERM ends the process (`-bigpicture` without `-batch` would otherwise stay in its game list). The second
+    SIGTERM is PCSX2's forced exit (`quick_exit(1)`), so runemu.sh logs "exiting with 1" after every Quit; pocket-ui
+    counts no failure for it (`on_start::ended_failed`). On the RG556 (ARMSX2 2.7.1, 01.12.2026) the VM shutdown also
+    opens two modal "Error" dialogs ("Failed to acquire render window"); a single SIGTERM would wait in them for ever,
+    the second one ends the process 2 s after Quit, the state written before. No ini key avoids them yet (not tested on
+    the device).
     Measured 1.5 s from Quit to exit. runemu.sh is not signalled, so it restores the governor itself.
   - Resume: as soon as PINE reports the VM running, `LoadState 0` (the game shows for a moment first).
   - The state names come from PINE's serial and CRC, known once the VM runs (`Session::base`). Before that the pause
@@ -346,7 +365,8 @@ InputPlumber North/West/South there).
 `ShaderCompilationMode = 0` (synchronous) dropped to 30 fps again and again; with `gamecube.shader_mode=3`
 (asynchronous, skip drawing) plus the performance governors below: "much better, not perfect". pocket-ui sets
 `gamecube.shader_mode=3` and `wii.shader_mode=3` at start where they have no value (`START_DEFAULTS`, together
-with the layout); a set value, per platform or per game, is never replaced.
+with the layout); a set value, per platform or per game, is never replaced. On the RG Rotate the same start also sets
+`<system>.cores=big` for the one- and two-thread emulators ([DEVICES.md](DEVICES.md#unisoc-t618-anbernic-rg-rotate-experimental-no-card-yet)).
 
 ### Performance (CPU and GPU) for the big systems (2026-10-22)
 Measured on the device by the coordinator during the same test: under ROCKNIX's `ondemand` the prime core sat at
@@ -360,7 +380,8 @@ change at once with `standalone::set_performance`):
 
 - **Max:** the big and prime clusters (every cpufreq policy but the first: policy4, policy7) on `performance`, and
   the GPU's devfreq (`/sys/class/devfreq/*gpu*`, `3d00000.gpu`) on `performance`. The little cluster keeps
-  ROCKNIX's governor. The GPU stays under its `max_freq`, the stock 587 MHz that `cap_gpu_if_unset` sets.
+  ROCKNIX's governor. The GPU stays under its `max_freq`: on the SM8250 the player's GPU overclock choice, or without one the stock
+  587 MHz that `cap_gpu_if_unset` sets (only there: every other family keeps its own GPU clock).
   `schedutil` was not chosen: nothing here shows it ramps fast enough (to measure on the device).
 - **Auto:** what was there (ROCKNIX's per-game `cpugovernor`, default `ondemand`; GPU `simple_ondemand`). On the test
   Pocket `ps2|gamecube|wii|3ds.cpugovernor=performance` were set by hand, so Auto changed nothing there (Burnout,
@@ -380,6 +401,43 @@ notes the originals, so a port or game before it has put its settings back first
 after the restore. The note is written whole before the first sysfs write, and nothing is applied without it.
 
 Not measured here (the vdev has no cpufreq, no GPU and no battery): temperatures and draw. See the device checks.
+
+### RG556: switchable PS2 and GameCube defaults (`src/rg556_tuning.rs`, measured on the device 2026-12-02)
+
+Only on the RG556 (`device::Model::Rg556`); every other handheld starts its games as before. Each default is a lever in
+`/storage/.config/pocket-ui/rg556-tuning` (`key = on|off`, read at every start, no restart needed; `all = off` is the
+undo). The player's choices win: a game's own INI (pocket-ui's Options, the emulator's menu) over every default, and a
+key changed after pocket-ui set it is never set again. Switching a lever off puts back what it wrote while the file still
+holds pocket-ui's value (note: `rg556-tuning.applied` beside it).
+
+Device A/B (02.12.2026, the branch build as a bind over 0.8.1, test copies, 60 s warm-up + 150 s, muted; frames from
+ARMSX2's PerfLog counter, Dolphin's `vblank_times`): only the SotC fix helped, so it is the only default.
+
+| Scene | Off | On | Lever that moved it |
+|---|---|---|---|
+| MKDD title + attract, 1.0x | 58.3 fps, p99 23.1 ms | 58.1 fps, p99 22.4 ms | none (GPU floor: 59 s below 858 MHz -> 0 s, no fps) |
+| MKDD, 2.0x | 48.4 fps, 19.1 % > 25 ms | 48.3 fps, 19.1 % | none |
+| SotC 1x intro, frames at 214 s | 8547 / 8629 | 11184 (all on 11130) | `ps2_game_fixes` alone; GLES (ES 3.1 confirmed), paltex, floor each +-0 |
+| Burnout Revenge 1x race, frames at 243 s | 13406 | 13254 | none (the route reached two different events) |
+
+`dolphin_gles` made Dolphin segfault within 8 s under Kraid (`vs,cs`); on system Mesa it ran, at 41.5 fps instead of ~60
+at 1.0x. 0 Panfrost faults in every run.
+
+| Lever | Default | What it does |
+|---|---|---|
+| `ps2_gles` | off (+-0) | `PREFER_GLES_CONTEXT=1` in ARMSX2's environment: GLES 3.2/3.1 instead of desktop GL 3.3, so ARMSX2 calls `glInvalidateFramebuffer` around its passes (GLES only in its code). start_armsx2.sh's `MESA_GL_VERSION_OVERRIDE` stays: Mesa applies it to desktop profiles only |
+| `ps2_paltex` | off (+-0) | `[EmuCore/GS] paltex = true` in PCSX2.ini, once: the GPU converts palette textures instead of the GS thread (89-93 % busy) |
+| `ps2_game_fixes` | **on** (+30 %) | `OPHFlagHack = true` in Shadow of the Colossus' game INI (USA `SCUS-97472`, PAL `SCES-53326`), only where that file has no such key: the fix ARMSX2 2.9.7 ships for it (`armsx2_overrides.yaml`) |
+| `dolphin_gles` (crash), `dolphin_cpu_textures`, `dolphin_immediate_xfb` (+-0) | off | `PreferGLES = True`, `EnableGPUTextureDecoding = False`, `ImmediateXFBEnable = True` for GameCube games, in Dolphin's one-letter game INI (`GameSettings/G.ini` for a `G…` disc), written for the game that starts. ROCKNIX copies GFX.ini fresh at every start, so the INI layer is where a default survives; the game's own INIs (`GM4.ini`, `GM4E01.ini`) load after it and win, and a key that Dolphin's own settings for this game set (`GSW.ini`: `ImmediateXFBEnable = False`) is left out. A one-letter INI without pocket-ui's first line (Dolphin's own `P.ini`) is never touched. With `write_protect_configs=false` (the player keeps their own GFX.ini) nothing is written |
+| `dolphin_wii` | off | the same for Wii discs (`R.ini`, `S.ini`); not measured |
+| `gpu_floor` | off (+-0) | at Performance (Max, or Auto for these systems) the GPU's `min_freq` = its `max_freq` while the game runs (`Power::set_gpu_floor`): the RG556's kernel has no devfreq `performance` governor, and `simple_ondemand` dropped to 153-686 MHz in scene changes. Noted and put back like every other write; a unit capped lower keeps its cap |
+| `armsx2_next` | off | `POCKETUI_ARMSX2_BIN=/storage/armsx2-next/usr/bin/armsx2-qt` (only when installed), which the card's `run-emu` puts in place of the card's ARMSX2 2.7.1 (patch and package script in the A/B kit). Same settings folder, memory cards and states |
+
+Not taken from the research (notes/rg556-ps2-gc-tuning-neon.md): `EFBAccessEnable = False` for Wind Waker, Sunshine and
+Metroid Prime (Dolphin's own settings require `True` for them), Burnout's speed profile (blending Minimum, no readbacks,
+EE 75 %: trades the picture, not a standard fix), the `.pnach` bloom patches, `PAN_USE_KRAID=all` for Dolphin (the card's
+`run-emu`, not pocket-ui). `MESA_GLTHREAD` is in neither pocket-ui nor the image: only an opt-in profile of the card's
+PS2 tuning hook sets it (measured dead, notes/rg556-gpu-underused-2026-12-01.md).
 
 **Wii does not follow it:** start_dolphin_wii.sh reads neither `gamecube_controller_profile` nor `swap_shoulders` and
 always copies `GCPadNew.ini.south.stacked` ("needed for hotkeys"). Wii games that take a GameCube controller keep A
@@ -464,6 +522,12 @@ ROCKNIX 20261001 builds, and the values ROCKNIX's own `es_features.cfg` offers:
   (`ParseDisplayAspectRatio`), `ShowFPS` bool. start_duckstation.sh: unset `graphics_backend` is **Software**, unset scale 1,
   aspect 4:3. Rows: Renderer (Software, OpenGL; Vulkan left out, not every image has it), Resolution 1x-5x (only with OpenGL),
   Aspect ratio, Show FPS. ROCKNIX's settings.ini templates have every line the script's sed needs.
+  They lack `[Main] SetupWizardIncomplete`, and DuckStation then opens its setup wizard instead of the game (RG35XX Plus,
+  30.11.2026): `duckstation_launch` writes `false` before every start where the key is missing or `true` (from the template
+  where settings.ini isn't there yet). On a 1 GB Pocket (`device::small_memory`, MemTotal under 1.5 GiB) `Menu::fit_memory`
+  limits Renderer to Software and Resolution to 1x: OpenGL compiled 1413 pipelines with 35 MB free and froze the Plus ~15 min.
+  Show FPS rows (here, Mupen64Plus, Flycast, the GALLIUM_HUD one) read every value but the script's "on" one as Off
+  (`c_else`, `OTHER`).
 - **Mupen64Plus**: the script passes everything as `--set` on the command line, no file of ours. `video_plugin` unset = Rice;
   `internal_resolution` only reaches GLideN64's UseNativeResolutionFactor, and unset is `atoi("")` = 0 (ui-console
   `SetConfigParameter`), which GLideN64 draws at the window's size (`DepthBuffer.cpp`): the first choice "Screen" stores 0.
@@ -509,9 +573,24 @@ ROCKNIX 20261001 builds, and the values ROCKNIX's own `es_features.cfg` offers:
   (numbers there, names here), so writing it would wipe the other emulator's choice for that game; and no Main screen row,
   which only matters in the single, picture-in-picture and big + small layouts, not in ROCKNIX's side by side. Frame skip
   follows DSperate's frameskip_mode (adaptive by default: only while behind).
-- **No page:** Supermodel: start_supermodel.sh passes `"${OPTIONS}"` as one quoted argument (" -fullscreen -res=…"), which
-  Supermodel's parser takes for a ROM name, so none of ROCKNIX's per-game keys reach it (Sol, 30.11.); a page would promise
-  what doesn't happen. Gopher64's script
+- **Supermodel** (`supermodel-sa`, DirtBagXon's model3emu-code-sinden `b13fdd50`, `Src/OSD/SDL/Main.cpp`): start_supermodel.sh
+  passes `"${OPTIONS}"` as one quoted argument (" -fullscreen -res=…"), which Supermodel's parser takes for a second ROM file,
+  so none of ROCKNIX's per-game keys reach it (Sol, 30.11.). The script runs Supermodel in `/storage/.config/supermodel`,
+  which reads `Config/Supermodel.ini`: defaults, then `[ Global ]`, then the section named after the game's MAME set
+  (`fileConfig[game.name]`; the game is found by the files in the zip), later lines winning (`Util/ConfigBuilders.cpp`).
+  `supermodel_launch_config` keeps a block of `[ <set> ]` sections at the end of that file, between two `; pocket-ui`
+  comment lines and closed by `[ Global ]`, rewriting the starting game's section from system.cfg before each start. Rows:
+  Renderer (ROCKNIX's own `rendering_engine`, 0/1 → `New3DEngine`), Widescreen (`WideScreen`, With backgrounds also
+  `WideBackground`), Stretch (`Stretch`), CPU clock (`PowerPCFrequency`); unset writes nothing, and ROCKNIX's `[ Global ]`
+  has the four graphics keys false on every image. ROCKNIX's ini also tunes PowerPCFrequency for 35 games in their own
+  sections (30 to 166 MHz, else Supermodel's 50), so CPU clock's first choice, Auto, writes nothing and keeps that; 66, 100
+  and 166 are the Model 3 boards' own clocks (Step 1.0, 1.5, 2.x).
+  Left out: Resolution (`XResolution`/`YResolution` are the picture's size on the screen, not a render scale: `-res=496,384`
+  is a small picture in the middle), Show FPS (this fork prints the frame rate to stdout only), frame skip (none), VSync and
+  Throttle. With Stretch on, Widescreen shows no more at the sides in the New renderer (New3D widens the view only
+  without Stretch; Sol, 30.11.). Known limits: a zip not named like its set gets no section (the set name is the zip's name in lower case;
+  names with other characters than letters, digits and `_` are skipped); before Supermodel's first start there is no ini
+  (the script copies the whole folder only while it's missing, so pocket-ui never creates it). Gopher64's script
   rewrites lines of its pretty-printed JSON; a config.json written compact or sorted would defeat it (Gopher64 itself writes
   the pretty layout).
 
@@ -895,7 +974,8 @@ Quit**, with the honest line "This emulator keeps its own saves…" (`pause_save
 
 ## PS Vita (Vita3K) on SM8550 (2026-10-29, experimental)
 ROCKNIX's SM8550 image ships Vita3K (`vita3k-sa`, `start_vita3k.sh`; es_systems system `psvita`, emulator `vita3k`, core
-`vita3k-sa`, extensions `.pkg .psvita .zip`). It is the third guest of `standalone::guest` (`Guest::Vita3k`, process `vita3k-sa`),
+`vita3k-sa`, extensions `.pkg .psvita .zip`). It is the third guest of `standalone::guest` (`Guest::Vita3k`, process name starting `vita3k`: `vita3k-sa`, and Vita3K+
+`vita3kplus-sa`, psvita's default from ROCKNIX 20261201),
 with the same pause menu (**Continue · Options · Quick settings · Quit**, `pause_saves::OWN_SAVES`), the same performance
 profile once the process exists, and the same Quit (`guest::PLAN`: window close → 8 s → SIGTERM → 5 s → SIGKILL, then every
 `vita3k-sa` of the game's group). Vita3K's window close is an SDL quit event, so it ends like its own Exit.

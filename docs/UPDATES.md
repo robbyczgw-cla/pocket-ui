@@ -100,16 +100,22 @@ an official release Android APK built with `POCKETUI_ANDROID_RELEASE=1`), and on
 no `update_url` or env channel override, the wall clock is plausible (`>= 2026-01-01` and `>= built_unix`), and at least
 24 hours have passed since `usage_at` (clock rollbacks stay blocked; lock or write errors fail closed), pocket-ui dispatches a detached background worker that rechecks
 live consent, atomically reserves `usage_at` on disk under `update-hint.lock` (`flock`) before sending, and quietly
-fetches `https://github.com/robbyczgw-cla/pocket-ui/releases/download/v<base_version>/update-check-<target>.json`
-(`curl -q` strictly HTTPS, 5 s connect / 10 s max, 4 KB cap, silent failure; `UpdateInstaller.read` on Android). This
+fetches `https://github.com/robbyczgw-cla/pocket-ui/releases/download/usage-1/update-check-<base_version>-<target>.json`
+(`<base_version>` is the plain release version, also for `-android.N`, `-brick.N` and device card stamps like
+`0.8.1-rg556.1` whose label is a counted target; `-test.N`, `-back.N`, `-dev` and `-rc` builds never send; `curl -q` strictly HTTPS, 5 s connect / 10 s max, 4 KB cap, silent failure; `UpdateInstaller.read` on Android). This
 never delays the Updates page or shelf notice. Targets (`USAGE_TARGETS` in `src/update_hint.rs`, generated from the
 single table in `scripts/usage-check-assets.py`) count one asset per known handheld model (from which chip and RAM
 follow), `<family>-other` for unknown models, and `android-<soc_class>-<ram_bucket>` (6 chip classes by 3 RAM buckets
 plus `android-other`) on Android (73 tiny JSON files total). No device ID, machine-id or game data is sent. Turning
 Settings → System → Updates → "Send anonymous device model and version" (on Android, "Send anonymous chip class, memory
-and version") Off prevents any request beyond the normal update check. Each GitHub release `v<X.Y.Z>` ships the
-`update-check-*.json` assets so GitHub's per-asset `download_count` gives daily checks per model/class and version via
-`stats/<date>-releases.json`.
+and version") Off prevents any request beyond the normal update check. Since 0.8.2 the files live on one separate,
+permanent counter release (`USAGE_COUNTER_TAG`, now `usage-1`: a prerelease titled "pocket-ui anonymous usage counter
+(not a download)", never Latest), with the version in the file name, so the `v<X.Y.Z>` releases carry only real
+downloads (0.8.1 builds keep fetching `v0.8.1/update-check-<target>.json`). GitHub's per-asset `download_count` gives
+daily checks per model/class and version. A missing file is a silent 404. One counter release holds 13 versions
+(1000-asset limit); the release kit (`usage-check-assets.py --plan`) refuses a version that does not fit, and the fix
+is the next tag (`usage-2`) in both `src/update_hint.rs` and the script: older builds keep their files, nothing is
+deleted or overwritten (re-uploading would reset a count).
 
 `src/app_update_status.rs` appends update fields to the UI's single `/tmp/pocket-ui.status` projection
 ([schema](DEVICE-TESTS.md#where-the-ui-is-tmppocket-uistatus)): job identity, typed phase, current-file byte scope,

@@ -466,3 +466,52 @@ fn old_player_picture_files_are_taken_over_once() {
     picture::migrate_old(&data, "snes", "0123456789abcdef");
     assert_eq!(picture::Settings::load(&data, "snes", std::path::Path::new("0123456789abcdef"), Default::default()).variant("snes").1, crate::video::Effect::Crt);
 }
+
+/// The handhelds' pause menu over the paused game on a square 720x720 panel (the RG Rotate under Android 12, 01.12.2026):
+/// the menu is laid out on 1440x1440 (`scaled_layout::logical_size`) and scaled down to the panel, so the game behind its
+/// rows goes where the screen showed it in play, in the menu's pixels. Drawn in the window's pixels it stood a quarter of
+/// the screen in the top left corner behind Options. The Mini V2 (menu at 1:1) and a QHD+ phone (laid out on 1080 lines)
+/// keep it too.
+#[test]
+fn the_pause_menu_shows_the_paused_game_full_size_behind_its_rows_on_a_square_720_panel() {
+    let dir = crate::testutil::TestDir::new("android-square-menu-backdrop");
+    let mut settings = picture::Settings::load(&dir, "snes", std::path::Path::new("Final Fight.sfc"), Default::default());
+    let image = Image { w: 256, h: 224, px: vec![0x00ff00; 256 * 224] };
+    assert_eq!(crate::scaled_layout::logical_size_for((720, 720), true), (1440, 1440), "the RG Rotate's menu is laid out at twice the panel");
+    for (window, hole) in [((720, 720), [0; 4]), ((720, 720), [0, 48, 0, 0]), ((1240, 1080), [0; 4]), ((3120, 1440), [0; 4])] {
+        let (view, top) = crate::scaled_layout::menu_view(window, hole);
+        // Both profiles `scaled_layout::logical_size` can take in an APK (the Handheld view's 1080 lines and the player's own).
+        for android in [true, false] {
+        let logical = crate::scaled_layout::logical_size_for((view.2 as u32, view.3 as u32), android);
+        let (lw, lh) = (logical.0 as i32, logical.1 as i32);
+        for scaling in ["aspect", "native", "fullscreen"] {
+            settings.set_values(&[("scaling", scaling.to_string())]).unwrap();
+            let space = settings.place(window, view, (lw, lh), (image.w, image.h), 4.0 / 3.0, false);
+            // Where the game stood on the screen in play, in panel pixels.
+            let (px, py, pw, ph) = space.on_window(window.1);
+            // What the menu paints behind its rows (`player.rs`, the list menu's `game_area`).
+            let behind = space.in_overlay(window.1, view, (lw, lh));
+            let mut pixels = vec![0u32; (lw * lh) as usize];
+            let mut c = crate::gfx::Canvas::new(&mut pixels, logical.0, logical.1);
+            c.blit_scaled(&image, behind.x, behind.y, behind.w, behind.h);
+            // The menu's pixel under every corner and the middle of the game as the panel showed it.
+            let (kx, ky) = (lw as f64 / view.2 as f64, lh as f64 / view.3 as f64);
+            let at = |x: i32, y: i32| {
+                let (lx, ly) = (((x - view.0) as f64 * kx) as i32, ((y - top) as f64 * ky) as i32);
+                pixels[(ly.clamp(0, lh - 1) * lw + lx.clamp(0, lw - 1)) as usize]
+            };
+            for (x, y) in [(px + 2, py + 2), (px + pw - 3, py + 2), (px + 2, py + ph - 3), (px + pw - 3, py + ph - 3), (px + pw / 2, py + ph / 2)] {
+                assert_eq!(at(x, y), 0x00ff00, "{window:?} hole {hole:?} {scaling}: the game behind the menu misses panel pixel {x},{y} (game at {:?} on the panel, painted at {behind:?} on {logical:?})", (px, py, pw, ph));
+            }
+            // Nothing of it outside where the game stood.
+            if px >= 6 { assert_eq!(at(px - 6, py + ph / 2), 0, "{window:?} {scaling}: the game behind the menu reaches left of where it stood"); }
+            if px + pw + 6 <= window.0 { assert_eq!(at(px + pw + 5, py + ph / 2), 0, "{window:?} {scaling}: the game behind the menu stops short of the right"); }
+        }
+        }
+    }
+    // The player paints that area behind the menu, not the window's rectangle.
+    let player = include_str!("../android/src/player.rs");
+    let menu = player.find("(`paint_game_behind`, 225)").expect("the list menu's game behind its rows");
+    let block = &player[menu..menu + 900];
+    assert!(block.contains("zip(game_area)") && !block.contains("zip(game_rect)"), "the list menu must paint the game in its own pixels (`game_area`)");
+}

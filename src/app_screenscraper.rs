@@ -73,6 +73,11 @@ pub(crate) struct ScreenScraperUi {
     /// The last run was stopped (a game, an update on the card) and goes on from its index when the card is free
     /// again ([`App::screenscraper_resume`]).
     stopped: bool,
+    /// The last sign-in was refused (wrong name or password): its line stays on the row until the next sign-in attempt,
+    /// a sign-out or Off (`stop`), and the shelf says the sign-in failed instead of "more tomorrow" for the guest's day that runs meanwhile (01.12.2026: a typo
+    /// in the name left the RG Rotate on the guest's brake, and the row's refusal was overwritten by "That's all for
+    /// today", so it looked like the account's limit).
+    sign_in_refused: bool,
 }
 
 impl ScreenScraperUi {
@@ -95,6 +100,29 @@ impl ScreenScraperUi {
         ui
     }
 
+    /// Off (ScreenScraper or Pictures), a sign-in or a sign-out: whatever was under way speaks for nobody now, and a
+    /// refused sign-in is over too. Off and On again is the way back to guest mode (Neon 0.8.2 #3: after a refusal X
+    /// only offers Sign in, and the shelf said "sign-in failed" until a restart). Whether a refusal ended.
+    fn stop(&mut self) -> bool {
+        self.cancel.store(true, Ordering::Relaxed);
+        // Whatever was on its way (a run's progress and end, a sign-in's answer) speaks for nobody now: a sign-in that
+        // succeeds after Off is not kept.
+        self.generation += 1;
+        self.spines = None;
+        self.resting = false;
+        self.stopped = false;
+        let refused = std::mem::take(&mut self.sign_in_refused);
+        if refused {
+            self.row.line = None;
+        }
+        refused
+    }
+
+    /// The shelf's line as it stands (`App::screenscraper_shelf_note`), `art_off`: Pictures Off.
+    fn shelf_note(&self, art_off: bool) -> Option<String> {
+        shelf_line(self.row.on && !art_off, self.running, self.spines, self.resting, self.sign_in_refused)
+    }
+
     /// Publish the first spine immediately, then group new pictures while the pass is running.
     fn spine_refresh_due(&mut self, pictures: usize, pass_done: bool, now: Instant) -> bool {
         if pictures == 0 || self.spine_refresh.is_some_and(|(when, saved)| {
@@ -109,12 +137,14 @@ impl ScreenScraperUi {
 
 /// The shelf's line (`App::screenscraper_shelf_note`): `on` (ScreenScraper and Pictures), a run going, its spines' count once one
 /// came in, the day ended.
-fn shelf_line(on: bool, running: bool, spines: Option<(usize, usize)>, resting: bool) -> Option<String> {
+fn shelf_line(on: bool, running: bool, spines: Option<(usize, usize)>, resting: bool, sign_in_refused: bool) -> Option<String> {
     if !on {
         return None;
     }
     match spines {
         Some((done, total)) if running && total > 0 => Some(format!("Getting spines {done} of {total}")),
+        // A refused sign-in is the reason, not the day: the shelf says so (the row says what to check) until the next try.
+        _ if sign_in_refused && !running => Some("ScreenScraper: sign-in failed".to_string()),
         _ if resting && !running => Some("Spines: more tomorrow".to_string()),
         _ => None,
     }
@@ -124,6 +154,14 @@ fn shelf_line(on: bool, running: bool, spines: Option<(usize, usize)>, resting: 
 /// out (those change `generation`, so the end is not `current`).
 fn goes_on_later(ended: Ended, current: bool) -> bool {
     current && ended == Ended::Stopped
+}
+
+/// The row's line after a run: a refused sign-in's line stays (the guest's run meanwhile is not the news), else the run's.
+fn row_line_after_run(sign_in_refused: bool, pictures: usize, ended: Ended) -> Option<String> {
+    if sign_in_refused {
+        return Some(Refusal::LoginRefused.message().to_string());
+    }
+    ended_line(pictures, ended)
 }
 
 /// The row's line for a run that ended.
@@ -197,20 +235,17 @@ impl App {
     /// Off (ScreenScraper or Pictures), a sign-in or a sign-out: the running run gives up the request it is on, and the
     /// shelf goes back to exactly what it shows without ScreenScraper.
     pub(crate) fn screenscraper_stop(&mut self) {
-        self.screenscraper.cancel.store(true, Ordering::Relaxed);
-        // Whatever was on its way (a run's progress and end, a sign-in's answer) speaks for nobody now: a sign-in that
-        // succeeds after Off is not kept.
-        self.screenscraper.generation += 1;
-        self.screenscraper.spines = None;
-        self.screenscraper.resting = false;
-        self.screenscraper.stopped = false;
+        // The open page's row loses the refusal at once too (Sol 02.12.2026: offline, no run's event would refresh it).
+        if self.screenscraper.stop() {
+            self.screenscraper_show();
+        }
     }
 
     /// The small line on the shelf while ScreenScraper works, where the quiet dot is otherwise (Alex 26.11.2026):
     /// the spines' count while they come, "Spines: more tomorrow" when the day's limit paused it. None while it is off or idle:
     /// the shelf is then exactly as without it.
     pub(crate) fn screenscraper_shelf_note(&self) -> Option<String> {
-        shelf_line(self.screenscraper.row.on && !self.art_off, self.screenscraper.running, self.screenscraper.spines, self.screenscraper.resting)
+        self.screenscraper.shelf_note(self.art_off)
     }
 
     /// Home just became by series: the series' logos are fetched now, or after the running run (whose logo pass knew no
@@ -340,6 +375,10 @@ impl App {
         self.screenscraper.cancel = Arc::default();
         let (proxy, data_dir, cancel, generation) = (self.proxy.clone(), self.data_dir.clone(), self.screenscraper.cancel.clone(), self.screenscraper.generation);
         self.screenscraper.row.line = Some("Signing in…".to_string());
+        // A new try: the last refusal is no longer the news.
+        self.screenscraper.sign_in_refused = false;
+        // The open page says so too (the stop above may have shown it the row without the refusal; Sol 02.12.2026).
+        self.screenscraper_show();
         std::thread::spawn(move || {
             let login = screenscraper::Login { user, password };
             let stop = || cancel.load(Ordering::Relaxed);
@@ -373,6 +412,7 @@ impl App {
         self.screenscraper_stop();
         self.screenscraper.generation += 1;
         screenscraper::forget_login(&self.data_dir);
+        self.screenscraper.sign_in_refused = false;
         self.screenscraper.row.user = None;
         self.screenscraper.row.line = None;
         self.screenscraper.row.today = (0, 0);
@@ -407,7 +447,8 @@ impl App {
                 let current = generation == self.screenscraper.generation;
                 self.screenscraper.resting = current && (held > 0 || matches!(ended, Ended::Refused(r) if r.for_today()));
                 if current {
-                    self.screenscraper.row.line = ended_line(pictures, ended);
+                    // A refused sign-in keeps its line: the guest's run that follows is not what the player needs to read.
+                    self.screenscraper.row.line = row_line_after_run(self.screenscraper.sign_in_refused, pictures, ended);
                     if today.1 > 0 {
                         self.screenscraper.row.today = today;
                     }
@@ -433,6 +474,9 @@ impl App {
             }
             ScreenScraperEvent::SignedIn { answer: Ok((q, today)), login, .. } => {
                 // Kept now, on the newest sign-in only: a refused or unanswered one is never kept.
+                // The name, never the password.
+                println!("screenscraper: sign-in as {} accepted", login.user.trim());
+                self.screenscraper.sign_in_refused = false;
                 if screenscraper::save_login(&self.data_dir, &login).is_err() {
                     self.screenscraper.row.user = None;
                     self.screenscraper.row.line = Some(Refusal::Unreachable.message().to_string());
@@ -449,9 +493,13 @@ impl App {
                 self.screenscraper_fill_card(&path, &facts);
                 return;
             }
-            ScreenScraperEvent::SignedIn { answer: Err(why), .. } => {
+            ScreenScraperEvent::SignedIn { answer: Err(why), login, .. } => {
+                let why = why.unwrap_or(Refusal::Unreachable);
+                // The name and the reason, never the password.
+                println!("screenscraper: sign-in as {} not kept ({})", login.user.trim(), why.code());
+                self.screenscraper.sign_in_refused = why == Refusal::LoginRefused;
                 self.screenscraper.row.user = None;
-                self.screenscraper.row.line = Some(why.unwrap_or(Refusal::Unreachable).message().to_string());
+                self.screenscraper.row.line = Some(why.message().to_string());
             }
         }
         self.screenscraper_show();
@@ -515,13 +563,52 @@ mod tests {
     /// that gets nothing never shows the count (`Progress` keeps it back until a picture is saved).
     #[test]
     fn the_shelf_line_shows_only_while_spines_come_or_the_day_is_over() {
-        assert_eq!(shelf_line(true, true, Some((34, 120)), false).as_deref(), Some("Getting spines 34 of 120"));
-        assert_eq!(shelf_line(true, false, None, true).as_deref(), Some("Spines: more tomorrow"));
-        assert_eq!(shelf_line(false, true, Some((34, 120)), false), None, "off: nothing");
-        assert_eq!(shelf_line(false, false, None, true), None, "off: nothing, even after the day ended");
-        assert_eq!(shelf_line(true, true, None, false), None, "running, nothing in yet (offline): nothing");
-        assert_eq!(shelf_line(true, false, None, false), None, "idle: nothing");
-        assert_eq!(shelf_line(true, true, Some((0, 0)), false), None, "no games: nothing");
+        assert_eq!(shelf_line(true, true, Some((34, 120)), false, false).as_deref(), Some("Getting spines 34 of 120"));
+        assert_eq!(shelf_line(true, false, None, true, false).as_deref(), Some("Spines: more tomorrow"));
+        assert_eq!(shelf_line(false, true, Some((34, 120)), false, false), None, "off: nothing");
+        assert_eq!(shelf_line(false, false, None, true, false), None, "off: nothing, even after the day ended");
+        assert_eq!(shelf_line(true, true, None, false, false), None, "running, nothing in yet (offline): nothing");
+        assert_eq!(shelf_line(true, false, None, false, false), None, "idle: nothing");
+        assert_eq!(shelf_line(true, true, Some((0, 0)), false, false), None, "no games: nothing");
+    }
+
+    /// 01.12.2026, RG Rotate: a typo in the account's name was refused, the runs went on as a guest and ended on the
+    /// guest's brake. The shelf said "Spines: more tomorrow" and the row "That's all for today": it looked like the
+    /// account's limit. A refused sign-in is the news until the next sign-in attempt or sign-out.
+    #[test]
+    fn a_refused_sign_in_stays_the_rows_line_and_the_shelf_promises_no_tomorrow() {
+        let login = Some(Refusal::LoginRefused.message().to_string());
+        assert_eq!(row_line_after_run(true, 3, Ended::Refused(Refusal::DayDone)), login, "the guest's day does not hide the refusal");
+        assert_eq!(row_line_after_run(true, 0, Ended::Done), login);
+        assert_eq!(row_line_after_run(false, 0, Ended::Refused(Refusal::DayDone)), Some(Refusal::DayDone.message().to_string()), "no refusal: the run's line");
+        assert_eq!(row_line_after_run(false, 2, Ended::Done).as_deref(), Some("2 new pictures."));
+        assert_eq!(shelf_line(true, false, None, true, true).as_deref(), Some("ScreenScraper: sign-in failed"), "the day ended for the guest, but the sign-in is the reason");
+        assert_eq!(shelf_line(true, false, None, false, true).as_deref(), Some("ScreenScraper: sign-in failed"), "idle after the refusal: said too");
+        assert_eq!(shelf_line(false, false, None, true, true), None, "off: nothing");
+        assert_eq!(shelf_line(true, true, Some((3, 102)), false, true).as_deref(), Some("Getting spines 3 of 102"), "the guest's spines still show while they come");
+    }
+
+    /// Neon 0.8.2 #3: after a refused sign-in the shelf said "ScreenScraper: sign-in failed" and the row kept the refusal
+    /// until a restart. X on the row only offers Sign in then (no account kept), and Off and On again kept it too. Missed
+    /// before: the refusal test checked the lines, never a way out. Off now ends it: On again is guest mode, nothing said.
+    #[test]
+    fn off_after_a_refused_sign_in_is_guest_mode_again() {
+        let refusal = Some(Refusal::LoginRefused.message().to_string());
+        let mut ui = ScreenScraperUi { sign_in_refused: true, ..ScreenScraperUi::new(true, screenscraper::Show::default()) };
+        ui.row.line = refusal.clone();
+        assert_eq!(ui.shelf_note(false).as_deref(), Some("ScreenScraper: sign-in failed"));
+        // Off, then On again.
+        ui.row.on = false;
+        assert!(ui.stop(), "a refusal ended: the open page is told");
+        ui.row.on = true;
+        assert_eq!(ui.shelf_note(false), None, "guest mode: the shelf says nothing");
+        assert_eq!(ui.row.line, None, "the row's refusal is gone too");
+        assert_eq!(row_line_after_run(ui.sign_in_refused, 2, Ended::Done).as_deref(), Some("2 new pictures."), "the guest's run speaks for itself");
+        // Off without a refusal leaves the row's last line (a run's) as it was.
+        let mut ui = ScreenScraperUi::new(true, screenscraper::Show::default());
+        ui.row.line = Some("2 new pictures.".to_string());
+        assert!(!ui.stop());
+        assert_eq!(ui.row.line.as_deref(), Some("2 new pictures."));
     }
 
     #[test]

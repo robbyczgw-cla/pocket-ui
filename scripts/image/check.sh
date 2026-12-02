@@ -143,6 +143,10 @@ FW=usr/lib/kernel-overlays/base/lib/firmware
 unsquashfs -lln "$W/SYSTEM" "$FW" 2>/dev/null | grep '^-' | sed -n "s#^.* squashfs-root/$FW/##p" | sort >"$W/lists/firmware"
 check "every firmware file in SYSTEM ($(wc -l <"$W/lists/firmware")) is listed with its terms in firmware-licences/README.txt" \
   '( while read -r f; do grep -q " $f " /repo/deploy/image/firmware-licences/README.txt || { echo "     not listed: $f"; exit 1; }; done <"$W/lists/firmware" )'
+# What the first-start simulation below needs from SYSTEM (scripts/image/first-boot-sim.sh takes a folder), before SYSTEM goes.
+rm -rf "$W/first-boot-system"
+unsquashfs -q -f -d "$W/first-boot-system" "$W/SYSTEM" usr/bin/automount usr/config/system-dirs.conf \
+  usr/lib/systemd/system/rocknix-automount.service etc/os-release usr/lib/os-release usr/lib/tmpfiles.d >/dev/null 2>&1
 rm -f "$W/SYSTEM"
 
 echo "== boot files"
@@ -340,6 +344,16 @@ check "no recents, saves or games" '[ -z "$(find "$S" -name "recents*" -o -name 
 check "no BIOS files" 'no_bios_files "$S" "$W/lists/fat" "$V"'
 check "no update left pending (update-pending, previous, dev.env)" \
   '[ ! -e "$S/pocket-ui/update-pending" ] && [ ! -L "$S/pocket-ui/previous" ] && [ ! -e "$S/pocket-ui/dev.env" ]'
+# 01.12.2026 (the Pocket 1 test1 card came up with 0 system folders in roms/): the first start and two more, simulated with this
+# card's own SYSTEM, STORAGE and initramfs hook (scripts/image/first-boot-sim.sh): roms/ must show every folder of system-dirs.conf
+# and a card with games must not change.
+FB=$W/first-boot-flash; rm -rf "$FB"; mkdir -p "$FB"
+for f in $(mdir -b -i "$FAT" ::/ 2>/dev/null | sed 's#^::/##' | grep -E '^(mount-storage\.sh|games-first-start\.sh|resize_storage_[0-9]+G)$'); do
+  mcopy -n -i "$FAT" "::/$f" "$FB/$f" 2>/dev/null
+done
+GD=; [ "${GAMES:-0}" = 0 ] || GD=--games-drive
+bash /repo/scripts/image/first-boot-sim.sh "$W/first-boot-system" "$S" "$FB" /tmp/first-boot $GD >"$W/lists/first-boot" 2>&1 || fails=$((fails + 1))
+cat "$W/lists/first-boot"
 # The programs grow with every release and STORAGE stays $((P2_SIZE / 2048)) MiB until the first boot grows it (debugfs fails when full: 0.3.1).
 # A finished image has to keep P2_MIN_HEADROOM_BLOCKS free, about two releases of growth: a failure, not a warning.
 FREE=$(dumpe2fs -h "$W/p2.ext4" 2>/dev/null | sed -n 's/^Free blocks: *//p')

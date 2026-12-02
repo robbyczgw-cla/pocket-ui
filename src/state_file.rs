@@ -23,7 +23,7 @@ pub fn legacy_path(path: &Path) -> Option<PathBuf> {
     let rest = &bytes[at + needle.len()..];
     let state_rest = rest.strip_suffix(b".png").unwrap_or(rest);
     let kept = state_rest.strip_prefix(b".kept").is_some_and(|n| !n.is_empty() && n.iter().all(u8::is_ascii_digit));
-    if ![b"".as_slice(), b".taken", b".taken.retry"].contains(&state_rest)
+    if ![b"".as_slice(), b".taken", b".taken.retry", b".prev"].contains(&state_rest)
         && !kept && rest != b".mark" && rest != b".battery-unsaved" {
         return None;
     }

@@ -5,7 +5,7 @@
 # systemctl is a fake that logs its calls and "loads" the drop-in when the file is there; pocket-ui and pocket-core are
 # shell stand-ins that print their version and a compatibility report chosen by the test. Each case runs under every
 # shell found of dash, bash (ROCKNIX's sh) and busybox sh. POCKETUI_PACKAGE=<dir> tests the scripts in another folder (an
-# unpacked install zip), and that it carries hakuX, gpSP, DSperate and bsnes-hd (scripts/package-complete.py rocknix).
+# unpacked install zip), and that it carries hakuX, gpSP, DSperate, bsnes-hd and armGBA (scripts/package-complete.py rocknix).
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
 PKG_SRC=${POCKETUI_PACKAGE:-$HERE}

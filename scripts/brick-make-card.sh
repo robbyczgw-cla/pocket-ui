@@ -93,6 +93,13 @@ cp "$CORES"/cores/*_libretro.so "$P/cores/"
 if LC_ALL=C grep -a -q dsperate "$BINS/pocket-ui"; then
   python3 -I "$ROOT/scripts/dsperate-files.py" "$CORES" "$P/cores"
 fi
+# armGBA (src/armgba.rs): a pocket-ui that offers it needs the pinned build in the core kit, with its licences (licences/armgba/,
+# CORES.txt) and source (sources/armgba-*.tar.gz), which travel below as every core's do. scripts/build-armgba.sh's OUT merged
+# into the kit, or brick-build-cores.sh with armgba (the same bytes: both build it for glibc 2.17).
+if LC_ALL=C grep -a -q 'cores/armgba_libretro.so' "$BINS/pocket-ui"; then
+  sh "$ROOT/scripts/armgba-files.sh" --verify "$CORES" || die "armGBA is missing in $CORES or is not the pinned build (scripts/build-armgba.sh)"
+  grep -q '^armgba ' "$CORES/CORES.txt" || die "$CORES/CORES.txt has no armgba line (its licence table entry)"
+fi
 cp "$ROOT"/deploy/brick/msg/*.png "$ROOT"/deploy/brick/msg/*.raw "$P/msg/"
 cp "$ROOT"/deploy/brick/hwroot/usr/bin/* "$P/hwroot/usr/bin/"
 cp "$ROOT/deploy/brick/es_systems.cfg" "$P/es_systems.cfg"; cp "$ROOT/deploy/brick/asoundrc" "$P/asoundrc"

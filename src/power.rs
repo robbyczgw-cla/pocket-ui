@@ -207,6 +207,8 @@ pub struct Power {
     root: PathBuf,
     restore_file: PathBuf,
     saved: Saved,
+    /// [`Power::set_gpu_floor`].
+    gpu_floor: bool,
 }
 
 fn read(p: &Path) -> Option<String> {
@@ -290,7 +292,14 @@ impl Power {
 
     /// Paths below `root` (a fake sysfs in tests); originals are noted in `restore_file`.
     pub fn with_root(root: impl Into<PathBuf>, restore_file: impl Into<PathBuf>) -> Self {
-        Power { root: root.into(), restore_file: restore_file.into(), saved: Saved::default() }
+        Power { root: root.into(), restore_file: restore_file.into(), saved: Saved::default(), gpu_floor: false }
+    }
+
+    /// Where the GPU's devfreq has no `performance` governor (the RG556's kernel: `simple_ondemand` only, which dropped
+    /// to 153-686 MHz in scene changes), Performance raises the GPU's `min_freq` to its `max_freq` instead, noted as
+    /// ours like every other write and put back by `restore`. Off unless switched on (`rg556_tuning::gpu_floor`).
+    pub fn set_gpu_floor(&mut self, on: bool) {
+        self.gpu_floor = on;
     }
 
     fn policies(&self) -> Vec<PathBuf> {
@@ -583,8 +592,26 @@ impl Power {
         }
         let mut gpus = Vec::new();
         for (dev, gov) in self.saved.gpu.clone() {
+            let dir = self.root.join("sys/class/devfreq").join(&dev);
+            let no_performance = read(&dir.join("available_governors")).is_some_and(|a| !a.split_whitespace().any(|g| g == "performance"));
+            // min_freq as found before this game: a floor of ours from an earlier switch in it is not the original.
+            let floor = dir.join("min_freq");
+            let rel = floor.strip_prefix(&self.root).unwrap_or(&floor).to_string_lossy().into_owned();
+            let noted = self.saved.ours.get(&rel).map(|(_, original)| original.clone());
+            if mode == Performance::Performance && self.gpu_floor && no_performance {
+                // The floor instead of a governor the kernel hasn't got (`set_gpu_floor`).
+                if let (Some(min), Some(max)) = (noted.or_else(|| read(&floor)), read(&dir.join("max_freq"))) {
+                    self.plan_ours(&mut gpus, floor, &max, &min);
+                }
+                continue;
+            }
+            // A floor of ours from an earlier Performance in this game goes when the game switches to Battery or Auto.
+            // The note keeps (floor, original): a crash before this write still finds the floor ours and undoes it.
+            if let Some(original) = noted {
+                gpus.push((floor, original));
+            }
             let want = if mode == Performance::Performance { "performance" } else { gov.as_str() };
-            self.plan_ours(&mut gpus, self.root.join("sys/class/devfreq").join(&dev).join("governor"), want, &gov);
+            self.plan_ours(&mut gpus, dir.join("governor"), want, &gov);
         }
         if !self.journal_or_rollback(before, &format!("performance {}", mode.value())) {
             return false;
@@ -1146,6 +1173,59 @@ mod tests {
         assert_eq!(gpu(&f, "3d00000.gpu"), "msm-adreno-tz");
         assert_eq!(f.cpu("policy7", "scaling_governor"), "schedutil", "still ours: back to what it was");
         assert!(!f.0.join("restore.json").exists());
+    }
+
+    /// The RG556's GPU: Panfrost devfreq with `simple_ondemand` only (no `performance` in its kernel).
+    fn with_rg556_gpu(f: &Fake) -> PathBuf {
+        let d = f.0.join("sys/class/devfreq/23140000.gpu");
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("governor"), "simple_ondemand\n").unwrap();
+        std::fs::write(d.join("available_governors"), "simple_ondemand\n").unwrap();
+        std::fs::write(d.join("min_freq"), "153600000\n").unwrap();
+        std::fs::write(d.join("max_freq"), "858000000\n").unwrap();
+        d
+    }
+
+    #[test]
+    fn the_gpu_floor_holds_the_top_clock_where_there_is_no_performance_governor_and_goes_back() {
+        let f = Fake::new("gpu-floor");
+        let d = with_rg556_gpu(&f);
+        // Without the floor (every handheld but the RG556): as before, the governor write that this kernel refuses.
+        let mut p = f.power();
+        p.set_standalone(Performance::Performance);
+        assert_eq!(read(&d.join("min_freq")).unwrap(), "153600000");
+        p.restore();
+        // With it: min_freq = max_freq while the game plays at Performance, the governor untouched.
+        let mut p = f.power();
+        p.set_gpu_floor(true);
+        assert!(p.set_standalone(Performance::Performance));
+        assert_eq!(read(&d.join("min_freq")).unwrap(), "858000000");
+        assert_eq!(read(&d.join("governor")).unwrap(), "simple_ondemand");
+        // Performance again in the same game (Options): the original stays the one found before the game.
+        assert!(p.set_standalone(Performance::Performance));
+        p.restore();
+        assert_eq!(read(&d.join("min_freq")).unwrap(), "153600000", "back at the game's end");
+        // A unit capped lower keeps its cap: the floor is its own max_freq, never more.
+        std::fs::write(d.join("max_freq"), "686000000\n").unwrap();
+        let mut p = f.power();
+        p.set_gpu_floor(true);
+        p.set_standalone(Performance::Performance);
+        assert_eq!(read(&d.join("min_freq")).unwrap(), "686000000");
+        // Battery and Auto: no floor.
+        p.set_standalone(Performance::Battery);
+        assert_eq!(read(&d.join("min_freq")).unwrap(), "153600000");
+        p.set_standalone(Performance::Performance);
+        // pocket-ui crashed while the game ran: the next start undoes the floor.
+        drop(p);
+        assert!(f.power().recover());
+        assert_eq!(read(&d.join("min_freq")).unwrap(), "153600000");
+        // A kernel that has `performance` keeps using it, floor or not.
+        std::fs::write(d.join("available_governors"), "simple_ondemand performance\n").unwrap();
+        let mut p = f.power();
+        p.set_gpu_floor(true);
+        p.set_standalone(Performance::Performance);
+        assert_eq!((read(&d.join("governor")).unwrap().as_str(), read(&d.join("min_freq")).unwrap().as_str()), ("performance", "153600000"));
+        p.restore();
     }
 
     #[test]

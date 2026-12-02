@@ -335,3 +335,22 @@ fn dolphin_s_card_fits_in_every_language() {
         }
     }
 }
+
+/// armGBA on Android (01.12.2026): where the APK has it, a Game Boy console's Runs on names both cores of our player, the
+/// usual one stays the default, and a choice of armGBA the phone layout made (`own:armgba`) is the choice here.
+#[test]
+fn armgba_is_named_beside_the_usual_core_and_a_mobile_choice_of_it_holds_here() {
+    let card = Card::new();
+    let phone = ODIN.replace("\"mgba\",", "\"mgba\", \"armgba\",");
+    let words = card.words(&format!("emu:gba:{GBA_GAME}"), "en", &phone);
+    assert!(words.contains("Runs on ‹ Default (pocket-ui · mGBA) ›"), "{words}");
+    card.mobile_chose(r#"{"theme": "Big", "plays_with": {"gba": "own:armgba"}}"#);
+    let words = card.words("emu:gba", "en", &phone);
+    assert!(words.contains("Runs on ‹ pocket-ui · armGBA ›") && !words.contains("Download"), "{words}");
+    let words = card.words(&format!("emu:gba:{GBA_GAME}"), "en", &phone);
+    assert!(words.contains("Runs on ‹ Default (pocket-ui · armGBA) ›"), "{words}");
+    // A phone without armGBA (an older APK's cores) names our player as before.
+    card.mobile_chose(r#"{"theme": "Big"}"#);
+    let words = card.words(&format!("emu:gba:{GBA_GAME}"), "en", ODIN);
+    assert!(words.contains("Runs on ‹ Default (pocket-ui player) ›"), "{words}");
+}

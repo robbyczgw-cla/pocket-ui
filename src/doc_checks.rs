@@ -472,10 +472,10 @@ fn the_pause_menu_table_matches_the_menu_of_each_emulator() {
     use super::MainItem::{self, *};
     use pocket_ui::quit::Saver;
     // Every row of the menu. A new one has to be added here (the match stops compiling) and to the guide.
-    let all = [Continue, Save, Load, Earlier, Disc, Options, Achievements, Zoom, PixelPath, Players, Quit];
+    let all = [Continue, Save, Load, Earlier, Disc, Options, Achievements, Zoom, PixelPath, Players, Shelf, Quit];
     for item in all {
         match item {
-            Continue | Save | Load | Earlier | Disc | Options | Achievements | Zoom | PixelPath | Players | Quit => {}
+            Continue | Save | Load | Earlier | Disc | Options | Achievements | Zoom | PixelPath | Players | Shelf | Quit => {}
         }
     }
     let md = read("docs/user/pause-menu.md");
@@ -1675,7 +1675,7 @@ fn i18n_no_two_entries_of_a_list_share_a_name() {
     lists.push(("Settings › Look › Layout".into(), ["Shelf", "Easy", "Split", "Cabinet"].map(String::from).to_vec()));
     let mut pause: Vec<String> = [Item::Continue, Item::Save, Item::Load, Item::Earlier, Item::Disc, Item::Options, Item::Achievements, Item::Quit]
         .iter().map(|i| i.label().to_string()).collect();
-    pause.extend(["Save & quit".to_string(), chip(Target::Auto), chip(Target::Undo)]);
+    pause.extend(["Save & quit".to_string(), chip(Target::Auto), chip(Target::Prev), chip(Target::Undo)]);
     lists.push(("the pause menu with Load's chips".into(), pause));
     let mut bad = Vec::new();
     for lang in Lang::ALL {

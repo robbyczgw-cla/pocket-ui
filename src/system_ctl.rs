@@ -180,6 +180,10 @@ pub trait Hw: Send + Sync {
     fn timezone_chosen(&self) -> bool {
         true
     }
+    /// A handheld already set up: the zone it has now is the owner's, whatever it is (`timezone_chosen` true from here
+    /// on), so that nothing outside a fresh card's first start ever re-guesses it. Called once the first start is done
+    /// and at every start of a set-up handheld; cheap when there is nothing to do.
+    fn keep_zone_as_chosen(&self) {}
     fn set_timezone(&self, zone: &str) -> Result<(), String>;
     fn zones(&self) -> Vec<String>;
     /// The offset of `zone` from UTC in seconds at the Unix time `at`.
@@ -271,13 +275,28 @@ pub fn gpu_overclock_unset(system_cfg: &str) -> bool {
 }
 
 /// Puts the GPU on its stock clock when no overclock was chosen, through ROCKNIX's own script (it also saves the
-/// choice, so the next boot applies it). Devices without the script are left alone.
+/// choice, so the next boot applies it). Only ROCKNIX's SM8250 image (`sm8250_image`): every other device is left alone.
 pub fn cap_gpu_if_unset() {
     cap_gpu_at(Path::new("/"), std::env::var_os("POCKETUI_MOCK").is_some());
 }
 
+/// Whether this is ROCKNIX's SM8250 image (Retroid Pocket 5, Mini, Mini V2, Flip 2, AYN Thor Lite): `HW_DEVICE="SM8250"`
+/// in its os-release, or a `qcom,sm8250` board. ROCKNIX copies every platform's quirks into every image, so the SM8250
+/// `gpu_overclock` script is on the H700, RK3566, RK3326 and T618 cards too, where its 587 MHz is not the stock clock:
+/// on the RG Rotate (T618, Mali-G52 up to 850 MHz) it held the GPU at 512 MHz after the first start (01.12.2026).
+fn sm8250_image(root: &Path) -> bool {
+    let hw = std::fs::read_to_string(root.join("etc/os-release")).ok().and_then(|s| {
+        s.lines().find_map(|l| l.trim().strip_prefix("HW_DEVICE=").map(|v| v.trim().trim_matches(|c| c == '"' || c == '\'').to_string()))
+    });
+    match hw {
+        Some(hw) => hw == "SM8250",
+        None => std::fs::read(root.join("sys/firmware/devicetree/base/compatible"))
+            .is_ok_and(|b| b.split(|v| *v == 0).any(|c| c == b"qcom,sm8250")),
+    }
+}
+
 fn cap_gpu_at(root: &Path, mocked: bool) {
-    if mocked || crate::device::rocknix_cooling(root) {
+    if mocked || crate::device::rocknix_cooling(root) || !sm8250_image(root) {
         return;
     }
     let script = root.join("usr/lib/autostart/quirks/platforms/SM8250/bin/gpu_overclock");
@@ -371,6 +390,9 @@ pub fn parse_charge(status: &str) -> Charge {
 /// The Steam package's helper (SM8250, SM8550). Absent on the H700 and RK3566 images.
 const STEAMOS_TIMEZONE: &str = "usr/bin/steamos-polkit-helpers/steamos-set-timezone";
 
+/// On ROCKNIX: the zone pocket-ui set, by name (`RealHw::note_zone_chosen`, `timezone_chosen`).
+const ZONE_CHOSEN: &str = "storage/.config/pocket-ui/timezone-chosen";
+
 impl RealHw {
     /// The time zone without the Steam helper, in the helper's own steps: `system.timezone` stored (ROCKNIX's
     /// `set_setting`, a shell function from /etc/profile.d/001-functions), `tz-data.service` writes the link, then
@@ -462,6 +484,27 @@ impl RealHw {
     /// ROCKNIX's system.cfg (below `root` on a fake root), under ROCKNIX's lock.
     fn system_cfg(&self) -> crate::system_cfg::SystemCfg {
         crate::system_cfg::SystemCfg::at(&self.root.join("storage/.config/system/configs/system.cfg"))
+    }
+
+    /// The system.cfg the ROCKNIX image ships (read-only in SYSTEM), which its first start copies into place: what a
+    /// value there is when nobody changed it (`timezone_chosen`).
+    fn rocknix_default_cfg(&self) -> crate::system_cfg::SystemCfg {
+        crate::system_cfg::SystemCfg::at(&self.root.join("usr/config/system/configs/system.cfg"))
+    }
+
+    /// On ROCKNIX, after pocket-ui set the zone (the first start, Settings): its name in `ZONE_CHOSEN`, so that the image's
+    /// own zone, chosen on purpose, is a choice too (`timezone_chosen`). A write that fails only costs that.
+    fn note_zone_chosen(&self, zone: &str) {
+        if !self.has_rocknix_timezone() {
+            return;
+        }
+        let kept = self.root.join(ZONE_CHOSEN);
+        if let Some(dir) = kept.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        if let Err(e) = crate::fsutil::write_atomic(&kept, format!("{zone}\n").as_bytes()) {
+            eprintln!("time: the chosen zone could not be noted: {e}");
+        }
     }
 
     /// A program of the system: by name on the device, below `root`'s `usr/bin` on a fake root (stand-in scripts).
@@ -758,8 +801,32 @@ impl Hw for RealHw {
         if self.brick_root() {
             return read(&self.root.join("storage/.config/pocket-ui/timezone")).is_some_and(|v| !v.trim().is_empty());
         }
-        // Only ROCKNIX images keep the choice in system.cfg; elsewhere (SteamOS, a container) the zone is the owner's.
-        !self.has_rocknix_timezone() || self.system_cfg().get("system.timezone").is_some_and(|v| !v.trim().is_empty())
+        // Only ROCKNIX images keep the zone in system.cfg; elsewhere (SteamOS, a container, dArkOS) the zone is the owner's.
+        if !self.has_rocknix_timezone() {
+            return true;
+        }
+        let Some(zone) = self.system_cfg().get("system.timezone").map(|v| v.trim().to_string()).filter(|v| !v.is_empty()) else {
+            return false;
+        };
+        // ROCKNIX's own system.cfg already says New York (`usr/config/system/configs/system.cfg`, copied into place at the
+        // first start by `chksysconfig`; H700, RK3326, RK3566, our RG556 card and beebono's T618 alike, checked 01.12.2026): that
+        // line is the image's, no choice. Another zone was chosen by someone (pocket-ui, EmulationStation); the image's
+        // own zone counts only when pocket-ui set it (`ZONE_CHOSEN`).
+        let image_default = self.rocknix_default_cfg().get("system.timezone").map(|v| v.trim().to_string());
+        image_default.as_deref() != Some(zone.as_str()) || read(&self.root.join(ZONE_CHOSEN)).is_some_and(|v| v.trim() == zone)
+    }
+
+    fn keep_zone_as_chosen(&self) {
+        #[cfg(feature = "brick")]
+        if self.brick_root() {
+            return;
+        }
+        if !self.has_rocknix_timezone() || self.root.join(ZONE_CHOSEN).exists() {
+            return;
+        }
+        if let Some(zone) = self.system_cfg().get("system.timezone").map(|v| v.trim().to_string()).filter(|v| !v.is_empty()) {
+            self.note_zone_chosen(&zone);
+        }
     }
 
     fn set_timezone(&self, zone: &str) -> Result<(), String> {
@@ -776,6 +843,7 @@ impl Hw for RealHw {
             self.set_timezone_rocknix(zone)
         };
         if ok {
+            self.note_zone_chosen(zone);
             Ok(())
         } else {
             Err("The system didn't take the new time zone.".into())
@@ -1130,6 +1198,9 @@ impl Hw for MockHw {
     fn timezone_chosen(&self) -> bool {
         self.with(|s| !s.zone_unchosen)
     }
+    fn keep_zone_as_chosen(&self) {
+        self.with(|s| s.zone_unchosen = false);
+    }
     fn set_timezone(&self, zone: &str) -> Result<(), String> {
         if !timezone::is_valid(zone) {
             return Err(format!("Unknown time zone {zone}."));
@@ -1469,6 +1540,13 @@ impl Hw for AutoHw {
             self.mock.timezone_chosen()
         }
     }
+    fn keep_zone_as_chosen(&self) {
+        if self.caps.time {
+            self.real.keep_zone_as_chosen()
+        } else {
+            self.mock.keep_zone_as_chosen()
+        }
+    }
     fn set_timezone(&self, zone: &str) -> Result<(), String> {
         if self.caps.time {
             self.real.set_timezone(zone)
@@ -1731,6 +1809,7 @@ mod tests {
         let script = root.join("usr/lib/autostart/quirks/platforms/SM8250/bin/gpu_overclock");
         let cfg = root.join("storage/.config/system/configs/system.cfg");
         let gpu = root.join("sys/gpu/max_freq");
+        put(root, "etc/os-release", "HW_DEVICE=\"SM8250\"\n");
         put(root, "etc/profile", &format!("export GPU_FREQ='{}'\n", gpu.parent().unwrap().display()));
         put(root, "sys/gpu/max_freq", "650000000\n");
         put(root, "storage/.config/system/configs/system.cfg", "chosen=keep\n");
@@ -1749,6 +1828,74 @@ mod tests {
         put(root, "etc/profile", "unset GPU_FREQ\n");
         cap_gpu_at(root, false);
         assert!(!called.exists(), "an image with no GPU must never run a helper that writes /max_freq");
+    }
+
+    /// A ROCKNIX card as it ships: the SM8250 `gpu_overclock` (copied into every image, like on beebono's T618
+    /// beta-20260818), the board's own GPU clock and no overclock chosen. Returns the GPU's max_freq and system.cfg after
+    /// pocket-ui's start.
+    fn gpu_after_start(name: &str, hw_device: Option<&str>, compatible: &[u8], max_freq: &str) -> (String, String) {
+        let d = TestDir::new(&format!("gpu-cap-{name}"));
+        let root: &Path = &d;
+        let script = root.join("usr/lib/autostart/quirks/platforms/SM8250/bin/gpu_overclock");
+        let cfg = root.join("storage/.config/system/configs/system.cfg");
+        let gpu = root.join("sys/gpu");
+        if let Some(hw) = hw_device {
+            // As ROCKNIX writes it (double quotes), unless the fixture gives its own quoting.
+            let hw = if hw.starts_with('\'') { hw.to_string() } else { format!("\"{hw}\"") };
+            put(root, "etc/os-release", &format!("NAME=\"ROCKNIX\"\nHW_DEVICE={hw}\n"));
+        }
+        let dt = root.join("sys/firmware/devicetree/base/compatible");
+        std::fs::create_dir_all(dt.parent().unwrap()).unwrap();
+        std::fs::write(&dt, compatible).unwrap();
+        put(root, "etc/profile", &format!("export GPU_FREQ='{}'\n", gpu.display()));
+        put(root, "sys/gpu/max_freq", max_freq);
+        put(root, "storage/.config/system/configs/system.cfg", "system.cpugovernor=ondemand\n");
+        std::fs::create_dir_all(script.parent().unwrap()).unwrap();
+        // The SM8250 script's `0` case: 587 MHz into max_freq and the choice into system.cfg.
+        crate::testutil::write_executable(&script, format!(
+            "#!/bin/sh\n[ \"$1\" = 0 ] || exit 1\nprintf '587000000\\n' > \"$GPU_FREQ/max_freq\"\nprintf 'gpu-overclock-speed=0\\n' >> '{}'\n", cfg.display()));
+        cap_gpu_at(root, false);
+        (std::fs::read_to_string(gpu.join("max_freq")).unwrap(), std::fs::read_to_string(&cfg).unwrap())
+    }
+
+    #[test]
+    fn only_the_sm8250_card_gets_the_587_mhz_gpu_cap() {
+        // The SM8250 handhelds: ROCKNIX leaves their Adreno 650 at 925 MHz without a choice (froze the Mini V2 in PS2).
+        for (name, hw, compatible) in [
+            ("miniv2", Some("SM8250"), &b"retroidpocket,rpminiv2\0qcom,sm8250\0"[..]),
+            ("rp5", Some("SM8250"), b"retroidpocket,rp5\0qcom,sm8250\0"),
+            ("flip2", Some("SM8250"), b"retroidpocket,rpflip2\0qcom,sm8250\0"),
+            ("thorlite", Some("SM8250"), b"ayn,thorlite\0qcom,sm8250\0"),
+            ("sm8250-board-only", None, b"retroidpocket,rpminiv2\0qcom,sm8250\0"),
+            ("single-quoted", Some("'SM8250'"), b"retroidpocket,rpminiv2\0qcom,sm8250\0"),
+        ] {
+            let (max, cfg) = gpu_after_start(name, hw, compatible, "925000000\n");
+            assert_eq!(max, "587000000\n", "{name}: the SM8250 stock clock");
+            assert!(cfg.contains("gpu-overclock-speed=0"), "{name}: the choice is saved for the next boot");
+        }
+        // Every other ROCKNIX family has the SM8250 script on its card too, and its own stock clock above 587 MHz.
+        for (name, hw, compatible, stock) in [
+            // RG Rotate: Mali-G52 MC2, OPPs 384/512/614.4/768/850 MHz (beebono beta-20260818): was held at 512 MHz.
+            ("rgrotate", Some("T618"), &b"sprd,ums512-1h10\0sprd,ums512\0"[..], "850000000\n"),
+            // RG556 card: the RK3566 userland on a UMS9620 board (Mali-G57 up to 858 MHz).
+            ("rg556", Some("RK3566"), b"sprd,ums9620-2h10\0sprd,ums9620\0", "858000000\n"),
+            ("h700", Some("H700"), b"anbernic,rg35xx-plus\0allwinner,sun50i-h700\0", "600000000\n"),
+            ("rk3566", Some("RK3566"), b"powkiddy,x55\0rockchip,rk3566\0", "800000000\n"),
+            ("rk3326", Some("RK3326"), b"anbernic,rg351v\0rockchip,rk3326\0", "520000000\n"),
+            ("sm6115", Some("SM6115"), b"qcom,sm6115\0", "1114800000\n"),
+            ("sm8650", Some("SM8650"), b"qcom,sm8650\0", "903000000\n"),
+            ("sm8750", Some("SM8750"), b"qcom,sm8750\0", "1100000000\n"),
+            ("sm8550", Some("SM8550"), b"ayn,odin2\0qcom,sm8550\0", "680000000\n"),
+            // No os-release: only a qcom,sm8250 board counts.
+            ("rg556-board-only", None, b"sprd,ums9620-2h10\0sprd,ums9620\0", "858000000\n"),
+            ("rgrotate-board-only", None, b"sprd,ums512-1h10\0sprd,ums512\0", "850000000\n"),
+            // An os-release that names another family wins over a stray board string.
+            ("t618-named", Some("T618"), b"qcom,sm8250\0", "850000000\n"),
+        ] {
+            let (max, cfg) = gpu_after_start(name, hw, compatible, stock);
+            assert_eq!(max, stock, "{name}: the GPU keeps its own clock");
+            assert!(!cfg.contains("gpu-overclock-speed"), "{name}: no SM8250 choice lands in system.cfg");
+        }
     }
 
     fn fake_root(name: &str) -> crate::testutil::TestDir {
@@ -1997,6 +2144,69 @@ mod tests {
         assert!(hw.has_time(), "ROCKNIX's set_setting is enough");
         put(&root, "usr/bin/steamos-polkit-helpers/steamos-set-timezone", "#!/bin/sh\n");
         assert!(hw.has_time());
+    }
+
+    /// RG Rotate 01.12.2026: a fresh card's first start never asked, the clock stood at New York (6 h behind Vienna).
+    /// ROCKNIX's own system.cfg already has `system.timezone=America/New_York` (line 194 on H700 20261129, RK3326/RK3566
+    /// 20261101; 193 on beebono's T618), and its first start copies it into /storage: the line is the image's, no choice.
+    #[test]
+    fn rocknix_s_own_new_york_line_is_not_a_chosen_zone() {
+        let root = fake_root("tz-image-line");
+        put(&root, "etc/profile.d/001-functions", "set_setting() { :; }\n");
+        // As a fresh card has it: the image's file and its copy alike, the rest of the file around it.
+        let shipped = "system.hostname=ROCKNIX\nsystem.timezone=America/New_York\nupdates.enabled=1\n";
+        put(&root, "usr/config/system/configs/system.cfg", shipped);
+        put(&root, "storage/.config/system/configs/system.cfg", shipped);
+        let hw = RealHw::with_root(&root);
+        assert!(!hw.timezone_chosen(), "the image's New York: the first start asks or takes the Wi-Fi country");
+        // pocket-ui set the zone: noted, a choice, also when it is the image's own.
+        hw.note_zone_chosen("America/New_York");
+        assert_eq!(std::fs::read_to_string(root.join(ZONE_CHOSEN)).unwrap(), "America/New_York\n");
+        assert!(hw.timezone_chosen(), "New York picked on purpose");
+        hw.note_zone_chosen("Europe/Vienna");
+        assert!(!hw.timezone_chosen(), "the note names another zone: the New York line is the image's again");
+        // Any other zone in system.cfg was chosen by someone (pocket-ui, EmulationStation), noted or not.
+        std::fs::remove_file(root.join(ZONE_CHOSEN)).unwrap();
+        put(&root, "storage/.config/system/configs/system.cfg", "system.hostname=pocket-rgrotate\nsystem.timezone=Europe/Vienna\n");
+        assert!(hw.timezone_chosen());
+        // An image without the line in its own file (or without the file): every value was somebody's.
+        put(&root, "usr/config/system/configs/system.cfg", "system.hostname=ROCKNIX\n");
+        put(&root, "storage/.config/system/configs/system.cfg", "system.timezone=America/New_York\n");
+        assert!(hw.timezone_chosen());
+        std::fs::remove_file(root.join("usr/config/system/configs/system.cfg")).unwrap();
+        assert!(hw.timezone_chosen());
+    }
+
+    /// Review 01.12.2026 (Sol P1): a handheld set up before this fix, New York chosen on purpose and no note, must keep it
+    /// when the first start is run again from Settings: a set-up handheld notes the zone it has, once.
+    #[test]
+    fn a_set_up_handheld_keeps_the_zone_it_has() {
+        let root = fake_root("tz-keep");
+        put(&root, "etc/profile.d/001-functions", "set_setting() { :; }\n");
+        let shipped = "system.timezone=America/New_York\n";
+        put(&root, "usr/config/system/configs/system.cfg", shipped);
+        let hw = RealHw::with_root(&root);
+        hw.keep_zone_as_chosen();
+        assert!(!root.join(ZONE_CHOSEN).exists(), "no zone in system.cfg yet: nothing to note");
+        put(&root, "storage/.config/system/configs/system.cfg", shipped);
+        assert!(!hw.timezone_chosen());
+        hw.keep_zone_as_chosen();
+        assert!(hw.timezone_chosen(), "the zone a set-up handheld has is its owner's");
+        // A note that is there stays as it is.
+        put(&root, ZONE_CHOSEN, "Europe/Vienna\n");
+        hw.keep_zone_as_chosen();
+        assert_eq!(std::fs::read_to_string(root.join(ZONE_CHOSEN)).unwrap(), "Europe/Vienna\n");
+    }
+
+    /// Not ROCKNIX (dArkOS, a container): nothing is noted, the zone stays the owner's.
+    #[test]
+    fn without_rocknix_nothing_is_noted() {
+        let root = fake_root("tz-no-rocknix");
+        let hw = RealHw::with_root(&root);
+        hw.note_zone_chosen("Europe/Vienna");
+        hw.keep_zone_as_chosen();
+        assert!(!root.join(ZONE_CHOSEN).exists());
+        assert!(hw.timezone_chosen());
     }
 
     /// New-user test 2026-10-30: ROCKNIX's default zone (New York) was shown as "already set" to someone in Austria.

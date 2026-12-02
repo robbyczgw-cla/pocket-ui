@@ -25,7 +25,9 @@ The checks (findings as `FINDING<TAB>kind<TAB>CHANGELOG.md:line<TAB>what`):
 
 --fix (25.11.2026, gate false reds): a duplicate or a revived published line is the merge's doing, not the author's; the queue
 runs --fix after its union (one queue commit) and tools/fast-checks.sh after a release pick, so only a vetoed line or a
-published section no git version can restore is still red.
+published section no git version can restore is still red. A line the restored section did not have moves to [Unreleased]
+under its heading instead of vanishing (01.12.2026: branches made before the 0.8.1 cut lost their lines that way); a copy of a
+line the file already has is then dropped as a duplicate.
 
 Why (20.11.2026): the merge queue unions CHANGELOG.md on conflicts. One train put nine old lines back under the
 published [0.5.1] (copies of [Unreleased] lines) and a rejected feature's line back under [Unreleased]; the gate was green.
@@ -146,11 +148,14 @@ def check(data, published, vetoed, label="CHANGELOG.md"):
     return findings
 
 
-def fix(data, published, good=()):
+def fix(data, published, good=(), base=()):
     """(repaired bytes, [(kind, what)]): duplicate copies dropped, published sections put back from `good` (other versions of
-    the file, as bytes) where one of them has the recorded section. Vetoed lines and unrestorable sections stay as they are."""
+    the file, as bytes) where one of them has the recorded section. Vetoed lines and unrestorable sections stay as they are.
+    `base`: versions of the file where the branch started (the queue passes its fork point); a line one of them has is not
+    the branch's new line but one main took out or reworded, and is not moved to [Unreleased]."""
     done = []
     parts = sections(data)
+    strays = []  # (subsection heading or None, line) the damaged published sections had beyond their published bytes
     for name, _, body in parts:
         if name not in published or digest(body) == published[name]:
             continue
@@ -159,7 +164,21 @@ def fix(data, published, good=()):
             if want is not None:
                 data = data.replace(body, want, 1)
                 done.append(("published", f"[{name}] put back as published"))
+                strays += extra_lines(body, want)
                 break
+    # A line the published section did not have is not always a copy: a branch made before a release was cut wrote it under
+    # the old [Unreleased], which the cut renamed, and the rebase put it into the published section (30.11./01.12.2026: four
+    # branches' lines lost that way). It goes to [Unreleased] under its heading; a copy is dropped by the duplicates step.
+    started = {l.rstrip() for other in base for l in other.splitlines()}
+    for heading, raw in strays:
+        text = raw.rstrip()
+        # Only a top-level entry moves (a continuation line would join another entry); a line the branch's start had is a
+        # revived or reworded one main changed; a line the file still has is a copy and stays where it is.
+        if not text.startswith(b"- ") or text in started or text in {l.rstrip() for l in data.splitlines()}:
+            continue
+        data = add_unreleased(data, heading, raw)
+        done.append(("moved", f"to [Unreleased]{' ' + heading.decode('utf-8', 'replace') if heading else ''}: "
+                              f"{raw.decode('utf-8', 'replace').strip()[:90]}"))
     # Duplicates, on the file with its published sections back. A line a published section has is history: every copy in an
     # open section goes. Else the first copy stays ([Unreleased] is on top) and later ones go.
     lines = data.splitlines(keepends=True)
@@ -183,6 +202,64 @@ def fix(data, published, good=()):
     if drop:
         data = b"".join(raw for i, raw in enumerate(lines) if i not in drop)
     return data, done
+
+
+def extra_lines(body, want):
+    """[(the '### ' heading above it or None, line)] for the entry lines of body that want does not have (as many times)."""
+    left = {}
+    for raw in want.splitlines(keepends=True):
+        left[raw.rstrip()] = left.get(raw.rstrip(), 0) + 1
+    out, heading = [], None
+    for raw in body.splitlines(keepends=True)[1:]:
+        text = raw.rstrip()
+        if text.startswith(b"### "):
+            heading = text
+        if not text.strip() or text.lstrip().startswith(b"#"):
+            continue
+        if left.get(text, 0):
+            left[text] -= 1
+            continue
+        out.append((heading, raw))
+    return out
+
+
+ORDER = [b"### Added", b"### Changed", b"### Deprecated", b"### Removed", b"### Fixed", b"### Security"]
+
+
+def add_unreleased(data, heading, raw):
+    """data with raw as the last entry under heading in [Unreleased] (both made when missing, in Keep a Changelog order)."""
+    nl = b"\r\n" if b"\r\n" in data else b"\n"
+    raw = raw if raw.endswith(b"\n") else raw.rstrip(b"\r") + nl
+    lines = data.splitlines(keepends=True)
+    top = next((i for i, l in enumerate(lines) if HEADER.match(l) and HEADER.match(l).group(1).lower() == b"unreleased"), None)
+    if top is None:
+        top = next((i for i, l in enumerate(lines) if HEADER.match(l)), len(lines))
+        if top and not lines[top - 1].endswith(b"\n"):
+            lines[top - 1] += nl
+        lines[top:top] = [b"## [Unreleased]" + nl, nl]
+    end = next((i for i in range(top + 1, len(lines)) if HEADER.match(lines[i])), len(lines))
+    subs = [i for i in range(top + 1, end) if lines[i].startswith(b"### ")]
+    if heading is None:
+        start, stop, new = top, (subs[0] if subs else end), []
+    else:
+        match = next((i for i in subs if lines[i].rstrip() == heading), None)
+        if match is not None:
+            start, stop, new = match, next((i for i in subs if i > match), end), []
+        else:
+            rank = ORDER.index(heading) if heading in ORDER else len(ORDER)
+            later = next((i for i in subs if lines[i].rstrip() in ORDER and ORDER.index(lines[i].rstrip()) > rank), None)
+            start, stop, new = None, (later if later is not None else end), [heading + nl]
+    at = stop
+    floor = start + 1 if start is not None else top + 1
+    while at > floor and not lines[at - 1].strip():
+        at -= 1
+    if not lines[at - 1].endswith(b"\n"):
+        lines[at - 1] += nl
+    block = ([nl] + new + ([nl] if new else []) if (start is None or at == start + 1) else []) + [raw]
+    if at < len(lines) and lines[at].strip():
+        block.append(nl)
+    lines[at:at] = block
+    return b"".join(lines)
 
 
 def git_versions(path, refs):
@@ -222,6 +299,8 @@ def main(argv=None):
     ap.add_argument("--good-ref", action="append", default=[], help="with --fix: a git ref whose file may restore a published "
                     "section (repeatable; default origin/main, main, HEAD)")
     ap.add_argument("--good-file", action="append", default=[], help="with --fix: a file that may restore a published section")
+    ap.add_argument("--base-ref", action="append", default=[], help="with --fix: a git ref where the branch started; lines it "
+                    "has are not moved to [Unreleased] (main took them out or reworded them)")
     args = ap.parse_args(argv)
     path = Path(args.changelog)
     try:
@@ -279,7 +358,7 @@ def main(argv=None):
             return 2
     if args.fix:
         good = [Path(f).read_bytes() for f in args.good_file] + git_versions(path, args.good_ref or ["origin/main", "main", "HEAD"])
-        repaired, done = fix(data, published, good)
+        repaired, done = fix(data, published, good, git_versions(path, args.base_ref) if args.base_ref else ())
         for kind, text in done:
             print(f"FIXED\t{kind}\t{path.name}\t{text}")
         if repaired != data:

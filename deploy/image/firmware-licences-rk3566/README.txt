@@ -9,9 +9,10 @@ terms: 208 files are byte for byte upstream's, 73 more are upstream's "Link:" na
 2 are the wireless regulatory database (wireless-regdb 2026.05.30), 2 are a Raspberry Pi board file under a second name.
 The licence texts named below are in this folder (from that linux-firmware release) or next to it.
 
-OPEN BEFORE ANY RELEASE (this is a private test image): 8 files are not traced (marked NOT TRACED below), among them
-the RG DS Plus's speaker amplifier settings; ROCKNIX's repository states no licence for them. And the Mali GPU driver
-in SYSTEM (libmali, Arm's closed driver as Rockchip publishes it) needs its terms read.
+Not traced: 8 files (marked NOT TRACED below), among them the RG DS Plus's speaker amplifier settings and the Realtek
+rtl8723ds Bluetooth files; ROCKNIX's repository states no licence for them. They stay in the image unchanged, as ROCKNIX
+ships them, and any of them is removed on the rights holder's request. The Mali GPU driver in SYSTEM (libmali, Arm's
+closed driver as Rockchip publishes it) is shipped as ROCKNIX ships it.
 
   md5                              file  source and terms
   78fe4478dca9134c028e7507421b3f6a ar5523.bin  identical to linux-firmware file; LICENCE.atheros_firmware

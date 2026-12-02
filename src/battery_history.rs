@@ -96,6 +96,11 @@ impl History {
         (tag as usize).checked_sub(1).and_then(|i| self.tags.get(i)).map(String::as_str)
     }
 
+    /// The tag number of samples taken asleep ([`SLEEP_TAG`]), None while there are none.
+    pub fn sleep_tag(&self) -> Option<u8> {
+        self.tags.iter().position(|t| t == SLEEP_TAG).map(|i| i as u8 + 1)
+    }
+
     /// The samples of the last `secs` seconds before `now`, oldest first.
     pub fn recent(&self, now: u64, secs: u64) -> &[Sample] {
         let from = self.samples.partition_point(|s| s.t + secs < now);
@@ -628,6 +633,8 @@ pub fn start(data_dir: PathBuf) {
         // held: the card and the pause menu never wait for them.
         ensure_open(&data_dir);
         let dir = battery::dir();
+        // The battery's size, once: the Battery page's time left from the draw needs it (`battery_estimate::estimate_full`).
+        let _ = FULL.set(battery::full_mah(&dir));
         let mut last_minute = None;
         while !STOPPED.load(std::sync::atomic::Ordering::SeqCst) {
             let now = crate::recents::now_secs();
@@ -645,6 +652,14 @@ pub fn start(data_dir: PathBuf) {
         }
     });
 }
+
+/// The battery's size in mAh as the sampler read it at its start (`battery::full_mah`); None before that or when the
+/// gauge doesn't say. From memory, never a file read.
+pub fn full_mah() -> Option<u32> {
+    FULL.get().copied().flatten()
+}
+
+static FULL: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
 
 /// A copy of the history for drawing: the running sampler's; empty while it is still being read ([`loaded`]).
 pub fn view() -> History {

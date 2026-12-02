@@ -55,6 +55,8 @@ impl App {
         match b {
             Button::Up | Button::Down => menu.page = Page::QuitUnsaved { sel: 1 - sel },
             b if b == CANCEL => {
+                // Cartridge mode: a Shelf chosen before this question is taken back with it (`app_cartridge`).
+                menu.to_shelf = false;
                 menu.page = Page::Main;
                 menu.sel = menu.items().iter().position(|i| *i == MainItem::Quit).unwrap_or(0);
             }

@@ -446,7 +446,6 @@ sys:restart-ui
 sys:power-game
 sys:power-noboot
 sys:power-nobattery
-sys:power-loading
 sys:power-charging
 sys:power-held
 sys:time
@@ -475,6 +474,7 @@ console:gb:credits:8
 console:psx:6
 emu:gba
 emu:gba:Golden Sun (USA, Europe).gba
+emu:gba:Golden Sun (USA, Europe).gba:pocket-core/armgba
 emu:snes:save
 runs-on
 runs-on:1
@@ -630,12 +630,14 @@ wii-options
 3ds-options
 psp-options
 psx-options
+psx-options-1gb
 n64-options
 dreamcast-options
 nds-options
 gopher64-options
 xemu-options
 dsperate-options
+supermodel-options
 gc-more
 wii-more
 achievements-menu
@@ -826,6 +828,14 @@ safe rescue:1
 safe rescue:2:reset
 safe rescue:3:es
 safe rescue:0:done
+
+# The charge screen (src/app_charge.rs): charging, held Power, starting, unplugged and switching off, no reading
+charge
+charge:100:full
+charge:8:held
+charge:starting
+charge:40:unplugged:off
+charge:unknown
 
 # Settings > Games > From EmulationStation (gamelist.xml of EmulationStation / ES-DE): favorites and ratings to take over
 gamelist

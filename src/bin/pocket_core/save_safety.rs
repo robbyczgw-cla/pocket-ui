@@ -69,12 +69,17 @@ pub(super) fn app(root: &Path) -> App {
         pause_wait: false,
         chime: Default::default(),
         shots: None,
+        state_writer: pocket_ui::state_writer::StateWriter::start(),
+        slot_failed: Vec::new(),
+        undo_mem: None,
         chime_gain: 0.0,
         pixel_window: Default::default(),
         pixel_live: Default::default(),
         discs: None,
         timeline: Default::default(),
         paused_at: None,
+        freeze: Default::default(),
+        prev_kept: false,
     }
 }
 
@@ -93,6 +98,9 @@ pub(super) fn child(name: &str, test: impl FnOnce(&Path)) {
             .replace("id == 0 ? sizeof sram : 0", "id == 0 ? sizeof sram : id == 1 ? sizeof rtc : 0")
             .replace("marker = *(const unsigned char *)d; return true;",
                      "marker = *(const unsigned char *)d; if (getenv(\"POCKET_TEST_REFUSE_LOAD\")) { sram[0] = rtc[0] = 99; return false; } sram[0] = rtc[0] = marker; return true;")
+    } else if name.contains("freeze_guard_stuck") {
+        // A game that hung: the same picture every frame, whatever is pressed (RG556 01.12.2026, in a libretro core).
+        source.replace("unsigned bar = frame % WIDTH;", "unsigned bar = 0; pressed = 0;")
     } else {
         source
     };
@@ -237,4 +245,215 @@ fn double_refusal(root: &Path, recover: bool) {
     recovered[0] = 4;
     assert_eq!(std::fs::read(&battery).unwrap(), recovered);
     assert_eq!(std::fs::read(&rtc).unwrap(), [4, 7, 7, 7, 7, 7, 7, 7]);
+}
+
+/// A slot save hands its state to the writer thread and the game goes on (Brick 29.11.2026: a 40 MB PSP save held the
+/// game 10 s, the sound ran dry). A Load right after it waits for the card and loads the new state, never an older one
+/// or "empty"; a quit with a save still on its way writes it first.
+#[test]
+fn save_safety_slot_save_runs_beside_the_game_and_reaches_load_and_quit() {
+    child("save_safety_slot_save_runs_beside_the_game_and_reaches_load_and_quit", |root| {
+        let mut app = app(root);
+        let hold = Arc::new(AtomicBool::new(true));
+        let h = hold.clone();
+        app.state_writer = pocket_ui::state_writer::StateWriter::start_with(move |job| {
+            while h.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            pocket_ui::state_writer::write(&job.path, &job.state, job.preview.as_ref())
+        });
+        let release_soon = |hold: &Arc<AtomicBool>| {
+            let h = hold.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(200));
+                h.store(false, Ordering::SeqCst);
+            })
+        };
+        let one = slots::state_path(&app.states, 0);
+        let saved = app.core.save_state().unwrap();
+        let t0 = Instant::now();
+        app.save_slot(0);
+        assert!(t0.elapsed() < Duration::from_secs(1), "the game thread must not wait for the card");
+        assert!(!one.exists(), "the card is held: the save is still on its way");
+        // The game goes on; Load slot 1 at once.
+        assert!(app.core.load_state(&[42; 16]).is_ok());
+        assert_ne!(app.core.save_state().unwrap(), saved);
+        let r = release_soon(&hold);
+        app.load_slot(0);
+        r.join().unwrap();
+        assert_eq!(app.core.save_state().unwrap(), saved, "the load must bring back the state just saved");
+        assert_eq!(pocket_ui::state_file::read(&one).unwrap(), saved);
+
+        hold.store(true, Ordering::SeqCst);
+        assert!(app.core.load_state(&[43; 16]).is_ok());
+        let two = slots::state_path(&app.states, 1);
+        app.save_slot(1);
+        assert!(!two.exists());
+        let r = release_soon(&hold);
+        app.save_exit();
+        r.join().unwrap();
+        assert_eq!(pocket_ui::state_file::read(&two).unwrap(), vec![43; 16], "a quit never drops a slot save on its way");
+    });
+}
+
+/// Brick 30.11.2026: a Load right after a Save held a PSP game 14.5 s, 5-10 s of it the synchronous Before load. Before
+/// load is now written by the writer thread: the Load doesn't wait for the card, Load → Before load brings back what ran
+/// before its file lands (from pocket-core's copy), the files land in the order taken, and Quit ends Before load.
+#[test]
+fn save_safety_before_load_is_written_beside_the_game_and_undo_works_before_it_lands() {
+    child("save_safety_before_load_is_written_beside_the_game_and_undo_works_before_it_lands", |root| {
+        let mut app = app(root);
+        let one = slots::state_path(&app.states, 0);
+        pocket_ui::state_file::write(&one, &[5; 16]).unwrap();
+        let hold = Arc::new(AtomicBool::new(true));
+        let h = hold.clone();
+        app.state_writer = pocket_ui::state_writer::StateWriter::start_with(move |job| {
+            while h.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            pocket_ui::state_writer::write(&job.path, &job.state, job.preview.as_ref())
+        });
+        assert!(app.core.load_state(&[42; 16]).is_ok());
+        let undo = slots::undo_path(&app.states);
+        let t0 = Instant::now();
+        app.load_slot(0);
+        assert!(t0.elapsed() < Duration::from_secs(1), "the Load must not wait for Before load's write");
+        assert_eq!(app.core.save_state().unwrap(), vec![5; 16], "the slot's moment is loaded");
+        assert!(!undo.exists(), "the card is held: Before load is still on its way");
+        let t0 = Instant::now();
+        app.load_named("undo");
+        assert!(t0.elapsed() < Duration::from_secs(1), "Load → Before load must not wait for its own write");
+        assert_eq!(app.core.save_state().unwrap(), vec![42; 16], "Before load brings back what ran, before its file lands");
+        hold.store(false, Ordering::SeqCst);
+        app.state_writer.wait();
+        assert_eq!(pocket_ui::state_file::read(&undo).unwrap(), vec![5; 16], "the newest Before load lands last (a swap)");
+        app.save_exit();
+        assert!(!undo.exists(), "Quit ends Before load");
+    });
+}
+
+/// A slot save that fails on the card (full) while a Load of that slot waits for it: the Load stops with "Couldn't save
+/// slot 1" and the game stays where it is, instead of loading the older state the failed save was meant to replace.
+#[test]
+fn save_safety_a_load_behind_a_failed_slot_save_keeps_the_game() {
+    child("save_safety_a_load_behind_a_failed_slot_save_keeps_the_game", |root| {
+        let mut app = app(root);
+        let one = slots::state_path(&app.states, 0);
+        pocket_ui::state_file::write(&one, &[5; 16]).unwrap();
+        let hold = Arc::new(AtomicBool::new(true));
+        let h = hold.clone();
+        app.state_writer = pocket_ui::state_writer::StateWriter::start_with(move |_| {
+            while h.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            Err(std::io::Error::from_raw_os_error(libc::ENOSPC))
+        });
+        assert!(app.core.load_state(&[42; 16]).is_ok());
+        app.save_slot(0);
+        let h = hold.clone();
+        let r = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            h.store(false, Ordering::SeqCst);
+        });
+        app.load_slot(0);
+        r.join().unwrap();
+        assert_eq!(app.core.save_state().unwrap(), vec![42; 16], "the older slot state must not replace the game");
+        assert_eq!(pocket_ui::state_file::read(&one).unwrap(), vec![5; 16], "the slot keeps its older state");
+        assert!(!slots::undo_path(&app.states).exists(), "no Load happened, so no Before load either");
+
+        // The failed save already finished before the Load (its toast not yet shown): the same.
+        app.save_slot(0);
+        app.state_writer.wait();
+        app.load_slot(0);
+        assert_eq!(app.core.save_state().unwrap(), vec![42; 16], "a finished, unreported failure stops the Load too");
+
+        // Sol review 30.11.: a game frame showed the failure's toast before the Load. The Load still stops once and says
+        // so again; a second Load is the player's choice of the older state.
+        app.save_slot(0);
+        app.state_writer.wait();
+        let _ = app.state_write_results();
+        app.load_slot(0);
+        assert_eq!(app.core.save_state().unwrap(), vec![42; 16], "a failure a frame already reported stops the Load too");
+        app.load_slot(0);
+        assert_eq!(app.core.save_state().unwrap(), vec![5; 16], "Load pressed again loads the older state");
+
+        // A failed save, then one that gets through: the Load brings back the newer one.
+        let fail_next = Arc::new(AtomicBool::new(true));
+        let f = fail_next.clone();
+        app.state_writer = pocket_ui::state_writer::StateWriter::start_with(move |job| {
+            if f.swap(false, Ordering::SeqCst) {
+                return Err(std::io::Error::from_raw_os_error(libc::ENOSPC));
+            }
+            pocket_ui::state_writer::write(&job.path, &job.state, job.preview.as_ref())
+        });
+        app.save_slot(0);
+        app.state_writer.wait();
+        assert!(app.core.load_state(&[44; 16]).is_ok());
+        app.save_slot(0);
+        assert!(app.core.load_state(&[45; 16]).is_ok());
+        app.load_slot(0);
+        assert_eq!(app.core.save_state().unwrap(), vec![44; 16], "the newer save got through: the Load goes ahead");
+    });
+}
+
+/// `secs` of plain play fed to Continue's freeze guard as `step` feeds it, the player trying A, B and Up in turn.
+fn play_pressing(app: &mut App, secs: u32) {
+    // A, Start and Up (libretro's joypad bits).
+    const TRY: [u16; 3] = [1 << 8, 1 << 3, 1 << 4];
+    for i in 0..secs * 60 {
+        let buttons = if i % 90 < 5 { TRY[(i / 90) as usize % TRY.len()] } else { 0 };
+        let (frame, ..) = app.core.run_with(buttons, pocket_ui::libretro::AV_ALL);
+        app.freeze.play(Duration::from_micros(16_667), u32::from(buttons), frame.as_ref().map(|f| f.data.as_slice()), || frame.as_ref().is_some_and(frame_lit));
+        if frame.is_some() {
+            app.last_frame = frame;
+        }
+    }
+}
+
+/// Continue's freeze guard with a frozen game in a real core: the Quit keeps the Continue the session started from,
+/// writes nothing, and leaves the shelf its line.
+#[test]
+fn save_safety_freeze_guard_stuck_game_keeps_the_continue() {
+    child("save_safety_freeze_guard_stuck_game_keeps_the_continue", |root| {
+        let mut app = app(root);
+        let auto = slots::auto_path(&app.states);
+        let good = app.core.save_state().unwrap();
+        pocket_ui::state_file::write(&auto, &good).unwrap();
+        // The session started from it: a start takes it (`Core::resume`).
+        std::fs::rename(&auto, slots::taken_auto_path(&auto)).unwrap();
+        play_pressing(&mut app, 40);
+        assert!(app.freeze.stuck(), "{}", app.freeze.line());
+        let outcome = app.save_exit();
+        assert_eq!(outcome.moment, MomentSaved::Kept);
+        assert!(outcome.complete(), "nothing failed: no save-trouble notice");
+        assert_eq!(pocket_ui::state_file::read(&auto).unwrap(), good, "Continue is the moment the session started from");
+        assert!(!slots::taken_auto_path(&auto).exists());
+        assert!(!slots::prev_path(&auto).exists(), "nothing rotated");
+        assert_eq!(pocket_ui::freeze_guard::take_kept(&root.join("pocket-core.stuck-kept")), Some(pocket_ui::freeze_guard::KEPT));
+    });
+}
+
+/// The same with a game that runs (its picture moves): the new Continue is written and the one it replaces is
+/// Previous quit; the session's second save (a sleep, then Quit) doesn't move Previous quit again.
+#[test]
+fn save_safety_freeze_guard_running_game_keeps_the_previous_quit() {
+    child("save_safety_freeze_guard_running_game_keeps_the_previous_quit", |root| {
+        let mut app = app(root);
+        let auto = slots::auto_path(&app.states);
+        let good = app.core.save_state().unwrap();
+        pocket_ui::state_file::write(&auto, &good).unwrap();
+        std::fs::rename(&auto, slots::taken_auto_path(&auto)).unwrap();
+        play_pressing(&mut app, 40);
+        assert!(!app.freeze.stuck(), "{}", app.freeze.line());
+        assert_eq!(app.save_auto().moment, MomentSaved::Written);
+        assert_eq!(pocket_ui::state_file::read(&slots::prev_path(&auto)).unwrap(), good);
+        let first = pocket_ui::state_file::read(&auto).unwrap();
+        play_pressing(&mut app, 2);
+        assert_eq!(app.save_exit().moment, MomentSaved::Written);
+        assert_eq!(pocket_ui::state_file::read(&slots::prev_path(&auto)).unwrap(), good, "still the Continue the session found");
+        assert_ne!(pocket_ui::state_file::read(&auto).unwrap(), first);
+        assert_eq!(pocket_ui::freeze_guard::take_kept(&root.join("pocket-core.stuck-kept")), None);
+        let set = pocket_ui::states::StateSet::pocket_core(&app.states);
+        assert_eq!(set.load_targets()[..2], [pocket_ui::states::Target::Auto, pocket_ui::states::Target::Prev]);
+    });
 }

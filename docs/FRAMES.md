@@ -100,7 +100,8 @@ stays as the frame is drawn, steadily on.
   changed paints the square again (`frame_led::paint`, skipping picture pixels) and uploads it with one
   `glTexSubImage2D`: never while steady, once a second while blinking, three times in a flash.
 - `frame_led::look_at` is the whole rule set, a pure function (tests in `frame_led::tests`).
-- `--frame-demo` shows other states: `FRAME_DEMO_LIGHT=<battery %>[,flash|,off]`.
+- `--frame-demo` shows other states: `FRAME_DEMO_LIGHT=<battery %>[,flash|,off]`; `FRAME_DEMO_VIEW=720x720` draws for
+  another screen than the Mini V2's 1240×1080 (both tools).
 
 ### Inlays
 A frame may own a strip *inside* the hole that holds no game picture: `Bezel::inlay`, only Twin's
@@ -111,7 +112,11 @@ The renderer draws it right after the picture with one scissored quad (`Layer::d
 
 Each side is as wide as the space beside the picture allows (at most the reach, as a share of the
 picture height; `bezel::bands`), keeping a strip of true black at the panel edge, so the frame is never
-cut off by the screen edge. Dark gradients are dithered; without it they band visibly on the OLED panel.
+cut off by the screen edge. Where the picture meets the panel edge on both sides of one axis (a GBA at
+exactly 3× across a 720×720 screen, the stacked DS screens at the full height) the handheld frames draw
+no glass at all and their body meets the picture all round (`frames::glass_bands`; the light that sat on
+the glass moves onto the body above the picture, the CRT's tube keeps only its thin edge): glass only above
+and below the picture would read as a leftover strip of border. Dark gradients are dithered; without it they band visibly on the OLED panel.
 Frames are drawn with a scissor on the four bands around the picture (`bezel::draw_around`), so the
 part the picture covers costs nothing.
 

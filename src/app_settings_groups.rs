@@ -106,6 +106,10 @@ fn shown_on(opens: Opens, sticks: bool, nextui_owned: bool) -> bool {
     if matches!(opens, Opens::Brightness) && !pocket_ui::system_ctl::brightness_available() {
         return false;
     }
+    // Cartridge mode needs a second card to put the game on (`device::has_second_card_slot`).
+    if matches!(opens, Opens::Cartridge) && !pocket_ui::device::current().has_second_card_slot() {
+        return false;
+    }
     shown_in(opens, sticks, nextui_owned, pocket_ui::device::android_profile())
 }
 
@@ -196,6 +200,8 @@ fn device_key(opens: Opens) -> Option<&'static str> {
         Opens::Report => "report",
         Opens::ZoomInPause => "zoom_pause",
         Opens::BootScreen => "boot_screen",
+        // Only with a second card slot (`shown_on`); not on Android, not in the dArkOS port (`pocket_ui::cartridge`).
+        Opens::Cartridge => "cartridge",
         Opens::OverGame => "over_game",
         Opens::RememberQuit => "quit_without_saving",
         Opens::Screenshots => "screenshots",
@@ -439,7 +445,7 @@ pub(crate) fn changes_in_place(opens: Opens) -> bool {
         opens,
         Opens::Appearance | Opens::Colours | Opens::Font | Opens::TextSize | Opens::Motion | Opens::Animations
             | Opens::Brightness | Opens::Volume | Opens::ScreenColour | Opens::Sounds | Opens::Extra(_)
-            | Opens::Haptics | Opens::GameRumble | Opens::OnStart | Opens::RememberQuit | Opens::BootScreen | Opens::MomentPhotos | Opens::RemindWhere
+            | Opens::Haptics | Opens::GameRumble | Opens::OnStart | Opens::Cartridge | Opens::RememberQuit | Opens::BootScreen | Opens::MomentPhotos | Opens::RemindWhere
             | Opens::Frames | Opens::OverGame | Opens::ZoomInPause | Opens::LivedIn | Opens::ShelfSpace | Opens::Language
     )
 }
@@ -484,6 +490,8 @@ const PHOTOS_ON_LINE: &str = "On: snapshots save quietly and slip into the case 
 const PHOTOS_IN_PLAY: &str = "Also in play";
 const PHOTOS_IN_PLAY_LINE: &str = "Also live: soft flash and edge slide-out during play, then tucked into the case.";
 const BOOT_ON_LINE: &str = "Plays classic console boot logos on GB, GBA, PS1, Dreamcast, Saturn, Mega-CD and PC Engine CD on fresh launches. Needs BIOS in roms/bios.";
+/// The line under Cartridge mode while it is On: the two ways to the shelf.
+const CARTRIDGE_ON_LINE: &str = "For the shelf, hold any button while it starts, or pick Shelf in the game's HOME menu.";
 
 /// The line under Continue where I quit while it is Off.
 const REMEMBER_OFF_LINE: &str = "Quit won't auto-save: next launch starts fresh, keeping older states under Load.";
@@ -518,6 +526,7 @@ impl App {
             Opens::ShelfSpace if i == sel => format!("‹ {} ›", self.shelf_space_value()),
             Opens::ShelfSpace => self.shelf_space_value(),
             Opens::BootScreen => values::on_off(self.boot_screen).to_string(),
+            Opens::Cartridge => values::on_off(self.cartridge).to_string(),
             Opens::MomentPhotos => self.moment_photos_value().to_string(),
             Opens::Animations if i == sel => format!("‹ {} ›", self.animations_in_use().name()),
             Opens::Animations => self.animations_in_use().name().to_string(),
@@ -634,6 +643,7 @@ impl App {
             Opens::RememberQuit if !self.remember_quit => REMEMBER_OFF_LINE,
             Opens::RemindWhere if !self.remind_where => REMIND_OFF_LINE,
             Opens::BootScreen if self.boot_screen => BOOT_ON_LINE,
+            Opens::Cartridge if self.cartridge => CARTRIDGE_ON_LINE,
             Opens::MomentPhotos if self.moment_photos && self.moment_photos_value() == PHOTOS_IN_PLAY => PHOTOS_IN_PLAY_LINE,
             Opens::MomentPhotos if self.moment_photos => PHOTOS_ON_LINE,
             _ => row_line(i),
@@ -1118,7 +1128,8 @@ mod tests {
         // only View and Back to EmulationStation were told apart, and Games counted Android games beside From EmulationStation
         // (Screenshots too until 29.11.2026), which no platform shows together.
         for (platform, android, darkos) in [("Linux", false, false), ("dArkOS", false, true), ("Android", true, false)] {
-            let shown = |k: &str| !pocket_ui::device::hides_in(k, true, false, android) || (darkos && k == "darkos_es");
+            // The port leaves out Cartridge mode (`darkos::LEAVES_OUT`, applied by `hides_in` only in the port's Brick-feature build).
+            let shown = |k: &str| (!pocket_ui::device::hides_in(k, true, false, android) || (darkos && k == "darkos_es")) && !(darkos && k == "cartridge");
             let seen = |c: &(&str, &[SettingsRow])| c.1.iter().filter(|r| device_key(r.1).is_none_or(shown)).count();
             for c in SETTINGS_GROUPS.iter() {
                 assert!(seen(c) <= 9, "{} holds {} rows on {platform}: at most 9", c.0, seen(c));
@@ -1184,7 +1195,7 @@ mod tests {
             // Zoom in the pause menu since 0.5.1 (too prominent in Look, under Text size; a hand walk).
             ("Playing", &["On start", "Continue where I quit", "Console boot screen", "Remind me where I was", "Screen frames", "Over the game", "Zoom in the pause menu", "Performance & fan", "RetroAchievements"]),
             ("Games", &["Add games", "Box art & downloads", "Game check", "Systems on the shelf", "Shelf space", "Curator", "Screenshots", "From EmulationStation", "Android games", "RomM"]),
-            ("System", &["Back to EmulationStation", "Updates", "Language", "View", "Home app", "Android extras", "Sleep & power", "Battery", "Time", "Storage", "Backup & reset", "Run in background", "Kids mode"]),
+            ("System", &["Back to EmulationStation", "Updates", "Language", "View", "Home app", "Android extras", "Sleep & power", "Cartridge mode", "Battery", "Time", "Storage", "Backup & reset", "Run in background", "Kids mode"]),
             ("Help & tools", &["Manual", "Tour", "How you like to play", "First-start setup", "Tools", "Report a problem", "About"]),
         ];
         let want: Vec<(&str, Vec<&str>)> = want.iter().map(|(c, r)| (*c, r.to_vec())).collect();

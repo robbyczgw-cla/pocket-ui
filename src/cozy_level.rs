@@ -29,6 +29,11 @@ pub enum CozyLevel {
 
 /// The page's title and the sentence under it.
 pub const TITLE: &str = "How cozy should it be?";
+/// The row under the levels while the switches are a mix of the player's own (`CozyLevel::of` is None): selected as the
+/// page opens, A on it keeps every switch as it is (the owner, 02.12.2026: A pressed through the first start, run again,
+/// never overwrites a setting).
+pub const AS_NOW: &str = "As now";
+pub const AS_NOW_LINE: &str = "Every touch stays as you set it.";
 pub const SENTENCE: &str = "One choice for all the little touches. Each one stays in Settings › Look.";
 
 /// The extras that are only seen or heard (Plain leaves them out); the others inform and stay on in every level.
@@ -116,9 +121,10 @@ impl CozyLevel {
         CozyLevel::ALL.into_iter().find(|l| same(&l.apply(now.extras), now))
     }
 
-    /// The level the page opens on: the one the switches stand at, else Cozy (as pocket-ui ships).
-    pub fn start(now: &Cozy) -> CozyLevel {
-        CozyLevel::of(now).unwrap_or(CozyLevel::Cozy)
+    /// The row the page opens on: the level the switches stand at; a mix of the player's own, the "As now" row after the
+    /// levels (`AS_NOW`), so A as the page opens changes nothing.
+    pub fn start_row(now: &Cozy) -> usize {
+        CozyLevel::of(now).and_then(|l| CozyLevel::ALL.iter().position(|x| *x == l)).unwrap_or(CozyLevel::ALL.len())
     }
 }
 
@@ -130,9 +136,10 @@ use crate::touch::Area;
 use crate::palette::{pal, MARGIN};
 use crate::text::{Face, Text};
 
-/// The page, `sel` the selected level: the title, its sentence, a row a level (name and line), and what the selected one
-/// brings. Rows as "How do you like to play?" has them (`features::paint_profiles`), so the two read as one family.
-pub fn paint(c: &mut Canvas, text: &mut Text, sel: usize) -> Hits {
+/// The page, `sel` the selected row: the title, its sentence, a row a level (name and line), "As now" after them while
+/// `as_now` (a mix of the player's own), and what the selected level brings. Rows as "How do you like to play?" has them
+/// (`features::paint_profiles`), so the two read as one family.
+pub fn paint(c: &mut Canvas, text: &mut Text, sel: usize, as_now: bool) -> Hits {
     c.clear(pal().void);
     let mut hits = Hits { sel, ..Default::default() };
     let short = crate::kit::short_screen(c.h);
@@ -151,7 +158,16 @@ pub fn paint(c: &mut Canvas, text: &mut Text, sel: usize) -> Hits {
         y += crate::type_scale::line(25, 8);
     }
     let first = y + if short { 6 } else { 24 };
-    for (i, level) in CozyLevel::ALL.iter().enumerate() {
+    let rows: Vec<(&str, &str)> = CozyLevel::ALL.iter().map(|l| (l.name(), l.blurb())).chain(as_now.then_some((AS_NOW, AS_NOW_LINE))).collect();
+    // Four rows (a mix of one's own): each row its name only, as tall as the three rows were together; the selected row's
+    // line comes under them (Large text on 1280x720 ran the fourth full row into the hint bar).
+    let (row_h, pitch) = if as_now {
+        let pitch = pitch * 3 / 4;
+        (pitch - (pitch - row_h).max(6), pitch)
+    } else {
+        (row_h, pitch)
+    };
+    for (i, &(name, line)) in rows.iter().enumerate() {
         let y = first + i as i32 * pitch;
         let selected = i == sel;
         c.rect(MARGIN, y, full, row_h, if selected { pal().label } else { pal().spine });
@@ -159,9 +175,14 @@ pub fn paint(c: &mut Canvas, text: &mut Text, sel: usize) -> Hits {
             crate::game_card::lift_shadow(c, MARGIN, y + row_h, full, pal().t);
         }
         let (fg, dim) = if selected { (pal().ink, pal().label_dust) } else { (pal().chalk, pal().dust) };
-        text.draw(c, Face::Title, 46, MARGIN + 28, y + (row_h - extra) * 50 / 112 + extra / 2, fg, level.name());
-        let (bpx, blurb) = text.fit_sizes(Face::Body, &[24, 22, 20], level.blurb(), full - 56);
-        text.draw(c, Face::Body, bpx, MARGIN + 28, y + row_h * 90 / 112 + crate::type_scale::grow(24), dim, &blurb);
+        if as_now {
+            let (npx, shown) = text.fit_sizes(Face::Title, &[46, 40], name, full - 56);
+            text.draw(c, Face::Title, npx, MARGIN + 28, y + row_h * 70 / 100, fg, &shown);
+        } else {
+            text.draw(c, Face::Title, 46, MARGIN + 28, y + (row_h - extra) * 50 / 112 + extra / 2, fg, name);
+            let (bpx, blurb) = text.fit_sizes(Face::Body, &[24, 22, 20], line, full - 56);
+            text.draw(c, Face::Body, bpx, MARGIN + 28, y + row_h * 90 / 112 + crate::type_scale::grow(24), dim, &blurb);
+        }
         hits.choices.push((Area::new(MARGIN, y, full, row_h), i));
         if selected {
             crate::nav_probe::focus(c, (MARGIN, y, full, row_h));
@@ -169,11 +190,24 @@ pub fn paint(c: &mut Canvas, text: &mut Text, sel: usize) -> Hits {
     }
     // What the selected level brings, in three lines at most above the hint bar (Large text in German needs them): whole,
     // a size smaller where it would not fit. The lines that ran under the bar were left out, the sentence broken off with
-    // no sign of it ("…Spiele in Folie, alter", German in Large on the Brick, review 20.11.).
-    let level = CozyLevel::ALL[sel.min(2)];
-    let y = first + 3 * pitch + if short { 18 } else { 30 };
+    // no sign of it ("…Spiele in Folie, alter", German in Large on the Brick, review 20.11.). With four rows the selected
+    // row's own line first ("As now" says only that), then a level's lines where they fit whole.
+    let mut y = first + rows.len() as i32 * pitch + if short { 18 } else { 30 };
     let bottom = crate::kit::hint_bar_top(c.h) - 8;
+    if as_now {
+        let line = rows.get(sel).map_or("", |r| r.1);
+        let lines = text.wrap_prose_at_most(Face::Body, 24, line, full, 2);
+        let step = crate::type_scale::line(24, 8);
+        for l in &lines {
+            text.draw(c, Face::Body, 24, MARGIN, y + 24, pal().chalk, l);
+            y += step;
+        }
+    }
+    let Some(level) = CozyLevel::ALL.get(sel) else { return hits };
     let (px, lines) = includes_lines(text, level.includes(), full, bottom - y);
+    if as_now && lines.last().is_none_or(|l| l.ends_with('…')) {
+        return hits;
+    }
     let step = crate::type_scale::line(px, 8);
     for (i, l) in lines.iter().enumerate() {
         text.draw(c, Face::Body, px, MARGIN, y + i as i32 * step + 24, pal().chalk, l);
@@ -257,19 +291,20 @@ mod tests {
     }
 
     #[test]
-    fn a_new_device_is_cozy_and_a_mix_of_ones_own_opens_on_cozy() {
+    fn a_new_device_is_cozy_and_a_mix_of_ones_own_opens_on_as_now() {
         assert_eq!(CozyLevel::of(&shipped()), Some(CozyLevel::Cozy));
         let mut mix = shipped();
         mix.extras.set(Extra::EveningGlow, false);
         assert_eq!(CozyLevel::of(&mix), None);
-        assert_eq!(CozyLevel::start(&mix), CozyLevel::Cozy);
+        assert_eq!(CozyLevel::start_row(&mix), CozyLevel::ALL.len(), "a mix of one's own opens on As now");
+        assert_eq!(CozyLevel::start_row(&shipped()), 1, "a new device on Cozy");
         let quick = Cozy { animations: Animations::Quick, ..shipped() };
         assert_eq!(CozyLevel::of(&quick), None, "Quick with every extra on is the player's own");
     }
 
     #[test]
     fn every_word_of_the_page_is_translated() {
-        let mut words = vec![TITLE, SENTENCE];
+        let mut words = vec![TITLE, SENTENCE, AS_NOW, AS_NOW_LINE];
         for l in CozyLevel::ALL {
             words.extend([l.name(), l.blurb(), l.includes()]);
         }

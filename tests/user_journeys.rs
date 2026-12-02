@@ -121,6 +121,75 @@ impl Drop for Card {
     }
 }
 
+/// RG35XX Plus check 02.12.2026: an FBNeo rompack got its covers, but the shelf, its spines and the game card still
+/// said "sf2ce", "kof98" and "Mslug". With the FBNeo list on the card (as the first online run leaves it), the shelf
+/// and the card name each set by its title; the zip keeps its name.
+#[test]
+fn an_arcade_shelf_shows_street_fighter_not_sf2ce() {
+    let dir = tempfile::Builder::new().prefix("pocketui-journey-arcade-").tempdir().unwrap();
+    let tmp = dir.path().to_path_buf();
+    let roms = tmp.join("fbneo");
+    std::fs::create_dir_all(&roms).unwrap();
+    for f in ["sf2ce.zip", "kof98.zip", "mslug.zip", "dino.zip", "mvsc.zip"] {
+        std::fs::write(roms.join(f), "x").unwrap();
+    }
+    std::fs::write(
+        tmp.join("es_systems.cfg"),
+        format!(
+            "<?xml version=\"1.0\"?>\n<systemList>\n  <system><name>fbneo</name><fullname>Final Burn Neo</fullname><path>{}</path><extension>.zip</extension><command>true</command></system>\n</systemList>\n",
+            roms.display()
+        ),
+    )
+    .unwrap();
+    std::fs::create_dir_all(tmp.join("data/identify")).unwrap();
+    std::fs::write(
+        tmp.join("data/identify/FBNeo - Arcade Games.sets.tsv"),
+        "dino\tCadillacs and Dinosaurs (World 930201)\n\
+         kof98\tThe King of Fighters '98 - The Slugfest / King of Fighters '98 - Dream Match Never Ends (NGM-2420)\n\
+         mslug\tMetal Slug - Super Vehicle-001\n\
+         mvsc\tMarvel Vs. Capcom: Clash of Super Heroes (Euro 980123)\n\
+         sf2ce\tStreet Fighter II': Champion Edition (World 920513)\n",
+    )
+    .unwrap();
+    let stub = wayland(&tmp);
+    // `shot` at a screen size (the H700 handhelds' 640x480 and 1280x720), Normal text.
+    let render = |state: &str, size: &str| {
+        let name = format!("{}-{size}", state.replace([':', ' '], "-"));
+        let (transcript, png) = (tmp.join(format!("{name}.txt")), tmp.join(format!("{name}.png")));
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_pocket-ui"));
+        if let Some(stub) = stub.as_ref() {
+            cmd.env("WAYLAND_DISPLAY", &stub.path);
+        }
+        let out = cmd
+            .args(["--snapshot", state, png.to_str().unwrap()])
+            .env("POCKETUI_MOCK", "1")
+            .env("POCKETUI_LANG", "en")
+            .env("POCKETUI_SNAPSHOT_SIZE", size)
+            .env("POCKETUI_VISIBLE_TEXT", &transcript)
+            .env("POCKETUI_DATA", tmp.join("data"))
+            .env("POCKETUI_ES_SYSTEMS", tmp.join("es_systems.cfg"))
+            .output()
+            .unwrap();
+        assert!(out.status.success() && png.exists(), "{state} at {size}: {}", String::from_utf8_lossy(&out.stderr));
+        std::fs::read_to_string(transcript).expect("the render must record its text")
+    };
+    for size in ["640x480", "1280x720"] {
+        // In the order of the titles: Cadillacs, Marvel, Metal Slug, Street Fighter (selected), The King of Fighters.
+        let shelf = render("shelf:fbneo:shelf:games:3", size);
+        // The title may stand on two lines, the subtitle under it.
+        let titled = |text: &str| text.lines().any(|l| l.starts_with("Street Fighter II'")) && text.contains("Champion Edition");
+        assert!(titled(&shelf), "{size}: the shelf names the selected set:\n{shelf}");
+        let card = render("curator:card:fbneo:street fighter", size);
+        assert!(titled(&card), "{size}: the card's title:\n{card}");
+        for text in [&shelf, &card] {
+            for set in ["sf2ce", "Sf2ce", "kof98", "Mslug", "Dino"] {
+                assert!(!text.lines().any(|l| l.trim() == set), "{size}: \"{set}\" still shown:\n{text}");
+            }
+        }
+    }
+    assert!(roms.join("sf2ce.zip").is_file(), "the file keeps its name");
+}
+
 /// A bench on the RG35XX Plus (14.11.2026) lit the owner's sleeping screen: every start, `--snapshot` too, turned a dark
 /// backlight on and deleted its note (`Sleep::new` → `recover`). A snapshot or bench runs beside the real pocket-ui and
 /// must leave the screen, its note and the device's sleep exactly as they were. Missed before because no snapshot test
@@ -1316,10 +1385,21 @@ sleep 30
     }
 
     #[test]
-    fn after_the_update_to_0_3_one_press_tries_retro_and_b_keeps_the_style() {
+    fn after_the_update_to_0_3_a_keeps_the_style_up_and_a_tries_retro_and_b_keeps_the_style() {
+        // Clicking through with A changes nothing (the owner, 02.12.2026): the card starts on Off, as set.
+        let mut d = updated_to_0_3("new-retro-click");
+        let card = d.sees("New in pocket-ui 0.3.0");
+        assert!(!card.contains("Try Retro"), "Off chosen, A says Done: {card}");
+        d.send("a");
+        d.wait(|d| !d.frame().contains("New in pocket-ui"));
+        assert_ne!(settings_json(&d)["font"], "retro", "A on the card as it opens keeps the style");
+        drop(d);
+
+        // Up to On: A says "Try Retro" and switches the style at once.
         let mut d = updated_to_0_3("new-retro-a");
-        let card = d.sees("Try Retro");
-        assert!(card.contains("New in pocket-ui 0.3.0"), "{card}");
+        d.sees("New in pocket-ui 0.3.0");
+        d.send("up");
+        d.sees("Try Retro");
         d.send("a");
         d.wait(|d| settings_json(d)["font"] == "retro");
         let shelf = d.frame();
@@ -1327,7 +1407,7 @@ sleep 30
         drop(d);
 
         let mut d = updated_to_0_3("new-retro-b");
-        d.sees("Try Retro");
+        d.sees("New in pocket-ui 0.3.0");
         d.send("b");
         d.wait(|d| !d.frame().contains("New in pocket-ui"));
         let s = settings_json(&d);
@@ -1378,9 +1458,11 @@ sleep 30
         d.sees("Real box pictures");
         d.send("b");
         d.sees("Shelves by series");
-        d.send("b");
+        // Clicking through with A (the owner, 01.12.2026): the card starts on Off, what is set, so Home stays by console.
+        d.send("a");
         d.wait(|d| !d.frame().contains("New in pocket-ui"));
         let s = settings_json(&d);
+        assert_ne!(s["shelf_order"], "series", "A on the card as it opens keeps Home by console: {s}");
         assert_eq!(s["seen_version"], "0.8.0", "the cards are said once");
         assert_ne!(s["screenscraper"], true, "Not now leaves ScreenScraper off");
         assert_ne!(s["screenscraper_backs"], true, "and the kinds as they were");
@@ -2149,15 +2231,74 @@ raise SystemExit(1)
         ui.sees("Details");
         ui.sticker_sheet();
         ui.send("a\nb\nb");
-        // The shelf is back with the error still on it: below Home a game's bar says Y Star (START Settings gives way there,
-        // review 19.11. #4). The bar's hints give way while a fresh toast stands over them (tests/hint_bar.rs `:toasted`),
-        // so the frame that shows both comes a moment after the error's first one.
+        // The shelf is back with the error still on it. While the notice is up it owns A and B, so the game's bar (Y Star,
+        // A Play) gives way (0.8.2: "Press A to close." stood over "A Play"); B closes the notice and the bar is back.
         let mut text = String::new();
         ui.wait(|d| {
             text = d.frame();
-            text.contains("Could not save: is the SD card full?") && text.contains("Star")
+            text.contains("Could not save: is the SD card full?")
         });
-        assert!(text.contains("Could not save"), "the error must remain visible after returning to the shelf: {text}");
+        assert!(!text.lines().any(|l| l == "Star" || l == "Play"), "no hint bar under the notice: {text}");
+        ui.send("b");
+        ui.wait(|d| {
+            text = d.frame();
+            !text.contains("Could not save") && text.contains("Star")
+        });
+    }
+
+    /// Neon 0.8.2 #1: the quick settings and the power menu paint over a notice, but the notice took A and B first. B
+    /// closed the hidden notice instead of the panel, A on the power menu's Sleep only closed the notice (under the
+    /// update notice A opened Updates). Missed before: the notice journeys never opened anything over a notice. Now the
+    /// panel and the menu keep their own A and B, and the notice is still up when they close.
+    #[test]
+    fn quick_settings_and_the_power_menu_over_a_notice_keep_their_a_and_b() {
+        let mut ui = Driver::start("notice-under-quick", true, |tmp, _| {
+            let data = tmp.join("data");
+            std::fs::write(data.join("settings.json"), r#"{"onboarded":true,"seen_version":"9.9.9","motion":"off","art":"off","theme":"shelf","details_page":true}"#).unwrap();
+            std::fs::write(data.join("curator.json"), r#"{"lens":false,"echoes":false,"stickers":false,"history":false}"#).unwrap();
+            // Atomic replacement cannot rename a file over this directory: a sure "Could not save" notice.
+            std::fs::create_dir(data.join("library.json")).unwrap();
+        });
+        ui.sees("Game Boy");
+        ui.send("a");
+        ui.sees("Details");
+        ui.sticker_sheet();
+        ui.send("a\nb\nb");
+        ui.sees("Could not save: is the SD card full?");
+        // HOME: the quick settings over the notice. Up wraps to Power…, A opens the power menu.
+        ui.send("home");
+        let panel = ui.sees("Brightness");
+        assert!(!panel.contains("Could not save") && !panel.contains("Press A to close"), "the notice waits behind the panel: {panel}");
+        // The menu's entries are lines of their own ("Power…"'s note under the panel names them in a sentence).
+        let entry = |f: &str, e: &str| f.lines().any(|l| l == e);
+        ui.send("up");
+        ui.sees("Sleep, Restart, Power off");
+        ui.send("a");
+        let mut menu = String::new();
+        ui.wait(|d| {
+            menu = d.frame();
+            entry(&menu, "Power off") && !menu.contains("Brightness")
+        });
+        assert!(entry(&menu, "Sleep"), "A on Power… opens the power menu: {menu}");
+        assert!(!menu.contains("Press A to close"), "no notice line over the menu that owns A: {menu}");
+        // B back to the panel, B closes the panel: the notice is still there, unread presses never reached it.
+        ui.send("b");
+        ui.wait(|d| {
+            let f = d.frame();
+            f.contains("Brightness") && !entry(&f, "Power off")
+        });
+        ui.send("b");
+        let mut text = String::new();
+        ui.wait(|d| {
+            text = d.frame();
+            !text.contains("Brightness") && text.contains("Could not save: is the SD card full?")
+        });
+        // Now B is the notice's again.
+        ui.send("b");
+        ui.wait(|d| {
+            text = d.frame();
+            !text.contains("Could not save") && text.contains("Star")
+        });
     }
 
     /// First-start walk 2026-11-06, on a clock nobody set (UTC, no Wi-Fi region): the time zone came up every time the
@@ -2575,6 +2716,67 @@ sleep 30
         );
     }
 
+    /// Cartridge mode (Settings → Playing, `app_cartridge`) with a games card that holds one game, beside the first card's
+    /// own games. `held`: a button is held while pocket-ui starts.
+    fn cartridge_driver(name: &str, held: bool) -> Driver {
+        Driver::start(name, true, |tmp, cmd| {
+            let card = tmp.join("games-card/gb");
+            std::fs::create_dir_all(&card).unwrap();
+            std::fs::write(card.join("Lone Cart (World).gb"), "x").unwrap();
+            std::fs::write(
+                tmp.join("data/settings.json"),
+                r#"{"onboarded":true,"seen_version":"9.9.9","motion":"off","art":"off","cartridge":true}"#,
+            )
+            .unwrap();
+            cmd.env("POCKETUI_GAMES_CARD_ROOT", tmp.join("games-card"));
+            if held {
+                cmd.env("POCKETUI_CARTRIDGE_HELD", "1");
+            }
+        })
+    }
+
+    /// Like a cartridge console: power on and the card's one game plays, Quit in its pause menu powers off.
+    #[test]
+    fn cartridge_mode_starts_the_lone_game_and_its_quit_powers_off() {
+        let mut ui = cartridge_driver("cartridge-quit", false);
+        ui.wait(|d| d.card.tmp.join("run-game.started").exists());
+        assert!(ui.log().contains("cartridge mode: starting") && ui.log().contains("Lone Cart"), "{}", ui.log());
+        ui.send("home");
+        let menu = ui.sees("Power off");
+        assert!(menu.contains("Lone Cart") && menu.contains("Shelf"), "the card's game, with the way to the shelf: {menu}");
+        // Up from Continue wraps to the last row, Quit (here: Power off).
+        ui.send("up\na");
+        ui.wait(|d| d.card.tmp.join("power.log").exists());
+        assert_eq!(std::fs::read_to_string(ui.card.tmp.join("power.log")).unwrap(), "poweroff\n");
+        ui.wait(|d| matches!(std::fs::read_to_string(d.card.tmp.join("run-game.quit")).as_deref(), Ok("quit\n")));
+    }
+
+    /// The pause menu's Shelf ends the cartridge's game and keeps the Pocket on, on the shelf with every game.
+    #[test]
+    fn cartridge_mode_shelf_in_the_pause_menu_keeps_the_handheld_on() {
+        let mut ui = cartridge_driver("cartridge-shelf", false);
+        ui.wait(|d| d.card.tmp.join("run-game.started").exists());
+        ui.send("home");
+        ui.sees("Shelf");
+        // Shelf is right above Quit: Up twice from Continue.
+        ui.send("up\nup\na");
+        ui.wait(|d| matches!(std::fs::read_to_string(d.card.tmp.join("run-game.quit")).as_deref(), Ok("quit\n")));
+        ui.wait(|d| d.log().contains("game exited"));
+        let shelf = ui.sees("Game Boy");
+        assert!(!shelf.contains("Power off"), "{shelf}");
+        assert!(!ui.card.tmp.join("power.log").exists(), "the Pocket stays on: {}", ui.log());
+        assert!(ui.log().contains("cartridge mode: Shelf"), "{}", ui.log());
+    }
+
+    /// A button held at power on shows the shelf; the game doesn't start.
+    #[test]
+    fn cartridge_mode_a_button_held_at_the_start_shows_the_shelf() {
+        let mut ui = cartridge_driver("cartridge-held", true);
+        ui.sees("Game Boy");
+        ui.wait(|d| d.log().contains("cartridge mode: the shelf, a button was held"));
+        assert!(!ui.card.tmp.join("run-game.started").exists(), "{}", ui.log());
+    }
+
     /// The FIFO's `play <system> <file>` starts a game through the shelf's own launch on every Linux build (the route starts
     /// of docs/DEVICE-TESTS.md "Emulator routes on hardware"), and only a file below a `.pocket-ui-test` folder: an owner's
     /// game elsewhere on the card is never started by it.
@@ -2593,6 +2795,32 @@ sleep 30
         let launches: Vec<_> = log.lines().filter(|l| l.starts_with("launch gb ")).collect();
         assert_eq!(launches.len(), 1, "only the test copy starts: {launches:?}");
         assert!(launches[0].contains("pocketcheck.gb") && launches[0].contains("(emulator "), "{launches:?}");
+    }
+
+    /// One game at a time (RG556 01.12.2026: a second ARMSX2 started beside the first and the new game's resume talked to
+    /// the old process): a start while a game runs is refused and logged; the running game keeps playing alone.
+    #[test]
+    fn a_second_start_while_a_game_runs_is_refused() {
+        let mut ui = Driver::new("second-start", true);
+        ui.sees("Game Boy");
+        let owner = ui.card.tmp.join("gb/Tobu Tobu Girl (World).gb");
+        let dir = ui.card.tmp.join(".pocket-ui-test/gb");
+        std::fs::create_dir_all(&dir).unwrap();
+        let (first, second) = (dir.join("first.gb"), dir.join("second.gb"));
+        std::fs::copy(&owner, &first).unwrap();
+        std::fs::copy(&owner, &second).unwrap();
+        ui.send(&format!("play gb {}", first.display()));
+        ui.wait(|d| matches!(std::fs::read_to_string(d.card.tmp.join("run-game.started")).as_deref(), Ok("started\n")));
+        ui.wait(|d| d.log().contains("launch gb ") && d.log().contains("first.gb"));
+        ui.send(&format!("play gb {}", second.display()));
+        ui.wait(|d| d.log().contains("launch refused: "));
+        let log = ui.log();
+        let launches: Vec<_> = log.lines().filter(|l| l.starts_with("launch gb ")).collect();
+        assert_eq!(launches.len(), 1, "only the first game starts: {launches:?}");
+        assert!(launches[0].contains("first.gb"), "{launches:?}");
+        let refused = log.lines().find(|l| l.starts_with("launch refused: ")).unwrap();
+        assert!(refused.contains("first.gb") && refused.contains("second.gb"), "{refused}");
+        assert!(!ui.card.tmp.join("run-game.quit").exists(), "the running game was not stopped: {log}");
     }
 
     /// The whole way of "This game": card (X), START, change the frame, B, play, and the file the game starts with says the
@@ -3182,6 +3410,8 @@ true
         ui.send("a");
         let text = ui.sees("didn't start");
         assert!(text.contains("Broken Demo"), "the notice names the game: {text}");
+        // A belongs to the card ("Press A to close."): the list's bar under it doesn't say "A Play" (0.8.2).
+        assert!(!text.lines().any(|l| l == "Play" || l == "Details"), "no hint bar under the notice: {text}");
     }
 
     /// New-user test 2026-10-30: an empty file (a copy that never finished) is told as that, not as a missing BIOS.

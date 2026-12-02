@@ -1,18 +1,38 @@
 #!/usr/bin/env python3
-"""Single source of truth for per-model / Android (SoC class + RAM) anonymous usage assets.
+"""Single source of truth for per-model / Android (SoC class + RAM) anonymous usage count files.
 
-Each GitHub release v<X.Y.Z> attaches one tiny static JSON asset `update-check-<slug>.json`
-for every entry below (73 files, ~70 bytes each). GitHub's per-asset `download_count` gives
-anonymous daily checks per model (chip + RAM follow from the model) and version with zero server.
+Since 0.8.2 every version's files live on ONE separate, permanent counter release (tag COUNTER_TAG, a prerelease that is
+never Latest), named `update-check-<version>-<slug>.json` (73 files per version, ~80 bytes each). GitHub's per-asset
+`download_count` gives anonymous daily checks per model (chip + RAM follow from the model) and version with zero server.
+0.8.1 builds keep fetching `v0.8.1/update-check-<slug>.json` (that release keeps its old assets).
+
+GitHub allows MAX_ASSETS files per release: one counter release holds MAX_ASSETS // 73 = 13 versions. When the next
+version does not fit, `--plan` fails: bump COUNTER_TAG here and USAGE_COUNTER_TAG in src/update_hint.rs (`usage-2`, ...)
+in the release tree; older builds keep counting on the older tag, nothing is ever deleted or overwritten.
 
 Usage:
-  scripts/usage-check-assets.py --list
-  scripts/usage-check-assets.py --generate OUTDIR VERSION
+  scripts/usage-check-assets.py --tag                       the counter release tag devices of this tree fetch from
+  scripts/usage-check-assets.py --slugs                     one slug per line
+  scripts/usage-check-assets.py --list VERSION              one file name per line
+  scripts/usage-check-assets.py --generate OUTDIR VERSION   write the files (deterministic bytes)
+  scripts/usage-check-assets.py --plan OUTDIR VERSION GH_TSV
+      GH_TSV = the counter release's current assets as "name<TAB>size<TAB>state[<TAB>id]" lines (state is
+      required: only it tells a broken "starter" upload from a finished one) (empty file = new
+      release). A file of VERSION whose state is not "uploaded" (GitHub leaves an empty "starter" asset after a failed
+      upload) counts as missing: the kit deletes it (it never had a count) and uploads the file again.
+      Prints the local files still to upload (one path per line). Fails (exit 1) when a file of this version is already
+      on the release with another size (never --clobber: that resets its count), or when the release would exceed
+      MAX_ASSETS. Warns on stderr when fewer than two more versions fit.
 """
 import argparse
 import json
 import os
+import re
 import sys
+
+COUNTER_TAG = "usage-1"
+MAX_ASSETS = 1000
+VERSION_RE = re.compile(r"^[0-9]+(\.[0-9]+)+$")
 
 # (slug, family, chip, ram)
 TARGETS = [
@@ -103,32 +123,93 @@ for soc_slug, soc_name in ANDROID_SOC_CLASSES:
         TARGETS.append((f"android-{soc_slug}-{ram_slug}", "android", soc_name, ram_name))
 
 
+def name(version, slug):
+    return f"update-check-{version}-{slug}.json"
+
+
+def check_version(version):
+    # The plain release base version (what usage_base_version in src/update_hint.rs sends), never -android.N/-rc/-test.
+    if not VERSION_RE.match(version):
+        sys.exit(f"usage-check-assets: '{version}' is not a plain release version like 0.8.2")
+
+
+def plan(outdir, version, gh_tsv):
+    gh = {}
+    ours = {name(version, slug) for slug, *_ in TARGETS}
+    for line in open(gh_tsv, encoding="utf-8").read().splitlines():
+        if line.strip():
+            n, size, *rest = line.split("\t")
+            if not rest:
+                sys.exit(f"usage-check-assets: {gh_tsv} row '{n}' has no asset state: list name<TAB>size<TAB>state[<TAB>id]")
+            if rest[0] != "uploaded" and n in ours:
+                print(f"NOTE {n} is a broken upload ({rest[0]}): deleted and uploaded again in go", file=sys.stderr)
+                continue
+            gh[n] = int(size)
+    upload, bad = [], []
+    for slug, *_ in TARGETS:
+        n = name(version, slug)
+        path = os.path.join(outdir, n)
+        if not os.path.getsize(path):
+            bad.append(f"{path} is empty")
+        elif n not in gh:
+            upload.append(path)
+        elif gh[n] != os.path.getsize(path):
+            bad.append(f"{n} is already on {COUNTER_TAG} with {gh[n]} bytes, local {os.path.getsize(path)}")
+    total = len(gh) + len(upload)
+    per = len(TARGETS)
+    if total > MAX_ASSETS:
+        bad.append(f"{COUNTER_TAG} would hold {total} files (GitHub limit {MAX_ASSETS}): bump COUNTER_TAG here and "
+                   f"USAGE_COUNTER_TAG in src/update_hint.rs to the next usage-N in the release tree")
+    for b in bad:
+        print("FAIL " + b, file=sys.stderr)
+    if bad:
+        sys.exit(1)
+    left = (MAX_ASSETS - total) // per
+    print(f"{COUNTER_TAG}: {len(gh)} files now, {len(upload)} to upload, {len(TARGETS) - len(upload)} of {version} already there; "
+          f"room for {left} more version(s) after this", file=sys.stderr)
+    if left < 2:
+        print(f"NOTE {COUNTER_TAG} is nearly full: move the next release tree to the next usage-N", file=sys.stderr)
+    for path in upload:
+        print(path)
+
+
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--list", action="store_true", help="Print one asset filename per line")
+    ap.add_argument("--tag", action="store_true", help="Print the counter release tag")
+    ap.add_argument("--list", metavar="VERSION", help="Print one file name per line for VERSION")
     ap.add_argument("--slugs", action="store_true", help="Print one slug per line")
     ap.add_argument("--generate", nargs=2, metavar=("OUTDIR", "VERSION"), help="Write all JSON files into OUTDIR")
+    ap.add_argument("--plan", nargs=3, metavar=("OUTDIR", "VERSION", "GH_TSV"), help="Print the files still to upload")
     args = ap.parse_args()
     seen = set()
     for slug, *_ in TARGETS:
         assert slug not in seen, f"duplicate slug {slug}"
+        assert re.fullmatch(r"[a-z0-9]+(-[a-z0-9]+)*", slug), f"bad slug {slug}"
         seen.add(slug)
-    if args.slugs:
+    if args.tag:
+        print(COUNTER_TAG)
+    elif args.slugs:
         for slug, *_ in TARGETS:
             print(slug)
     elif args.list:
+        check_version(args.list)
         for slug, *_ in TARGETS:
-            print(f"update-check-{slug}.json")
+            print(name(args.list, slug))
     elif args.generate:
         outdir, version = args.generate
+        check_version(version)
         os.makedirs(outdir, exist_ok=True)
         for slug, family, chip, ram in TARGETS:
-            path = os.path.join(outdir, f"update-check-{slug}.json")
+            path = os.path.join(outdir, name(version, slug))
             payload = {"slug": slug, "family": family, "chip": chip, "ram": ram, "version": version}
             with open(path, "w", encoding="utf-8") as f:
                 f.write(json.dumps(payload, separators=(",", ":")) + "\n")
+    elif args.plan:
+        outdir, version, gh_tsv = args.plan
+        check_version(version)
+        plan(outdir, version, gh_tsv)
     else:
-        ap.error("pass --list, --slugs, or --generate OUTDIR VERSION")
+        ap.error("pass --tag, --list VERSION, --slugs, --generate OUTDIR VERSION or --plan OUTDIR VERSION GH_TSV")
 
 
 if __name__ == "__main__":

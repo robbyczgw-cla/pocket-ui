@@ -53,7 +53,7 @@ pub fn tools_dir(data_dir: &Path) -> PathBuf {
 
 /// The core file pocket-core should load: one installed into `/storage/cores` wins over the
 /// image's, the same order the `/tmp/cores` overlay gives RetroArch. pocket-ui's own gpSP and DSperate come before the
-/// image's, its own bsnes-hd after it (only where the image has none).
+/// image's, its own bsnes-hd after it (only where the image has none), its own armGBA where nothing is installed.
 pub fn core_path(core: &str) -> PathBuf {
     #[cfg(not(all(target_os = "android", not(feature = "handheld"))))]
     if core == "gpsp" {
@@ -63,6 +63,11 @@ pub fn core_path(core: &str) -> PathBuf {
     let file = format!("{core}_libretro.so");
     let installed = Path::new(CORES_DIR).join(&file);
     let extra = || std::env::var("POCKETUI_CORES").ok().and_then(|d| d.split(':').map(|p| Path::new(p).join(&file)).find(|p| p.is_file()));
+    // pocket-ui's own armGBA (no image has one): beside the programs, as DSperate's, after an installed one.
+    #[cfg(not(all(target_os = "android", not(feature = "handheld"))))]
+    if core == crate::armgba::CORE && !installed.is_file() && crate::armgba::bundled_path().is_file() && extra().is_none() {
+        return crate::armgba::bundled_path();
+    }
     if installed.is_file() {
         installed
     } else if let Some(p) = extra() {

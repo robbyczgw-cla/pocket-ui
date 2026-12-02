@@ -271,6 +271,14 @@ pub fn states_of(system: &str, path: &Path, states: &Path) -> Vec<PathBuf> {
             dirs.push(dsperate_dir);
         }
     }
+    // armGBA's moments of a Game Boy game (`armgba::state_base`).
+    #[cfg(not(all(target_os = "android", not(feature = "handheld"))))]
+    if crate::armgba::is_system(system) {
+        let armgba_dir = states.join(system).join(".cores").join(crate::armgba::CORE);
+        if armgba_dir.is_dir() {
+            dirs.push(armgba_dir);
+        }
+    }
     let mut out: Vec<PathBuf> = dirs
         .into_iter()
         .flat_map(|dir| fs::read_dir(&dir).into_iter().flatten().flatten().map(|e| e.path()))

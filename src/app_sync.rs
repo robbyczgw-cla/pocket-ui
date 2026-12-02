@@ -444,6 +444,18 @@ impl App {
             (None, Some(b)) => (44, format!("{b}{}", ".".repeat(1 + (self.started.elapsed().as_millis() / 400 % 3) as usize)), pal().dust),
             (None, None) => (44, sync::status_line(page.on(), page.snap.as_ref()), if page.on() { pal().chalk } else { pal().dust }),
         };
+        // Where the label's reach below its line and the state's above it would meet (the 720x720 square's page: "Trạng
+        // thái" over "Tắt"), the state and everything under it go down by the difference (`Text::step_under`; 0 where the
+        // ink already clears, the Latin layouts don't move).
+        let lower = if lift == 0 {
+            let (label, shown) = (self.text.translated("Status").to_string(), self.text.translated(&status).to_string());
+            // This page draws the state without `cjk_rise`: the step asked for is the design's own.
+            let (design, rise) = (44 + d1, self.text.cjk_rise(Face::Title, px, &shown));
+            self.text.step_under((Face::Body, 24, &label), (Face::Title, px, &shown), design - rise, 6) - design
+        } else {
+            0
+        };
+        let (d1, d2, d3, d4, d5, d6) = (d1 + lower, d2 + lower, d3 + lower, d4 + lower, d5 + lower, d6 + lower);
         self.text.draw(c, Face::Title, px, left, y0 + 64 + d1 - lift, color, &status);
 
         if !page.on() {

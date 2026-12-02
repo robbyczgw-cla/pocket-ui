@@ -60,12 +60,13 @@ fn view_kind(v: &View) -> u8 {
 /// The status panel's height and the step between its facts: the facts stand 40 px apart on a short screen (768 lines),
 /// so the note under it clears the footer, and a step more than the type's own growth in Large (their values are
 /// 37 px type, which grows past 40).
-fn tailscale_panel(c: &Canvas, page: &TailscalePage) -> (i32, i32) {
+/// `lower`: how much further down than the design the state stands under its "Status" label (`App::tailscale_status`).
+fn tailscale_panel(c: &Canvas, page: &TailscalePage, lower: i32) -> (i32, i32) {
     let snap = page.snap.clone().unwrap_or_default();
     let connected_rows = snap.status.as_ref().filter(|_| snap.state() == State::Connected).map_or(0, |s| if s.peers_total > 0 { 3 } else { 2 });
     let short = pocket_ui::kit::short_screen(c.h);
     let step = (if short { 40 } else { 50 }) + pocket_ui::type_scale::grow(37);
-    ((if short { 96 } else { 104 }) + pocket_ui::type_scale::grow(44) + connected_rows * step, step)
+    ((if short { 96 } else { 104 }) + pocket_ui::type_scale::grow(44) + lower + connected_rows * step, step)
 }
 
 impl App {
@@ -291,7 +292,10 @@ impl App {
         // facts of a connection): never below what a row of this type needs.
         let n = ROWS.len() as i32;
         let (full, floor) = (pocket_ui::type_scale::row(54, font), pocket_ui::type_scale::row(44, font));
-        let panel_h = tailscale_panel(c, page).0;
+        // The state under "Status" once per frame: the panel's height here and its paint below agree (a busy line's dots
+        // move on every 400 ms).
+        let status = self.tailscale_status(c, page);
+        let panel_h = tailscale_panel(c, page, status.2).0;
         let row = ((foot_top + 8 - panel_h - 4 - top) / n).clamp(floor, full);
         for (i, r) in ROWS.iter().enumerate() {
             let y = top + i as i32 * row;
@@ -311,7 +315,7 @@ impl App {
         }
         self.hits.list(page.sel, ROWS.len(), 0.0, row as f32);
 
-        self.paint_tailscale_details(c, page, top + ROWS.len() as i32 * row + 14, foot_top);
+        self.paint_tailscale_details(c, page, status, top + ROWS.len() as i32 * row + 14, foot_top);
     }
 
     /// The paragraphs of help that fit whole between the baseline `y` and `limit`, as (size, lines): all of them at the
@@ -355,20 +359,14 @@ impl App {
     }
 
     /// Below the list: the status, and what to do or what the Pocket is called.
-    fn paint_tailscale_details(&mut self, c: &mut Canvas, page: &TailscalePage, y0: i32, limit: i32) {
-        let left = NU_PAD + NU_BTN_PAD;
-        let right = c.w - NU_PAD - NU_BTN_PAD;
+    /// The state the panel shows under "Status", its colour, and how much lower than the design (44 px under the
+    /// label, plus `cjk_rise`) it has to stand to keep clear of the label (`Text::step_under`; 0 for Latin text).
+    fn tailscale_status(&mut self, c: &Canvas, page: &TailscalePage) -> (String, u32, i32) {
+        let (left, right) = (NU_PAD + NU_BTN_PAD, c.w - NU_PAD - NU_BTN_PAD);
         let snap = page.snap.clone().unwrap_or_default();
-        // The state in a panel, as Performance & fan's readout (`kit::panel`): with the address, the name and the
-        // devices while connected.
-        let (panel_h, step) = tailscale_panel(c, page);
-        let short = pocket_ui::kit::short_screen(c.h);
-        pocket_ui::kit::panel(c, NU_PAD, y0 - 10, c.w - 2 * NU_PAD, panel_h);
-        // What follows the panel starts this far under it.
-        let below = y0 - 10 + panel_h + if short { 24 } else { 40 };
-        self.text.draw(c, Face::Body, 24, left, y0 + 20, pal().dust, "Status");
         let (status, color) = match (&page.error, page.busy) {
-            (Some(e), _) => (self.text.fit(Face::Title, 37, e, right - left), pal().alert),
+            // Fitted at the size it is drawn at (it was fitted at 37 and drawn at 44: a long error ran past the panel).
+            (Some(e), _) => (self.text.fit(Face::Title, 44, e, right - left), pal().alert),
             (None, Some(b)) => (format!("{b}{}", ".".repeat(1 + (self.started.elapsed().as_millis() / 400 % 3) as usize)), pal().dust),
             (None, None) => {
                 let line = if page.snap.is_some() { snap.status_line() } else { "Looking".to_string() };
@@ -378,12 +376,32 @@ impl App {
                 )
             }
         };
-        // Hanzi and hangul stand taller than capitals: down by the difference, clear of the "Status" label (`Text::cjk_rise`).
         let shown = self.text.translated(&status).to_string();
         let rise = self.text.cjk_rise(Face::Title, 44, &shown);
-        self.text.draw(c, Face::Title, 44, left, y0 + 64 + rise, color, &status);
+        let label = self.text.translated("Status").to_string();
+        let step = self.text.step_under((Face::Body, 24, &label), (Face::Title, 44, &shown), 44, 6);
+        (status, color, step - 44 - rise)
+    }
 
-        let mut y = y0 + if short { 102 } else { 110 } + pocket_ui::type_scale::grow(44);
+    fn paint_tailscale_details(&mut self, c: &mut Canvas, page: &TailscalePage, (status, color, lower): (String, u32, i32), y0: i32, limit: i32) {
+        let left = NU_PAD + NU_BTN_PAD;
+        let right = c.w - NU_PAD - NU_BTN_PAD;
+        let snap = page.snap.clone().unwrap_or_default();
+        // The state in a panel, as Performance & fan's readout (`kit::panel`): with the address, the name and the
+        // devices while connected.
+        let (panel_h, step) = tailscale_panel(c, page, lower);
+        let short = pocket_ui::kit::short_screen(c.h);
+        pocket_ui::kit::panel(c, NU_PAD, y0 - 10, c.w - 2 * NU_PAD, panel_h);
+        // What follows the panel starts this far under it.
+        let below = y0 - 10 + panel_h + if short { 24 } else { 40 };
+        self.text.draw(c, Face::Body, 24, left, y0 + 20, pal().dust, "Status");
+        // Hanzi, hangul and stacked marks stand taller than capitals, and the label's own reach below its line grows
+        // with the type: the state goes down by what it needs to stay clear of "Status" (`Text::step_under`).
+        let shown = self.text.translated(&status).to_string();
+        let rise = self.text.cjk_rise(Face::Title, 44, &shown);
+        self.text.draw(c, Face::Title, 44, left, y0 + 64 + rise + lower, color, &status);
+
+        let mut y = y0 + if short { 102 } else { 110 } + pocket_ui::type_scale::grow(44) + lower;
         let status = snap.status.as_ref().filter(|_| snap.state() == State::Connected);
         if let Some(s) = status {
             // Wider on a wide screen's page, as its type is ("Dispositivos" in Large ran into its value).

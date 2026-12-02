@@ -1,0 +1,5 @@
+• armGBA to choose for Game Boy, Game Boy Color and Game Boy Advance, with the full pause menu
+• .7z cartridge games show on the shelf like .zip
+• Battery saves from another emulator stay whole
+• Square screens like the RG Rotate: the paused game stays in place behind the pause menu
+• Running the first start again asks for no Home app and assigns no apps by itself

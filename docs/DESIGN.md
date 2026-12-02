@@ -107,7 +107,8 @@ the search and the quick settings at the top), for 2 s at the least and longer w
 most 6 s), so a sentence is read to its end ("Added to Favourites", "Hidden: … Settings › System › Storage brings it
 back."). What went wrong or needs a decision is a **notice** (`App::warn`): a card with a red stroke that stays until
 A or B (or a tap) closes it, with "Press A to close." as its last line, over every page of the shelf; a second one
-waits behind the first so nothing is pushed away unread. A game that did not start uses the same card. Quick settings
+waits behind the first so nothing is pushed away unread. A game that did not start uses the same card. While a notice
+is up it owns A and B, so the page's hint bar gives way under it, as it does for a toast (`kit::HintsHidden`). Quick settings
 and the in-game overlay keep their own toast layers.
 
 **Empty pages.** The vignette above the words, left aligned with them on the text column; the heading in Title 37,
@@ -280,6 +281,30 @@ each other. A category of eight rows and its explanation fit without scrolling a
 keep their type: Pixel Path's diagram, the Add games tiles and ways, the play step's preview frame (`panel(1.0)`); the
 first start's row of consoles grows its cells with the type. Screens under 1600 px wide (the Mini V2 and V1, the
 Brick, the Smart Pro, the H700 panels) are painted exactly as before.
+
+**The 720x720 square** (3.95", the RG Rotate's and the RG CubeXX's panel, laid out at 1440x1440: about 20 design pixels a
+millimetre against the RG35XX Plus's 18, the Brick's 15.75 and the RG556's 15.8). Its pages get the RG556's factor 1.3 too
+(`type_scale::SQUARE_PAGE`, `square_panel`, `square_720`): in Large a Settings row is 91 px, Body 28 is 40 px (2.0 mm, as
+the Brick's Normal), and the page is 1108 design pixels wide, still more letters a line than the Brick's 1024 in Large.
+The keyboards' keys are 1.3 times taller there (`type_scale::keyboard_key`: the Wi-Fi password's 82 px keys are 107,
+Search's 62 are 81); the note under the password keys moves down with them. The shelf, the Cabinet, the game card and the
+hint bar keep the design's pixels: at Large they already stand at the Plus's size. Only sizes change, never the canvas:
+the CubeXX keeps its 1440x1440 painted at 2:1 (docs/H700-SCALED-LAYOUT.md). Measured on the 720x720 picture of both by
+tests/rgrotate_size.rs.
+
+The pause menu's main page is arranged for the square there (`pause_page::square_main`): its picture of the game is the
+whole screen, square too, and the landscape arrangement (a window half the screen wide in the middle of the height) left
+it small with an empty band down to the hints (the owner on the RG Rotate, 01.12.2026: "Platzausnutzung weird?"). The rows
+stay at the top left, the window stands beside them, its top on the first row's, a square whose picture is 53 % of the
+screen's width, the same on every row that shows it; its line and the slots under it. The split is `pause_page::square_split`
+(the owner's choice B on the 0.8.2 video, 02.12.2026: the picture had grown huge and the rows' type almost too small): the
+rows' type is the largest from the 1280x720 pause menu's size for the same lines of screen (twice the design) down to 1.65
+times the design that leaves every name whole beside the window; where even that is too wide (German, Spanish), the
+window gives up width, down to 40 % of the screen, before the type steps down further (to the room's 1.3 at the least). A long value is fitted, as beside every window; it never moves the window. The
+line under the window stays on one line (`note_lines`): whole, else its part after " · ", then a size or two smaller, and
+never broken between a number and its unit; every other line there (a save's name and age, Quit's words) keeps all its
+words, on up to three lines. Without a window (Disc, Zoom, Quit's words) its place holds the line. Every
+other screen keeps its arrangement. Measured by tests/square_pause.rs.
 
 The layouts follow the same rule: a row that was `h` px around type of `font` px is `type_scale::row(h, font)` (taller by
 the type's growth and a fifth of it again: Settings' 66 px rows at 36 px are 76, a 72 px spine 82), the step between two
@@ -1100,6 +1125,22 @@ public-domain photo of a 90s portable; `assets/media/tv/SOURCES.md`), its glass 
 - **Size**: a fifth of the screen's height, a whole number of screen pixels a template pixel from two on (three on the
   Mini V2: 243 x 213 px), at most a quarter of the screen's width and the showcase's height; left out when its glass
   would be under 60 px high. It is not sized by the case, so it stays put as the selection moves between shelves.
+  Dense screens of 1080 lines and more painted natively (RG556, Pocket 5) go half a template pixel over the next whole
+  one (four and a half: 365 x 320 px, a template pixel four and five screen pixels by turns, as on the Brick), up to a
+  third of the width, but step back a whole template pixel at a time towards the old size where the console beside it
+  would leave the case out of the shelf too little room (the Mini V2's 1240 columns: three and a half, 284 x 249 px).
+  The 720 x 720 square (RG Rotate, RG CubeXX; laid out at 1440 x 1440) is not held to a quarter of its width: its TV
+  takes 0.35 of the height in whole template pixels (seven: 567 x 497 px, 284 x 249 of the panel, as tall as the
+  tallest box), a handheld game's handheld in its place a step less (six: a box of 486 x 426, 243 x 213 of the panel;
+  both chosen on 01.12.2026), never over the scene's top under the shelf's position (short boxes only, N64 and SNES:
+  five, the handheld too), stepping back a whole template pixel at a time, never under the old size, while the console that
+  stood beside the old TV would no longer
+  fit (a library of Mega Drive and PlayStation games alone keeps the old TV beside its console), or, where no console
+  fits anyway (a SNES box in the library), while the widest case would come closer to it than 64 px. There the case
+  out of the shelf keeps 64 px from the TV (32 of the panel; 28 elsewhere and from a console), so a full shelf's
+  rightmost game never stands against the bigger TV.
+- **A handheld in its place**: the TV's height and up to 1.25 times its width, reaching into the console's place (empty
+  on a handheld's shelf), so a GBA or a PSP is not fitted to the TV's narrow box.
 - **The picture**: the downloaded screenshot, else the resume state's preview or the frame kept at Quit, else the
   cover, else the console's picture on the dark tube; cut to fill the glass from its middle. The CRT look: the corners
   pulled in a little (a curved tube), every second line darker (scanlines at the picture's scale), darker towards the

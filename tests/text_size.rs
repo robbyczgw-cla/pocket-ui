@@ -275,7 +275,7 @@ fn retro_pause_menu_in_large_german_and_spanish_text_stays_inside_its_windows() 
     let states = [
         "menu:pocket-core", "menu:pocket-core:2", "menu:pocket-core:3", "menu:pocket-core:5", "menu:pocket-core:0:battery=all",
         "menu:pocket-core:0:disc=1/3", "menu:pocket-core:5:save=full", "menu:retroarch", "menu:ps2", "menu:scummvm:3",
-        "slot-save", "slot-load", "slot-auto", "slot-undo", "slot-earlier", "slot-load:snes:card", "slot-save:psx",
+        "slot-save", "slot-load", "slot-auto", "slot-prev", "slot-undo", "slot-earlier", "slot-load:snes:card", "slot-save:psx",
         "options", "game-quick", "game-twin-note", "game-save-warning", "achievements-menu", "players-menu:full",
     ];
     let mut found = Vec::new();
@@ -299,6 +299,7 @@ fn retro_pause_menu_in_large_german_and_spanish_text_stays_inside_its_windows() 
         ("1024x768", "es", "slot-earlier", "Donkey Kong Country 3: Dixie Kong's Double Trouble!", "Guardar y salir"),
         ("640x480", "de", "slot-auto", "Donkey Kong Country 3: Dixie Kong's Double Trouble!", "Wo ich aufhörte"),
         ("640x480", "es", "slot-auto", "Donkey Kong Country 3: Dixie Kong's Double Trouble!", "Donde lo dejé"),
+        ("640x480", "de", "slot-prev", "Donkey Kong Country 3: Dixie Kong's Double Trouble!", "Das Mal davor"),
         ("1240x1080", "en", "slot-auto", "Donkey Kong Country 3: Dixie Kong's Double Trouble!", "Where I quit"),
         ("1240x1080", "en", "menu:pocket-core:0:battery=all", "Donkey Kong Country 3", "Donkey Kong Country 3"),
     ];
@@ -459,6 +460,95 @@ fn on_the_cubexx_square_nothing_overlaps_or_runs_off_the_picture() {
     drop(stub);
     found.sort();
     assert!(found.is_empty(), "{} problems on the CubeXX's 1440x1440 page (O: runs into another string or a hint bar, V: cut by the top or bottom edge, E: cut by the side edge, X: past the right edge):\n{}", found.len(), found.join("\n"));
+}
+
+/// The panels that say "Status" over the page's state (Tailscale, RetroAchievements, RomM, Sync) on the 720x720 square's page
+/// (the RG Rotate and the CubeXX: 1440x1440, `type_scale::SQUARE_PAGE`): the state stood a fixed step under the label,
+/// so where the type grows the label's hanzi, hangul and Vietnamese marks below the line ran into the state ("状态" into
+/// "关", "상태" into "꺼짐", "Trạng thái" into "Tắt" and "Chưa đăng nhập"; 02.12.2026, the release matrices only, which
+/// the merge gate leaves out). In the languages with the tallest letters, Normal and Large: no overlap on these pages.
+#[test]
+fn status_panels_on_the_square_keep_the_state_clear_of_its_label_in_tall_letters() {
+    let tmp = tempfile::tempdir().unwrap();
+    fake_library(tmp.path());
+    let bin = PathBuf::from(env!("CARGO_BIN_EXE_pocket-ui"));
+    let stub = wayland(tmp.path());
+    let pages = ["tailscale", "tailscale:off", "tailscale:loggedout", "tailscale:connected", "tailscale:error", "tailscale:offline",
+        "achievements", "achievements:in", "achievements:offline", "achievements:error", "romm", "romm:paired", "romm:error", "romm:busy", "sync:off", "sync:busy"];
+    let mut jobs = Vec::new();
+    for lang in ["zh", "ko", "vi", "ja", "en"] {
+        for size in ["normal", "large"] {
+            for (i, state) in pages.iter().enumerate() {
+                jobs.push((format!("status-{lang}-{size}-{i}"), size, lang, false, state.to_string()));
+            }
+        }
+    }
+    let env = [("POCKETUI_DEVICE", "rgcubexx"), ("POCKETUI_SNAPSHOT_NATIVE", "1")];
+    let mut found = render_all_in(tmp.path(), &bin, stub.as_ref(), jobs, Some("1440x1440"), "O", &env, false);
+    drop(stub);
+    found.sort();
+    assert!(found.is_empty(), "{} strings run into another on the square's Status panels:\n{}", found.len(), found.join("\n"));
+}
+
+/// The on-screen keyboard's line under the keys on the 720x720 square's page (the RG Rotate's and the CubeXX's keys are
+/// taller, `type_scale::keyboard_key`, and end at 865): PC streaming's address put its line at a fixed 800, on the
+/// bottom row's "?123", "Delete", "Space" and "Shift" in every language (02.12.2026; the CubeXX test above found it,
+/// the gate runs it only as a sample). Every page that types on the keyboard, in the long and the tall languages, Normal
+/// and Large: no string runs into a key or off the picture.
+#[test]
+fn keyboard_lines_on_the_square_stay_under_the_keys() {
+    let tmp = tempfile::tempdir().unwrap();
+    fake_library(tmp.path());
+    let bin = PathBuf::from(env!("CARGO_BIN_EXE_pocket-ui"));
+    let stub = wayland(tmp.path());
+    let pages = ["pc-streaming:address", "tailscale:key", "tailscale:name", "achievements:user", "achievements:password", "romm:typing",
+        "romm:code", "pockets:code", "search:typing:mario", "setup:wifi-portal-signin=hotel:ua", "setup:wifi-portal-signin=voucher:ddaaa"];
+    let mut jobs = Vec::new();
+    for lang in ["en", "de", "es", "zh", "ko", "vi", "ja"] {
+        for size in ["normal", "large"] {
+            for (i, state) in pages.iter().enumerate() {
+                jobs.push((format!("keys-{lang}-{size}-{i}"), size, lang, false, state.to_string()));
+            }
+        }
+    }
+    let env = [("POCKETUI_DEVICE", "rgcubexx"), ("POCKETUI_SNAPSHOT_NATIVE", "1")];
+    // Also cut by the top or bottom of the picture (V) or a side edge (E): pushed under the keys, the line must still show.
+    let mut found = render_all_in(tmp.path(), &bin, stub.as_ref(), jobs, Some("1440x1440"), "OVE", &env, false);
+    drop(stub);
+    found.sort();
+    assert!(found.is_empty(), "{} strings run into another or off the picture on the square's keyboard pages (O overlap, V top/bottom, E side):\n{}", found.len(), found.join("\n"));
+}
+
+/// Lines a page steps a fixed design distance apart (a wrapped note, a heading over its first line) where the type grows
+/// past the design: on the 720x720 square's page (RG Rotate, CubeXX: 1440x1440) at Large text, hanzi, hangul, kana and
+/// Vietnamese marks of one line ran into the next (the Updates notes, the ports steps, Add games' details, the What's new
+/// cards, the starter pack's line, Sync's conflicts), and the Vietnamese pause line at 1240x1080 (02.12.2026, the
+/// release matrices only). `Text::line_step` / `Text::lower_under`: in the tall and the long languages, Normal and
+/// Large, no line runs into another or off the picture.
+#[test]
+fn stepped_lines_keep_apart_where_the_type_grows_past_the_design() {
+    let tmp = tempfile::tempdir().unwrap();
+    fake_library(tmp.path());
+    let bin = PathBuf::from(env!("CARGO_BIN_EXE_pocket-ui"));
+    let stub = wayland(tmp.path());
+    let pages = ["updates:card-none", "updates:card-refused", "updates:card-older", "updates:no-wifi", "updates:note", "updates:refused",
+        "ports-empty:a", "setup:ports-card-empty", "setup:games", "setup:card=lens", "setup:card=pixel_path", "starter", "starter:1", "conflicts:none",
+        "big-pause:forgets"];
+    let mut found = Vec::new();
+    for (picture, env) in [("1440x1440", &[("POCKETUI_DEVICE", "rgcubexx"), ("POCKETUI_SNAPSHOT_NATIVE", "1")][..]), ("1240x1080", &[][..])] {
+        let mut jobs = Vec::new();
+        for lang in ["zh", "ja", "ko", "vi", "en", "de"] {
+            for size in ["normal", "large"] {
+                for (i, state) in pages.iter().enumerate() {
+                    jobs.push((format!("stepped-{picture}-{lang}-{size}-{i}"), size, lang, false, state.to_string()));
+                }
+            }
+        }
+        found.extend(render_all_in(tmp.path(), &bin, stub.as_ref(), jobs, Some(picture), "O", env, false).into_iter().map(|f| format!("{picture}: {f}")));
+    }
+    drop(stub);
+    found.sort();
+    assert!(found.is_empty(), "{} lines run into another:\n{}", found.len(), found.join("\n"));
 }
 
 /// The power menu's Sleep line ("… Uses a few percent of the battery an hour.") ended in "…" in Large text: the panel

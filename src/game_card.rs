@@ -1263,8 +1263,7 @@ impl Card {
         }
         if let Some(b) = &d.battery {
             text.draw(c, Face::Body, 28, rx, ry, pal().dust, "Battery");
-            // Too long for one line: the rate ("18 % an hour") or whose measurement it is ("(PS2 games)") goes on a
-            // second, quieter line under the time.
+            // Too long for one line: whose measurement it is ("(PS2 games)") goes on a second, quieter line under the rate.
             let (first, second) = match battery_split(b) {
                 Some((time, rest)) if text.width(Face::Body, 28, b) > rw - rkey => (time, Some(rest)),
                 _ => (b.as_str(), None),
@@ -1774,8 +1773,8 @@ pub fn sentence(info: &crate::gamedb::GameInfo) -> Option<String> {
     Some(s)
 }
 
-/// The card's Battery line in two: the time left, and the rate or whose measurement it is
-/// ("About 3 h 20 min left, 18 % an hour" → "About 3 h 20 min left" + "18 % an hour"). None when it is one piece.
+/// The card's Battery line in two: the rate, and whose measurement it is ("About 14% an hour (PS2 games)" → "About 14%
+/// an hour" + "(PS2 games)"). None when it is one piece.
 fn battery_split(line: &str) -> Option<(&str, &str)> {
     if let Some((time, rate)) = line.split_once(", ") {
         return Some((time, rate));
@@ -2420,14 +2419,14 @@ mod tests {
 
     #[test]
     fn a_long_battery_line_parts_where_it_reads_well_and_a_port_offers_its_performance_beside_pocket_sync_s_line() {
-        assert_eq!(battery_split("About 3 h 20 min left, 18% an hour"), Some(("About 3 h 20 min left", "18% an hour")));
-        assert_eq!(battery_split("About 4 h left (Game Boy Color games)"), Some(("About 4 h left", "(Game Boy Color games)")));
+        assert_eq!(battery_split("About 14% an hour (Game Boy Color games)"), Some(("About 14% an hour", "(Game Boy Color games)")));
+        assert_eq!(battery_split("About 18% an hour"), None);
         assert_eq!(battery_split("Measuring this game\u{2026}"), None);
         // START: the emulator for a game, Performance & fan for a port.
         assert!(Card::new(data()).hints().contains(&("START", "This game")));
         let mut d = data();
         d.port = Some(("Auto, fan Auto".into(), true));
-        d.battery = Some("About 3 h 20 min left, 18% an hour".into());
+        d.battery = Some("About 14% an hour (Game Boy Color games)".into());
         d.synced = Some("With TrimUI Brick at 14:05".into());
         let mut card = Card::new(d);
         assert!(card.hints().contains(&("START", "Performance & fan")));

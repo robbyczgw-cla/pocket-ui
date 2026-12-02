@@ -60,10 +60,13 @@ fn core_contract_slot_defaults_extra_words_and_exact_named_loads_stay_compatible
         app.slot = 2;
         for wire in ["save", "save 0", "save 9", "save invalid"] {
             command(&mut app, wire);
+            // Slot saves reach the card on the writer's thread (`state_writer`).
+            app.state_writer.wait();
             assert!(slots::state_path(&app.states, 2).is_file(), "{wire}: current slot fallback");
         }
         app.core.run(0);
         command(&mut app, "save 2 extra words");
+        app.state_writer.wait();
         let second = pocket_ui::state_file::read(&slots::state_path(&app.states, 1)).unwrap();
         app.core.run(0);
         command(&mut app, "load 2 extra words");

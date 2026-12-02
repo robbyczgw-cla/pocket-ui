@@ -42,7 +42,7 @@ device, Pixel Path, Screen frames and "Continue your last game" start Off.
 | **Continue your last game** | Off | On | Settings → Playing → [On start](settings-playing.md#on-start) (Last game) |
 | **Motion** | On | On | Settings → Look → [Motion](settings.md#motion) (Off sets Motion to Off) |
 | **Big text** | As it is | As it is | Settings → Look → [Text size](settings.md#text-size) and Settings → Look → [Motion](settings.md#motion) ([Big text](big-text.md#big-text)): On sets Large text + Reduced motion (and adds [Zoom](big-text.md#zoom) to the pause menu); Off restores Normal text + Full motion |
-| **Retro** | As it is | As it is | Settings → Look → [Style](theme.md#style) → Retro (Off returns to Barlow). After updating to 0.3.0 this card defaults to On: A tries it, B keeps your current style |
+| **Retro** | As it is | As it is | Settings → Look → [Style](theme.md#style) → Retro (Off returns to Barlow). After updating to 0.3.0 the card starts on your current style: A or B keeps it, On then A tries Retro |
 | **Menu sounds** | As it is | As it is | Settings → Screen & sound → Menu sounds |
 | **Haptics** | As it is | As it is | Settings → Controls → Haptics |
 | **Stick lights** | As it is | As it is | Settings → Controls → [LEDs](settings-sound.md#leds) (On sets Colour unless Battery was chosen) |
@@ -55,7 +55,7 @@ device, Pixel Path, Screen frames and "Continue your last game" start Off.
 | **Pixel Path over every game** | As it is | As it is | Settings → Playing → [Over the game](settings-playing.md#over-the-game) set to Pixel Path ([Pixel Path over the game](pause-menu.md#pixel-path-over-the-game)), enabling Pixel Path in the pause menu too; Off clears only the overlay |
 | **Lens & smart shelves** | Off | On | Settings → Games → Curator |
 | **Real box pictures** | As it is | As it is | Settings → Games → Box art & downloads → [ScreenScraper](extras.md#screenscraper) (Off until you switch it on). After updating to 0.8.0 this card lists the four kinds of picture with a real example each: A ticks one, START turns ScreenScraper on with the ones ticked, B (Not now) leaves it off |
-| **Shelves by series** | As it is | As it is | Settings → Look → Layout → Order ([Shelves by series](playing.md#shelves-by-series)): On sets By series, Off By console. After updating to 0.8.0, A tries it, B keeps the order |
+| **Shelves by series** | As it is | As it is | Settings → Look → Layout → Order ([Shelves by series](playing.md#shelves-by-series)): On sets By series, Off By console. After updating to 0.8.0 the card starts on Off: A keeps the order, On then A turns it on |
 
 Info-only cards that follow: **Search and the letter jump**, **Console credits**, **Players**, **Run-ahead**, **Runs on**,
 **RetroAchievements**, **Sync**, **Tailscale**, **Tools**, **Cozy extras** (real cases, memory cards, stickers and other
@@ -73,8 +73,9 @@ untouched.
 
 After an update, pocket-ui shows up to three cards highlighting newly added features, shown once when you're idle on Home,
 never interrupting a game (if you boot straight into your last game, they wait until you return to Home). Press A to apply
-your pick and continue, or B to dismiss them. Try-it-out looks default to On (in 0.3.0, **Retro** offers "Try Retro" on A
-and switches Settings → Look → Style right away, while B leaves it untouched). **Settings at once** points out the new
+your pick and continue, or B to dismiss them. Every card starts on your current setting, so pressing A through them never
+switches anything on; choose On to try a feature (in 0.3.0, **Retro**: On, then "Try Retro" on A switches Settings → Look →
+Style right away, while B leaves it untouched). **Settings at once** points out the new
 layout: START opens entries immediately, L1/R1 switch categories, and Tailscale, SSH and Sync live under Connections.
 In 0.8.0, **Real box pictures** introduces ScreenScraper and says what it sends: only while it is on, each game's
 checksum, size and file name go to screenscraper.fr, as a guest unless you sign in. You pick each kind of picture on its
@@ -82,7 +83,7 @@ own: **Real spines**, **Real labels**, **Real box backs** and **Real manuals**, 
 beside the list (from Tobu Tobu Girl, a free Game Boy game with a real cartridge release; its art © 2017 Tangram Games,
 CC BY 4.0). Spines, labels and manuals start ticked, box backs not. **A** ticks or unticks the chosen kind, **START**
 (Turn on) switches ScreenScraper on with the kinds ticked, **B** (Not now) leaves it off. Nothing is sent before START.
-The same four rows are under ScreenScraper in Settings. **Shelves by series** offers Order: By series with A.
+The same four rows are under ScreenScraper in Settings. **Shelves by series** starts on Off: A keeps Home by console, On then A sets Order: By series.
 Once dismissed, the cards never reappear; everything stays in Settings. Updates without new feature cards (and brand-new
 first starts) skip this screen.
 

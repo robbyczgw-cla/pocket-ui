@@ -108,6 +108,11 @@ by default) while dark on battery.
 If a reboot ever comes up dark with lost brightness settings, pocket-ui restores a dim visible level so you can readjust
 in Quick settings.
 
+**Charging while switched off (RG556).** Switch the RG556 off with the charger plugged in and, after about a minute, it
+shows a calm charging screen: the battery and its percentage, with Wi-Fi off and no games running. The screen goes
+dark after 10 seconds; press Power to see it again. Hold Power for 2 seconds to start pocket-ui as usual. Unplug the
+charger and it switches off again.
+
 ### Sleep & power settings
 
 Open Settings → System → **Sleep & power**. Pick rows with Up/Down, adjust with Left/Right (or A to step); changes apply

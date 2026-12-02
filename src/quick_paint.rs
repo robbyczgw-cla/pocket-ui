@@ -417,7 +417,7 @@ impl Sys {
     }
 
     /// The power menu: a panel in the middle over whatever is behind it, dimmed. The battery at the top right (the
-    /// level and the time left, as on Settings → Battery); each entry with its drawn mark, its name and a line of what
+    /// level alone, "Charging" under it on the charger); each entry with its drawn mark, its name and a line of what
     /// it does under it (`Choice::hint`). Where the device can't restart into the boot menu, the way to Android is
     /// written under the list instead.
     fn paint_power(&mut self, c: &mut Canvas, text: &mut Text) {
@@ -467,7 +467,8 @@ impl Sys {
         let title_base = y + 72 + crate::type_scale::grow(50) / 2;
         text.draw(c, Face::Title, 50, x + BTN_PAD, title_base, CHALK, "Power");
 
-        // The battery: the level over what it means in time; without a level only the line that says so.
+        // The battery: the level, over "Charging" on the charger (no time left: `power_menu::BatteryLine`); without a
+        // level only the line that says so.
         let right = x + panel_w - BTN_PAD;
         let title_w = text.width(Face::Title, 50, "Power") + 40;
         let room = (right - (x + BTN_PAD + title_w)).max(0);
@@ -475,8 +476,10 @@ impl Sys {
             Some(level) => {
                 let level_base = y + 30 + crate::type_scale::px(LEVEL) as i32;
                 text.draw_right(c, Face::Title, LEVEL, right, level_base, CHALK, level);
-                let time = text.fit(Face::Body, HINT_SIZE, &battery.time, room);
-                text.draw_right(c, Face::Body, HINT_SIZE, right, level_base + crate::type_scale::line(HINT_SIZE, 10), 0xb8b4ac, &time);
+                if !battery.time.is_empty() {
+                    let time = text.fit(Face::Body, HINT_SIZE, &battery.time, room);
+                    text.draw_right(c, Face::Body, HINT_SIZE, right, level_base + crate::type_scale::line(HINT_SIZE, 10), 0xb8b4ac, &time);
+                }
             }
             None => {
                 let time = text.fit(Face::Body, HINT_SIZE, &battery.time, room);
