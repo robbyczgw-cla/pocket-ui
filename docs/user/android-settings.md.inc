@@ -3,16 +3,17 @@
 
 # Settings
 
-**START** on the shelf opens Settings. Up and Down choose a category, **A** opens it, **B** goes back. Each row has a line
+**START** on the shelf opens Settings on Look. **L1** and **R1** switch the category, Up and Down choose a row, **A** opens it, **B** goes back. Each row has a line
 under it that says what it does.
 
 | Category | What is there |
 |---|---|
-| Look | Layout (Shelf, Easy, Split or Cabinet), which systems are on the shelf, cozy extras, appearance, colours, style, text size, motion and the game start animation. |
-| Screen & sound | Brightness and volume (the same as the quick settings), menu sounds and case sounds. |
+| Connections | Syncing saves straight between your handhelds, no computer needed. |
+| Look | Layout (Shelf, Easy, Split or Cabinet), appearance, colours, style, text size, motion, the game start animation, cozy extras and Lived-in shelf. |
+| Screen & sound | Brightness and volume (the same as the quick settings), menu sounds, case sounds and photos of big moments. |
 | Controls | Buttons, controller setup and Game rumble (rumble in every game, On or Off; Off wins over each game's own Rumble in Options). |
-| Playing | What happens at the start, Remind me where I was, screen frames and RetroAchievements. |
-| Games | Add games, Game check, extras (box art, the starter pack), Curator, Screenshots and Android games. |
+| Playing | What happens at the start, the console boot screen, Remind me where I was, screen frames and RetroAchievements. |
+| Games | Add games, box art & downloads (the starter pack too), Game check, which systems are on the shelf, shelf space, Curator, Screenshots, Android games and RomM. |
 | System | Updates, Language, View (handheld or Mobile), Home app, Android extras, Run in background and Kids mode. |
 | Help & tools | The first-start setup again, how you like to play, the Tour, this guide and About. |
 
@@ -27,7 +28,7 @@ changes until you set a step up, and every step can be undone. The first row, **
 |---|---|---|---|
 | **Standard** | Nothing | Everything without special rights: the shelf, the player, Settings › System › **Home app** and **Run in background**, pocket-ui's own volume bar | Nothing to undo |
 | **ADB grant** | Once, from a computer: `adb shell pm grant xyz.pocketui.app android.permission.WRITE_SECURE_SETTINGS`, then **A** on the row | The four switches (below). It stays after restarts | Switches **Off**, then `adb shell pm revoke xyz.pocketui.app android.permission.WRITE_SECURE_SETTINGS`, or uninstall pocket-ui |
-| **Shizuku** | No computer, Android 11 or newer: get Shizuku, Wireless debugging on, pair and start it, allow pocket-ui | The ADB grant with one **A** (and back), plus the whole system log in **Report a problem** | **A** on **ADB grant** (**Take back**). After a restart start Shizuku again; the switches keep working |
+| **Shizuku** | No computer, Android 11 or newer: get Shizuku, Wireless debugging on, pair and start it, allow pocket-ui | The ADB grant with one **A** (and back), plus the whole system log in the Mobile view's **Report a problem** | **A** on **ADB grant** (**Take back**). After a restart start Shizuku again; the switches keep working |
 | **Root** | Only if your handheld is already rooted: **A** on **Root (Magisk)**, allow pocket-ui in Magisk | The same as Shizuku, through Magisk | **A** on **ADB grant** (**Take back**) |
 
 **Root is for tinkerers and not needed.** Shizuku covers nearly everything, and today root adds nothing more on this page.

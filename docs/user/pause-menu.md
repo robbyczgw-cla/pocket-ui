@@ -1,6 +1,6 @@
 # The pause menu (HOME)
 
-**Tap HOME** (MENU on Anbernic handhelds) while playing to pause your game and open the menu. Your first launch on
+**Tap HOME** (MENU on Anbernic handhelds and the TrimUI Brick) while playing to pause your game and open the menu. Your first launch on
 pocket-ui's own player shows a one-time reminder (not in Kids Mode, and not in RetroArch, standalone emulators or
 Android), and first-start setup notes it too: "In a game, HOME opens the menu: save, load, quit." Your paused game
 stays dimmed behind the menu. Available rows depend on which emulator runs that console (see [Systems](systems.md)):
@@ -30,7 +30,8 @@ See [Saving in the pause menu](pause-menu-saves.md) for save slots, Where I quit
 handling.
 
 Navigation wraps around: **Up** from Continue jumps to Quit, and **Down** from Quit returns to Continue. Press **START**
-from any row to open [quick settings](quick-settings.md) (brightness, volume, Wi-Fi, fan) right away.
+from any row to open [quick settings](quick-settings.md) (brightness, volume, Wi-Fi, fan) right away. In pocket-ui for
+Android's player, START and SELECT do nothing in this menu.
 
 The right side of the header estimates remaining battery **for this exact game** (e.g. "About 3 h 20 min left in this
 game"). See [Battery in this game](#battery-in-this-game).

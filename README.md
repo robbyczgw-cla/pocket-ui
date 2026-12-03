@@ -166,7 +166,7 @@ More answers in the [FAQ](https://pocketui.xyz/faq).
 - [Status](docs/STATUS.md): every feature and where it's been tested
 - Discord: https://discord.gg/sDqUV4M49g (help, ideas and device testers)
 
-Run into a bug? Use **Settings → Help & tools → Report a problem** to pack your logs into one zip, then
+Run into a bug? Use **Settings → Help & tools → Report a problem** to pack your logs into one zip (on Android: the Mobile view's Report a problem copies or shares the report), then
 [open an issue](../../issues) or email robby@robbyczesany.com. Real-hardware reports help a ton.
 
 ## How it's made

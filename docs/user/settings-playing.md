@@ -6,7 +6,8 @@ achievements, adding games, box art, shelf space and Curator. For Look and how S
 
 ## Playing
 
-Settings → **Playing** controls how games launch, pause, save and run.
+Settings → **Playing** controls how games launch, pause, save and run. Android's Handheld view shows On start, Console
+boot screen, Remind me where I was, Screen frames and RetroAchievements here; its player has its own pause menu.
 
 | Entry | What it holds |
 |---|---|
@@ -17,7 +18,7 @@ Settings → **Playing** controls how games launch, pause, save and run.
 | **Screen frames** | Automatic default frame when you haven't picked one: **Off** (default), **Handhelds** or **Every console**. Cycle with A or Left/Right. See [Screen frames](#screen-frames) |
 | **Over the game** | On-screen stats while playing: **Off** (default), **FPS**, **FPS + sensors**, or **Pixel Path** (when enabled in Curator). See [Over the game](#over-the-game) |
 | **Zoom in the pause menu** | Pin Zoom onto the first page of the pause menu: **Off** (default) or **On** (always available under Options, and auto-shown with Big text). Toggle with A or Left/Right. See [Zoom in the pause menu](#zoom-in-the-pause-menu) |
-| **Performance & fan** | Default CPU speed, game and menu fan curves, Smooth fan and live temperatures. See [Performance and fan](performance.md) |
+| **Performance & fan** | Default CPU speed, game and menu fan curves, Smooth fan and live temperatures (just **Performance**, the CPU speed, on handhelds without a fan). See [Performance and fan](performance.md) |
 | **RetroAchievements** | Sign in to retroachievements.org to unlock achievements in pocket-core games. See [RetroAchievements](#retroachievements) |
 
 ### On start

@@ -5,7 +5,7 @@ and controller remapping. For shelf, search, gameplay and pause-menu buttons, se
 
 ## In Settings
 
-Settings opens straight into **Connections**; tap L1/R1 to flip across all eight categories (Connections, Look, Screen &
+Settings opens straight into **Connections** (**Look** in Android's Handheld view); tap L1/R1 to flip across all eight categories (Connections, Look, Screen &
 sound, Controls, Playing, Games, System, Help & tools; see [Open Settings](settings.md#open-settings)). Their icon bar
 sits along the top: press Up from the first row to jump into it, switch categories with Left/Right, and drop back in
 with Down.

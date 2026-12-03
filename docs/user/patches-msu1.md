@@ -122,6 +122,6 @@ The shelf shows a single clean game named after the folder, hiding the `.msu` an
 - Make sure the ROM is unzipped and sits right beside its `.msu` and `.pcm` files.
 - Keep it in `roms/snesmsu1`, not `roms/snes` (games in `snes` run in pocket-core, which hides one Snes9x MSU-1 option
   and hasn't been tested with MSU-1).
-- Press **START** on the game and check [Runs on](options.md#runs-on): it should read RetroArch · Snes9x.
+- Press **START** on the game's card and open [Runs on](options.md#runs-on): it should read RetroArch · Snes9x.
 
 See also: [Arcade games](arcade.md), [Troubleshooting](troubleshooting.md).

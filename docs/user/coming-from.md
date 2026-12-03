@@ -79,8 +79,8 @@ default, so the saves stay compatible. The full list is on [Systems](systems.md)
 
 ### Runs on: RetroArch
 
-Every other system and anything you choose yourself plays on RetroArch (cartridge games packed as `.zip` or `.7z` open directly in pocket-core). START on a game opens
-[Runs on](options.md#runs-on), where you can pick RetroArch for one game or a whole console, or go back to what ROCKNIX
+Every other system and anything you choose yourself plays on RetroArch (cartridge games packed as `.zip` or `.7z` open directly in pocket-core). START on a game's card opens
+This game with [Runs on](options.md#runs-on), where you can pick RetroArch for one game or a whole console, or go back to what ROCKNIX
 used. This is the same setting ROCKNIX's own menu uses, in the same file, so a choice you made there is used here.
 
 - A game on RetroArch keeps using its own files: the save next to the game, the state `<game>.state` in
@@ -252,7 +252,7 @@ that no system reads. Settings → Games → Add games shows each system's folde
 
 1. Check the save's file name against the game file. They match up to the dot: `Game.gba` and `Game.srm`.
 2. Check the folder. The save goes where the game is, in its `roms/<system>` folder, not in `savestates`.
-3. Look at [Runs on](options.md#runs-on) (START on the game). A save from RetroArch needs the same core.
+3. Look at [Runs on](options.md#runs-on) (START on the game's card, then Runs on). A save from RetroArch needs the same core.
 4. If the game starts from the beginning and says nothing, the save is not found. Quit, copy again, and start it.
 5. When you are unsure, keep the copy you made before you switched, and ask for help with the game and the emulator you
    came from ([Troubleshooting](troubleshooting.md)).

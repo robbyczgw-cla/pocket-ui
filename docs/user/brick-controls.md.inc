@@ -186,7 +186,7 @@ While MENU is held, the game gets no buttons. See [Options](options.md#shortcuts
 | D-pad Left / Right | On Save or Load: choose the save slot. |
 | A | Choose. On **Quit**: end the game, keeping the moment or not as Settings → Playing → [Continue where I quit](settings-playing.md#continue-where-i-quit) says. |
 | B or MENU | Back to the game. In the quick settings opened from this menu: back to this menu. |
-| START | Open the [quick settings](quick-settings.md) (brightness, volume, fan); B there comes back to this menu. |
+| START | Open the [quick settings](quick-settings.md) (brightness, volume, Wi-Fi, performance); B there comes back to this menu. |
 | SELECT | Open Recent games; B there comes back to this menu. |
 
 On the **Achievements** page, Up / Down move and L1 / R1 skip five; B goes back to the menu. On **Pixel Path**,

@@ -41,7 +41,8 @@ from shelves, search and the game switcher; unhide it under Settings → System 
 Deleting from the SD card asks twice to confirm.
 
 Press **START** on Home or inside any console list to open **Settings** (B returns; see [Settings](settings.md)). Tap
-**HOME** on the shelf for quick settings (brightness, volume, Wi-Fi, Bluetooth, sleep and power).
+**HOME** on the shelf for quick settings (brightness, volume, Wi-Fi, Bluetooth, sleep and power; brightness and
+volume only in Android's Handheld view).
 On Anbernic H700 handhelds, the speaker is louder below 100%. The maximum stays the same. Your saved volume
 percentage carries over, and the speaker gain ramps up when needed.
 

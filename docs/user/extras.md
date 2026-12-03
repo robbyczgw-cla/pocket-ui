@@ -73,7 +73,7 @@ or press B to cancel cleanly. The same pack is also offered on Home while your c
 ## Cheats
 
 On TrimUI handhelds, **Cheats** offers **Get · 30 MB**: press A to download cheat codes for thousands of games (used via
-HOME → Options → Cheats, which offers the exact same button if missing; opening either page never downloads anything by
+MENU → Options → Cheats, which offers the exact same button if missing; opening either page never downloads anything by
 itself). Shows live download, verification and save progress. Press B to pause/cancel safely; retrying resumes from your
 saved checkpoint (free-space checks reserve room for it too).
 
@@ -207,8 +207,8 @@ Port saves live in `Roms/ports/<game>` or `pocket-ui/storage/home` on TrimUI. Ba
 (ports use in-game saving rather than universal save states). On TrimUI, press **X** on the PortMaster row (then A) to
 remove just the PortMaster runtime offline while leaving all installed games, game files and settings intact.
 
-Press HOME in any running port for the [pause menu](pause-menu.md#portmaster-ports) (Continue, Options, Quit), or press
-START on its card for per-port **Performance & fan**, including one-tap Battery mode for busy-core ports
+Press HOME (MENU on TrimUI) in any running port for the [pause menu](pause-menu.md#portmaster-ports) (Continue, Options, Quit), or press
+START on its card for per-port **Performance & fan** (**Performance** on TrimUI), including one-tap Battery mode for busy-core ports
 ([PortMaster ports](performance.md#portmaster-ports)).
 
 ### PortMaster games without Wi-Fi

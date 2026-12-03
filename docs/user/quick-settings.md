@@ -4,8 +4,9 @@ On the RG556's Linux card, Brightness appears when the system has a backlight dr
 
 ## Quick settings
 
-Tap **HOME** on the shelf (or press **START** inside the pause menu) to slide open Quick settings while your game stays
-paused behind it. Brightness and Volume stay synced with Settings → Screen & sound. Rows, top to bottom:
+Tap **HOME** on the shelf (or press **START** inside the pause menu, not in Android's player) to slide open Quick settings while your game stays
+paused behind it. Brightness and Volume stay synced with Settings → Screen & sound (Android's Handheld view has only
+these two). Rows, top to bottom:
 
 | Row | Left/Right and A |
 |---|---|

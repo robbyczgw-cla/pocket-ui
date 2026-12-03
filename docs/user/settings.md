@@ -3,7 +3,7 @@
 ## Open Settings
 
 Press **START** on Home or inside any console's game list (Settings is a dedicated button, not a shelf entry). It opens
-straight onto the first category, **Connections**, with live values on the right and a short description of the selected
+straight onto the first category, **Connections** (**Look** in Android's Handheld view), with live values on the right and a short description of the selected
 row at the bottom.
 
 Across the top sits a bar of icons for all eight categories (showing the active category's name beside its icon) framed

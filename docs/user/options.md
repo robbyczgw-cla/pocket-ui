@@ -222,7 +222,8 @@ key, or SELECT if it has none). In pocket-ui for Android and pocket-ui beta for 
 
 ## Speed, rumble, fan
 
-Pause menu → Options → **Speed, rumble, fan** (bold values are defaults):
+Pause menu → Options → **Speed, rumble, fan** (**Speed & rumble** on handhelds without a fan of ours: H700, Rockchip,
+RG Rotate, TrimUI Brick and Android's Handheld view; bold values are defaults):
 
 | Setting | Choices | What it does |
 |---|---|---|
@@ -276,6 +277,7 @@ You can choose a different emulator here.
 
 Choose which emulator runs a game or console, opened via **START** on a console page, START on a game card → **Runs on**,
 or Pause → Options → **Runs on** (or Pause → **Options** on RetroArch/standalone; use card START for PS2/GameCube/Wii/3DS).
+Android's Mobile view picks it under Settings → **Plays with**.
 
 The top row shows the active emulator (e.g. `pocket-core · mGBA` or `RetroArch · gpSP`), starting with **Default (…)**
 followed by pocket-core and every working ROCKNIX emulator for that console:

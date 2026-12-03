@@ -52,7 +52,7 @@ verified, with pairing checked against a stub; see [PC streaming](pc-streaming.m
 checks. If your fan acts strangely, turn off Settings → Playing → Performance & fan → **Smooth fan** to restore the
 system curve immediately.
 
-**Settings → Help & tools → Tools, Wi-Fi country and Backup & reset** were verified in our virtual device and are
+**Settings → Help & tools → Tools, the Wi-Fi page's Wi-Fi country and Settings → System → Backup & reset** were verified in our virtual device and are
 awaiting real Mini V2 confirmation.
 
 ## Questions
@@ -159,7 +159,7 @@ Check [Runs on](options.md#runs-on) to choose an emulator yourself (see
 
 **A game starts with a different emulator than before, or doesn't start at all.**
 Someone chose another emulator for it or its console, in pocket-ui or earlier in ROCKNIX's own menu. Press
-START on its card: [Runs on](options.md#runs-on) shows what plays it and where that comes from. "Not installed"
+START on its card and open [Runs on](options.md#runs-on): it shows what plays it and where that comes from. "Not installed"
 means ROCKNIX can't start that choice on this Pocket; pick another one, or Options → Restore defaults.
 
 **An arcade game does not start, or starts wrong.**

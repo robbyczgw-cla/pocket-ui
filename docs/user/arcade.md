@@ -20,8 +20,8 @@ Your folder decides which core launches by default (ROCKNIX defaults):
 | `roms/arcade`, `roms/mame` | MAME 2003-Plus |
 | `roms/fbneo`, `roms/neogeo`, `roms/cps1`, `roms/cps2`, `roms/cps3` | FinalBurn Neo |
 
-Want a different core for a specific game or folder? Press **START** on a game card or console page to open
-[Runs on](options.md#runs-on) and switch cores with Left/Right.
+Want a different core for a specific game or folder? Press **START** on a console page (on a game card START, then
+**Runs on**) to open [Runs on](options.md#runs-on) and switch cores with Left/Right.
 
 Folder choice matters: dropping a FinalBurn Neo ROM into `roms/arcade` launches it with MAME 2003-Plus by default and
 usually fails. Either put FBNeo games in `roms/fbneo` or switch the core under **Runs on**.
@@ -110,7 +110,7 @@ Without the matching subfolder and `.chd`, the game won't start.
 If a game crashes within a few seconds, a card at the top of the shelf says "... didn't start". Check these in order,
 changing one thing at a time:
 
-1. **Match the set to the core:** press **START** on the game to check **Runs on**. Does your ZIP match that core's
+1. **Match the set to the core:** press **START** on the game's card and open **Runs on**. Does your ZIP match that core's
    table row above? Mixing an FBNeo set in `roms/arcade` (MAME 2003-Plus) is the #1 culprit.
 2. **Move or switch cores:** pick the matching core under **Runs on** → **Save changes → For this game** instead of
    guessing cores at random.

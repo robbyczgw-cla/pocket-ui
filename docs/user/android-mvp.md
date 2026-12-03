@@ -17,8 +17,8 @@ top); landscape lays the shelf beside the highlighted game. Connect a gamepad an
 hints until you touch the screen again.
 
 On phones, touch controls appear automatically and hide the moment you press a controller button (tap the screen once to
-bring them back). Back, Pause or controller Menu opens the pause menu (Continue, Save, Load, Earlier, Options, Zoom,
-Screenshot, Save & quit; launching from Handheld view opens the classic side-by-side handheld pause menu instead).
+bring them back). Back, Pause or controller Menu opens the pause menu (Continue, Save, Load, Earlier, Options, Screenshot,
+Controls, Zoom, Save & quit, and Achievements when signed in; launching from Handheld view opens the classic side-by-side handheld pause menu instead).
 **Save & quit** writes a dedicated auto-state safely before closing (Android Home suspends and saves too), keeping
 separate states even when two games share a filename in different folders, and keeping multi-disc CUE/BIN and M3U games
 under one Continue entry. Because Android deletes private app data when you uninstall, make a
@@ -34,7 +34,7 @@ On Android handhelds, every physical input works including analogue L2/R2 trigge
 trigger halfway won't false-fire, and Odin's L2/R2 mode setting works in any mode). R2 on a game card opens its Controls.
 
 **A and B:** Menus (both Mobile and Handheld views) follow your handheld's Android Controller style (on Odin, Xbox style
-confirms with bottom, Odin style with right; Settings → Buttons on Handheld view adjusts **Button symbols** only).
+confirms with bottom, Odin style with right; Settings → Controls → Buttons in Handheld view adjusts **Button symbols** only).
 In-game controls stay faithful to the original console layout (right button = console A) across Odin, Xbox- and
 Switch-style pads. Flipping Odin's Controller style mid-game pauses safely and keeps Player 1 assigned.
 
@@ -183,7 +183,7 @@ pocket-ui still tracks your play time.
 
 > **Optional. pocket-ui works fully without this.**
 
-Android extras are for players who want pocket-ui to feel even more like the whole handheld. Open them in Settings → System → **Android extras**. Nothing changes until you set one up, and every step can be undone. The top row, **Level**, shows how far you have come.
+Android extras are for players who want pocket-ui to feel even more like the whole handheld. Open them in the Handheld view: Settings → System → **Android extras**. Nothing changes until you set one up, and every step can be undone. The top row, **Level**, shows how far you have come.
 
 | Level | What you do | What it gives you | How to undo it |
 |---|---|---|---|
@@ -241,7 +241,7 @@ pocket-ui writes down Android's previous values first, so **Off** puts back what
 
 **After a restart:** Android stops Shizuku whenever the handheld restarts (it can start by itself on a rooted device). Your grant and switches keep working. Start Shizuku again when you want to take the grant back or send the whole system log: Wireless debugging on, **A** on **Shizuku** (**Open Shizuku**), **Start**. You do not pair again. From Android 13, Shizuku 13.6.0 and newer can also start by itself after a restart when the handheld is on a trusted Wi-Fi (see Shizuku's own settings).
 
-Shizuku also lets pocket-ui add the whole Android system log to a [problem report](#report-a-problem) (Settings → Help & tools → **Report a problem**), which helps a lot when another emulator app misbehaves.
+Shizuku also lets pocket-ui add the whole Android system log to a [problem report](#report-a-problem) (Mobile view: Settings → **Report a problem**), which helps a lot when another emulator app misbehaves.
 
 ### Level 4: Root
 
