@@ -2,7 +2,6 @@
 //! entry, the battery at its top, and what each entry does. Pure data and mapping; the menu itself lives in `quick.rs`
 //! (`Screen::Power`) and is drawn by `quick_paint.rs`, each entry with a small drawn mark (`Choice::mark`).
 
-use crate::battery_estimate::Estimate;
 use crate::system_ctl::PowerAction;
 
 /// One entry of the power menu.
@@ -159,35 +158,31 @@ impl Choice {
     }
 }
 
-/// The battery at the top of the menu: the level ("73 %", None without a reading) and what it means in time, from
-/// the Battery page's estimate (`battery::headline`): "About 4 h 20 min left", "Charging", "Full", "Not enough data
-/// yet"; "Loading…" while the history is still being read, "No battery found" without a level.
+/// The battery at the top of the menu: the level ("73 %", None without a reading) and under it "Charging" on the
+/// charger, nothing on battery, "No battery found" without a level. No time left: an estimate seen in passing misled
+/// (Alex, 30.11.2026: the RG556 at 28 % in a PS2 game said over 5 h, it lasted about 1.5 h); the time left is on
+/// Settings → Battery only, with what it is based on.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BatteryLine {
     pub level: Option<String>,
     pub time: String,
 }
 
-/// `percent`: the level now (`status_corner`), None without one; `loaded`: the history is read
-/// (`battery_history::loaded`); `est`: its estimate.
-pub fn battery_line(percent: Option<u8>, loaded: bool, est: Option<&Estimate>) -> BatteryLine {
-    match percent {
+/// `battery`: the level now and whether it charges (`status_corner`), None without one.
+pub fn battery_line(battery: Option<crate::status_corner::Battery>) -> BatteryLine {
+    match battery {
         None => BatteryLine { level: None, time: "No battery found".into() },
-        Some(p) => BatteryLine {
-            level: Some(format!("{p}%")),
-            time: if loaded { crate::battery::headline(est) } else { crate::battery_history::LOADING.into() },
+        Some(b) => BatteryLine {
+            level: Some(format!("{}%", b.percent)),
+            time: if b.charging { "Charging".into() } else { String::new() },
         },
     }
 }
 
-/// The battery line as it is now, from memory only (the status corner's level, the sampler's history): asked once
-/// when the menu opens, never a file read.
+/// The battery line as it is now, from memory only (the status corner's level): asked once when the menu opens,
+/// never a file read.
 pub fn battery_now() -> BatteryLine {
-    let percent = crate::status_corner::status().battery.map(|b| b.percent);
-    let now = crate::recents::now_secs();
-    let history = crate::battery_history::view();
-    let est = crate::battery_estimate::estimate_with(history.recent(now, crate::battery_history::KEEP), now, crate::battery_history::curve().as_ref());
-    battery_line(percent, crate::battery_history::loaded(), est.as_ref())
+    battery_line(crate::status_corner::status().battery)
 }
 
 #[cfg(test)]
@@ -276,37 +271,33 @@ mod tests {
         assert!(NO_BOOT_MENU_HINT.contains("Power off") && NO_BOOT_MENU_HINT.contains("Vol Down + Power") && NO_BOOT_MENU_HINT.contains("Switch boot mode"));
     }
 
+    /// Alex, 30.11.2026 ("Schätzungen Shit, besser einfach %"): the menu shows the level alone, never a time left;
+    /// without a battery it says so in words.
     #[test]
-    fn the_battery_line_says_something_understandable_also_without_data() {
-        let left = Estimate::Left { per_hour: 12.0, secs: 4 * 3600 + 20 * 60, over: 1800, curve: false };
-        assert_eq!(
-            battery_line(Some(73), true, Some(&left)),
-            BatteryLine {
-                level: Some("73%".into()),
-                time: "About 4 h 20 min left".into()
-            }
-        );
-        assert_eq!(
-            battery_line(Some(73), true, Some(&Estimate::Charging { full_in: None, per_hour: 20.0 })).time,
-            "Charging"
-        );
-        assert_eq!(battery_line(Some(100), true, Some(&Estimate::Full)).time, "Full");
-        assert_eq!(battery_line(Some(40), true, None).time, "Not enough data yet");
-        assert_eq!(battery_line(Some(40), true, Some(&Estimate::NotEnough { have: 60 })).time, "Not enough data yet");
-        assert_eq!(battery_line(Some(40), false, Some(&left)).time, "Loading…", "the history not read yet");
-        assert_eq!(battery_line(None, true, Some(&left)), BatteryLine { level: None, time: "No battery found".into() });
+    fn the_battery_line_is_the_percentage_alone_and_says_something_without_a_battery() {
+        use crate::status_corner::Battery;
+        assert_eq!(battery_line(Some(Battery { percent: 28, charging: false })), BatteryLine { level: Some("28%".into()), time: String::new() });
+        assert_eq!(battery_line(Some(Battery { percent: 73, charging: true })), BatteryLine { level: Some("73%".into()), time: "Charging".into() });
+        assert_eq!(battery_line(None), BatteryLine { level: None, time: "No battery found".into() });
+        for b in [None, Some(Battery { percent: 0, charging: false }), Some(Battery { percent: 100, charging: true })] {
+            let line = battery_line(b);
+            assert!(line.level.is_some() || !line.time.is_empty(), "{b:?}: something to read");
+            assert!(!line.time.contains("left") && !line.time.contains(" h"), "{b:?}: no time left: {line:?}");
+        }
     }
 
     #[test]
     fn the_headline_is_the_battery_pages() {
+        use crate::battery_estimate::Estimate;
         let s = crate::battery::Sample { t: 0, capacity: 50, charging: false, full: false, mv: 0, ma: 0, temp: None, tag: 0 };
         for est in [
             None,
-            Some(Estimate::Left { per_hour: 0.5, secs: 90_000, over: 1800, curve: false }),
+            Some(Estimate::Left { per_hour: 0.5, secs: 90_000, over: 1800, basis: crate::battery_estimate::Basis::Slope }),
             Some(Estimate::Charging { full_in: Some(2400), per_hour: 30.0 }),
             Some(Estimate::Charging { full_in: None, per_hour: 30.0 }),
             Some(Estimate::Full),
             Some(Estimate::NotEnough { have: 0 }),
+            Some(Estimate::Changed),
         ] {
             assert_eq!(crate::battery::headline(est.as_ref()), crate::battery::describe(Some(&s), est.as_ref()).0, "{est:?}");
         }

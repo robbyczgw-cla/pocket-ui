@@ -223,4 +223,18 @@ done
 for generic in 0 1; do
   notes_blocks 0 0 "$generic" <deploy/image/README-rk3566.txt.in | image_test_warning && ok "RK3566 notes have a clear warning (generic=$generic)" || bad "RK3566 warning missing (generic=$generic)"
 done
+# armGBA on a card (02.12.2026: every card built with --armgba failed the image check's "exactly the expected files", because
+# the list did not know cores/armgba*): the expected lines come from the staged SHA256SUMS (as armgba-files.sh writes it:
+# "./NAME" for the folder's files, "../armgba_libretro.so" for the core), nothing else and nothing outside the folder.
+T=$(mktemp -d)
+mkdir -p "$T/cores/armgba"; : >"$T/cores/armgba_libretro.so"; : >"$T/cores/armgba/LICENSE"; : >"$T/cores/armgba/source.tar.gz"
+(cd "$T/cores/armgba" && { find . -type f ! -name SHA256SUMS | LC_ALL=C sort | xargs sha256sum; sha256sum ../armgba_libretro.so; } >SHA256SUMS)
+want="755 0:0 f ./pocket-ui/releases/9.9/cores/armgba_libretro.so
+755 0:0 d ./pocket-ui/releases/9.9/cores/armgba
+644 0:0 f ./pocket-ui/releases/9.9/cores/armgba/SHA256SUMS
+644 0:0 f ./pocket-ui/releases/9.9/cores/armgba/LICENSE
+644 0:0 f ./pocket-ui/releases/9.9/cores/armgba/source.tar.gz"
+[ "$(sh scripts/armgba-files.sh --expected 9.9 "$T/cores" 2>/dev/null)" = "$want" ] && grep -q 'armgba-files.sh --expected "$V"' scripts/image/check-h700.sh \
+  && ok "armGBA: the image check expects the core, its folder and exactly the files its SHA256SUMS names" || bad "armGBA expected list"
+rm -rf "$T"
 exit $fail

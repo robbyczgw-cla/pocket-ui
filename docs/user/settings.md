@@ -25,7 +25,7 @@ Rows ending with **›** open a subpage (**A Open**); rows without **›** switc
 | **Controls** | Buttons, Controller setup, Test buttons, Haptics, Game rumble, LEDs. See [Controls](settings-sound.md#controls) |
 | **Playing** | On start, Continue where I quit, Console boot screen, Remind me where I was, Screen frames, Over the game, Zoom in the pause menu, Performance & fan, RetroAchievements. See [Playing](settings-playing.md#playing) |
 | **Games** | Add games, Box art & downloads, Game check, Systems on the shelf, Shelf space, Curator, Screenshots, From EmulationStation, Android games (Android only), RomM. See [Games](settings-playing.md#games) |
-| **System** | Back to EmulationStation (dArkOS only), Updates, Language, View (Android only), Home app (Android only), Android extras (Android only), Sleep & power, Battery, Time, Storage, Backup & reset, Run in background (Android only), Kids mode. See [System](settings-system.md#system) |
+| **System** | Back to EmulationStation (dArkOS only), Updates, Language, View (Android only), Home app (Android only), Android extras (Android only), Sleep & power, Cartridge mode (second card slot only), Battery, Time, Storage, Backup & reset, Run in background (Android only), Kids mode. See [System](settings-system.md#system) |
 | **Help & tools** | Manual, Tour, How you like to play, First-start setup, Tools, Report a problem, About. See [Help & tools](settings-system.md#help--tools) |
 
 On pocket-ui beta for dArkOS, some rows stay out of the way: Bluetooth, Remote access (SSH) and Time are configured in
@@ -42,7 +42,9 @@ Throughout this guide, paths read like Settings → System → **Battery**.
 
 First-start screens (Wi-Fi, Add games, Layout) are the exact same pages; opened here, B simply goes back to Settings.
 Re-run the entire welcome flow anytime via Settings → Help & tools → **First-start setup**
-([Getting started](getting-started.md#3-first-start)).
+([Getting started](getting-started.md#3-first-start)). A run again starts each page on what you have set, so pressing A
+through it changes nothing: with Wi-Fi off the Wi-Fi page starts on Continue, and "How cozy should it be?" keeps your own
+mix.
 
 ## Look
 

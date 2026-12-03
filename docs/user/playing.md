@@ -197,15 +197,16 @@ One big game at a time, simple menus: see [Easy](easy.md).
 
 ### Shelves by series
 
-Big fan of Zelda, Sonic or Final Fantasy? Set Settings → Look → Layout → **Order** to **By series** and Home lines up your
-games by series instead of by console, in Shelf, Split and Cabinet:
+Big fan of Zelda, Sonic or Final Fantasy? Set Settings → Look → Layout → **Order** to **By series** and Home gives every
+series you have two or more games of its own shelf, ahead of your consoles, in Shelf, Split and Cabinet:
 
 - **One shelf per series**, sorted by name: every game of the series from every console, in release order. Each game
   keeps its own console's case, so a Zelda shelf mixes NES cartridges, GameCube discs and DS cards. The covers beside a
   series name each game by what tells it apart ("Ocarina of Time", "II: Adventure of Link", "2" for Sonic the Hedgehog 2;
   the first game by its year).
-- **One of a kind** comes last: games that are not part of a series, and series with only one game on your Pocket. Once
-  a second game of a series arrives, the series gets its own shelf.
+- **Everything else stays on its console**: games that are not part of a series, and series with only one game on your
+  Pocket (just Crazy Taxi stays a Dreamcast game). A console's shelf holds the games that are on no series shelf; once a
+  second game of a series arrives, the series gets its own shelf.
 - **A series' cover and spine** (Shelf look): the big cover of a series shows up to four of its games' boxes, slightly
   fanned like cases on a table, its best-known games first; with one box art it shows that game's box, with none the
   series' name. The spine shows the series' name. Only box art already on your card is used, nothing extra downloads
@@ -216,8 +217,10 @@ games by series instead of by console, in Shelf, Split and Cabinet:
   the series are shelves, so X on a game opens the game's card, as with consoles there): who made it, since when, how many
   main games it has and how many of them you own, its key games (the ones on your Pocket are marked), your games of it
   with year and console, and for 58 of the biggest series a short history. A series without its own history still
-  shows its years, your games and their consoles; One of a kind says what it holds and, when none of your games share a
-  series yet, says so.
+  shows its years, your games and their consoles.
+- **Back to consoles:** in Shelf and Split, press **Y** on any series card (**X** on a series; its hint bar says
+  **By console**) and Home is sorted by console again at once. In Cabinet, Settings → Look → Layout → **Order** switches
+  it either way.
 
 The series come from pocket-ui's offline game data (Wikidata) and from the titles themselves ("Burnout 2" and
 "Burnout 3" are one series), so it works fully offline. Where [ScreenScraper](extras.md) already brought box art, the

@@ -1186,7 +1186,9 @@ impl App {
         if self.big_on() {
             // Longer sentences in other languages, with larger text: two lines, never cut. Over the hint bar.
             let lines = self.text.wrap_at_most(Face::Body, spx, line, c.w - (60.0 * u) as i32, 2);
-            let step = (spx as f32 * 1.2) as i32;
+            // 1.2 times the type apart, more where the lines' letters would meet (`Text::line_step`: the type is drawn at
+            // its Large size, Vietnamese marks ran into the line above at 1240x1080).
+            let step = self.text.line_step(Face::Body, spx, &lines, (spx as f32 * 1.2) as i32);
             // The last line stands clear over the hint bar (which keeps its size on a small screen).
             let last = (c.h - (135.0 * u) as i32).min(pocket_ui::kit::hint_bar_top(c.h) - 24);
             for (i, l) in lines.iter().enumerate() {

@@ -24,6 +24,14 @@ const fn c(label: &'static str, stored: &'static str, emu: &'static str) -> Choi
     Choice { label, stored, emu, also: &[] }
 }
 
+/// In `also`: every value no choice of the row names (an old `0`/`1`, a typo) means this choice, as the start script plays it.
+const OTHER: &str = "*";
+
+/// [`c`] that also stands for every value no other choice names ([`OTHER`]): what the start script does with them.
+const fn c_else(label: &'static str, stored: &'static str, emu: &'static str) -> Choice {
+    Choice { label, stored, emu, also: &[OTHER] }
+}
+
 /// Where the choice for one game is kept.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Store {
@@ -517,6 +525,44 @@ pub const START_DEFAULTS: &[(&str, &str)] = &[
     ("wii.shader_mode", "3"),
 ];
 
+/// The RG Rotate's start defaults (`device_start_defaults`): ROCKNIX-T618's own core binding, `<system>.cores=big`, which
+/// its start scripts (`runemu.sh`, `start_mupen64plus.sh`, `start_yabasanshiro.sh`, `start_flycast.sh`,
+/// `start_duckstation.sh`, `start_melonds.sh`) turn into `taskset -c 6-7` (the two Cortex-A75 of the T618, the image's
+/// `040-affinity` FAST_CORES). Only systems whose ROCKNIX emulators run one or two busy threads (Neon,
+/// notes/rgrotate-defaults-neon.md 2.2, 01.12.2026); PSP, GameCube, Wii and PS2 keep all eight cores: ppsspp-sa runs 8 worker
+/// threads, dolphin-sa and armsx2-sa more than two would hold. pocket-core ignores the key (it places its own threads,
+/// `core_pacing::Placement`). Until measured on the device.
+pub const RGROTATE_START_DEFAULTS: &[(&str, &str)] = &[
+    ("n64.cores", "big"),
+    ("saturn.cores", "big"),
+    ("dreamcast.cores", "big"),
+    ("psx.cores", "big"),
+    ("nds.cores", "big"),
+];
+
+/// system.cfg after pocket-ui's start defaults on `model` (None: nothing to change): `START_DEFAULTS` where their key has no
+/// value, and the handheld's own (`device_start_defaults`) only where ROCKNIX's `get_setting <key> <platform>` would find
+/// nothing at all: a `system.cores`, bare `cores` or `global.cores` is a choice for every system and is not shadowed by a
+/// `<platform>.cores` of ours (Sol review 01.12.2026).
+pub fn start_defaults_for(cfg: &str, model: Option<crate::device::Model>) -> Option<String> {
+    let first = with_unset_defaults(cfg, START_DEFAULTS);
+    let now = first.as_deref().unwrap_or(cfg);
+    let unchosen: Vec<(&str, &str)> = device_start_defaults(model)
+        .iter()
+        .copied()
+        .filter(|(key, _)| key.split_once('.').is_none_or(|(platform, k)| es_get(now, platform, "", k).is_none()))
+        .collect();
+    with_unset_defaults(now, &unchosen).or(first)
+}
+
+/// What this handheld adds to `START_DEFAULTS` (never over a choice either).
+pub fn device_start_defaults(model: Option<crate::device::Model>) -> &'static [(&'static str, &'static str)] {
+    match model {
+        Some(crate::device::Model::RgRotate) => RGROTATE_START_DEFAULTS,
+        _ => &[],
+    }
+}
+
 /// system.cfg with each of `defaults` added where the key has no value (a choice is never replaced). None:
 /// nothing to change.
 pub fn with_unset_defaults(cfg: &str, defaults: &[(&str, &str)]) -> Option<String> {
@@ -548,7 +594,8 @@ pub fn apply_start_defaults() {
     if !Path::new(SYSTEM_CFG).exists() {
         return;
     }
-    match crate::system_cfg::edit(|cfg| with_unset_defaults(cfg, START_DEFAULTS)) {
+    let model = crate::device::current().model;
+    match crate::system_cfg::edit(|cfg| start_defaults_for(cfg, model)) {
         Ok(false) => {}
         Ok(true) => println!("emu_settings: defaults for what nobody chose (GameCube A right, Dolphin shaders): set"),
         Err(e) => println!("emu_settings: defaults for what nobody chose (GameCube A right, Dolphin shaders): failed ({e})"),
@@ -768,11 +815,17 @@ pub static PSX: Table = Table {
             "aspect_ratio",
             &[c("4:3", "0", "0"), c("16:9", "1", "1"), c("Stretch", "2", "2")],
         ),
-        at_next_start("Show FPS", "Frames per second in the corner.", "show_fps", &[c("Off", "false", "false"), c("On", "true", "true")]),
+        at_next_start("Show FPS", "Frames per second in the corner.", "show_fps", &[c_else("Off", "false", "false"), c("On", "true", "true")]),
     ],
     advanced: None,
     more: None,
 };
+
+/// [`PSX`]'s Renderer and Resolution rows, and their lines on a 1 GB Pocket (`Menu::fit_memory`).
+const PSX_RENDERER: usize = 0;
+const PSX_RESOLUTION: usize = 1;
+const PSX_SMALL_RENDERER: &str = "Software only: OpenGL needs more memory than this device's 1 GB and can freeze it for minutes.";
+const PSX_SMALL_RESOLUTION: &str = "Software always runs at 1x. Higher resolutions need OpenGL, too heavy for 1 GB of memory.";
 
 /// Nintendo 64: Mupen64Plus. start_mupen64plus.sh passes the keys as `--set` on every start: `video_plugin` (unset: Rice),
 /// `internal_resolution` → GLideN64's UseNativeResolutionFactor (unset: `atoi("")`, 0, the screen's size; Rice and
@@ -803,9 +856,9 @@ pub static N64: Table = Table {
             "Show FPS",
             "Frames per second on screen. With Rice some handhelds can't show it.",
             "show_fps",
-            // start_mupen64plus.sh shows the counter only for "true": an old console-wide `n64.show_fps=0` or `1` plays Off
-            // (RG35XX Plus test 30.11.: the page showed a raw "0").
-            &[Choice { label: "Off", stored: "false", emu: "false", also: &["0", "1"] }, c("On", "true", "true")],
+            // start_mupen64plus.sh shows the counter only for "true": an old console-wide `n64.show_fps=0` or `1` (or anything
+            // else) plays Off (RG35XX Plus test 30.11.: the page showed a raw "0").
+            &[c_else("Off", "false", "false"), c("On", "true", "true")],
         ),
     ],
     advanced: None,
@@ -847,7 +900,7 @@ pub static DREAMCAST: Table = Table {
             FLYCAST_FRAME_SKIP,
             &[c("Off", "off", "off"), c("Normal", "normal", "normal"), c("Max", "max", "max")],
         ),
-        at_next_start("Show FPS", "Frames per second in the corner.", "show_fps", &[c("Off", "0", "0"), c("On", "1", "1")]),
+        at_next_start("Show FPS", "Frames per second in the corner.", "show_fps", &[c_else("Off", "0", "0"), c("On", "1", "1")]),
     ],
     advanced: None,
     more: None,
@@ -990,7 +1043,7 @@ pub static XEMU: Table = Table {
                 c("Center", "center", "center"),
             ],
         ),
-        at_next_start("Show FPS", "Frames per second in the corner.", "show_fps", &[c("Off", "0", "0"), c("On", "1", "1")]),
+        at_next_start("Show FPS", "Frames per second in the corner.", "show_fps", &[c_else("Off", "0", "0"), c("On", "1", "1")]),
     ],
     advanced: None,
     more: None,
@@ -1034,6 +1087,183 @@ pub static DSPERATE: Table = Table {
     more: None,
 };
 
+/// Sega Model 3: Supermodel on its own (`supermodel-sa`, DirtBagXon's model3emu-code-sinden `b13fdd50`). start_supermodel.sh
+/// passes its flags as one quoted argument (`"${OPTIONS}"`), which Supermodel takes for a second ROM name, so none of ROCKNIX's
+/// per-game keys reach it. pocket-ui writes the rows into Supermodel's own `Config/Supermodel.ini` instead, as a
+/// `[ <rom set> ]` section in a block of its own at the end (`supermodel_launch_config`), before each start: Supermodel merges
+/// `[ Global ]`, then the game's section (later lines win). Renderer keeps ROCKNIX's key (`rendering_engine`, ES's "rendering
+/// engine": 0 legacy, 1 new), so a choice made in ES applies too; the others are pocket-ui's. Unset writes nothing and the
+/// `[ Global ]` section decides: ROCKNIX's has New3DEngine, WideScreen, WideBackground and Stretch false on every image and
+/// no PowerPCFrequency, the first choices. CPU clock is `PowerPCFrequency` (MHz; Supermodel's README: lower often runs faster,
+/// some games then stutter): ROCKNIX's ini sets it for 35 games in their own sections (30 to 166, else Supermodel's 50), so
+/// its first choice, Auto, writes nothing and keeps that; 66, 100 and 166 are the Model 3 boards' own (Step 1.0, 1.5, 2.x).
+/// Left out: Resolution (XResolution is the picture's size in pixels on the screen, not a render scale: smaller
+/// is a small picture in the middle), Show FPS (this build prints it to the log only), frame skip (Supermodel has none).
+pub static SUPERMODEL: Table = Table {
+    title: "Supermodel",
+    platform: "model3",
+    settings: &[
+        at_next_start(
+            "Renderer",
+            "Legacy (default): faster, fine for most games. New: more accurate 3D, harder to run.",
+            "rendering_engine",
+            &[c("Legacy", "0", "0"), c("New", "1", "1")],
+        ),
+        at_next_start(
+            "Widescreen",
+            "Shows more of the 3D world at the sides on a wide screen. With backgrounds: the 2D backgrounds widen too. Menus and the HUD keep the arcade shape.",
+            SUPERMODEL_WIDESCREEN,
+            &[c("Off", "0", "0"), c("On", "1", "1"), c("With backgrounds", "2", "2")],
+        ),
+        at_next_start(
+            "Stretch",
+            "Fills the screen, stretching the picture. Off keeps the arcade's shape and lets Widescreen show more.",
+            SUPERMODEL_STRETCH,
+            &[c("Off", "0", "0"), c("On", "1", "1")],
+        ),
+        at_next_start(
+            "CPU clock",
+            "The emulated arcade CPU. Auto: the speed ROCKNIX set for this game. Lower: runs faster on this handheld, some games then stutter. Higher: fewer slowdowns inside the game, needs more of this device's CPU.",
+            SUPERMODEL_CPU,
+            &[
+                c("Auto", "auto", "auto"),
+                c("33 MHz", "33", "33"),
+                c("50 MHz", "50", "50"),
+                c("66 MHz", "66", "66"),
+                c("100 MHz", "100", "100"),
+                c("166 MHz", "166", "166"),
+            ],
+        ),
+    ],
+    advanced: None,
+    more: None,
+};
+
+/// pocket-ui's own system.cfg keys of the Supermodel rows (ROCKNIX has none for them).
+const SUPERMODEL_WIDESCREEN: &str = "pocket_widescreen";
+const SUPERMODEL_STRETCH: &str = "pocket_stretch";
+const SUPERMODEL_CPU: &str = "pocket_cpu_clock";
+/// Supermodel's settings: start_supermodel.sh runs it in this folder, and it reads `Config/Supermodel.ini` from there. The
+/// script copies /usr/config/supermodel here at the first start.
+pub const SUPERMODEL_INI: &str = "/storage/.config/supermodel/Config/Supermodel.ini";
+/// ROCKNIX's Supermodel folder, which the script copies to /storage/.config at the first start.
+const SUPERMODEL_SOURCE: &str = "/usr/config/supermodel";
+/// The lines around pocket-ui's block in Supermodel.ini (comments to Supermodel: `;`).
+const SUPERMODEL_BEGIN: &str = "; pocket-ui: each game's Options, rewritten before every start (change them in pocket-ui)";
+const SUPERMODEL_END: &str = "; pocket-ui: end";
+
+/// Supermodel's name for the game, its MAME ROM set: the zip's name in lower case. Supermodel finds the game by the files in
+/// the zip and reads the section of that name, so a renamed zip (not the set's name) gets none. None for a name that is no
+/// set name (Supermodel splits section names at commas).
+fn supermodel_set(file: &str) -> Option<String> {
+    let stem = Path::new(file).file_stem()?.to_str()?.to_ascii_lowercase();
+    (!stem.is_empty() && stem.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '_')).then_some(stem)
+}
+
+/// The Supermodel.ini lines of this game's choices (its own, else the platform's), in Supermodel's keys.
+fn supermodel_lines(cfg: &str, file: &str) -> Vec<String> {
+    let choice = |key: &'static str| {
+        let v = es_get(cfg, SUPERMODEL.platform, file, key)?;
+        let s = SUPERMODEL.settings.iter().find(|s| s.store == Store::Es(key)).expect("a Supermodel row");
+        s.choices.iter().find(|c| c.stored == v).map(|c| c.stored)
+    };
+    let b = |on: bool| if on { "true" } else { "false" };
+    let mut out = Vec::new();
+    if let Some(v) = choice("rendering_engine") {
+        out.push(format!("New3DEngine = {}", b(v == "1")));
+    }
+    if let Some(v) = choice(SUPERMODEL_WIDESCREEN) {
+        out.push(format!("WideScreen = {}", b(v != "0")));
+        out.push(format!("WideBackground = {}", b(v == "2")));
+    }
+    if let Some(v) = choice(SUPERMODEL_STRETCH) {
+        out.push(format!("Stretch = {}", b(v == "1")));
+    }
+    if let Some(v) = choice(SUPERMODEL_CPU).filter(|v| *v != "auto") {
+        out.push(format!("PowerPCFrequency = {v}"));
+    }
+    out
+}
+
+/// `[ Global ]` as Supermodel reads it (`[]`, `[Global]`, with comments and blanks).
+fn supermodel_global(line: &str) -> bool {
+    let t = line.split(';').next().unwrap_or_default().trim();
+    t.strip_prefix('[').and_then(|r| r.strip_suffix(']')).is_some_and(|n| matches!(n.trim(), "" | "Global"))
+}
+
+/// Supermodel.ini as this game starts with it: pocket-ui's block at the end holds one `[ <set> ]` section per game with a
+/// choice; this game's is rewritten from system.cfg (removed when it has none, the block too when empty), the other games'
+/// stay, and every line outside the block stays as it was. At the end, the block's lines come after the player's own
+/// sections and win.
+pub fn supermodel_launch_config(ini: &str, cfg: &str, file: &str) -> String {
+    let Some(set) = supermodel_set(file) else { return ini.to_string() };
+    let lines: Vec<&str> = ini.lines().collect();
+    let begin = lines.iter().position(|l| l.trim() == SUPERMODEL_BEGIN);
+    let end = begin.and_then(|b| lines[b..].iter().position(|l| l.trim() == SUPERMODEL_END).map(|e| b + e));
+    let (before, block, after): (Vec<&str>, &[&str], Vec<&str>) = match (begin, end) {
+        (Some(b), Some(e)) => (lines[..b].to_vec(), &lines[b + 1..e], lines[e + 1..].to_vec()),
+        // The end line deleted by hand: the block still ends at its closing `[ Global ]`, so the player's lines after it stay.
+        (Some(b), None) => match lines[b..].iter().position(|l| supermodel_global(l)).map(|g| b + g) {
+            Some(g) => (lines[..b].to_vec(), &lines[b + 1..g], lines[g + 1..].to_vec()),
+            // Both deleted: where the block ends can't be told, so it claims nothing. Every line stays (the old sections
+            // become the player's), only the begin line goes, and a new block follows at the end (Sol recheck).
+            None => {
+                let mut kept = lines.clone();
+                kept.remove(b);
+                (kept, &[], Vec::new())
+            }
+        },
+        _ => (lines.clone(), &[], Vec::new()),
+    };
+    // The block's sections, by name.
+    let mut sections: Vec<(String, Vec<String>)> = Vec::new();
+    for line in block {
+        let t = line.trim();
+        if let Some(name) = t.strip_prefix('[').and_then(|r| r.strip_suffix(']')) {
+            sections.push((name.trim().to_string(), Vec::new()));
+        } else if let Some((_, body)) = sections.last_mut().filter(|_| !t.is_empty()) {
+            body.push(t.to_string());
+        }
+    }
+    // `[ Global ]` closes the block (below), so lines a player adds after it belong to Global again, not to a game.
+    sections.retain(|(name, _)| name != "Global");
+    let own = supermodel_lines(cfg, file);
+    match sections.iter().position(|(name, _)| *name == set) {
+        Some(i) if own.is_empty() => {
+            sections.remove(i);
+        }
+        Some(i) => sections[i].1 = own,
+        None if !own.is_empty() => sections.push((set, own)),
+        None => {}
+    }
+    let mut out: Vec<String> = before.iter().map(|l| l.to_string()).collect();
+    while out.last().is_some_and(|l| l.trim().is_empty()) && (begin.is_some() || !sections.is_empty()) {
+        out.pop();
+    }
+    if !sections.is_empty() {
+        out.push(String::new());
+        out.push(SUPERMODEL_BEGIN.to_string());
+        for (name, body) in &sections {
+            out.push(format!("[ {name} ]"));
+            out.extend(body.iter().cloned());
+        }
+        out.push("[ Global ]".to_string());
+        out.push(SUPERMODEL_END.to_string());
+    } else if after.iter().any(|l| !l.trim().is_empty()) {
+        // The block gone, lines after it keep their section: Global, not the last game section above (ROCKNIX's file ends in
+        // one).
+        out.push(String::new());
+        out.push("[ Global ]".to_string());
+    }
+    out.extend(after.iter().map(|l| l.to_string()));
+    if begin.is_none() && sections.is_empty() {
+        return ini.to_string();
+    }
+    let mut s = out.join("\n");
+    s.push('\n');
+    s
+}
+
 /// Flycast's settings (start_flycast.sh's `CONF_DIR/emu.cfg`), copied from /usr/config/flycast at the first start.
 pub const FLYCAST_CFG: &str = "/storage/.config/flycast/emu.cfg";
 /// The `[config]` keys start_flycast.sh rewrites, with Flycast's own defaults (`core/cfg/option.cpp`).
@@ -1074,8 +1304,7 @@ pub fn launch_emu(session: Option<Emu>, system: &str, emulator: &str, core: &str
 
 /// The emulator whose Options page a game gets: the standalone ones pocket-ui drives (`Emu::detect`), and ROCKNIX's emulators
 /// on their own that only have the page (`Emu::OptionsOnly`): PPSSPP, DuckStation, Mupen64Plus, Flycast, melonDS, Gopher64,
-/// xemu, DSperate. Supermodel has none: start_supermodel.sh passes its flags as one quoted argument, which Supermodel takes for a ROM
-/// name, so none of ROCKNIX's per-game keys reach it (Sol, 30.11.).
+/// xemu, DSperate, Supermodel (whose rows pocket-ui writes into Supermodel.ini itself: none of ROCKNIX's keys reach it).
 pub fn options_emu(system: &str, emulator: &str, core: &str) -> Option<Emu> {
     Emu::detect(system, emulator, core).or_else(|| {
         // RetroArch's cores are "retroarch"; dArkOS keeps the emulators' settings elsewhere and has no system.cfg.
@@ -1088,6 +1317,7 @@ pub fn options_emu(system: &str, emulator: &str, core: &str) -> Option<Emu> {
             ("n64", "gopher64") => OptionsOnly::Gopher64,
             ("xbox", "xemu") => OptionsOnly::Xemu,
             ("nds", "dsperate") => OptionsOnly::Dsperate,
+            ("model3", "supermodel") => OptionsOnly::Supermodel,
             _ => return None,
         };
         (!crate::device::darkos_port()).then_some(Emu::OptionsOnly(only))
@@ -1190,6 +1420,7 @@ pub fn table(emu: Emu, system: &str) -> Option<&'static Table> {
         (Emu::OptionsOnly(OptionsOnly::Gopher64), "n64") => Some(&GOPHER64),
         (Emu::OptionsOnly(OptionsOnly::Xemu), "xbox") => Some(&XEMU),
         (Emu::OptionsOnly(OptionsOnly::Dsperate), "nds") => Some(&DSPERATE),
+        (Emu::OptionsOnly(OptionsOnly::Supermodel), "model3") => Some(&SUPERMODEL),
         (Emu::Armsx2, _) => Some(&PS2),
         (Emu::Dolphin, "gamecube") => Some(&GAMECUBE),
         (Emu::Dolphin, "wii") => Some(&WII),
@@ -1677,6 +1908,12 @@ pub fn launch(emu: Option<Emu>, system: &str, rom: &Path) {
     if emu == Some(Emu::OptionsOnly(OptionsOnly::Flycast)) {
         flycast_launch();
     }
+    if emu == Some(Emu::OptionsOnly(OptionsOnly::DuckStation)) {
+        duckstation_launch();
+    }
+    if emu == Some(Emu::OptionsOnly(OptionsOnly::Supermodel)) {
+        supermodel_launch(rom);
+    }
     if emu != Some(Emu::Armsx2) {
         return;
     }
@@ -1765,6 +2002,64 @@ fn flycast_launch() {
     }
 }
 
+/// DuckStation's settings (start_duckstation.sh's `CONF_FILE`), and ROCKNIX's copy the script puts there when it is missing
+/// (`/usr/config/duckstation` holds only this file).
+const DUCKSTATION_SETTINGS: &str = "/storage/.config/duckstation/settings.ini";
+const DUCKSTATION_TEMPLATE: &str = "/usr/config/duckstation/settings.ini";
+
+/// settings.ini with `[Main] SetupWizardIncomplete = false`. ROCKNIX's templates lack the key, and DuckStation 0.1-10998
+/// (`FullscreenUI`) then opens its own setup wizard instead of the game, and writes `true` until someone finishes it
+/// (RG35XX Plus, 30.11.2026). Missing or true becomes false; anything already false stays exactly as it is.
+pub fn duckstation_launch_config(ini: &str) -> String {
+    match ini_get(ini, "Main", "SetupWizardIncomplete") {
+        Some(v) if v.trim().eq_ignore_ascii_case("false") => ini.to_string(),
+        _ => ini_set(ini, "Main", "SetupWizardIncomplete", Some("false")),
+    }
+}
+
+/// Before a PlayStation start on DuckStation: [`duckstation_launch_config`]. Before DuckStation's first start there is no
+/// settings.ini yet: ROCKNIX's template with the key, where the script would copy it (it copies only what is missing).
+fn duckstation_launch() {
+    let path = Path::new(DUCKSTATION_SETTINGS);
+    // Only a missing file takes the template; one that can't be read as text (a stray byte in a comment, a card error)
+    // stays exactly as it is, controls and memory card paths included (Sol review 30.11.).
+    let old = match std::fs::read(path) {
+        Ok(bytes) => match String::from_utf8(bytes) {
+            Ok(text) => Some(text),
+            Err(_) => return println!("emu_settings: DuckStation's settings.ini is not plain text; left as it is"),
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return println!("emu_settings: DuckStation's settings.ini: {e}; left as it is"),
+    };
+    let Some(base) = old.clone().or_else(|| std::fs::read_to_string(DUCKSTATION_TEMPLATE).ok()) else { return };
+    let new = duckstation_launch_config(&base);
+    if old.as_deref() != Some(new.as_str()) {
+        let written = path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|_| crate::fsutil::write_atomic(path, new.as_bytes()));
+        if let Err(e) = written {
+            println!("emu_settings: DuckStation setup wizard key: {e}");
+        }
+    }
+}
+
+/// Before a Model 3 start on Supermodel: this game's rows into Supermodel.ini. Before Supermodel's first start there is no
+/// Supermodel.ini yet: ROCKNIX's folder is copied first, as start_supermodel.sh would, so the choices apply from that start.
+fn supermodel_launch(rom: &Path) {
+    let file = rom.file_name().and_then(|f| f.to_str()).unwrap_or_default();
+    // The first start: start_supermodel.sh copies ROCKNIX's folder only when there is none. Done the same way here first,
+    // so choices made on This game before it apply to that start too (Sol review 30.11.); the script then finds the folder.
+    let dir = Path::new(SUPERMODEL_INI).ancestors().nth(2).unwrap_or(Path::new("/"));
+    if !dir.exists() && Path::new(SUPERMODEL_SOURCE).is_dir() {
+        let copied = std::process::Command::new("cp").args(["-r", SUPERMODEL_SOURCE, "/storage/.config/"]).status();
+        println!("emu_settings: Supermodel's first start, ROCKNIX's settings copied: {copied:?}");
+    }
+    if let Ok(old) = std::fs::read_to_string(SUPERMODEL_INI) {
+        let new = supermodel_launch_config(&old, &read(Path::new(SYSTEM_CFG)), file);
+        if new != old {
+            let _ = crate::fsutil::write_atomic(Path::new(SUPERMODEL_INI), new.as_bytes());
+        }
+    }
+}
+
 fn same_launch(rom: &Path) -> bool {
     SESSION.lock().ok().is_some_and(|s| s.as_ref().is_some_and(|s| s.rom == rom))
 }
@@ -1831,6 +2126,8 @@ pub struct Menu {
     buttons: [Option<&'static str>; 3],
     /// How many of each setting's choices Left/Right step through ("Custom" only with a profile of one's own).
     limit: Vec<usize>,
+    /// The line a row shows instead of its own where this device keeps it to fewer choices (`limit_choices_because`).
+    why: Vec<Option<&'static str>>,
     /// The "More…" page (`Table::more`), and whether it is the one showing.
     more: Option<Box<Menu>>,
     in_more: bool,
@@ -1899,14 +2196,27 @@ fn read(p: &Path) -> String {
 
 fn find_choice(s: &Setting, value: &str, stored: bool) -> Option<usize> {
     let num = |v: &str| v.trim().parse::<f32>().ok();
-    let same = |a: &str, b: &str| a.trim().eq_ignore_ascii_case(b.trim()) || num(a).is_some_and(|x| num(b) == Some(x));
-    s.choices.iter().position(|c| {
-        if stored {
-            same(c.stored, value) || c.also.iter().any(|a| same(a, value))
+    // A row whose start script compares exactly and plays everything else as one choice ([`c_else`]): exact here too, so
+    // "TRUE" or "01" shows what the game gets, Off (Sol review 30.11.).
+    let exact = s.choices.iter().any(|c| c.also.contains(&OTHER));
+    let same = |a: &str, b: &str| {
+        if exact {
+            a.trim() == b.trim()
         } else {
-            same(c.emu, value) || c.also.iter().any(|a| same(a, value))
+            a.trim().eq_ignore_ascii_case(b.trim()) || num(a).is_some_and(|x| num(b) == Some(x))
         }
-    })
+    };
+    s.choices
+        .iter()
+        .position(|c| {
+            let alias = c.also.iter().any(|a| *a != OTHER && same(a, value));
+            if stored {
+                same(c.stored, value) || alias
+            } else {
+                same(c.emu, value) || alias
+            }
+        })
+        .or_else(|| s.choices.iter().position(|c| c.also.contains(&OTHER)))
 }
 
 impl Menu {
@@ -1952,6 +2262,7 @@ impl Menu {
             },
         };
         let mut menu = Menu::load(emu, table, target, files);
+        menu.fit_memory(crate::device::small_memory());
         if emu == Emu::Dolphin {
             menu.buttons = [Toggle::Fps, Toggle::Aspect, Toggle::Resolution].map(|t| hotkey_button(&system, &rom, t));
         }
@@ -2100,6 +2411,7 @@ impl Menu {
             own,
             buttons: [None; 3],
             limit: table.settings.iter().map(|s| s.choices.len()).collect(),
+            why: vec![None; table.settings.len()],
             more: None,
             in_more: false,
             game_rumble: None,
@@ -2148,6 +2460,41 @@ impl Menu {
         }
     }
 
+    /// [`Menu::limit_choices`] with the line the row shows instead of its own: why this device offers fewer.
+    fn limit_choices_because(&mut self, row: usize, n: usize, why: &'static str) {
+        self.limit_choices(row, n);
+        if let Some(w) = self.why.get_mut(row) {
+            *w = Some(why);
+        }
+    }
+
+    /// The PlayStation page of a 1 GB Pocket with made-up values, for `--snapshot psx-options-1gb`.
+    pub fn demo_1gb() -> Menu {
+        let mut m = Menu::demo(Emu::OptionsOnly(OptionsOnly::DuckStation), "psx");
+        m.values[PSX_RESOLUTION] = Some(0);
+        m.applied = m.values.clone();
+        m.fit_memory(true);
+        m
+    }
+
+    /// On a 1 GB Pocket (`device::small_memory`): DuckStation's Renderer offers Software only and Resolution 1x only. OpenGL
+    /// there compiles over a thousand shader pipelines at the first start with almost no memory left and froze an RG35XX
+    /// Plus for about 15 minutes (30.11.2026). A game already set to OpenGL still shows it; the next press goes to Software.
+    /// `small` false: every choice again, with the rows' own lines.
+    pub fn fit_memory(&mut self, small: bool) {
+        if !std::ptr::eq(self.table, &PSX) {
+            return;
+        }
+        for (row, why) in [(PSX_RENDERER, PSX_SMALL_RENDERER), (PSX_RESOLUTION, PSX_SMALL_RESOLUTION)] {
+            if small {
+                self.limit_choices_because(row, 1, why);
+            } else {
+                self.limit[row] = PSX.settings[row].choices.len();
+                self.why[row] = None;
+            }
+        }
+    }
+
     /// The page showing: this one, or "More…".
     fn page(&self) -> &Menu {
         self.more.as_deref().filter(|_| self.in_more).unwrap_or(self)
@@ -2183,11 +2530,12 @@ impl Menu {
             .iter()
             .zip(&self.values)
             .zip(&self.raw)
-            .map(|((s, v), raw)| {
+            .zip(&self.why)
+            .map(|(((s, v), raw), why)| {
                 let value = v.map_or_else(|| raw.clone(), |i| s.choices[i].label.to_string());
                 let desc = match &self.target {
                     Target::None(why) => why.to_string(),
-                    _ => s.desc.to_string(),
+                    _ => why.unwrap_or(s.desc).to_string(),
                 };
                 (s.name.to_string(), value, desc)
             })
@@ -3231,6 +3579,52 @@ mod tests {
         );
     }
 
+    /// The RG Rotate (until measured on the device): the big cores for the one- and two-thread emulators only; PSP,
+    /// GameCube, Wii and PS2 keep all cores, and a player's own choice stays.
+    #[test]
+    fn the_rg_rotate_binds_only_the_light_threaded_emulators_to_its_big_cores() {
+        use crate::device::Model;
+        let defaults = device_start_defaults(Some(Model::RgRotate));
+        let set = with_unset_defaults("", defaults).unwrap();
+        for sys in ["n64", "saturn", "dreamcast", "psx", "nds"] {
+            assert_eq!(es_get(&set, sys, "x.bin", "cores").as_deref(), Some("big"), "{sys}");
+        }
+        for sys in ["psp", "gamecube", "wii", "ps2"] {
+            assert_eq!(es_get(&set, sys, "x.iso", "cores"), None, "{sys}: all eight cores");
+        }
+        assert_eq!(with_unset_defaults("n64.cores=little\n", defaults).map(|t| es_get(&t, "n64", "x.z64", "cores")), Some(Some("little".to_string())));
+        // As pocket-ui's start writes them: the same, together with the GameCube/Dolphin defaults.
+        let start = start_defaults_for("", Some(Model::RgRotate)).unwrap();
+        assert_eq!(es_get(&start, "n64", "x.z64", "cores").as_deref(), Some("big"));
+        assert_eq!(es_get(&start, "gamecube", "x.iso", "shader_mode").as_deref(), Some("3"));
+        assert_eq!(es_get(&start, "psp", "x.iso", "cores"), None);
+        for m in [Some(Model::MiniV2), Some(Model::Rg556), None] {
+            assert!(device_start_defaults(m).is_empty(), "{m:?}");
+        }
+    }
+
+    /// A choice for every system (`system.cores=little`, a bare `cores`, `global.cores`) is found by ROCKNIX's
+    /// `get_setting cores <platform>` after `<platform>.cores`. Before the Sol review of 01.12.2026 the RG Rotate's start
+    /// wrote `n64.cores=big` and the like over it, so N64 games ran on the big cores against the player's choice.
+    #[test]
+    fn the_rg_rotates_big_cores_never_shadow_a_choice_for_every_system() {
+        use crate::device::Model;
+        for chosen in ["system.cores=little\n", "cores=little\n", "global.cores=little\n"] {
+            let start = start_defaults_for(chosen, Some(Model::RgRotate)).unwrap_or_else(|| chosen.to_string());
+            for sys in ["n64", "saturn", "dreamcast", "psx", "nds"] {
+                assert_eq!(es_get(&start, sys, "x.bin", "cores").as_deref(), Some("little"), "{chosen:?}: {sys} keeps the choice");
+                assert!(!start.contains(&format!("{sys}.cores=")), "{chosen:?}: no {sys}.cores line of ours");
+            }
+        }
+        // One system chosen: only the others get the default.
+        let start = start_defaults_for("psx.cores=little\n", Some(Model::RgRotate)).unwrap();
+        assert_eq!(es_get(&start, "psx", "x.cue", "cores").as_deref(), Some("little"));
+        assert_eq!(es_get(&start, "n64", "x.z64", "cores").as_deref(), Some("big"));
+        // An empty global value is no choice (get_setting reads past it).
+        let start = start_defaults_for("system.cores=\n", Some(Model::RgRotate)).unwrap();
+        assert_eq!(es_get(&start, "nds", "x.nds", "cores").as_deref(), Some("big"));
+    }
+
     #[test]
     fn dolphin_starts_with_asynchronous_shaders_unless_a_mode_was_chosen() {
         // Measured on the Mini V2 with Mario Kart: Double Dash: ROCKNIX's synchronous mode (0) dropped to 30 fps.
@@ -3909,6 +4303,7 @@ mod tests {
             ("n64", "gopher64", "gopher64-sa", "Gopher64"),
             ("xbox", "xemu", "xemu-sa", "xemu"),
             ("nds", "dsperate", "dsperate-sa", "DSperate"),
+            ("model3", "supermodel", "supermodel-sa", "Supermodel"),
         ] {
             let emu = options_emu(system, emulator, core).unwrap_or_else(|| panic!("{system}: an Options page"));
             assert!(matches!(emu, Emu::OptionsOnly(_)), "{system}");
@@ -4092,6 +4487,8 @@ mod tests {
             let (f, _dir) = files(system, &[(SYSTEM_CFG, "")]);
             let rom = f.at(&format!("/storage/roms/{system}/{file}"));
             let mut m = Menu::for_game(emu, system, &rom, None, &f).expect("a page");
+            // Every choice, also on a 1 GB test host (Sol review 30.11.).
+            m.fit_memory(false);
             let t = table(emu, system).unwrap();
             let firsts: Vec<String> = t.settings.iter().map(|s| s.choices[0].label.to_string()).collect();
             assert_eq!(m.rows().into_iter().map(|r| r.1).collect::<Vec<_>>(), firsts, "{system}: nothing set shows the first choices");
@@ -4108,6 +4505,103 @@ mod tests {
                 assert_eq!(es_get(&cfg, system, "Other.chd", key), None, "{system}: only this game");
             }
         }
+    }
+
+    /// RG35XX Plus, 30.11.2026: a game set to OpenGL in DuckStation compiled 1413 shader pipelines at its first start with
+    /// 35 MB free and froze the device for about 15 minutes. On a 1 GB Pocket the page offers Software and 1x only.
+    #[test]
+    fn a_1_gb_pocket_offers_duckstation_software_only() {
+        let emu = Emu::OptionsOnly(OptionsOnly::DuckStation);
+        let file = "Crash Bandicoot 2.cue";
+        let (f, _dir) = files("psx", &[(SYSTEM_CFG, "")]);
+        let rom = f.at(&format!("/storage/roms/psx/{file}"));
+        let mut m = Menu::for_game(emu, "psx", &rom, None, &f).expect("a page");
+        m.fit_memory(true);
+        let rows = m.rows();
+        assert_eq!((rows[PSX_RENDERER].1.as_str(), rows[PSX_RESOLUTION].1.as_str()), ("Software", "1x"));
+        assert_eq!((rows[PSX_RENDERER].2.as_str(), rows[PSX_RESOLUTION].2.as_str()), (PSX_SMALL_RENDERER, PSX_SMALL_RESOLUTION));
+        for delta in [1, -1, 1] {
+            assert!(m.step(PSX_RENDERER, delta) && m.step(PSX_RESOLUTION, delta));
+            assert_eq!((m.rows()[PSX_RENDERER].1.as_str(), m.rows()[PSX_RESOLUTION].1.as_str()), ("Software", "1x"));
+        }
+        assert!(!m.changed(), "nothing to save: OpenGL never came up");
+
+        // Already set to OpenGL at 3x (the test's own choice, or ROCKNIX's menu): shown as it is, one press back to safe values.
+        let cfg = format!("psx[\"{file}\"].graphics_backend=opengl\npsx[\"{file}\"].internal_resolution=3\n");
+        let (f, _dir) = files("psx", &[(SYSTEM_CFG, &cfg)]);
+        let mut m = Menu::for_game(emu, "psx", &f.at(&format!("/storage/roms/psx/{file}")), None, &f).expect("a page");
+        m.fit_memory(true);
+        assert_eq!((m.rows()[PSX_RENDERER].1.as_str(), m.rows()[PSX_RESOLUTION].1.as_str()), ("OpenGL", "3x"));
+        assert!(m.step(PSX_RENDERER, 1) && m.step(PSX_RESOLUTION, -1));
+        assert_eq!((m.rows()[PSX_RENDERER].1.as_str(), m.rows()[PSX_RESOLUTION].1.as_str()), ("Software", "1x"));
+        m.commit_to(&f).unwrap();
+        let saved = std::fs::read_to_string(&f.system_cfg).unwrap();
+        assert_eq!(es_get(&saved, "psx", file, "graphics_backend").as_deref(), Some("software"));
+        assert_eq!(es_get(&saved, "psx", file, "internal_resolution").as_deref(), Some("1"));
+
+        // Bigger Pockets, and every other emulator's page, keep every choice and their own lines (whatever this host has).
+        let (f, _dir) = files("psx", &[(SYSTEM_CFG, "")]);
+        let mut m = Menu::for_game(emu, "psx", &f.at(&format!("/storage/roms/psx/{file}")), None, &f).expect("a page");
+        m.fit_memory(true);
+        m.fit_memory(false);
+        assert!(m.step(PSX_RENDERER, 1));
+        assert_eq!(m.rows()[PSX_RENDERER], ("Renderer".into(), "OpenGL".into(), PSX.settings[PSX_RENDERER].desc.into()));
+        let (f, _dir) = files("n64", &[(SYSTEM_CFG, "")]);
+        let mut m = Menu::for_game(Emu::OptionsOnly(OptionsOnly::Mupen64Plus), "n64", &f.at("/storage/roms/n64/Game.z64"), None, &f).unwrap();
+        m.fit_memory(true);
+        assert!(m.step(0, 1));
+        assert_eq!(m.rows()[0].1, "GLideN64");
+        assert_eq!((PSX.settings[PSX_RENDERER].name, PSX.settings[PSX_RESOLUTION].name), ("Renderer", "Resolution"));
+    }
+
+    /// RG35XX Plus, 30.11.2026: DuckStation opened its own setup wizard instead of the game, because ROCKNIX's settings.ini
+    /// lacks `[Main] SetupWizardIncomplete` (DuckStation then writes `true` until the wizard is finished).
+    #[test]
+    fn duckstation_starts_the_game_not_its_setup_wizard() {
+        // The head of ROCKNIX's H700 template.
+        let template = "[Main]\nEmulationSpeed = 1.000000\nConfirmPowerOff = false\n\n[GPU]\nRenderer = Software\n";
+        let once = duckstation_launch_config(template);
+        assert_eq!(ini_get(&once, "Main", "SetupWizardIncomplete").as_deref(), Some("false"));
+        assert_eq!(ini_get(&once, "GPU", "Renderer").as_deref(), Some("Software"));
+        assert_eq!(ini_get(&once, "Main", "ConfirmPowerOff").as_deref(), Some("false"));
+        assert_eq!(duckstation_launch_config(&once), once, "a second start changes nothing");
+        let after_wizard = template.replace("[Main]\n", "[Main]\nSetupWizardIncomplete = true\n");
+        let fixed = duckstation_launch_config(&after_wizard);
+        assert_eq!(ini_get(&fixed, "Main", "SetupWizardIncomplete").as_deref(), Some("false"));
+        assert_eq!(fixed.matches("SetupWizardIncomplete").count(), 1);
+        let done = template.replace("[Main]\n", "[Main]\nSetupWizardIncomplete = false\n");
+        assert_eq!(duckstation_launch_config(&done), done, "finished: left exactly as it is");
+        // No [Main] at all: added.
+        let bare = duckstation_launch_config("[GPU]\nRenderer = OpenGL\n");
+        assert_eq!(ini_get(&bare, "Main", "SetupWizardIncomplete").as_deref(), Some("false"));
+        assert_eq!(ini_get(&bare, "GPU", "Renderer").as_deref(), Some("OpenGL"));
+    }
+
+    /// RG35XX Plus, 30.11.2026: Mupen64Plus's Show FPS showed a raw "0" where n64.show_fps held an old 0/1. The start scripts
+    /// show FPS only for their one "on" value, so every other value is Off, as the game plays it.
+    #[test]
+    fn show_fps_reads_old_and_unknown_values_as_the_game_plays_them() {
+        for (emu, system, platform_on) in [
+            (Emu::OptionsOnly(OptionsOnly::Mupen64Plus), "n64", "true"),
+            (Emu::OptionsOnly(OptionsOnly::DuckStation), "psx", "true"),
+            (Emu::OptionsOnly(OptionsOnly::Flycast), "dreamcast", "1"),
+        ] {
+            let t = table(emu, system).unwrap();
+            let row = t.settings.iter().position(|s| s.name == "Show FPS").expect("a Show FPS row");
+            let off_values: &[&str] = if platform_on == "true" { &["0", "1", "yes", "on", "TRUE", "True"] } else { &["0", "no", "true", "2", "01", "1.0"] };
+            for (value, shown) in off_values.iter().map(|v| (*v, "Off")).chain([(platform_on, "On")]) {
+                for line in [format!("{system}.show_fps={value}\n"), format!("{system}[\"Game.bin\"].show_fps={value}\n")] {
+                    let (f, _dir) = files(system, &[(SYSTEM_CFG, &line)]);
+                    let mut m = Menu::for_game(emu, system, &f.at(&format!("/storage/roms/{system}/Game.bin")), None, &f).unwrap();
+                    assert_eq!(m.rows()[row].1, shown, "{system} {line:?}");
+                    assert!(m.step(row, 1));
+                    assert_eq!(m.rows()[row].1, if shown == "Off" { "On" } else { "Off" }, "{system} {line:?}: a press flips it");
+                }
+            }
+        }
+        // A row without an "anything else" choice still shows what it can't name as it is.
+        let s = &N64.settings[0];
+        assert_eq!(find_choice(s, "angrylion", true), None);
     }
 
     // ---- melonDS, Gopher64, xemu, Supermodel on their own (ROCKNIX 20261001)
@@ -4264,8 +4758,6 @@ mod tests {
                 assert_eq!(xemu_plays(&cfg, file)[row], choice.stored, "{} {}", s.name, choice.label);
             }
         }
-        // Supermodel has no page: none of ROCKNIX's keys reach it (one quoted argument).
-        assert_eq!(options_emu("model3", "supermodel", "supermodel-sa"), None);
         // hakuX keeps the Xbox table of its own.
         assert_eq!(table(Emu::Hakux, "xbox").map(|t| t.title), Some("hakuX"));
     }
@@ -4311,5 +4803,138 @@ mod tests {
         // melonDS keeps its own DS table; pocket-core's `dsperate` core is not this page.
         assert_eq!(table(Emu::OptionsOnly(OptionsOnly::MelonDs), "nds").map(|t| t.title), Some("melonDS"));
         assert_eq!(options_emu("nds", "pocket-core", "dsperate"), None);
+    }
+
+    /// What Supermodel plays (`Util::Config::FromINIFile`, then `MergeINISections` in main): defaults, `[ Global ]`, then the
+    /// game's section; `;` starts a comment, `[ a,b ]` names several sections, a later line wins. Renderer, Widescreen, Stretch
+    /// and CPU clock as the rows store them.
+    fn supermodel_plays(ini: &str, set: &str) -> Vec<String> {
+        let mut global = std::collections::HashMap::new();
+        let mut game = std::collections::HashMap::new();
+        let mut current = vec!["Global".to_string()];
+        for line in ini.lines() {
+            let t = line.split(';').next().unwrap_or_default().trim();
+            if let Some(names) = t.strip_prefix('[').and_then(|r| r.strip_suffix(']')) {
+                current = names.split(',').map(|n| if n.trim().is_empty() { "Global".into() } else { n.trim().to_string() }).collect();
+            } else if let Some((k, v)) = t.split_once('=') {
+                for name in &current {
+                    if name == "Global" {
+                        global.insert(k.trim().to_string(), v.trim().to_string());
+                    } else if name == set {
+                        game.insert(k.trim().to_string(), v.trim().to_string());
+                    }
+                }
+            }
+        }
+        let on = |k: &str| {
+            let v = game.get(k).or(global.get(k)).cloned().unwrap_or_else(|| "false".into());
+            v == "true" || v == "1"
+        };
+        let b = |v: bool| if v { "1" } else { "0" }.to_string();
+        let wide = match (on("WideScreen"), on("WideBackground")) {
+            (false, _) => "0",
+            (true, false) => "1",
+            (true, true) => "2",
+        };
+        let mhz = game.get("PowerPCFrequency").or(global.get("PowerPCFrequency")).cloned().unwrap_or_else(|| "50".into());
+        vec![b(on("New3DEngine")), wide.into(), b(on("Stretch")), mhz]
+    }
+
+    /// ROCKNIX's Supermodel.ini (config/<DEVICE>/, the same graphics lines on every image, CPU clocks per game), with a player's
+    /// own game section.
+    const SUPERMODEL_ROCKNIX: &str = "[ Global ]\n\n; Graphics\nNew3DEngine = false\nQuadRendering = false\nWideScreen = false\nStretch = false\nWideBackground = false\nXResolution = 1920\nYResolution = 1080\nFullscreen = 1\nInputUIExit = \"KEY_ESCAPE,JOY1_BUTTON8+JOY1_BUTTON9\"\n\n; Game specific settings\n;daytona 2: battle to the edge\n    [ daytona2 ]\nPowerPCFrequency = 90\nEmulateDSB = 1\n    [ lostwsga ];The Lost World\nPowerPCFrequency = 40\n\n; Scud Race\n[ scud ]\nSoundVolume = 50 ; quieter\n";
+
+    #[test]
+    fn every_supermodel_choice_is_what_it_plays() {
+        let file = "scud.zip";
+        // Auto: the CPU clock ROCKNIX's ini gives the game (its own section, else Supermodel's 50).
+        let rocknix = |set: &str| {
+            let mut p = supermodel_plays(SUPERMODEL_ROCKNIX, set);
+            p[3] = "auto".into();
+            p
+        };
+        assert_eq!(supermodel_plays(SUPERMODEL_ROCKNIX, "daytona2")[3], "90");
+        assert_eq!(supermodel_plays(SUPERMODEL_ROCKNIX, "scud")[3], "50");
+        assert_eq!(supermodel_launch_config(SUPERMODEL_ROCKNIX, "", file), SUPERMODEL_ROCKNIX, "nothing chosen: untouched");
+        for set in ["scud", "daytona2"] {
+            let file = format!("{set}.zip");
+            for (row, s) in SUPERMODEL.settings.iter().enumerate() {
+                let Store::Es(key) = s.store else { unreachable!() };
+                assert_eq!(rocknix(set)[row], s.choices[0].stored, "{}: nothing set plays the first choice", s.name);
+                for choice in s.choices {
+                    for k in [es_game_key("model3", &file, key), format!("model3.{key}")] {
+                        let cfg = es_set("", &k, Some(choice.stored));
+                        let ini = supermodel_launch_config(SUPERMODEL_ROCKNIX, &cfg, &file);
+                        let mut plays = supermodel_plays(&ini, set);
+                        let cpu_chosen = row == 3 && choice.stored != "auto";
+                        if plays[3] == supermodel_plays(SUPERMODEL_ROCKNIX, set)[3] && !cpu_chosen {
+                            plays[3] = "auto".into();
+                        }
+                        assert_eq!(plays[row], choice.stored, "{set} {} {} ({k})", s.name, choice.label);
+                        // Every other row and game plays as before; a second start changes nothing.
+                        let mut rest = plays.clone();
+                        rest[row] = rocknix(set)[row].clone();
+                        assert_eq!(rest, rocknix(set), "{set} {}: the other rows", s.name);
+                        assert_eq!(supermodel_plays(&ini, "lostwsga"), supermodel_plays(SUPERMODEL_ROCKNIX, "lostwsga"));
+                        assert_eq!(supermodel_launch_config(&ini, &cfg, &file), ini, "{}: the same at the next start", s.name);
+                    }
+                }
+            }
+        }
+        // The Renderer is ROCKNIX's own key, the one ES's "rendering engine" writes.
+        assert_eq!(SUPERMODEL.settings[0].store, Store::Es("rendering_engine"));
+    }
+
+    #[test]
+    fn supermodel_ini_keeps_other_games_and_the_players_lines() {
+        let both = es_set(&es_set("", &es_game_key("model3", "scud.zip", "rendering_engine"), Some("1")), &es_game_key("model3", "daytona2.zip", SUPERMODEL_STRETCH), Some("1"));
+        let a = supermodel_launch_config(SUPERMODEL_ROCKNIX, &both, "scud.zip");
+        let ab = supermodel_launch_config(&a, &both, "daytona2.zip");
+        assert_eq!(supermodel_plays(&ab, "scud"), vec!["1", "0", "0", "50"]);
+        assert_eq!(supermodel_plays(&ab, "daytona2"), vec!["0", "0", "1", "90"]);
+        // Everything before the block is ROCKNIX's file as it was, the player's `[ scud ]` section and comments included.
+        assert!(ab.starts_with(SUPERMODEL_ROCKNIX.trim_end()), "{ab}");
+        assert!(ab.contains("SoundVolume = 50 ; quieter"));
+        // The choice taken back (Reset): its section goes, the other game's stays; the last one gone, the file is ROCKNIX's.
+        let only_daytona = es_set(&both, &es_game_key("model3", "scud.zip", "rendering_engine"), None);
+        let back = supermodel_launch_config(&ab, &only_daytona, "scud.zip");
+        assert_eq!(supermodel_plays(&back, "scud"), vec!["0", "0", "0", "50"]);
+        assert_eq!(supermodel_plays(&back, "daytona2"), vec!["0", "0", "1", "90"]);
+        let none = supermodel_launch_config(&back, "", "daytona2.zip");
+        assert_eq!(none.trim_end(), SUPERMODEL_ROCKNIX.trim_end());
+        // A line a player adds after the block belongs to Global again, not to the block's last game.
+        let added = format!("{ab}Stretch = true\n");
+        assert_eq!(supermodel_plays(&added, "lostwsga")[2], "1");
+        assert_eq!(supermodel_plays(&added, "scud")[2], "1");
+        // Taken back after that, the added line still belongs to Global (Sol: it fell into the last game section above).
+        let reset = supermodel_launch_config(&supermodel_launch_config(&added, "", "scud.zip"), "", "daytona2.zip");
+        assert!(!reset.contains(SUPERMODEL_BEGIN), "{reset}");
+        assert_eq!(supermodel_plays(&reset, "lostwsga")[2], "1", "{reset}");
+        assert_eq!(supermodel_plays(&reset, "scud")[2], "1");
+        // The end line deleted by hand: the player's lines after the block's `[ Global ]` stay (Sol: they were dropped).
+        let no_end = added.replace(&format!("{SUPERMODEL_END}\n"), "");
+        let again = supermodel_launch_config(&no_end, &both, "scud.zip");
+        assert!(again.ends_with("Stretch = true\n"), "{again}");
+        assert_eq!(supermodel_plays(&again, "lostwsga")[2], "1");
+        assert_eq!(supermodel_plays(&again, "scud")[0], "1");
+        // Both the end line and the closing `[ Global ]` deleted, a player's section after the block: it stays (Sol recheck).
+        let bare = format!("{}[ scud ]\nSoundVolume = 70\n", ab.replace(&format!("[ Global ]\n{SUPERMODEL_END}\n"), ""));
+        let mixed = format!("{}[ scud ]\nStretch = true\nSoundVolume = 70\n", ab.replace(&format!("[ Global ]\n{SUPERMODEL_END}\n"), ""));
+        for damaged in [bare, mixed] {
+            let kept = supermodel_launch_config(&damaged, &both, "lostwsga.zip");
+            assert!(kept.contains("[ scud ]\nSoundVolume = 70\n") || kept.contains("Stretch = true\nSoundVolume = 70\n"), "{kept}");
+            assert_eq!(supermodel_plays(&kept, "daytona2"), supermodel_plays(&damaged, "daytona2"), "{kept}");
+            assert_eq!(supermodel_plays(&kept, "scud"), supermodel_plays(&damaged, "scud"), "{kept}");
+            assert_eq!(supermodel_plays(&kept, "lostwsga"), supermodel_plays(&damaged, "lostwsga"), "{kept}");
+            assert_eq!(kept.matches(SUPERMODEL_BEGIN).count(), 0, "nothing chosen for lostwsga: no new block");
+            let chosen = supermodel_launch_config(&damaged, &es_set(&both, &es_game_key("model3", "lostwsga.zip", SUPERMODEL_CPU), Some("33")), "lostwsga.zip");
+            assert_eq!(supermodel_plays(&chosen, "lostwsga")[3], "33");
+            assert_eq!(supermodel_plays(&chosen, "scud"), supermodel_plays(&damaged, "scud"), "{chosen}");
+        }
+        // A file name that is no ROM set name (Supermodel would split it at the comma) gets no section; a capital one does.
+        let odd = es_set("", &es_game_key("model3", "Scud Race, Twin.zip", "rendering_engine"), Some("1"));
+        assert_eq!(supermodel_launch_config(SUPERMODEL_ROCKNIX, &odd, "Scud Race, Twin.zip"), SUPERMODEL_ROCKNIX);
+        let caps = es_set("", &es_game_key("model3", "SCUD.zip", "rendering_engine"), Some("1"));
+        assert_eq!(supermodel_plays(&supermodel_launch_config(SUPERMODEL_ROCKNIX, &caps, "SCUD.zip"), "scud")[0], "1");
     }
 }

@@ -131,6 +131,32 @@ class Android(unittest.TestCase):
             self.assertEqual(rc, 1)
             self.assertIn('dsperate: assets/cores.json lists it', out)
 
+    def test_a_core_the_lock_pins_must_be_in_the_apk(self):
+        # 01.12.2026: the kit's android-060 core cache had no armGBA; cores.json came from that cache, so only the lock
+        # (what Runs on offers) shows the gap.
+        with tempfile.TemporaryDirectory() as t:
+            lock = Path(t) / 'cores.lock.json'
+            lock.write_text(json.dumps({'cores': [{'id': 'mgba'}, {'id': 'armgba'}]}))
+            rc, out = run('android', self.apk(Path(t) / 'a.apk', ['mgba'], [], ['mgba']), '--lock', lock)
+            self.assertEqual(rc, 1)
+            self.assertIn('armgba: ', out)
+            self.assertIn('pins it', out)
+            self.assertEqual(run('android', self.apk(Path(t) / 'b.apk', ['mgba', 'armgba'], [], ['mgba', 'armgba']),
+                                 '--lock', lock)[0], 0)
+            self.assertEqual(run('android', self.apk(Path(t) / 'c.apk', ['mgba'], [], ['mgba']), '--lock', Path(t) / 'none.json')[0], 2)
+            # only the lock's abi counts: an armGBA for another abi is none the app can load
+            lock.write_text(json.dumps({'abi': 'arm64-v8a', 'cores': [{'id': 'mgba'}, {'id': 'armgba'}]}))
+            d = self.apk(Path(t) / 'd.apk', ['mgba'], [], ['mgba'])
+            with zipfile.ZipFile(d, 'a') as z:
+                z.writestr('lib/armeabi-v7a/libarmgba_libretro.so', b'x')
+            rc, out = run('android', d, '--lock', lock)
+            self.assertEqual(rc, 1)
+            self.assertIn('lib/arm64-v8a/libarmgba_libretro.so', out)
+
+    def test_the_real_lock_pins_armgba(self):
+        lock = json.loads((Path(__file__).resolve().parents[1] / 'android/cores.lock.json').read_text())
+        self.assertIn('armgba', {c['id'] for c in lock['cores']})
+
 
 class DarkOS(unittest.TestCase):
     def test_own_cores_pass_and_host_psp_is_a_device_check(self):
@@ -146,6 +172,16 @@ class DarkOS(unittest.TestCase):
             self.assertEqual(run('darkos', t)[0], 1)
 
 
+class ArmgbaNeeds(unittest.TestCase):
+    def test_armgba_is_a_known_core_with_its_own_bios_on_the_brick_and_darkos(self):
+        for platform, core in [('brick', 'app/cores/armgba_libretro.so'), ('darkos', 'app/bin/cores/armgba_libretro.so')]:
+            with self.subTest(platform=platform), tempfile.TemporaryDirectory() as t:
+                tree(t, [core])
+                rc, out = run(platform, t)
+                self.assertEqual(rc, 0, out)
+                self.assertNotIn('new core without an entry in NEEDS', out)
+
+
 class RocknixOnly(unittest.TestCase):
     def test_brick_card_and_darkos_port_reject_hakux(self):
         for platform, core in [('brick', 'app/cores/gpsp_libretro.so'), ('darkos', 'app/bin/cores/gpsp_libretro.so')]:
@@ -158,7 +194,8 @@ class RocknixOnly(unittest.TestCase):
 
 class RocknixBundle(unittest.TestCase):
     """Red before (25.11.2026, AUDIT-071): the real 0.7.1 install zip, card zip, OTA tarball and offline update had no hakuX
-    and no bsnes-hd, and nothing said so; the check on them names both (the 0.7.2 ones: bsnes-hd)."""
+    and no bsnes-hd, and nothing said so; the check on them names both (the 0.7.2 ones: bsnes-hd). armGBA joined them on
+    01.12.2026: each of its three files missing is red in all four payloads (test_each_missing_part_is_red_in_every_package)."""
     PARTS = [rel for rel, _ in complete.ROCKNIX_BUNDLE]
 
     def layouts(self, t, skip=None):
@@ -201,13 +238,13 @@ class RocknixBundle(unittest.TestCase):
         out['offline update'] = offline
         return out
 
-    def test_every_rocknix_package_with_all_four_is_complete(self):
+    def test_every_rocknix_package_with_all_five_is_complete(self):
         with tempfile.TemporaryDirectory() as t:
             for what, path in self.layouts(t).items():
                 with self.subTest(package=what):
                     rc, out = run('rocknix', path)
                     self.assertEqual(rc, 0, out)
-                    self.assertIn('hakuX, gpSP, DSperate and bsnes-hd', out)
+                    self.assertIn('hakuX, gpSP, DSperate, bsnes-hd and armGBA', out)
 
     def test_each_missing_part_is_red_in_every_package(self):
         for skip, what in complete.ROCKNIX_BUNDLE:

@@ -109,7 +109,7 @@ impl App {
             let roms = pocket_ui::library::roms_root(&catalog).unwrap_or_else(|| std::path::Path::new("/storage/roms").to_path_buf());
             let bios_dir = if pocket_ui::hostsys::bios_moved() { pocket_ui::hostsys::bios_dir() } else { roms.join("bios") };
             let versions = versions_of(&data_dir, &shelf, played);
-            let input = Input { catalog, shelf, bios_dir, roms, h700, versions };
+            let input = Input { catalog, shelf, bios_dir, roms, h700, versions, start_bios: pocket_ui::game_check::start_bios_here() };
             let mut sent = Instant::now();
             let mut progress = |done: usize, total: usize, system: &str| {
                 if sent.elapsed().as_millis() >= PROGRESS_EVERY_MS {
@@ -420,7 +420,7 @@ impl App {
                 let shelf = self.systems.iter().map(|s| (s.name.clone(), s.games.iter().map(|g| g.path.clone()).collect())).collect();
                 let shelf: Vec<(String, Vec<PathBuf>)> = shelf;
                 let versions = versions_of(&self.data_dir, &shelf, self.played_games(&shelf));
-                let input = Input { catalog, shelf, bios_dir: roms.join("bios"), roms, h700: pocket_ui::device::current().model.is_some_and(|m| m.small_chip()), versions };
+                let input = Input { catalog, shelf, bios_dir: roms.join("bios"), roms, h700: pocket_ui::device::current().model.is_some_and(|m| m.small_chip()), versions, start_bios: pocket_ui::game_check::start_bios_here() };
                 let report = game_check::check(&input, &AtomicBool::new(false), &mut |_, _, _| {});
                 let mut report = report.unwrap_or_default();
                 report.note_system_list(&self.es_systems);

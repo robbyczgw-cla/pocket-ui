@@ -115,9 +115,37 @@ pub enum PadEvent {
     Connected { source: usize, controller: Controller },
     /// The device of `source` is gone; the releases of what it held came just before.
     Disconnected { source: usize },
-    /// The Flip 2's lid (`SW_LID` of its hall sensor, a `gpio-keys` device): closed or opened. Only sleep acts on it
-    /// (docs/SLEEP.md "Lid"); nothing else reads it.
+    /// The Flip 2's lid (`SW_LID` of its hall sensor, a `gpio-keys` device): closed or opened; on the RG Rotate its
+    /// swivel turned or opened (`lid_at_start` also sends the level a swivel already had when its reader started).
+    /// Sleep acts on it (docs/SLEEP.md "Lid"), and the pad reader keeps `touch::SWIVEL` with it.
     Lid { source: usize, closed: bool },
+}
+
+/// A lid reader just started: the switch's level (`EVIOCGSW`; `None` when the device has no `SW_LID` or the read
+/// failed) as an event, because the kernel only reports changes. Only for a swivel that turns the screen
+/// (`Model::lid_turns_screen`, the RG Rotate): started turned, the touch panel must be turned from the first tap
+/// (`touch::SWIVEL`). A real lid (the Flip 2) closed at start sends nothing, as before: it is only logged.
+pub fn lid_at_start(source: usize, level: Option<bool>, turns_screen: bool) -> Option<PadEvent> {
+    let closed = level?;
+    println!("pad: source {source} {} at start", match (turns_screen, closed) {
+        (true, true) => "swivel turned",
+        (true, false) => "swivel open",
+        (false, true) => "lid closed (left alone)",
+        (false, false) => "lid open",
+    });
+    turns_screen.then_some(PadEvent::Lid { source, closed })
+}
+
+/// What a lid reader does with each of its lid events before passing it on: the level goes to `swivel` (`touch::SWIVEL`),
+/// tagged with the reader's source, so a retiring reader can't undo its replacement's level (`touch::Swivel::publish`).
+/// Linux only: on Android `crate::touch` is the touch UI (`touch_ui.rs`) and no reader has a lid.
+#[cfg(target_os = "linux")]
+pub fn publish_lid(swivel: &crate::touch::Swivel, e: &PadEvent) {
+    if let PadEvent::Lid { source, closed } = *e {
+        if !swivel.publish(source, closed) {
+            println!("pad: source {source}'s lid level ignored, a newer reader has published one");
+        }
+    }
 }
 
 /// The key of the Pocket's own controls: every device that is part of the handheld (InputPlumber's virtual pad and
@@ -1715,6 +1743,29 @@ pub mod linux {
         }
     }
 
+    /// The `SW_LID` level of the device at `node`, read on an fd of its own that is closed again at once (EVIOCGSW would
+    /// drop the switch events queued on a reader's fd). None: not readable or no lid.
+    pub fn lid_level_at(node: &std::path::Path) -> Option<bool> {
+        let d = Device::open(node).ok()?;
+        d.supported_switches().is_some_and(|s| s.contains(SwitchCode::SW_LID)).then_some(())?;
+        d.get_switch_state().ok().map(|on| on.contains(SwitchCode::SW_LID))
+    }
+
+    /// The lid's level now, from the first event node whose switches include `SW_LID` (found by capability, as the T618
+    /// card's `lid-rotate` does: both gpio-keys nodes there have the same name). Only sysfs is read for the search, one
+    /// node is opened. For the touch reader, which may start before the lid's pad reader has published its level.
+    pub fn lid_level_now() -> Option<bool> {
+        let mut nodes: Vec<_> = std::fs::read_dir("/sys/class/input").ok()?.flatten().map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.starts_with("event")).collect();
+        nodes.sort();
+        nodes.into_iter().find_map(|n| {
+            let caps = std::fs::read_to_string(format!("/sys/class/input/{n}/device/capabilities/sw")).ok()?;
+            // The lowest word is the last one; SW_LID is bit 0.
+            let low = u64::from_str_radix(caps.split_whitespace().last()?, 16).ok()?;
+            (low & 1 == 1).then(|| lid_level_at(std::path::Path::new(&format!("/dev/input/{n}")))).flatten()
+        })
+    }
+
     /// Every wanted device right now, once (hello-pad; the real programs use `supervise`).
     pub fn open() -> Vec<(String, Device)> {
         evdev::enumerate().filter(|(_, d)| is_wanted(d)).map(|(path, d)| (display_name(&d, &path), d)).collect()
@@ -1958,12 +2009,29 @@ pub mod linux {
         let held = std::cell::RefCell::new(Held::default());
         let remap = std::cell::RefCell::new(super::bindings::Remap::default());
         let tracked = |e: PadEvent| {
+            super::publish_lid(&crate::touch::SWIVEL, &e);
             let e = if matches!(e, PadEvent::Button { .. }) {
                 remap.borrow_mut().event(key, &super::bindings::layout(key), e)
             } else { e };
             held.borrow_mut().observe(&e);
             send(e)
         };
+        // A swivel already turned when this reader starts sends no event (the kernel reports changes only). Read on a
+        // second, short-lived fd of the same node, opened after this reader's: EVIOCGSW drops the switch events queued on
+        // the fd it is asked on (evdev_handle_get_val flushes them), so asked on ours a lid closed between our open and
+        // the question was gone, and only logged (Sol review 01.12.2026). Asked on another fd, that close is still
+        // queued here and read as an event.
+        let level = if dev.supported_switches().is_some_and(|s| s.contains(SwitchCode::SW_LID)) {
+            use std::os::fd::AsRawFd;
+            std::fs::read_link(format!("/proc/self/fd/{}", dev.as_raw_fd())).ok().and_then(|node| lid_level_at(&node))
+        } else {
+            None
+        };
+        if let Some(e) = super::lid_at_start(source, level, crate::device::current().lid_turns_screen()) {
+            if !tracked(e) {
+                return PumpEnd::Closed;
+            }
+        }
         let end = read_loop(source, &mut dev, stop, &tracked);
         let undo = held.borrow_mut().release(source);
         // No made-up release of the power key: sleep forgets a pulled device's press instead (`PowerKey::forget_source`);
@@ -2119,6 +2187,71 @@ mod lid_tests {
         ];
         let got: Vec<PadEvent> = stream.iter().filter_map(|e| switch(7, e)).collect();
         assert!(matches!(got[..], [PadEvent::Lid { source: 7, closed: true }, PadEvent::Lid { source: 7, closed: false }]), "{got:?}");
+    }
+
+    /// The RG Rotate started with its swivel already turned: the kernel reports `SW_LID` only when it changes, so before
+    /// 01.12.2026 pocket-ui never heard of the turn and read the touch panel unturned until the swivel moved twice.
+    /// The level read at the reader's start is an event now; a real lid (the Flip 2) closed at start stays logged only.
+    #[test]
+    fn a_swivel_turned_before_the_start_is_an_event_a_closed_lid_is_not() {
+        use super::lid_at_start;
+        assert!(matches!(lid_at_start(4, Some(true), true), Some(PadEvent::Lid { source: 4, closed: true })), "Rotate, turned");
+        assert!(matches!(lid_at_start(4, Some(false), true), Some(PadEvent::Lid { source: 4, closed: false })), "Rotate, open");
+        assert!(lid_at_start(4, Some(true), false).is_none(), "Flip 2: a closed lid at start does not sleep the device");
+        assert!(lid_at_start(4, None, true).is_none(), "no SW_LID on this device (or EVIOCGSW failed): nothing");
+        let rotate = crate::device::from_override("rgrotate");
+        let flip = crate::device::from_override("flip2");
+        assert!(rotate.lid_turns_screen() && !flip.lid_turns_screen());
+    }
+
+    /// Through the lid reader's own path (`lid_at_start`, then `publish_lid` on every event it passes on, as `pump_for`
+    /// does) into the touch reader's mapping: started turned, the first tap is turned; a retiring reader's late "turned"
+    /// after its replacement read "open" changes nothing; the swivel opened on the current reader turns the taps back.
+    #[test]
+    fn the_lid_readers_levels_reach_the_touch_mapping() {
+        use super::{lid_at_start, publish_lid};
+        use crate::touch::tests::{rotate_parser, rotate_tap};
+        static LEVEL: crate::touch::Swivel = crate::touch::Swivel::new();
+        let mut taps = rotate_parser(&LEVEL, "");
+        // Reader 2 starts with the swivel turned: no kernel event, only the level it reads.
+        let start = lid_at_start(2, Some(true), true).expect("the Rotate's start level is an event");
+        publish_lid(&LEVEL, &start);
+        let (x, y) = rotate_tap(&mut taps, 1, 712, 8);
+        assert!(x < 20.0 && y < 20.0, "started turned: the picture's top left, got {x} {y}");
+        // Its node is replaced; reader 4 starts and reads "open"; then reader 2's last queued event arrives.
+        publish_lid(&LEVEL, &lid_at_start(4, Some(false), true).unwrap());
+        publish_lid(&LEVEL, &PadEvent::Lid { source: 2, closed: true });
+        let (x, y) = rotate_tap(&mut taps, 2, 712, 8);
+        assert!(x > 700.0 && y < 20.0, "open: the late event of the retired reader is ignored, got {x} {y}");
+        // The current reader's own events go through as they come.
+        let turned = [InputEvent::new(EventType::SWITCH.0, SwitchCode::SW_LID.0, 1)];
+        for e in turned.iter().filter_map(|e| switch(4, e)) {
+            publish_lid(&LEVEL, &e);
+        }
+        let (x, y) = rotate_tap(&mut taps, 3, 712, 8);
+        assert!(x < 20.0 && y < 20.0, "turned on the current reader, got {x} {y}");
+    }
+
+    /// EVIOCGSW drops the switch events queued on the fd it is asked on (evdev_handle_get_val). A lid closed between the
+    /// reader's open and its start-level question must still reach the reader as an event (a Flip 2 or RG DS Plus would
+    /// otherwise stay awake under pocket-ui's inhibitor, since a closed real lid at start is only logged). Needs
+    /// /dev/uinput (root); not run in the gate. On the old code (the question asked on the reader's own fd) the queued
+    /// close is gone.
+    #[test]
+    #[ignore = "requires /dev/uinput and permission to create/read its event node; run explicitly as root"]
+    fn asking_the_start_level_keeps_a_queued_lid_close_for_the_reader() {
+        use evdev::{uinput::VirtualDevice, AttributeSet};
+        let mut lid = VirtualDevice::builder().unwrap().name("pocket-lid-proof")
+            .with_switches(&AttributeSet::from_iter([SwitchCode::SW_LID])).unwrap().build().unwrap();
+        let path = lid.enumerate_dev_nodes_blocking().unwrap().next().unwrap().unwrap();
+        let mut reader = evdev::Device::open(&path).unwrap();
+        // Closed after the reader opened its fd, before it asks for the level.
+        lid.emit(&[InputEvent::new(EventType::SWITCH.0, SwitchCode::SW_LID.0, 1)]).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        assert_eq!(super::linux::lid_level_at(&path), Some(true), "the level is closed");
+        reader.set_nonblocking(true).unwrap();
+        let queued: Vec<PadEvent> = reader.fetch_events().map(|evs| evs.filter_map(|e| switch(0, &e)).collect()).unwrap_or_default();
+        assert!(matches!(queued[..], [PadEvent::Lid { closed: true, .. }]), "the close is still the reader's: {queued:?}");
     }
 }
 

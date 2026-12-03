@@ -1288,14 +1288,13 @@ impl Sys {
                 });
             }
             // `power-game`: opened in a game (the lines say the game is saved); `power-nobattery`: no level read;
-            // `power-loading`: the battery history not read yet; `power-charging`.
+            // `power-charging`.
             // `power-held`: the power key held in the menu, "Let go to confirm" under the selected entry.
-            "power" | "power-noboot" | "power-game" | "power-nobattery" | "power-loading" | "power-charging" | "power-held" => {
-                use crate::battery_estimate::Estimate;
+            "power" | "power-noboot" | "power-game" | "power-nobattery" | "power-charging" | "power-held" => {
+                use crate::status_corner::Battery;
                 let battery = match name {
-                    "power-nobattery" => crate::power_menu::battery_line(None, true, None),
-                    "power-loading" => crate::power_menu::battery_line(Some(64), false, None),
-                    "power-charging" => crate::power_menu::battery_line(Some(41), true, Some(&Estimate::Charging { full_in: Some(80 * 60), per_hour: 45.0 })),
+                    "power-nobattery" => crate::power_menu::battery_line(None),
+                    "power-charging" => crate::power_menu::battery_line(Some(Battery { percent: 41, charging: true })),
                     _ => demo_battery(),
                 };
                 self.screen = Screen::Power(PowerMenu {
@@ -1646,10 +1645,9 @@ impl Sys {
 }
 
 /// The zone list, once (a walk of the zoneinfo tree; on the worker, or a snapshot's own thread).
-/// The battery of the power menu's snapshots: 73 %, about 4 h 20 min left.
+/// The battery of the power menu's snapshots: 73 %, on battery (the level alone).
 fn demo_battery() -> BatteryLine {
-    let left = crate::battery_estimate::Estimate::Left { per_hour: 16.8, secs: 4 * 3600 + 20 * 60, over: 40 * 60, curve: false };
-    crate::power_menu::battery_line(Some(73), true, Some(&left))
+    crate::power_menu::battery_line(Some(crate::status_corner::Battery { percent: 73, charging: false }))
 }
 
 fn load_zones(hw: &dyn crate::system_ctl::Hw, polled: &Mutex<Polled>) {

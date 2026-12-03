@@ -1514,8 +1514,9 @@ fn controls_picture(c: &mut Canvas, text: &mut Text, x: i32, y: i32, w: i32, k: 
 // ---- reading ----------------------------------------------------------------------------------------------------
 
 /// Reading position: which page, how far down each page, and the speed a held stick or button scrolls at.
-/// What a page was laid out for: the width and the text size.
-type LaidFor = (i32, crate::type_scale::TextSize, crate::i18n::Lang);
+/// What a page was laid out for: the width, the text size, the language and the page factor (`type_scale::panel`, the
+/// RG Rotate's and wide screens' larger pages: a layout made outside it and painted inside ran its words together).
+type LaidFor = (i32, crate::type_scale::TextSize, crate::i18n::Lang, u32);
 
 pub struct Reader {
     pub page: usize,
@@ -1700,7 +1701,7 @@ impl Reader {
             self.laid.resize_with(pages().len(), || None);
             self.laid_for = void;
         }
-        let key = (w, crate::type_scale::get(), crate::i18n::current());
+        let key = (w, crate::type_scale::get(), crate::i18n::current(), crate::type_scale::panel_factor().to_bits());
         if self.laid[page].as_ref().map(|(k, _)| *k) != Some(key) {
             self.laid[page] = Some((key, layout(&parse(pages()[page].1), text, w)));
         }

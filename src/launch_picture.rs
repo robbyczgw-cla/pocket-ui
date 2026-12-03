@@ -46,9 +46,15 @@ pub fn source_at(base: &Path, kept: &Path) -> Option<Source> {
 
 /// The picture for `rom` of `system`, if it has one.
 pub fn source(data_dir: &Path, system: &str, rom: &Path) -> Option<Source> {
+    source_for_core(data_dir, system, rom, "")
+}
+
+/// [`source`] in the moments of `core` (DSperate's and armGBA's are their own, `slots::base_for_core`), as
+/// [`prepare_for_core`] paints it.
+pub fn source_for_core(data_dir: &Path, system: &str, rom: &Path, core: &str) -> Option<Source> {
     let system = crate::region_pairs::own_system(system, rom);
     let stem = rom.file_stem().and_then(|s| s.to_str()).unwrap_or_default();
-    source_at(&crate::slots::base(system, stem), &crate::lastframe::frame_path(data_dir, system, rom))
+    source_at(&crate::slots::base_for_core(system, stem, core), &crate::lastframe::frame_path(data_dir, system, rom))
 }
 
 /// How wide a raw core frame of `w` x `h` appears: the switcher's rule (handhelds square pixels, TV systems 4:3).

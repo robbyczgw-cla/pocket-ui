@@ -510,6 +510,7 @@ pub fn screenshots(system: &str, rom: &Path) -> Vec<PathBuf> {
     let base = slots::base(system, stem);
     let mut pictures = screenshots_at(&base);
     if system == "nds" { pictures.extend(screenshots_at(&crate::ds::state_base(&base, "dsperate"))); }
+    if crate::armgba::is_system(system) { pictures.extend(screenshots_at(&crate::armgba::state_base(&base, crate::armgba::CORE))); }
     pictures
 }
 

@@ -24,6 +24,13 @@ cat >"$T/bin/cargo" <<'CARGO'
 #!/bin/sh
 printf '%s\n' "$*" >>"$GATE_FIXTURE_CARGO"
 [ -z "${POCKETUI_TEST_QUICK:-}" ] || printf '%s\n' "$*" >>"$GATE_FIXTURE_CARGO.quick"
+[ -z "${POCKETUI_TEST_ALL_LANGS:-}" ] || printf '%s\n' "$*" >>"$GATE_FIXTURE_CARGO.alllangs"
+case " $* " in *" -- --ignored --list every_snapshot_state_names_the_page_it_painted "*)
+    for t in every_snapshot_state_names_the_page_it_painted every_state_renders_at_960x544_without_panicking every_page_on_a_handheld_without_wifi \
+        every_language_in_large_text_on_every_panel_size_nothing_overlaps_or_runs_off_the_picture; do
+        [ "$t" = "${GATE_FIXTURE_TEXT_LANE_MISSING:-}" ] || echo "$t: test"; done; exit 0 ;;
+esac
+case " $* " in *" -- --ignored every_snapshot_state_names_the_page_it_painted "*) [ "${GATE_FIXTURE_TEXT_LANE_FAIL:-0}" = 0 ] || exit 1 ;; esac
 case " $* " in *"check "*) [ "${GATE_FIXTURE_COMPILE_FAIL:-0}" = 0 ] || exit 1 ;; esac
 case " $* " in *" doc_checks:: "*) [ "${GATE_FIXTURE_DOC_FAIL:-0}" = 0 ] || exit 1 ;; esac
 case " $* " in *" i18n:: "*) [ "${GATE_FIXTURE_I18N_FAIL:-0}" = 0 ] || exit 1 ;; esac
@@ -45,7 +52,7 @@ printf '#!/bin/sh\necho 1\n' >"$T/bin/nproc"
 chmod +x "$T/bin/nproc"
 for suite in deploy/test-run-pocket-ui.sh scripts/test-verify-device.sh scripts/test-check-core-licences.sh \
     deploy/package/test-package.sh deploy/test-grub-quiet.sh scripts/image/test-grub-checks.sh scripts/image/test-bios-checks.sh scripts/test-check-release-tree.sh scripts/image/test-rocknix-source.sh scripts/image/test-h700-pins.sh scripts/image/test-storage-budget.sh deploy/fat/test-hook.sh \
-    deploy/image/test-mount-storage.sh deploy/darkos/test-make-port.sh; do
+    deploy/image/test-mount-storage.sh scripts/image/test-first-boot-sim.sh deploy/darkos/test-make-port.sh; do
     mkdir -p "$T/tree/$(dirname "$suite")"
     cat >"$T/tree/$suite" <<'SUITE'
 #!/bin/sh
@@ -252,10 +259,10 @@ echo 'ok a local gate proves the lane against the train base'
 rm -rf "$T/tree/.git" "$T/tree/scripts/gate-comments.py" "$T/tree/scripts/some.sh" "$T/tree/scripts/other.sh"
 rm -f "$T/tree/scripts/preflight.sh" "$T/tree/scripts/i18n-extract.py"
 : >"$T/cargo"
-check 'LICENSE still runs package tests' 19 fast LICENSE
-check 'NOTICE still runs package tests' 19 fast NOTICE.md
-check 'font licence runs package tests' 19 fast assets/fonts/OFL.txt
-check 'deleted or empty licence is rejected by required package suite' 19 fast LICENSE '' 1
+check 'LICENSE still runs package tests' 20 fast LICENSE
+check 'NOTICE still runs package tests' 20 fast NOTICE.md
+check 'font licence runs package tests' 20 fast assets/fonts/OFL.txt
+check 'deleted or empty licence is rejected by required package suite' 20 fast LICENSE '' 1
 check 'ordinary docs use only doc and i18n checks' 0 docs docs/DEVELOPING.md
 check 'root Markdown skips shell and integration tests' 0 docs README.md
 check 'manual changes leave the short path' 0 fast docs/user/settings.md
@@ -268,18 +275,18 @@ check 'Brick text regression changes run the merge gate' 0 fast tests/text_size.
 check 'a Rust test a script names runs no shell tests' 0 fast tests/shell_input.rs
 check 'unknown test data runs the merge gate without shell tests' 0 fast tests/new-input.txt
 check 'Rust test path with spaces runs the merge gate without shell tests' 0 fast 'tests/new input.rs'
-check 'Rust test changes cannot cancel deploy tests' 19 fast 'tests/layout_contract.rs
+check 'Rust test changes cannot cancel deploy tests' 20 fast 'tests/layout_contract.rs
 deploy/run-pocket-ui.sh'
-check 'full override retains shell tests after Rust test changes' 19 full tests/layout_contract.rs 1
+check 'full override retains shell tests after Rust test changes' 20 full tests/layout_contract.rs 1
 check 'non-Rust source input runs the merge gate without shell tests' 0 fast src/new-input.c
 check 'assets run the merge gate without shell tests' 0 fast assets/new-input.txt
 check 'unknown root files run the merge gate without shell tests' 0 fast new-input
-check 'deploy changes run shell tests' 19 fast deploy/run-pocket-ui.sh
-check 'gate script changes run every suite but the time budgets, with the shell tests' 19 fast scripts/test-gate-paths.sh
-check 'other script changes run shell tests' 19 fast scripts/device-check.sh
+check 'deploy changes run shell tests' 20 fast deploy/run-pocket-ui.sh
+check 'gate script changes run every suite but the time budgets, with the shell tests' 20 fast scripts/test-gate-paths.sh
+check 'other script changes run shell tests' 20 fast scripts/device-check.sh
 check 'Cargo metadata changes run every suite but the time budgets' 0 fast Cargo.toml
 check 'test harness changes run every suite but the time budgets' 0 fast tests/common/mod.rs
-check 'docs cannot cancel licence tests' 19 fast 'LICENSE
+check 'docs cannot cancel licence tests' 20 fast 'LICENSE
 README.md'
 check 'docs and an asset run the merge gate without shell tests' 0 fast 'assets/new-input
 README.md'
@@ -289,8 +296,8 @@ check 'unembedded translation audit notes use short path' 0 docs assets/i18n/ski
 check 'runtime translation tables leave the short path' 0 fast assets/i18n/de.tsv
 check 'mixed docs and Rust leave the short path' 0 fast 'docs/DEVELOPING.md
 src/main.rs'
-check 'no change list runs everything' 19 full ''
-check 'full override runs everything' 19 full docs/DEVELOPING.md 1
+check 'no change list runs everything' 20 full ''
+check 'full override runs everything' 20 full docs/DEVELOPING.md 1
 # Firmware and transfer failures must fail the real shell tier.
 printf '%s\n' scripts/device-check.sh >"$T/tree/.gate-changed"
 for suite in test-device-portability.py test-device-transfer.py test-package-complete.py; do
@@ -462,10 +469,10 @@ for changed_path in src/sleep.rs tests/text_size.rs assets/fonts/new.ttf; do
     echo "ok slow suite text_size ran=$ran for $changed_path"
 done
 rm "$T/tree/tests/user_journeys.rs"
-# The Brick stage follows Brick paths only (14.11., test audit): a font, a layout or text source, a translation line, the manual or a
-# text suite leave every Brick test to the nightly run and the release check. The compile check of the Brick build stays.
-for changed_path in assets/fonts/new.ttf src/font_style.rs src/kit.rs src/layouts.rs src/text_size.rs src/i18n.rs docs/user/settings.md \
-        tests/text_size.rs tests/search_titles.rs src/manual.rs assets/i18n/de.tsv assets/i18n/es.tsv assets/i18n/pt.tsv assets/i18n/fr.tsv assets/i18n/it.tsv; do
+# The Brick stage follows Brick paths only (14.11., test audit): a text suite or the manual's reader leave every Brick test to the
+# nightly run and the release check. The compile check of the Brick build stays. Translations, the manual, fonts and the shared
+# text and layout sources take the text lane (below) since 30.11.2026.
+for changed_path in tests/text_size.rs tests/search_titles.rs src/manual.rs; do
     printf '%s\n' "$changed_path" >"$T/tree/.gate-changed"
     : >"$T/cargo"
     GATE_RUNNER=cargo sh "$T/tree/scripts/gate.sh" "$T/tree" >"$T/out" 2>&1 || { echo "FAIL $changed_path gate"; cat "$T/out"; exit 1; }
@@ -475,6 +482,61 @@ for changed_path in assets/fonts/new.ttf src/font_style.rs src/kit.rs src/layout
     pass=$((pass + 1))
     echo "ok $changed_path leaves the Brick tests to the nightly run"
 done
+# The text lane (30.11.2026): a translation table, the manual, an Android page, a Settings painter or the state lists run the Brick's
+# text-fit cases (Smart Pro Large text), the Android fit tests in en/de/es (POCKETUI_TEST_ALL_LANGS) and the cheap release text
+# checks, and a red one turns the gate red. A non-text change pays none of it.
+for suite in where_states small_screen no_wifi_walk text_size; do [ -f "$T/tree/tests/$suite.rs" ] || { : >"$T/tree/tests/$suite.rs"; echo "$suite" >>"$T/lane-made"; }; done
+for changed_path in assets/i18n/de.tsv assets/i18n/es.tsv assets/i18n/pt.tsv assets/i18n/fr.tsv assets/i18n/it.tsv assets/i18n/zh.tsv \
+        docs/user/settings.md android/src/updates_page.rs src/android_handheld.rs src/app_settings_groups.rs src/update_page.rs \
+        tests/i18n-states.txt src/app_where.rs src/text.rs assets/fonts/new.ttf src/font_style.rs src/kit.rs src/layouts.rs src/i18n.rs \
+        src/main.rs src/android_core_run.rs src/android_02_tests.rs assets/i18n/skip.txt docs/user/pictures/new.png \
+        src/settings_visibility_snapshot.rs; do
+    printf '%s\n' "$changed_path" >"$T/tree/.gate-changed"
+    : >"$T/cargo"; : >"$T/cargo.alllangs"
+    GATE_RUNNER=cargo sh "$T/tree/scripts/gate.sh" "$T/tree" >"$T/out" 2>&1 || { echo "FAIL $changed_path gate"; cat "$T/out"; exit 1; }
+    case $changed_path in src/main.rs|src/android_core_run.rs|src/android_02_tests.rs|assets/i18n/skip.txt|docs/user/pictures/*|src/settings_visibility_snapshot.rs) want=0 ;; *) want=1 ;; esac
+    if grep -q -- '-- --ignored every_snapshot_state_names_the_page_it_painted every_state_renders_at_960x544_without_panicking' "$T/cargo"; then ran=1; else ran=0; fi
+    [ "$ran" = "$want" ] || { echo "FAIL $changed_path: text lane ran=$ran (wanted $want)"; cat "$T/cargo"; exit 1; }
+    if [ "$want" = 1 ]; then
+        for suite in where_states small_screen no_wifi_walk text_size; do
+            grep -q -- "--test $suite .*-- --ignored" "$T/cargo" || { echo "FAIL $changed_path: the text lane lost $suite"; cat "$T/cargo"; exit 1; }
+        done
+        case $changed_path in
+            android/*|src/android*)
+                if grep -q -- '--features brick --test' "$T/cargo"; then echo "FAIL $changed_path: Android-only text ran Brick tests"; cat "$T/cargo"; exit 1; fi ;;
+            *)
+                grep -q -- '--features brick --test brick_settings_walk' "$T/cargo" && grep -q -- '--features brick --test text_size textfit_brick_031_' "$T/cargo" \
+                    || { echo "FAIL $changed_path: the text lane lost the Brick text-fit cases"; cat "$T/cargo"; exit 1; } ;;
+        esac
+        if grep -q -- '--features brick --\(lib input_corpus_tests\|test search_titles\|test nav_explorer\|test long_titles\)' "$T/cargo"; then
+            echo "FAIL $changed_path: the text lane ran the whole Brick stage"; cat "$T/cargo"; exit 1; fi
+        grep -v -- '--no-run' "$T/cargo.alllangs" | grep -q -- '--lib --bins' || { echo "FAIL $changed_path: the Android fit tests stayed German only"; cat "$T/cargo.alllangs"; exit 1; }
+        grep -q "text lane yes ($changed_path)" "$T/out" || { echo "FAIL $changed_path: the gate does not name the text lane"; cat "$T/out"; exit 1; }
+    else
+        [ ! -s "$T/cargo.alllangs" ] || { echo "FAIL $changed_path: a non-text change walked every language"; exit 1; }
+        if grep -q -- '--features brick --test' "$T/cargo"; then echo "FAIL $changed_path: a non-text change ran Brick tests"; cat "$T/cargo"; exit 1; fi
+    fi
+    pass=$((pass + 1))
+    echo "ok text lane ran=$ran for $changed_path"
+done
+printf '%s\n' assets/i18n/de.tsv >"$T/tree/.gate-changed"; : >"$T/cargo"
+rc=0; GATE_FIXTURE_TEXT_LANE_FAIL=1 GATE_RUNNER=cargo sh "$T/tree/scripts/gate.sh" "$T/tree" >"$T/out" 2>&1 || rc=$?
+[ "$rc" != 0 ] && grep -q 'text lane (assets/i18n/de.tsv): release text checks .* RED' "$T/out" || { echo "FAIL a red text lane passed (rc=$rc)"; cat "$T/out"; exit 1; }
+pass=$((pass + 1))
+echo 'ok a red text lane turns the gate red'
+# A renamed check that no longer matches a test: libtest passes an empty filter, the gate does not (each name on its own).
+: >"$T/cargo"; rc=0; GATE_FIXTURE_TEXT_LANE_MISSING=every_page_on_a_handheld_without_wifi GATE_RUNNER=cargo sh "$T/tree/scripts/gate.sh" "$T/tree" >"$T/out" 2>&1 || rc=$?
+[ "$rc" != 0 ] && grep -q 'GATE: text lane: no test named every_page_on_a_handheld_without_wifi' "$T/out" \
+    || { echo "FAIL a text lane check that matched nothing passed (rc=$rc)"; cat "$T/out"; exit 1; }
+pass=$((pass + 1))
+echo 'ok a text lane check that matches no test turns the gate red'
+# GATE_FULL=1 (nightly, release check) leaves these #[ignore] checks to scripts/pre-release.sh and runs every language anyway.
+: >"$T/cargo"; : >"$T/cargo.alllangs"
+GATE_FULL=1 GATE_RUNNER=cargo sh "$T/tree/scripts/gate.sh" "$T/tree" >"$T/out" 2>&1 || { echo "FAIL GATE_FULL text gate"; cat "$T/out"; exit 1; }
+if grep -q -- '-- --ignored every_snapshot_state_names' "$T/cargo" || [ -s "$T/cargo.alllangs" ]; then echo 'FAIL GATE_FULL=1 ran the text lane'; exit 1; fi
+pass=$((pass + 1))
+echo 'ok GATE_FULL=1 leaves the text lane to the release pre stage'
+while read -r suite; do rm -f "$T/tree/tests/$suite.rs"; done <"$T/lane-made"; rm -f "$T/lane-made"
 # A Brick path runs the whole Brick stage: corpus, slider, UI walk, text-fit cases, navigation, title search.
 for changed_path in src/brick_hw.rs deploy/brick/start.sh scripts/brick-card.sh src/input_corpus.rs src/fn_keys.rs \
         'assets/i18n/de.tsv

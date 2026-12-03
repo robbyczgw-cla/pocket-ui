@@ -1,8 +1,9 @@
 //! The series card (X on a series' shelf when Home is by series, docs/SERIES-SHELF.md "The series card"): in place of
 //! the console page, what the series is (who made it, since when, how many main games, its key games, a short
 //! history from `series_facts`) and what of it is on this Pocket (the player's games of it in release order). A series
-//! without facts of its own shows what the library knows (its games, their years and consoles), One of a kind says
-//! what it holds; no card is ever empty. B goes back, A opens the shelf's games, Up/Down (L1/R1 a page) scroll.
+//! without facts of its own shows what the library knows (its games, their years and consoles); no card is ever empty.
+//! B goes back, A opens the shelf's games, Y turns Home back by console (where a player looks who turned series on by
+//! chance, reukiodo 01.12.2026), Up/Down (L1/R1 a page) scroll.
 //!
 //! Drawn as the console page is (`console_page`): the colour as a stripe down the left edge, Chalk and Dust, section
 //! headings in the title face; names and titles painted as they are (never through the tables), the story translated.
@@ -32,20 +33,15 @@ pub struct Game {
 /// Everything the card shows.
 #[derive(Clone, Debug)]
 pub struct Data {
-    /// The shelf's name: the series', or One of a kind's.
+    /// The series' name.
     pub name: String,
     pub facts: Option<&'static Facts>,
-    /// One of a kind: the games of no series.
-    pub alone: bool,
     /// The colour down the left edge.
     pub stripe: u32,
     /// The player's games on the shelf, in its order.
     pub games: Vec<Game>,
     /// Per key game of `facts`: whether the player has it.
     pub key_owned: Vec<bool>,
-    /// One of a kind while no game of the library is on a series' shelf (a library of single games, or one Curator
-    /// knows nothing of yet): the card says so.
-    pub no_series: bool,
 }
 
 impl Data {
@@ -59,9 +55,6 @@ impl Data {
 
     /// The headline under the name: "Nintendo · since 1986", or the library's years for a series without facts.
     pub fn headline(&self) -> String {
-        if self.alone {
-            return crate::consoles::games_text(self.games.len());
-        }
         match self.facts {
             Some(f) => format!("{} · since {}", f.by, f.since),
             None => match self.years() {
@@ -100,13 +93,9 @@ impl Data {
         }
     }
 
-    /// The lines that say what the card is when there is no story: One of a kind's, a series without facts'.
+    /// The line that says what the card is when there is no story: a series without facts'.
     pub fn about(&self) -> &'static str {
-        match (self.alone, self.no_series) {
-            (true, true) => "No series found among your games yet. Games of one series join their own shelf once two of them are on your Pocket.",
-            (true, false) => "Games that are not part of a series, or the only one of theirs on your Pocket.",
-            (false, _) => "Your games of this series, in release order.",
-        }
+        "Your games of this series, in release order."
     }
 }
 
@@ -117,6 +106,8 @@ pub enum Out {
     Back,
     /// A: the shelf's games.
     Games,
+    /// Y: Home by console again (Settings › Look › Layout › Order).
+    ByConsole,
 }
 
 /// What the last paint offers to touch.
@@ -148,6 +139,7 @@ impl Page {
         match b {
             Button::South => Out::Back,
             Button::East => Out::Games,
+            Button::West => Out::ByConsole,
             _ if step != 0 => {
                 self.scroll = (self.scroll + step).clamp(0, self.max_scroll);
                 Out::None
@@ -157,7 +149,7 @@ impl Page {
     }
 
     pub fn hints(&self) -> Vec<(&'static str, &'static str)> {
-        let mut h = vec![("B", "Back"), ("A", "Games")];
+        let mut h = vec![("B", "Back"), ("A", "Games"), ("Y", "By console")];
         if self.max_scroll > 0 {
             h.push(("L1 R1", "Scroll"));
         }
@@ -170,18 +162,12 @@ impl Page {
         let left = corner.map_or(c.w - MARGIN, |k| k.paint(c, text, c.w - MARGIN, 80, pal().dust));
         let corner_w = c.w - MARGIN - crate::status_corner::room_left_of(left, c.w - MARGIN);
         let full_w = c.w - 2 * MARGIN;
-        // The name as it is ("The Legend of Zelda"); One of a kind is ours and translated.
+        // The name as it is ("The Legend of Zelda").
         let name = self.data.name.clone();
-        let alone = self.data.alone;
-        let draw_title = |text: &mut Text, c: &mut Canvas| {
-            let (px, title) = text.fit_sizes(Face::Title, &[67, 50], &name, full_w - corner_w);
-            text.draw(c, Face::Title, px, MARGIN, TITLE_BASE, pal().text, &title);
-        };
-        if alone {
-            draw_title(text, c);
-        } else {
-            text.literal(|t| draw_title(t, c));
-        }
+        text.literal(|t| {
+            let (px, title) = t.fit_sizes(Face::Title, &[67, 50], &name, full_w - corner_w);
+            t.draw(c, Face::Title, px, MARGIN, TITLE_BASE, pal().text, &title);
+        });
         let head = self.data.headline();
         let head = text.fit(Face::Body, 28, &head, full_w);
         text.draw(c, Face::Body, 28, MARGIN, HEAD_BASE, look.dim, &head);
@@ -229,32 +215,30 @@ pub enum Part {
 /// What the card says, in order: the story (or what it is), the series' facts, its key games, the player's games.
 pub fn parts(d: &Data) -> Vec<Part> {
     let mut out = vec![Part::Text(d.facts.map_or(d.about(), |f| f.story).to_string())];
-    if !d.alone {
-        out.push(Part::Heading("The series"));
-        match d.facts {
-            Some(f) => {
-                out.push(Part::Row("Since", f.since.to_string(), false));
-                if f.games > 0 {
-                    out.push(Part::Row("Main games", f.games.to_string(), false));
-                }
-            }
-            None => {
-                if let Some((a, b)) = d.years() {
-                    out.push(Part::Row("Years", if a == b { a.to_string() } else { format!("{a} to {b}") }, false));
-                }
+    out.push(Part::Heading("The series"));
+    match d.facts {
+        Some(f) => {
+            out.push(Part::Row("Since", f.since.to_string(), false));
+            if f.games > 0 {
+                out.push(Part::Row("Main games", f.games.to_string(), false));
             }
         }
-        out.push(Part::Row("You have", d.yours(), false));
-        let consoles = d.consoles().join(", ");
-        if !consoles.is_empty() {
-            out.push(Part::Row("Consoles", consoles, true));
-        }
-        if let Some(f) = d.facts {
-            out.push(Part::Heading("Key games"));
-            out.extend(f.key.iter().enumerate().map(|(i, t)| Part::Key(t, d.key_owned.get(i).copied().unwrap_or(false))));
+        None => {
+            if let Some((a, b)) = d.years() {
+                out.push(Part::Row("Years", if a == b { a.to_string() } else { format!("{a} to {b}") }, false));
+            }
         }
     }
-    out.push(Part::Heading(if d.alone { "Your games" } else { "Your games of this series" }));
+    out.push(Part::Row("You have", d.yours(), false));
+    let consoles = d.consoles().join(", ");
+    if !consoles.is_empty() {
+        out.push(Part::Row("Consoles", consoles, true));
+    }
+    if let Some(f) = d.facts {
+        out.push(Part::Heading("Key games"));
+        out.extend(f.key.iter().enumerate().map(|(i, t)| Part::Key(t, d.key_owned.get(i).copied().unwrap_or(false))));
+    }
+    out.push(Part::Heading("Your games of this series"));
     if d.games.is_empty() {
         out.push(Part::Quiet("No games yet"));
     }
@@ -308,7 +292,7 @@ fn paint_body(c: &mut Canvas, text: &mut Text, d: &Data, y0: i32) -> i32 {
                 }
                 y += line;
             }
-            // Only the rows in view are measured and painted; the rest only count their height (One of a kind can hold
+            // Only the rows in view are measured and painted; the rest only count their height (a series can hold
             // thousands, and every scroll paints again).
             Part::Game(_) if y + line < 0 || y - line > c.h => y += line,
             Part::Game(i) => {
@@ -344,9 +328,9 @@ mod tests {
         Game { name: name.into(), year, system: system.into() }
     }
 
-    fn data(facts: Option<&'static Facts>, alone: bool, games: Vec<Game>) -> Data {
+    fn data(facts: Option<&'static Facts>, games: Vec<Game>) -> Data {
         let key_owned = facts.map_or(Vec::new(), |f| vec![false; f.key.len()]);
-        Data { name: if alone { crate::series_shelf::ONE_OF_A_KIND.into() } else { "Skyrunner".into() }, facts, alone, stripe: 0x336699, games, key_owned, no_series: false }
+        Data { name: "Skyrunner".into(), facts, stripe: 0x336699, games, key_owned }
     }
 
     /// Paints the page at `w` x `h` (nothing may panic or run off) and returns what it says.
@@ -369,7 +353,7 @@ mod tests {
 
     #[test]
     fn a_series_without_facts_shows_what_the_library_knows_never_an_empty_card() {
-        let d = data(None, false, vec![game("Skyrunner", Some(2001), "PS2"), game("Skyrunner 2", Some(2004), "PS2"), game("Skyrunner 2", Some(2004), "PSP")]);
+        let d = data(None, vec![game("Skyrunner", Some(2001), "PS2"), game("Skyrunner 2", Some(2004), "PS2"), game("Skyrunner 2", Some(2004), "PSP")]);
         assert_eq!(d.headline(), "3 games · 2001 to 2004");
         assert_eq!(d.yours(), "2 games", "one title on two consoles is one");
         assert_eq!(d.consoles(), ["PS2", "PSP"]);
@@ -383,7 +367,7 @@ mod tests {
     #[test]
     fn a_series_with_facts_shows_its_story_count_and_key_games() {
         let f = &crate::series_facts::ALL[0];
-        let mut d = data(Some(f), false, vec![game("A game", Some(f.since), "NES")]);
+        let mut d = data(Some(f), vec![game("A game", Some(f.since), "NES")]);
         d.key_owned[0] = true;
         assert!(d.headline().starts_with(f.by));
         if f.games > 0 {
@@ -395,24 +379,15 @@ mod tests {
     }
 
     #[test]
-    fn one_of_a_kind_says_what_it_holds_and_when_no_series_was_found() {
-        let mut d = data(None, true, vec![game("Tetris", Some(1989), "GB")]);
-        assert_eq!(d.headline(), "1 game");
-        let shown = paint(&mut Page::new(d.clone()), 640, 480);
-        assert!(says(&shown, "Games that are not part"), "{shown:?}");
-        assert!(!says(&shown, "The series"), "no series facts for the games of none");
-        d.no_series = true;
-        let shown = paint(&mut Page::new(d.clone()), 640, 480);
-        assert!(says(&shown, "No series found"), "{shown:?}");
-        d.games.clear();
-        assert!(says(&paint(&mut Page::new(d), 1024, 768), "No games yet"), "an empty list says so");
+    fn an_empty_series_card_says_so() {
+        assert!(says(&paint(&mut Page::new(data(None, Vec::new())), 1024, 768), "No games yet"), "an empty list says so");
     }
 
-    /// Sol's review 26.11.2026: X on One of a kind measured and painted every game at every scroll. Only the rows in view
+    /// Sol's review 26.11.2026: X on a shelf of thousands measured and painted every game at every scroll. Only the rows in view
     /// cost: a card of 20,000 games paints about as fast as one of 20.
     #[test]
     fn a_card_of_thousands_of_games_paints_only_what_is_in_view() {
-        let page = |n: u16| Page::new(data(None, true, (0..n).map(|i| game(&format!("Game {i}"), Some(1980 + i % 40), "SNES")).collect()));
+        let page = |n: u16| Page::new(data(None, (0..n).map(|i| game(&format!("Game {i}"), Some(1980 + i % 40), "SNES")).collect()));
         let time = |p: &mut Page| {
             paint(p, 1280, 720);
             let mut best = std::time::Duration::MAX;
@@ -430,10 +405,13 @@ mod tests {
     #[test]
     fn b_goes_back_a_opens_the_games_and_a_long_card_scrolls() {
         let games = (0..60).map(|i| game(&format!("Skyrunner {i}"), Some(1990 + i), "SNES")).collect();
-        let mut page = Page::new(data(None, false, games));
+        let mut page = Page::new(data(None, games));
         paint(&mut page, 640, 480);
         assert_eq!(page.press(Button::South), Out::Back);
         assert_eq!(page.press(Button::East), Out::Games);
+        // Where a player looks who turned series on by chance (reukiodo, 01.12.2026): Y on the card, named in its hints.
+        assert_eq!(page.press(Button::West), Out::ByConsole);
+        assert!(page.hints().contains(&("Y", "By console")), "{:?}", page.hints());
         assert!(page.hints().iter().any(|(k, _)| *k == "L1 R1"), "{:?}", page.hints());
         page.press(Button::Down);
         assert!(page.scroll > 0);

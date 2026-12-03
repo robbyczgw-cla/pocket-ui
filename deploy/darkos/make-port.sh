@@ -7,6 +7,8 @@
 # holds the same, for a tester.
 # UPDATE_CHANNEL=darkos-test (a beta between releases): the zip carries pocket-ui/update-url with the beta channel, which stays outside app/
 # and so keeps the card on betas; a release zip has none, so the card follows the releases' channel (updates/darkos/).
+# DS_CORE_DIR (scripts/build-dsperate.sh) and ARMGBA_DIR (scripts/build-armgba.sh): pocket-ui's own cores into app/bin/cores, with
+# their licences and source; a pocket-ui that uses one refuses to be packed without it.
 set -eu
 OUT=$1; BINS=$2; VERSION=${3:-proto}
 HERE=$(cd "$(dirname "$0")" && pwd); REPO=$(cd "$HERE/../.." && pwd)
@@ -26,6 +28,12 @@ elif [ -f "$BINS/cores/dsperate_libretro.so" ]; then
 fi
 if LC_ALL=C grep -a -q dsperate "$BINS/pocket-ui"; then
   python3 -I "$REPO/scripts/dsperate-files.py" --check "$P/bin/cores"
+fi
+# armGBA (src/armgba.rs): ARMGBA_DIR is scripts/build-armgba.sh's OUT (one glibc 2.17 build for every Linux target); a pocket-ui
+# that offers it carries the verified core, its licences and source in bin/cores, where start.sh links it for systems.py.
+[ -z "${ARMGBA_DIR:-}" ] || sh "$REPO/scripts/armgba-files.sh" "$ARMGBA_DIR" "$P/bin/cores"
+if LC_ALL=C grep -a -q 'cores/armgba_libretro.so' "$BINS/pocket-ui"; then
+  sh "$REPO/scripts/armgba-files.sh" --check "$P/bin/cores" || { echo "make-port: armGBA core, source and licences required: ARMGBA_DIR=BUILD_DIR (scripts/build-armgba.sh)" >&2; exit 1; }
 fi
 cp "$HERE"/hwroot/usr/bin/* "$P/port-data/hwroot/usr/bin/"
 # The screenshot stand-in asks pocket-fb for the picture (the same on the Brick's card).

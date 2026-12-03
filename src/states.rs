@@ -6,8 +6,10 @@
 //! - **Auto**: what Quit and sleep write and the next start resumes from. It has a place of its own, never a
 //!   manual slot, so a state the player saved is never replaced by it (and the other way round).
 //! - **Before load** (undo): the state a Load is about to replace, kept until the next Quit.
+//! - **Previous quit** (prev): the Auto a Quit or sleep replaced, one step back, so a Continue that went wrong (a game
+//!   that hung, `freeze_guard`) is one Load away from the moment before it.
 //!
-//! Load lists Auto first, then Before load, then the manual slots; Save only the slots. Where each emulator
+//! Load lists Auto first, then Previous quit, then Before load, then the manual slots; Save only the slots. Where each emulator
 //! keeps them is in the constructors below, the way each one is told to save or load them in `standalone.rs`
 //! and `pocket_core.rs`.
 
@@ -23,6 +25,8 @@ pub enum Target {
     Auto,
     /// "Before load".
     Undo,
+    /// "Previous quit": the Auto the last new one replaced (`freeze_guard`).
+    Prev,
     /// A manual slot, counted from 1.
     Slot(u8),
 }
@@ -34,6 +38,8 @@ pub struct StateSet {
     /// has loaded, which is still the state to go back to).
     pub auto: Vec<PathBuf>,
     pub undo: PathBuf,
+    /// Previous quit: where the Auto a Quit replaced goes (`rotate_prev`).
+    pub prev: PathBuf,
     /// Manual slots 1, 2, …
     pub slots: Vec<PathBuf>,
 }
@@ -46,17 +52,18 @@ impl StateSet {
         StateSet {
             auto: autos,
             undo: crate::slots::undo_path(base),
+            prev: crate::slots::prev_path(&auto),
             slots: (0..crate::slots::SLOTS).map(|i| crate::slots::state_path(base, i)).collect(),
         }
     }
 
     /// ARMSX2 (PCSX2's names: `<serial> (<CRC>).NN.p2s`). Slots 1 to 8 are ARMSX2's own slots 1 to 8, which is where
-    /// a player coming from the Android app has them; the auto and undo states sit at 99 and 98, which no menu of
-    /// ARMSX2 shows (it has 1 to 10) and PINE takes any number for.
+    /// a player coming from the Android app has them; the auto, undo and previous states sit at 99, 98 and 97, which no
+    /// menu of ARMSX2 shows (it has 1 to 10) and PINE takes any number for.
     pub fn armsx2(base: &str) -> StateSet {
         let dir = crate::slots::states_dir().join("ps2");
         let file = |n: u8| dir.join(format!("{base}.{n:02}.p2s"));
-        StateSet { auto: vec![file(ARMSX2_AUTO)], undo: file(ARMSX2_UNDO), slots: (1..=8).map(file).collect() }
+        StateSet { auto: vec![file(ARMSX2_AUTO)], undo: file(ARMSX2_UNDO), prev: file(ARMSX2_PREV), slots: (1..=8).map(file).collect() }
     }
 
     /// Dolphin (GameCube and Wii): `<game>.s01` to `.s08` are its slots 1 to 8, as its own menu and the Android app
@@ -67,6 +74,7 @@ impl StateSet {
         StateSet {
             auto: vec![dir.join(format!("{base}.pocket-auto"))],
             undo: dir.join(format!("{base}.pocket-undo")),
+            prev: dir.join(format!("{base}.pocket-prev")),
             slots: (1..=8).map(|n| dir.join(format!("{base}.s{n:02}"))).collect(),
         }
     }
@@ -76,7 +84,7 @@ impl StateSet {
     pub fn hakux(base: &str) -> StateSet {
         let dir = crate::slots::states_dir().join("xbox");
         let file = |slot: i32| crate::hakux::state_file(&dir, base, slot);
-        StateSet { auto: vec![file(crate::hakux::AUTO_SLOT)], undo: file(crate::hakux::UNDO_SLOT), slots: (1..=8).map(file).collect() }
+        StateSet { auto: vec![file(crate::hakux::AUTO_SLOT)], undo: file(crate::hakux::UNDO_SLOT), prev: file(crate::hakux::PREV_SLOT), slots: (1..=8).map(file).collect() }
     }
 
     /// Dolphin's transit slot (`.s00`).
@@ -90,6 +98,7 @@ impl StateSet {
         StateSet {
             auto: vec![dir.join(format!("{rom_file}.auto.cst"))],
             undo: dir.join(format!("{rom_file}.undo.cst")),
+            prev: dir.join(format!("{rom_file}.prev.cst")),
             slots: vec![dir.join(format!("{title}.00.cst"))],
         }
     }
@@ -103,13 +112,18 @@ impl StateSet {
         (1..=self.slots.len() as u8).map(Target::Slot).collect()
     }
 
-    /// What Load lists, in this order: Auto and Before load when they exist, then every slot (an empty one says so).
+    /// What Load lists, in this order: Auto, Previous quit and Before load when they exist, then every slot (an empty
+    /// one says so).
     pub fn load_targets(&self) -> Vec<Target> {
         let mut v = Vec::new();
         if self.path(Target::Auto).is_some() {
             v.push(Target::Auto);
         }
-        if self.path(Target::Undo).is_some() {
+        if self.path(Target::Prev).is_some() {
+            v.push(Target::Prev);
+        }
+        // Before load still on its way to the card (pocket-core writes it after the Load, `state_writer`) is listed too.
+        if self.path(Target::Undo).is_some() || crate::state_writer::pending_on_card(&self.undo) {
             v.push(Target::Undo);
         }
         v.extend(self.save_targets());
@@ -121,6 +135,7 @@ impl StateSet {
         match target {
             Target::Auto => self.auto.iter().map(PathBuf::as_path).find(|p| p.exists()),
             Target::Undo => Some(self.undo.as_path()).filter(|p| p.exists()),
+            Target::Prev => Some(self.prev.as_path()).filter(|p| crate::state_file::exists(p)),
             Target::Slot(n) => self.slots.get(usize::from(n).checked_sub(1)?).map(PathBuf::as_path).filter(|p| p.exists()),
         }
     }
@@ -130,6 +145,7 @@ impl StateSet {
         match target {
             Target::Auto => self.auto.first().map(PathBuf::as_path),
             Target::Undo => Some(self.undo.as_path()),
+            Target::Prev => Some(self.prev.as_path()),
             Target::Slot(n) => self.slots.get(usize::from(n).checked_sub(1)?).map(PathBuf::as_path),
         }
     }
@@ -156,6 +172,7 @@ impl StateSet {
 /// ARMSX2's slot numbers for the auto and undo states (`StateSet::armsx2`).
 pub const ARMSX2_AUTO: u8 = 99;
 pub const ARMSX2_UNDO: u8 = 98;
+pub const ARMSX2_PREV: u8 = 97;
 
 /// ARMSX2's states before the autosave moved: Quit wrote slot 0, which is a player's slot 0 too.
 pub const ARMSX2_OLD_AUTO: u8 = 0;
@@ -165,6 +182,7 @@ pub fn chip(target: Target) -> String {
     match target {
         Target::Auto => "Where I quit".into(),
         Target::Undo => "Before load".into(),
+        Target::Prev => "Previous quit".into(),
         Target::Slot(n) => n.to_string(),
     }
 }
@@ -176,6 +194,8 @@ pub fn note(target: Target, ago: Option<&str>, saving: bool) -> String {
         (Target::Auto, None) => "Where I quit · none yet".into(),
         (Target::Undo, Some(ago)) => format!("Before load · {ago}"),
         (Target::Undo, None) => "Before load · none".into(),
+        (Target::Prev, Some(ago)) => format!("Previous quit · {ago}"),
+        (Target::Prev, None) => "Previous quit · none".into(),
         (Target::Slot(n), Some(ago)) if saving => format!("Slot {n} · replaces the save from {ago}"),
         (Target::Slot(n), Some(ago)) => format!("Slot {n} · saved {ago}"),
         (Target::Slot(n), None) if saving => format!("Slot {n} · empty"),
@@ -194,7 +214,7 @@ mod tests {
     }
 
     fn set(root: &Path) -> StateSet {
-        StateSet { auto: vec![root.join("auto")], undo: root.join("undo"), slots: (1..=3).map(|n| root.join(format!("s{n}"))).collect() }
+        StateSet { auto: vec![root.join("auto")], undo: root.join("undo"), prev: root.join("prev"), slots: (1..=3).map(|n| root.join(format!("s{n}"))).collect() }
     }
 
     #[test]
@@ -235,7 +255,13 @@ mod tests {
         let ds = StateSet::azahar("00040000001B5000", "Game.3ds");
         assert_eq!(ds.slot_count(), 1);
         assert_eq!(ds.slots[0], Path::new("/storage/roms/savestates/3ds/00040000001B5000.00.cst"));
+        assert_eq!(pc.prev, Path::new("/storage/roms/savestates/gbc/uCity.pstate.auto.z.prev"));
+        assert_eq!(ps2.prev, Path::new("/storage/roms/savestates/ps2/SLES-12345 (ABCD1234).97.p2s"));
+        assert_eq!(gc.prev, Path::new("/storage/roms/savestates/gamecube/Mario Kart.iso.pocket-prev"));
+        assert_eq!(ds.prev, Path::new("/storage/roms/savestates/3ds/Game.3ds.prev.cst"));
+        assert_eq!(StateSet::hakux("Halo").prev, Path::new("/storage/roms/savestates/xbox/Halo.state97"));
         for s in [&pc, &ps2, &gc, &ds] {
+            assert!(!manual(s).contains(&s.prev) && !s.auto.contains(&s.prev) && s.prev != s.undo, "Previous quit has a place of its own");
             for a in s.auto.iter().chain(std::iter::once(&s.undo)) {
                 assert!(!manual(s).contains(a), "{a:?} is a manual slot");
             }
@@ -283,5 +309,21 @@ mod tests {
         assert_eq!(note(Target::Slot(2), Some("2 h ago"), false), "Slot 2 · saved 2 h ago");
         assert_eq!(note(Target::Slot(2), None, true), "Slot 2 · empty");
         assert_eq!(note(Target::Slot(2), None, false), "No save in slot 2 yet");
+    }
+
+    /// Previous quit is listed right after Where I quit when it exists, and only then.
+    #[test]
+    fn previous_quit_follows_where_i_quit_on_load() {
+        let d = dir("prev");
+        let s = set(&d);
+        std::fs::write(d.join("auto"), b"a").unwrap();
+        std::fs::write(d.join("s1"), b"1").unwrap();
+        assert_eq!(s.load_targets()[..2], [Target::Auto, Target::Slot(1)]);
+        std::fs::write(d.join("prev"), b"p").unwrap();
+        std::fs::write(d.join("undo"), b"u").unwrap();
+        assert_eq!(s.load_targets()[..4], [Target::Auto, Target::Prev, Target::Undo, Target::Slot(1)]);
+        assert!(!s.save_targets().contains(&Target::Prev), "Save never writes it");
+        assert_eq!(chip(Target::Prev), "Previous quit");
+        assert_eq!(note(Target::Prev, Some("2 days ago"), false), "Previous quit · 2 days ago");
     }
 }

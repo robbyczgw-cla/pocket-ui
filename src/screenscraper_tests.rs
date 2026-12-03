@@ -1473,3 +1473,182 @@ fn each_answers_limits_are_taken_once_in_the_order_they_came() {
     // A's run goes on with what it read (its jeuInfos answers are read, not taken in a second time).
     assert_eq!(Ledger::load(&c.data, &quota_of(Some(&player())), now_unix()).unwrap().per_day, 10000, "the newer answer's limit stays");
 }
+
+/// An arcade set is asked for by its set's name (`romnom`) under ScreenScraper's arcade system, never by its zip's CRC
+/// or size (Discord, 0.8.1: an FBNeo rompack got no picture at all; the zip's checksum is the packer's, not the game's).
+#[test]
+fn an_arcade_set_is_asked_for_by_its_set_name_alone() {
+    let c = card("arcade");
+    let games = [c.game("fbneo", "sf2ce.zip", &[1; 64]), c.game("cps2", "ssf2t.zip", &[2; 64]), c.game("mame", "pacman.zip", &[3; 64])];
+    let server = Server::usual();
+    let clock = FakeClock::default();
+    let r = run(&server, &clock, &c, &games, &[Face::Cover], &never);
+    assert_eq!((r.asked, r.found, r.pictures, r.no_checksum), (3, 3, 3, 0));
+    let asked: Vec<Asked> = server.asked().into_iter().filter(|a| a.endpoint == "jeuInfos.php").collect();
+    let said: Vec<(&str, &str)> = asked.iter().map(|a| (a.query["romnom"].as_str(), a.query["systemeid"].as_str())).collect();
+    assert_eq!(said, [("sf2ce.zip", "75"), ("ssf2t.zip", "7"), ("pacman.zip", "75")]);
+    for a in &asked {
+        assert!(!a.query.contains_key("crc") && !a.query.contains_key("romtaille"), "no zip checksum or size: {:?}", a.query);
+        assert_eq!(a.query["romtype"], "rom");
+    }
+    for (sys, rom) in &games {
+        assert!(crate::image::png_size(&path(&c.data, Face::Cover, sys, rom)).is_some());
+    }
+}
+
+#[test]
+fn arcade_files_that_cant_be_found_by_name_cost_no_request() {
+    let c = card("arcade-hopeless");
+    let mut games = vec![
+        c.game("fbneo", "Street Fighter II (World).zip", &[1; 8]),
+        c.game("fbneo", "neogeo.zip", &[1; 8]),
+        c.game("arcade", "sf2ce.chd", &[1; 8]),
+    ];
+    let server = Server::new(|_, _| panic!("no request for these"));
+    let clock = FakeClock::default();
+    let r = run(&server, &clock, &c, &games, &[Face::Cover], &never);
+    assert_eq!((r.no_checksum, r.asked), (3, 0));
+    // With the FBNeo list on the card, a set it doesn't have isn't guessed at either.
+    let table = crate::arcade_names::parse_dat(crate::arcade_names::tests::FBNEO_DAT);
+    assert!(table.contains_key("sf2ce"));
+    crate::rom_id::run_until(&c.data, &[c.game("fbneo", "sf2ce.zip", &[1; 8])], &|_| Some(crate::arcade_names::tests::FBNEO_DAT.into()), false, || false);
+    games.push(c.game("fbneo", "notinlist.zip", &[1; 8]));
+    let r = run(&server, &clock, &c, &games, &[Face::Cover], &never);
+    assert_eq!((r.no_checksum, r.asked), (4, 0));
+}
+
+/// ScreenScraper counts every game it doesn't know against the account's day (`maxrequestskoperday`, 2000 here); used
+/// up, no system gets pictures that day. A big arcade folder it doesn't know by these names must not get there: it stops
+/// after `ARCADE_MISSES` misses, the next run asks none of it, and a cartridge game behind it is still looked up.
+#[test]
+fn a_500_set_arcade_folder_cannot_use_up_the_days_unknown_games() {
+    let c = card("arcade-ko");
+    let mut games: Vec<(String, PathBuf)> = (0..500).map(|i| c.game("fbneo", &format!("set{i:03}.zip"), &[7; 16])).collect();
+    games.push(c.game("gba", "Test Quest (Europe).gba", &[7; 64]));
+    let server = Server::new(|a, _| match a.endpoint.as_str() {
+        "ssuserInfos.php" => Say::Json(200, USER.into()),
+        "jeuInfos.php" if a.query.contains_key("crc") => Say::Json(200, FOUND.into()),
+        "jeuInfos.php" => Say::Status(404),
+        _ => Say::Png,
+    });
+    let clock = FakeClock::default();
+    let r = run(&server, &clock, &c, &games, &[Face::Cover], &never);
+    let by_name = |s: &Server| s.asked().iter().filter(|a| a.endpoint == "jeuInfos.php" && !a.query.contains_key("crc")).count();
+    assert_eq!(by_name(&server), ARCADE_MISSES, "it stops after {ARCADE_MISSES} misses in a row");
+    assert_eq!((r.found, r.pictures, r.ended), (1, 1, Ended::Done), "the cartridge game behind the folder still gets its box");
+    let day = Ledger::load(&c.data, &quota_of(Some(&player())), now_unix()).unwrap();
+    // The account had used 3 before (`ssuserInfos.json`).
+    assert_eq!(day.ko, 3 + ARCADE_MISSES as u32);
+    assert!(day.ko < day.ko_per_day / 2 && day.over.is_none(), "{day:?}");
+    assert_eq!(day_over(&c.data, Some(&player()), now_unix()), None);
+
+    // The next run asks ten more (others than before), then the folder has missed `ARCADE_HOLD` times and found
+    // nothing: no later run asks any of it, and the misses aren't asked again either.
+    let r = run(&server, &clock, &c, &games, &[Face::Cover], &never);
+    assert_eq!((by_name(&server), r.ended), (2 * ARCADE_MISSES, Ended::Done));
+    let names: std::collections::HashSet<String> = server.asked().iter().filter(|a| !a.query.contains_key("crc")).filter_map(|a| a.query.get("romnom").cloned()).collect();
+    assert_eq!(names.len(), 2 * ARCADE_MISSES, "no set asked twice");
+    for _ in 0..3 {
+        let again = Server::new(|a, _| match a.endpoint.as_str() {
+            "ssuserInfos.php" => Say::Json(200, USER.into()),
+            other => panic!("asked {other} {:?}", a.query),
+        });
+        let r = run(&again, &clock, &c, &games, &[Face::Cover], &never);
+        assert_eq!((r.asked, r.ended), (0, Ended::Done));
+    }
+    let day = Ledger::load(&c.data, &quota_of(Some(&player())), now_unix()).unwrap();
+    assert_eq!(day.ko, 3 + ARCADE_HOLD as u32, "500 sets cost {ARCADE_HOLD} of the day's 2000 unknown games");
+
+    // A new pack in the folder (the old sets gone, or the same names as other dumps) is asked for again: the misses of
+    // files that are gone or changed don't hold it.
+    for (_, rom) in games.iter().filter(|(s, _)| s == "fbneo").skip(1) {
+        std::fs::remove_file(rom).unwrap();
+    }
+    let mut pack = vec![c.game("fbneo", "sf2ce.zip", &[1; 16])];
+    std::fs::write(&games[0].1, b"another dump of this set, another size").unwrap();
+    pack.push(games[0].clone());
+    let server = Server::usual();
+    let r = run(&server, &clock, &c, &pack, &[Face::Cover], &never);
+    assert_eq!((r.asked, r.found, r.pictures), (2, 2, 2));
+}
+
+/// A guest's day starts without its limits: the few requests that may go before an answer says them (`PROBES`) are
+/// not spent on arcade guesses, which come back as 404 without any limits (Sol review). One arcade set may go first.
+#[test]
+fn a_guests_first_requests_are_not_spent_on_arcade_guesses() {
+    let c = card("arcade-guest");
+    let mut games: Vec<(String, PathBuf)> = (0..8).map(|i| c.game("fbneo", &format!("set{i:03}.zip"), &[7; 16])).collect();
+    games.push(c.game("gba", "Test Quest (Europe).gba", &[7; 64]));
+    let server = Server::new(|a, _| match a.endpoint.as_str() {
+        "jeuInfos.php" if a.query.contains_key("crc") => Say::Json(200, FOUND.into()),
+        "jeuInfos.php" => Say::Status(404),
+        "ssuserInfos.php" => panic!("a guest has no account to read"),
+        _ => Say::Png,
+    });
+    let clock = FakeClock::default();
+    let r = guest_run(&server, &clock, &c, &games, &[Face::Cover]);
+    let by_name = server.asked().iter().filter(|a| a.endpoint == "jeuInfos.php" && !a.query.contains_key("crc")).count();
+    assert_eq!(by_name, 1, "one guess while the day's limits are unknown");
+    assert_eq!((r.found, r.pictures, r.ended), (1, 1, Ended::Done), "the cartridge game still gets its box");
+}
+
+/// Arcade guesses never take the second half of the day's unknown games: what the account has left is kept for the
+/// games asked for by their checksum.
+#[test]
+fn arcade_guesses_leave_half_of_the_days_unknown_games() {
+    let c = card("arcade-half");
+    let mut games: Vec<(String, PathBuf)> = (0..40).map(|i| c.game("fbneo", &format!("set{i:03}.zip"), &[7; 16])).collect();
+    games.push(c.game("gba", "Test Quest (Europe).gba", &[7; 64]));
+    // The account has used 999 of its 2000 already today.
+    let user = USER.replace("\"requestskotoday\": \"3\"", "\"requestskotoday\": \"999\"");
+    assert_ne!(user, USER);
+    let server = Server::new(move |a, _| match a.endpoint.as_str() {
+        "ssuserInfos.php" => Say::Json(200, user.clone()),
+        "jeuInfos.php" if a.query.contains_key("crc") => Say::Json(200, FOUND.into()),
+        "jeuInfos.php" => Say::Status(404),
+        _ => Say::Png,
+    });
+    let clock = FakeClock::default();
+    let r = run(&server, &clock, &c, &games, &[Face::Cover], &never);
+    let day = Ledger::load(&c.data, &quota_of(Some(&player())), now_unix()).unwrap();
+    assert_eq!(day.ko, 1000, "one miss, then the half is reached");
+    assert_eq!(server.asked().iter().filter(|a| a.endpoint == "jeuInfos.php" && !a.query.contains_key("crc")).count(), 1);
+    assert_eq!(r.no_checksum, 39, "{r:?}");
+    assert_eq!(r.ended, Ended::Done);
+    assert!(server.asked().iter().any(|a| a.endpoint == "jeuInfos.php" && a.query.contains_key("crc")), "the cartridge game is still asked for");
+}
+
+/// An arcade set ScreenScraper knew (in the index) whose picture is still missing: its picture is not asked on a day
+/// the account says is half spent on unknown games, even when this handheld's own count was low (Sol recheck: a
+/// picture's 404 counts as an unknown game too).
+#[test]
+fn a_known_arcade_sets_picture_waits_when_the_account_says_the_day_is_half_spent() {
+    let c = card("arcade-media");
+    let game = c.game("fbneo", "sf2ce.zip", &[1; 16]);
+    let clock = FakeClock::default();
+    // Known from an earlier day, its picture not fetched then.
+    run(&Server::usual(), &clock, &c, std::slice::from_ref(&game), &[Face::BoxBack], &never);
+    let user = USER.replace("\"requestskotoday\": \"3\"", "\"requestskotoday\": \"1999\"");
+    let server = Server::new(move |a, _| match a.endpoint.as_str() {
+        "ssuserInfos.php" => Say::Json(200, user.clone()),
+        other => panic!("asked {other}"),
+    });
+    let r = run(&server, &clock, &c, std::slice::from_ref(&game), &[Face::Cover], &never);
+    assert_eq!((r.pictures, r.ended), (0, Ended::Done));
+    assert_eq!(server.endpoints(), ["ssuserInfos.php"]);
+}
+
+/// A signed-in arcade-only library whose account read failed once (no limits known, a probe spent) is not held back
+/// for the day: the next pass reads the account again and asks (Sol recheck).
+#[test]
+fn a_failed_account_read_doesnt_hold_an_arcade_folder_back_for_the_day() {
+    let c = card("arcade-retry");
+    let game = c.game("fbneo", "sf2ce.zip", &[1; 16]);
+    let clock = FakeClock::default();
+    let silent = Server::new(|_, _| Say::Silent);
+    let r = run(&silent, &clock, &c, std::slice::from_ref(&game), &[Face::Cover], &never);
+    assert_eq!(r.found, 0);
+    let server = Server::usual();
+    let r = run(&server, &clock, &c, std::slice::from_ref(&game), &[Face::Cover], &never);
+    assert_eq!((r.asked, r.found, r.pictures), (1, 1, 1), "{:?}", server.endpoints());
+}

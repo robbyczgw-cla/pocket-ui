@@ -21,6 +21,20 @@ pub(crate) fn grow((x0, y0, x1, y1): Box4, [l, r, t, b]: [f32; 4]) -> Box4 {
     (x0 - l, y0 - t, x1 + r, y1 + b)
 }
 
+/// The glass round the picture, `want` wide on each side [left, right, top, bottom], unless the frame has no room on
+/// both sides of one axis (`bands` under 2 px: the picture meets the panel edge there, as a GBA at exactly 3x across a
+/// 720x720 screen or the DS's stacked screens at the full height). Then no side gets glass and the body meets the
+/// picture all round: glass only above and below (or only beside) the picture reads as a leftover strip of border, not
+/// as a screen (Alex's RG Rotate, 01.12.2026). Every other picture keeps the glass it had.
+pub(crate) fn glass_bands(bands: [f32; 4], want: [f32; 4]) -> [f32; 4] {
+    let [l, r, t, b] = bands;
+    if l.min(r) < 2.0 || t.min(b) < 2.0 {
+        [0.0; 4]
+    } else {
+        want
+    }
+}
+
 /// A corner radius of at most `want`, shrunk where both bands of a corner are narrower, so every
 /// corner of the hole stays inside the rounded plate.
 pub(crate) fn radius(want: f32, [l, r, t, b]: [f32; 4]) -> f32 {
@@ -191,7 +205,7 @@ fn plastic(c: Colourway) -> Plastic {
 pub(crate) fn shell(colour: Colourway, view_w: u32, view_h: u32, game: Rect, px: f32, b: [f32; 4]) -> Option<Bezel> {
     let hb = bands(Style::Handheld, view_w, view_h, game);
     // The lens takes up to 42 % of each side (at most its usual width), the body the rest.
-    let lb: [f32; 4] = std::array::from_fn(|i| hb[i].min(b[i] * 0.42).max(b[i].min(3.0)));
+    let lb = glass_bands(b, std::array::from_fn(|i| hb[i].min(b[i] * 0.42).max(b[i].min(3.0))));
     let mut canvas = Canvas::new(view_w, view_h);
     if let Some(lens) = classic(Style::Handheld, view_w, view_h, game, px, lb) {
         canvas.rgba = lens.rgba;
@@ -301,7 +315,16 @@ pub(crate) fn shell(colour: Colourway, view_w: u32, view_h: u32, game: Rect, px:
         }
         Some((c, cover))
     });
-    Some(canvas.done(game))
+    // Without a lens (`glass_bands`) its red light, painted on the lens otherwise, sits on the body, painted the same
+    // way: steady, not live.
+    let body_sd = move |x: f32, y: f32| sd_round_rect(x, y, body, rb);
+    let led = crate::frames_more::led_on_body(lb, pic.0 + game.w as f32 * 0.045, body, pic, px, &body_sd);
+    let mut b = canvas.done(game);
+    if let Some(spot) = led {
+        b = b.with_led(spot, crate::frame_led::Model::RedFlashes);
+        b.led = None;
+    }
+    Some(b)
 }
 
 // --- CRT --------------------------------------------------------------------------------------------
@@ -318,7 +341,10 @@ pub(crate) fn crt(cabinet: Cabinet, view_w: u32, view_h: u32, game: Rect, px: f3
     let (bx, by) = (b[0].min(b[1]), b[2].min(b[3]));
     // The opening: a superellipse a little larger than the picture, as round as the room allows
     // while every corner of the picture stays inside.
-    let (ax, ay) = (hw + (bx * 0.2).clamp(1.5, 26.0), hh + (by * 0.2).clamp(1.5, 26.0));
+    // Where the picture meets the panel edge on one axis, the tube shows no wider margin on the other either: a strip
+    // of tube glass only above and below the picture reads as leftover border (`glass_bands`).
+    let margin = |m: f32| if bx < 2.0 || by < 2.0 { 1.5 } else { (m * 0.2).clamp(1.5, 26.0) };
+    let (ax, ay) = (hw + margin(bx), hh + margin(by));
     let mut n = 4.0f32;
     while n < 80.0 && (hw / ax).powf(n) + (hh / ay).powf(n) > 0.97 {
         n += 0.5;

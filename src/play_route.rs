@@ -83,6 +83,28 @@ pub fn bundled_core(system: &str) -> Option<&'static str> {
         .as_str()
 }
 
+/// The cores of our own player a system offers by name beside its default (DS's DSperate, armGBA on the Game Boys when the
+/// APK has it): the `own:<core>` values Plays with and Runs on step through.
+pub fn named_choices(system: &str) -> Vec<String> {
+    let mut v = Vec::new();
+    if system == "nds" {
+        v.push("own:dsperate".to_string());
+    }
+    if crate::armgba::is_system(system) && in_lock(crate::armgba::CORE) {
+        v.push(crate::armgba::OWN_CHOICE.to_string());
+    }
+    v
+}
+
+/// The core is one of the APK's (android/cores.lock.json).
+pub fn in_lock(core: &str) -> bool {
+    static CORES: std::sync::OnceLock<serde_json::Value> = std::sync::OnceLock::new();
+    CORES
+        .get_or_init(|| serde_json::from_str(include_str!("../android/cores.lock.json")).unwrap_or_default())["cores"]
+        .as_array()
+        .is_some_and(|cores| cores.iter().any(|c| c["id"].as_str() == Some(core)))
+}
+
 /// The core our own player starts a system with: `bundled_core`, or Gambatte for the Game Boys when Settings says so.
 pub fn own_core(system: &str, gambatte: bool) -> Option<&'static str> {
     if gambatte && matches!(system, "gb" | "gbc") {
@@ -92,21 +114,26 @@ pub fn own_core(system: &str, gambatte: bool) -> Option<&'static str> {
     }
 }
 
-/// Named built-in DS choices share the same preference map as installed apps.
+/// Named built-in choices (DS's two cores, armGBA for the Game Boys) share the same preference map as installed apps.
 pub fn own_choice(value:&str)->bool {
-    value==OWN || matches!(value,"own:dsperate"|"own:melondsds")
+    value==OWN || matches!(value,"own:dsperate"|"own:melondsds") || value==crate::armgba::OWN_CHOICE
 }
 
-pub fn selected_own_core(system:&str,gambatte:bool,game:Option<&str>,console:Option<&str>)->Option<&'static str> {
-    if system=="nds" {
-        let chosen=game.filter(|c|own_choice(c)).or(console);
-        match chosen {
-            Some("own:dsperate")=>return Some("dsperate"),
-            Some("own:melondsds")=>return Some("melondsds"),
-            _=>{},
-        }
+/// The own core a named choice (`own:<core>`) picks for `system`, None for any other value or console.
+pub fn named_own_core(system:&str,value:&str)->Option<&'static str> {
+    match (system,value) {
+        ("nds","own:dsperate")=>Some("dsperate"),
+        ("nds","own:melondsds")=>Some("melondsds"),
+        (s,v) if v==crate::armgba::OWN_CHOICE && crate::armgba::is_system(s)=>Some(crate::armgba::CORE),
+        _=>None,
     }
-    own_core(system,gambatte)
+}
+
+/// The core our own player starts a game with: the game's named choice, else its console's, else `own_core`. armGBA is
+/// never the default (Alex 01.12.2026): only a choice of it starts it.
+pub fn selected_own_core(system:&str,gambatte:bool,game:Option<&str>,console:Option<&str>)->Option<&'static str> {
+    let chosen=game.filter(|c|own_choice(c)).or(console);
+    chosen.and_then(|c|named_own_core(system,c)).or_else(||own_core(system,gambatte))
 }
 
 /// The emulator profile of a system, as `installedApps` asks for it ("psp", "dolphin", "retroarch:mupen64plus_next").
@@ -310,6 +337,37 @@ pub fn json_with_prefs(old: &str, prefs: &Prefs) -> String {
 
 #[cfg(test)]
 mod tests {
+    /// 01.12.2026 (Alex): armGBA is an optional core of the Game Boys on Android too, never the default; a game's own
+    /// choice wins over its console's, and an app chosen for the game still wins over armGBA for the console.
+    #[test]
+    fn armgba_is_a_named_choice_of_the_game_boys_and_never_the_default() {
+        use super::*;
+        assert!(in_lock("armgba"), "the APK carries armGBA (android/cores.lock.json)");
+        for system in ["gba", "gb", "gbc"] {
+            let usual = own_core(system, false).unwrap();
+            assert_ne!(usual, "armgba", "{system}: the usual core stays the default");
+            assert_eq!(bundled_core(system), Some(usual), "{system}");
+            assert_eq!(named_choices(system), ["own:armgba"], "{system}");
+            let phone = Phone { cores: [usual.to_string(), "armgba".into(), "gambatte".into()].into(), ..Default::default() };
+            assert_eq!(phone.way(system, None, None), Way::Own { core: usual.into() }, "{system}");
+            assert_eq!(phone.way(system, None, Some("own:armgba")), Way::Own { core: "armgba".into() }, "{system}");
+            assert_eq!(phone.way(system, Some("own:armgba"), None), Way::Own { core: "armgba".into() }, "{system}");
+            assert_eq!(phone.way(system, Some(OWN), Some("own:armgba")), Way::Own { core: usual.into() }, "{system}: the game keeps the usual core");
+            let apps = vec![PhoneApp { package: "test.gb.app".into(), label: "Installed app".into() }];
+            assert!(chosen_app(true, Some("own:armgba"), Some("test.gb.app"), &apps).is_none(), "{system}");
+        }
+        // With Settings → Game Boy core on Gambatte, armGBA is still the choice where it is chosen.
+        let phone = Phone { cores: ["gambatte".into(), "armgba".into()].into(), gambatte: true, ..Default::default() };
+        assert_eq!(phone.way("gb", None, None), Way::Own { core: "gambatte".into() });
+        assert_eq!(phone.way("gb", None, Some("own:armgba")), Way::Own { core: "armgba".into() });
+        // Other consoles never take it, nor DS's choices the Game Boys'.
+        for system in ["nds", "snes", "psp"] {
+            assert_eq!(named_own_core(system, "own:armgba"), None, "{system}");
+            assert!(!named_choices(system).contains(&"own:armgba".to_string()), "{system}");
+        }
+        assert_eq!(named_own_core("gba", "own:dsperate"), None);
+    }
+
     #[test]
     fn ds_choices_are_shared_by_both_android_views_and_keep_melonds_as_default() {
         use super::*;

@@ -2,7 +2,7 @@
 """Package completeness: every core in a package has the system files it needs to start a game, in that package.
 
   python3 -I scripts/package-complete.py brick   CARD_DIR | card zip | card-update zip | pocket-ui-brick-*.tar.gz
-  python3 -I scripts/package-complete.py android pocket-ui-android.apk
+  python3 -I scripts/package-complete.py android pocket-ui-android.apk [--lock android/cores.lock.json]
   python3 -I scripts/package-complete.py darkos  pocket-ui-darkos-*.zip
   python3 -I scripts/package-complete.py tree    ROOT --cores REL --system REL   (an unpacked image or a device's files)
   python3 -I scripts/package-complete.py rocknix PACKAGE   (install zip, card zip or its pocket-ui-seed.tar.gz, OTA
@@ -22,11 +22,15 @@ the packages. Checks here, per package:
              printed as a device check (not a failure here)
     tree     <ROOT>/<system>/<file>
 - brick: every core es_systems.cfg names is on the card; android: every core assets/cores.json lists is in lib/.
+- android --lock (01.12.2026, armGBA device check: the release kit's core cache had no armGBA): every core the tree's
+  android/cores.lock.json pins (Runs on offers each of them) is in the APK under lib/<the lock's abi>/ (every core is
+  bundled since 0.5.x). assets/cores.json comes from the same cache, so it cannot see a core the cache lacks.
 User-owned BIOS files (PS1, Neo Geo, ...) are not ours to ship and stay out: the app asks the player for them.
 
 rocknix (25.11.2026, AUDIT-071): every ROCKNIX package carries pocket-ui's own emulators beside each copy of the programs
-(ROCKNIX_BUNDLE): hakuX (Xbox), gpSP (H700 GBA), DSperate (DS) and bsnes-hd (Mode 7 HD). hakuX was missing from every
-package from 0.2.1 to 0.7.2 and Xbox went to a crashing xemu without a word; no test looked at the real archives.
+(ROCKNIX_BUNDLE): hakuX (Xbox), gpSP (H700 GBA), DSperate (DS), bsnes-hd (Mode 7 HD) and armGBA (GBA, Game Boy). hakuX
+was missing from every package from 0.2.1 to 0.7.2 and Xbox went to a crashing xemu without a word; no test looked at
+the real archives.
 """
 import io
 import json
@@ -43,12 +47,12 @@ NEEDS = {
     'scummvm': ['scummvm/extra/sky.cpt', 'scummvm/theme/scummmodern.zip'],
 }
 # Cores that start a game with nothing of ours in the system folder: no system data, or a built-in/HLE BIOS
-# (DSperate and melonDS DS FreeBIOS, Flycast and Yabause/YabaSanshiro HLE, PCSX ReARMed HLE; a real BIOS is optional
+# (DSperate and melonDS DS FreeBIOS, armGBA's own GBA BIOS, Flycast and Yabause/YabaSanshiro HLE, PCSX ReARMed HLE; a real BIOS is optional
 # and the player's own). Listed one by one so that a new core lands here only by someone's decision.
 for _core in ('gambatte mgba gpsp nestopia fceumm snes9x bsnes pcsx_rearmed picodrive genesis_plus_gx clownmdemu gearsystem '
               'beetle_ngp mednafen_ngp race beetle_wswan mednafen_wswan beetle_pce_fast mednafen_pce_fast beetle_supergrafx '
               'mednafen_supergrafx beetle_vb mednafen_vb handy stella stella2014 prosystem fbneo mupen64plus_next flycast pokemini '
-              'fake08 tic80 melondsds dsperate dosbox_pure yabause yabasanshiro').split():
+              'fake08 tic80 melondsds dsperate dosbox_pure yabause yabasanshiro armgba').split():
     NEEDS.setdefault(_core, [])
 
 
@@ -133,7 +137,7 @@ def check_brick(pkg):
     return problems, sorted(cores)
 
 
-def check_android(pkg):
+def check_android(pkg, lock=None):
     problems = []
     cores = pkg.cores(r'(lib/[^/]+/)lib([^/]+)_libretro\.so')
     if not cores:
@@ -143,6 +147,15 @@ def check_android(pkg):
         listed = {c['id'] for c in json.loads(pkg.read('assets/cores.json')).get('cores', [])}
         for core in sorted(listed - set(cores)):
             problems.append(f'{core}: assets/cores.json lists it, but the APK has no lib{core}_libretro.so')
+    if lock is not None:
+        # Every core is bundled since 0.5.x (scripts/android/package-cores.py DOWNLOADS is empty): a pinned core must be
+        # in lib/<the lock's abi>/, the only folder the app loads from.
+        pinned = json.loads(Path(lock).read_text())
+        abi = pinned.get('abi', 'arm64-v8a')
+        bundled = {core for core in cores if pkg.files.get(f'lib/{abi}/lib{core}_libretro.so', 0) > 0}
+        for core in sorted({c['id'] for c in pinned['cores']} - bundled):
+            problems.append(f'{core}: {lock} pins it (Runs on offers it), but the APK has no lib/{abi}/lib{core}_libretro.so '
+                            f'(core cache without it?)')
     return problems, sorted(cores)
 
 
@@ -181,6 +194,8 @@ ROCKNIX_BUNDLE = [
     ('cores/dsperate_libretro.so', 'DSperate (DS)'), ('cores/dsperate/source.tar.gz', 'DSperate (DS)'),
     ('cores/bsnes_hd_beta_libretro.so', 'bsnes-hd (Mode 7 HD)'), ('cores/bsnes-hd/source.tar.gz', 'bsnes-hd (Mode 7 HD)'),
     ('cores/bsnes-hd/LICENSE', 'bsnes-hd (Mode 7 HD)'),
+    ('cores/armgba_libretro.so', 'armGBA (GBA, Game Boy)'), ('cores/armgba/source.tar.gz', 'armGBA (GBA, Game Boy)'),
+    ('cores/armgba/LICENSE', 'armGBA (GBA, Game Boy)'),
 ]
 
 
@@ -238,7 +253,7 @@ def main(argv):
         problems, homes = check_rocknix(path)
         for line in problems:
             print('MISSING ' + line)
-        print(f'rocknix {Path(path).name}: ' + ('hakuX, gpSP, DSperate and bsnes-hd beside the programs' if not problems
+        print(f'rocknix {Path(path).name}: ' + ('hakuX, gpSP, DSperate, bsnes-hd and armGBA beside the programs' if not problems
                                                  else f'{len(problems)} gaps') + f' ({len(homes)} program folder(s))')
         return 1 if problems else 0
     pkg = Package(path)
@@ -248,8 +263,17 @@ def main(argv):
             print('package-complete: tree needs --cores REL and --system REL', file=sys.stderr)
             return 2
         problems, cores = check_tree(pkg, opts['--cores'], opts['--system'])
+    elif kind == 'android':
+        opts = dict(zip(args[2::2], args[3::2]))
+        if set(opts) - {'--lock'} or len(args) % 2:
+            print('package-complete: android takes only --lock PATH', file=sys.stderr)
+            return 2
+        if '--lock' in opts and not Path(opts['--lock']).is_file():
+            print(f"package-complete: {opts['--lock']} does not exist", file=sys.stderr)
+            return 2
+        problems, cores = check_android(pkg, opts.get('--lock'))
     else:
-        problems, cores = {'brick': check_brick, 'android': check_android, 'darkos': check_darkos}[kind](pkg)
+        problems, cores = {'brick': check_brick, 'darkos': check_darkos}[kind](pkg)
     for line in problems:
         print('MISSING ' + line)
     print(f'{kind} {Path(path).name}: {len(cores)} cores, ' + ('complete' if not problems else f'{len(problems)} gaps'))

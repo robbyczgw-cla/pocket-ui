@@ -148,6 +148,7 @@ pub fn emulator_name(emu: Emu) -> &'static str {
         Emu::OptionsOnly(crate::standalone::OptionsOnly::Gopher64) => "Gopher64",
         Emu::OptionsOnly(crate::standalone::OptionsOnly::Xemu) => "xemu",
         Emu::OptionsOnly(crate::standalone::OptionsOnly::Dsperate) => "DSperate",
+        Emu::OptionsOnly(crate::standalone::OptionsOnly::Supermodel) => "Supermodel",
     }
 }
 

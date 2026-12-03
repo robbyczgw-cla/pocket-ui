@@ -212,7 +212,7 @@ verified disarm right before its command (`auto_off::disarm_before_power_off`, `
 
 | Step | What |
 |---|---|
-| Where | `Sleep::shut_down_for` (the power menu's Power off, Restart and Restart to boot menu, quick settings, the FIFO's `poweroff`, the low-battery guard, auto-off's switch-off from deep and from light sleep), the safe-mode dialog's Power off (`app_rescue.rs`) and the quick settings' fallback when the app has no shutdown handler (`RealHw::power`). Not Restart pocket-ui: the system stays up and so does the alarm for the next sleep |
+| Where | `Sleep::shut_down_for` (the power menu's Power off, Restart and Restart to boot menu, quick settings, the FIFO's `poweroff`, the low-battery guard, auto-off's switch-off from deep and from light sleep), the safe-mode dialog's Power off (`app_rescue.rs`), the charge screen's switch-off when the charger is unplugged (`app_charge.rs`) and the quick settings' fallback when the app has no shutdown handler (`RealHw::power`). Not Restart pocket-ui: the system stays up and so does the alarm for the next sleep |
 | What | write `0` to `wakealarm`, read it back (empty or `0` = no alarm), read `alarm_IRQ` and `alrm_pending` from `/proc/driver/rtc` when the file exists; up to 3 writes (20 ms apart) until the alarm file is empty and `alarm_IRQ` is not `yes` (`alrm_pending` is only logged: the enable bit is what powers the PMIC on) |
 | Never blocks | a failing write or read is in the log line (`RTC alarm disarm NOT verified (before=… write=failed after=unreadable …); powering off anyway`) and the power off goes on. No RTC at all (the virtual device) reads as `no-rtc` and counts as verified: nothing can be armed |
 | Serialised with the suspend worker | `Rtc` clones share one gate (a mutex held while the alarm is written). The gate is shut at the very start of `shut_down_for` (`Rtc::close`, before the store wait and the game's quit), the disarm follows just before the command. From then `Rtc::set(Some(_))` is refused, a queued deep-sleep worker does not start, and a sequence already going round (asleep again on the charger, a clock set) ends at the top of its next round without arming or suspending (`DeepSteps::shutting_down`); `set(None)` still clears. The quick settings' fallback (`RealHw::power`) does all this for Power off and Restart only, never for Sleep (`systemctl suspend`: the process lives on and the gate would stay shut for good). A power off that fails (`false`, the command not found) opens the gate again, so the next sleep can set its alarm |
@@ -452,12 +452,22 @@ would suspend without saving the game, as the power key would.
 - **A swivel is no lid** (`Model::lid_turns_screen`, the Anbernic RG Rotate, experimental, no card yet): its hall sensor
   ("Hall Swivel" on `gpio-keys-system`) reports `SW_LID` 1 when the screen is swivelled, a normal way to play. The
   inhibitor still covers `handle-lid-switch`, but `on_lid` only logs it: no sleep, no dark screen, no wake. Turning the
-  panel is the system's (the T618 card's `lid-rotate` service sets sway's transform); touch mapping when turned is open.
+  picture is the system's (the T618 card's `lid-rotate` service sets sway's `transform 90` turned, `0` open). The touch
+  panel's raw coordinates do not turn with it, so the pad reader publishes every swivel level to `touch::SWIVEL` (tagged
+  with its source: a retiring reader can't undo its replacement's level) and the touch reader turns each report as
+  `lid-rotate`'s transform for that level ([DEVICES.md](DEVICES.md#touch)).
+- **The level at start.** The kernel reports `SW_LID` only when it changes, so a swivel already turned when a lid reader
+  starts (pocket-ui's start, pocket-core's, a reader reopened after deep sleep) sent nothing. Each reader now reads the
+  level (`EVIOCGSW`, on a second fd of the node opened and closed for it: asked on the reader's own fd, EVIOCGSW drops
+  the switch events queued there, and a lid closed between the open and the question was lost) when it starts and logs it (`pad: source N swivel turned at start`); on the RG Rotate it is passed on
+  as a `Lid` event (`pad::lid_at_start`). A real lid (the Flip 2) closed at start is only logged, it does not sleep.
 
 Tests (`sleep::tests`): closing sleeps by default and turns only the screen off when set so, a second close changes
 nothing, opening wakes; a dark screen goes to deep sleep on closing; right after waking a close still sleeps; without
 the inhibitor nothing happens; the Mini V2's inhibitor stays `handle-power-key`; the RG Rotate's swivel neither sleeps nor darkens. `pad::lid_tests`: the evdev stream
-(`SW_LID` 1, a report, a headphone switch, `SW_LID` 0) reads as closed and opened.
+(`SW_LID` 1, a report, a headphone switch, `SW_LID` 0) reads as closed and opened; a swivel turned before the start is an
+event, a Flip 2 lid closed before the start is not. `touch::tests::the_rg_rotates_touch_follows_the_swivel_at_every_tap`:
+a tap on the turned picture's top left lands there, on the same reading, and back at the top right when opened.
 
 ## Device test plan (Mini V2, 2026-10-22)
 Nobody may suspend the device without a wake timer while unattended. ROCKNIX has no `rtcwake`; use the RTC
@@ -519,8 +529,8 @@ echo 0 >/sys/class/rtc/rtc0/wakealarm; echo +20 >/sys/class/rtc/rtc0/wakealarm; 
     game's. Again in a RetroArch game: dark, the game goes on; Power wakes it.
 14. Hold: Sleep: hold Power ~1 s, let go → sleeps at the release (no menu); the power menu is still in the quick
     settings. Back to the defaults afterwards (Sleep, Power menu).
-15. Power menu: hold Power on the shelf and in a game; the battery at the top right ("NN %" over "About … left", or
-    "Not enough data yet" early after a start), the marks and lines under the entries (in a game "Saves the game…").
+15. Power menu: hold Power on the shelf and in a game; the battery at the top right ("NN %" alone on battery, over "Charging" on
+    the charger; never a time left), the marks and lines under the entries (in a game "Saves the game…").
     **Restart pocket-ui** in a pocket-core game: "Saving…", "Restarting pocket-ui…", the shelf/game back within a few
     seconds, `launcher:` shows a normal restart (no "crashed"), exactly one pocket-ui in `essway.service` afterwards
     (`scripts/verify-device.sh`), and the game opens where it was (`resume.json`).

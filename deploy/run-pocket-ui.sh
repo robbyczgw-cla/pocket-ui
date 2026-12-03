@@ -62,6 +62,8 @@ RESTARTS=${POCKETUI_RESTARTS:-3}
 SAFE_RESTARTS=${POCKETUI_SAFE_RESTARTS:-2}
 RESTART_DELAY=${POCKETUI_RESTART_DELAY:-1}
 STABLE_SECS=${POCKETUI_STABLE_SECS:-120}
+# There while pocket-ui shows only the charge screen (src/charge_screen.rs): such a run proves nothing of the version.
+CHARGE_FILE=${POCKETUI_CHARGE_FILE:-/run/pocket-ui-charge-screen}
 CRASH_RESET_SECS=${POCKETUI_CRASH_RESET_SECS:-600}
 # The black screen guard. Generous: a first start after an update reads the whole library before its first picture.
 FIRST_FRAME_SECS=${POCKETUI_FIRST_FRAME_SECS:-45}
@@ -554,7 +556,8 @@ use_release() {
 }
 
 # Watches a run of pocket-ui (in the background): no picture after FIRST_FRAME_SECS ends it (the black screen guard);
-# a run with a picture that lasts STABLE_SECS makes its version the known good one. $1: --safe in safe mode.
+# a run with a picture that lasts STABLE_SECS makes its version the known good one (not safe mode, not the charge
+# screen: neither runs the shelf). $1: --safe in safe mode.
 watch_run() {
   i=0
   while :; do
@@ -573,7 +576,7 @@ watch_run() {
         return 0
       fi
     elif [ $i -ge "$STABLE_SECS" ]; then
-      if [ "$1" != --safe ] && [ -L current ]; then
+      if [ "$1" != --safe ] && [ ! -e "$CHARGE_FILE" ] && [ -L current ]; then
         cur=$(readlink current)
         if [ "$(readlink known-good 2>/dev/null)" != "$cur" ]; then
           ln -sfn "$cur" known-good && log "${cur#releases/} ran ${STABLE_SECS} s: it is the known good version now"

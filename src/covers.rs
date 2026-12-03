@@ -51,6 +51,9 @@ pub fn playlist(system: &str) -> Option<&'static str> {
         "pokemini" => "Nintendo - Pokemon Mini",
         "ps3" => "Sony - PlayStation 3",
         "neogeo" => "SNK - Neo Geo",
+        // Arcade sets are found by their set's title (`arcade_names`), filed as FBNeo or MAME name them.
+        "arcade" | "fbneo" | "fbn" | "cps1" | "cps2" | "cps3" => "FBNeo - Arcade Games",
+        "mame" => "MAME",
         "neocd" => "SNK - Neo Geo CD",
         "supergrafx" => "NEC - PC Engine SuperGrafx",
         "amiga" => "Commodore - Amiga",
@@ -294,6 +297,27 @@ pub fn best_match<'a>(stem: &str, index: &'a Index) -> Option<&'a str> {
 /// name as [`best_match`] finds it.
 pub fn pick<'a>(stem: &str, identified: Option<&str>, index: &'a Index) -> Option<&'a str> {
     identified.and_then(|name| best_match(name, index)).or_else(|| best_match(stem, index))
+}
+
+/// [`pick`] for an arcade set (`arcade_names`): its title is matched exactly or with only punctuation and (…) tags
+/// apart, never by the looser tries, which would give "Tetris The Grand Master 2 Plus" the box of the game without
+/// "Plus". A wrong cover is worse than none.
+pub fn pick_arcade<'a>(stem: &str, identified: Option<&str>, index: &'a Index) -> Option<&'a str> {
+    identified.and_then(|name| same_name(name, index)).or_else(|| best_match(stem, index))
+}
+
+/// The entry with exactly this name (libretro's `_` for `&*/:` and the like), else the best ranked one whose name is the
+/// same without (…)/[…] tags and punctuation.
+fn same_name<'a>(name: &str, index: &'a Index) -> Option<&'a str> {
+    let wanted: String = name.chars().map(|c| if "&*/:`<>?\\|".contains(c) { '_' } else { c }).collect();
+    if let Some(exact) = index.names.iter().find(|n| **n == wanted) {
+        return Some(exact);
+    }
+    let key = normalize(name);
+    if key.is_empty() {
+        return None;
+    }
+    index.entries().filter(|(_, k)| k.plain == key).min_by_key(|(n, _)| rank(n)).map(|(n, _)| n.as_str())
 }
 
 pub(crate) fn percent_encode(s: &str) -> String {
@@ -592,7 +616,7 @@ pub(crate) fn scrape_from(
     let mut unreachable = false;
     let mut index = None::<crate::game_pictures::Catalog>;
     // The proper names the games' checksums gave (`rom_id`), worked out before the download.
-    let names = crate::rom_id::known(data_dir, games);
+    let names = crate::rom_id::known_for_pictures(data_dir, games);
     for (sys, rom) in todo {
         if stop() {
             break;
@@ -605,7 +629,7 @@ pub(crate) fn scrape_from(
         if stop() { break; }
         if retry_missing || !missing.lines().any(|l| l == stem) {
             let catalog = Catalog::for_playlist(&mut index, remote, list, Kind::Box);
-            match catalog.lookup(remote, stem, names.get(rom).map(String::as_str), &cover_path(data_dir, sys, rom)) {
+            match catalog.lookup(remote, stem, names.get(rom).map(String::as_str), crate::arcade_names::is_arcade(sys), &cover_path(data_dir, sys, rom)) {
                 Lookup::Got => {
                     failures = 0;
                     found += 1;

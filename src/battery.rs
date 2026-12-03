@@ -10,13 +10,14 @@
 //! What the Mini V2 exposes in `/sys/class/power_supply/battery` (checked on the device, 22 Oct 2026):
 //! `capacity` (whole percent), `status`, `voltage_now` (µV), `current_now` (µA), `temp` (0.1 °C),
 //! `charge_full_design` (3 850 000 µAh) and the design voltage limits. There is no `charge_now`,
-//! `energy_now` or `power_now`: the percentage is the only measure of what is left, so the estimate
-//! reads the slope of `capacity`; `current_now` x `voltage_now` is only the instantaneous draw
-//! (noisy; shown, and averaged per system, but never used for the time left).
+//! `energy_now` or `power_now`. The RG556's (checked 30.11.2026) has `current_now` (negative on battery,
+//! −322 mA idle), `current_avg`, `charge_now` and `charge_full_design` (5 000 000 µAh). Where `current_now` and the
+//! battery's size are both there, the time left is the charge left (the percentage of [`full_mah`]) at the draw of the
+//! last minutes, averaged over the minute samples (`battery_estimate::draw_now`); elsewhere the slope of `capacity`.
 
 use std::path::{Path, PathBuf};
 
-use crate::battery_estimate::{Draw, Estimate};
+use crate::battery_estimate::{Basis, Draw, Estimate};
 use crate::gfx::Canvas;
 use crate::system_ctl::{Charge, parse_charge};
 use crate::text::{Face, Text};
@@ -144,6 +145,15 @@ impl Sample {
     }
 }
 
+/// The battery's size in mAh: `charge_full` (what the gauge has learned) or else `charge_full_design`, when it is a
+/// plausible one (`battery_estimate::FULL_MAH`). A file read: the sampler reads it once (`battery_history::full_mah`).
+pub fn full_mah(dir: &Path) -> Option<u32> {
+    ["charge_full", "charge_full_design"].iter().find_map(|name| {
+        let uah = std::fs::read_to_string(dir.join(name)).ok()?.trim().parse::<i64>().ok()?;
+        u32::try_from(uah / 1000).ok().filter(|m| crate::battery_estimate::FULL_MAH.contains(m))
+    })
+}
+
 /// Reads the battery now; None without a battery (the virtual device without its mock).
 pub fn read(dir: &Path, t: u64) -> Option<Sample> {
     let get = |name: &str| std::fs::read_to_string(dir.join(name)).ok().map(|s| s.trim().to_string());
@@ -198,7 +208,8 @@ fn left_phrase(secs: u64) -> String {
 }
 
 /// The headline alone, for a battery that is there: "About 3 h 20 min left", "Full in about 40 min", "Charging",
-/// "Full", "Plugged in", "Not enough data yet" (the Battery page, the power menu).
+/// "Full", "Plugged in", "Not enough data yet". Only the Battery page shows a time: everywhere else (the power menu,
+/// the status corner) shows the percentage alone (Alex, 30.11.2026: an estimate in passing misleads more than it helps).
 pub fn headline(est: Option<&Estimate>) -> String {
     match est {
         Some(Estimate::Left { secs, .. }) => left_phrase(*secs),
@@ -206,7 +217,7 @@ pub fn headline(est: Option<&Estimate>) -> String {
         Some(Estimate::Charging { full_in: None, .. }) => "Charging".into(),
         Some(Estimate::Full) => "Full".into(),
         Some(Estimate::PluggedIn) => "Plugged in".into(),
-        Some(Estimate::NotEnough { .. }) | None => "Not enough data yet".into(),
+        Some(Estimate::NotEnough { .. } | Estimate::Changed) | None => "Not enough data yet".into(),
     }
 }
 
@@ -216,10 +227,12 @@ pub fn describe(now: Option<&Sample>, est: Option<&Estimate>) -> (String, String
         return ("No battery found".into(), "This device doesn't report a battery.".into());
     };
     match est {
-        Some(Estimate::Left { per_hour, secs, over, curve }) => (
+        Some(Estimate::Left { per_hour, secs, over, basis }) => (
             left_phrase(*secs),
             // From the curve the time doesn't follow the points an hour: the gauge's points are unequal (`battery_curve`).
-            if *curve {
+            if let Basis::Draw { ma } = basis {
+                format!("At the current draw of {ma} mA, averaged over the last {} min.", (over / 60).max(1))
+            } else if *basis == Basis::Curve {
                 format!("Based on how this battery drains, measured over the last {} min.", over / 60)
             } else if *per_hour < 1.0 {
                 format!("At the current rate: under 1% an hour, measured over the last {} min.", over / 60)
@@ -234,6 +247,7 @@ pub fn describe(now: Option<&Sample>, est: Option<&Estimate>) -> (String, String
         Some(Estimate::Charging { full_in: None, .. }) => ("Charging".into(), "Time until full needs a few more minutes on the charger.".into()),
         Some(Estimate::Full) => ("Full".into(), "On the charger.".into()),
         Some(Estimate::PluggedIn) => ("Plugged in".into(), "On the charger, not charging at the moment.".into()),
+        Some(Estimate::Changed) => ("Not enough data yet".into(), "The draw just changed. The time left follows once it is steady.".into()),
         Some(Estimate::NotEnough { have }) => (
             "Not enough data yet".into(),
             if s.plugged() {
@@ -546,7 +560,7 @@ mod tests {
                 per_hour: 15.0,
                 secs: 3 * 3600 + 20 * 60,
                 over: 2400,
-                curve: false,
+                basis: crate::battery_estimate::Basis::Slope,
             }),
         );
         assert_eq!(h, "About 3 h 20 min left");
@@ -557,11 +571,11 @@ mod tests {
                 per_hour: 1.5,
                 secs: 40 * 3600,
                 over: 2400,
-                curve: false,
+                basis: crate::battery_estimate::Basis::Slope,
             }),
         );
         assert_eq!(h, "More than a day left");
-        let (_, sub) = describe(Some(&now), Some(&Estimate::Left { per_hour: 30.0, secs: 6 * 3600, over: 2400, curve: true }));
+        let (_, sub) = describe(Some(&now), Some(&Estimate::Left { per_hour: 30.0, secs: 6 * 3600, over: 2400, basis: crate::battery_estimate::Basis::Curve }));
         assert_eq!(sub, "Based on how this battery drains, measured over the last 40 min.", "no rate that doesn't add up");
         let (h, sub) = describe(
             Some(&s(100, 50, true)),
@@ -576,6 +590,36 @@ mod tests {
         assert_eq!(h, "Not enough data yet");
         assert!(sub.contains("20 min") && sub.contains("10 min so far"), "{sub}");
         assert_eq!(describe(None, None).0, "No battery found");
+        // From the draw: "about" in the headline, the draw it is based on under it.
+        let (h, sub) = describe(Some(&now), Some(&Estimate::Left { per_hour: 17.0, secs: 90 * 60, over: 600, basis: Basis::Draw { ma: 850 } }));
+        assert_eq!(h, "About 1 h 30 min left");
+        assert_eq!(sub, "At the current draw of 850 mA, averaged over the last 10 min.");
+        // The draw just changed: a clear line, no hours.
+        let (h, sub) = describe(Some(&now), Some(&Estimate::Changed));
+        assert_eq!(h, "Not enough data yet");
+        assert!(sub.contains("draw just changed"), "{sub}");
+        // Every state has words in both lines, never a blank.
+        for est in [None, Some(Estimate::Changed), Some(Estimate::NotEnough { have: 0 }), Some(Estimate::Full), Some(Estimate::PluggedIn)] {
+            let (h, sub) = describe(Some(&now), est.as_ref());
+            assert!(!h.trim().is_empty() && !sub.trim().is_empty(), "{est:?}");
+        }
+    }
+
+    /// The battery's size: what the gauge learned first, else the design; none for a missing, empty or garbage file.
+    #[test]
+    fn the_batterys_size_comes_from_the_gauge_when_it_is_a_real_one() {
+        let dir = TestDir::new("battery-size");
+        assert_eq!(full_mah(&dir), None, "no files");
+        std::fs::write(dir.join("charge_full_design"), "5000000\n").unwrap();
+        assert_eq!(full_mah(&dir), Some(5000), "the RG556's design size");
+        std::fs::write(dir.join("charge_full"), "4730000\n").unwrap();
+        assert_eq!(full_mah(&dir), Some(4730), "what it learned");
+        for garbage in ["", "abc", "-1", "0", "120000000"] {
+            std::fs::write(dir.join("charge_full"), garbage).unwrap();
+            assert_eq!(full_mah(&dir), Some(5000), "charge_full {garbage:?}: the design size");
+        }
+        std::fs::write(dir.join("charge_full_design"), "0").unwrap();
+        assert_eq!(full_mah(&dir), None, "no plausible size");
     }
 
     /// The Mini V2 on the charger, charging stopped early: the kernel says "Full" at 58 %. Every place that shows the
@@ -589,9 +633,10 @@ mod tests {
         assert!(now.held() && now.plugged() && !now.charging, "{now:?}");
         let est = crate::battery_estimate::estimate(&[now], now.t);
         assert_eq!(est, Some(Estimate::PluggedIn));
-        assert_eq!(headline(est.as_ref()), "Plugged in", "the Battery page and the power menu");
+        assert_eq!(headline(est.as_ref()), "Plugged in", "the Battery page");
         assert_eq!(describe(Some(&now), est.as_ref()), ("Plugged in".to_string(), "On the charger, not charging at the moment.".to_string()));
-        assert_eq!(crate::power_menu::battery_line(Some(58), true, est.as_ref()).time, "Plugged in");
+        let corner = crate::status_corner::parse_battery(Some("58"), Some("Full")).unwrap();
+        assert_eq!(crate::power_menu::battery_line(Some(corner)).time, "", "the power menu: the level, never \"Charging\"");
         let qs = crate::system_ctl::Battery { percent: 58, charge: crate::system_ctl::parse_charge("Full") };
         assert_eq!(qs.label(), "58%, plugged in");
         let corner = crate::status_corner::parse_battery(Some("58"), Some("Full")).unwrap();
@@ -626,6 +671,44 @@ mod tests {
         let qs = crate::system_ctl::Battery { percent: 40, charge: crate::system_ctl::parse_charge("Not charging") };
         assert_eq!(qs.label(), "40%, plugged in", "quick settings");
         assert!(crate::low_battery::read(&dir).unwrap().external_power, "the low-battery guard read it so already");
+    }
+
+    /// The RG Rotate (beebono's ROCKNIX-T618) says "Not charging" on battery too: at 76 % it drew 233 mA with the cable
+    /// out (01.12.2026), and its two charger supplies, the AW32257 (`aw32257-0`) and the USB-C port (`tcpm-source-psy-…`),
+    /// both read `online` 0. That is the battery, with a time left, not "Plugged in"; with the port online it is the charger.
+    /// The supplies are the device's own (device-ro2.txt of that day); a peripheral's battery (a DualSense, `ps-controller-battery-<its address>`,
+    /// "Full") is not the handheld's.
+    #[test]
+    fn the_rg_rotates_not_charging_with_its_chargers_offline_is_the_battery() {
+        let root = TestDir::new("battery-rotate-not-charging");
+        let supply = |name: &str, files: &[(&str, &str)]| {
+            let d = root.join(name);
+            std::fs::create_dir_all(&d).unwrap();
+            for (f, v) in files {
+                std::fs::write(d.join(f), format!("{v}\n")).unwrap();
+            }
+            d
+        };
+        let dir = supply("battery", &[("type", "Battery"), ("capacity", "76"), ("status", "Not charging"), ("voltage_now", "3954000"), ("current_now", "-233000"), ("charge_full_design", "1900000")]);
+        supply("aw32257-0", &[("type", "USB"), ("online", "0"), ("status", "Not charging")]);
+        let port = supply("tcpm-source-psy-sc2730-pd.6.auto", &[("type", "USB"), ("online", "0")]);
+        supply("ps-controller-battery-test", &[("type", "Battery"), ("scope", "Device"), ("status", "Full")]);
+
+        assert_eq!(read_charge(&dir), Charge::Discharging);
+        let s = read(&dir, 1_000_000).unwrap();
+        assert!(!s.plugged() && s.ma == -233, "{s:?}");
+        // Half an hour of these samples: a time left from the draw against the charge left (76 % of 1900 mAh at 233 mA,
+        // about 6 h 10 min), as the Battery page computes it with the gauge's size.
+        let history: Vec<Sample> = (0..=30).map(|m| Sample { t: 1_000_000 + m * 60, ..s }).collect();
+        let gauge = crate::battery_estimate::Gauge { full_mah: full_mah(&dir), sleep_tag: None };
+        assert_eq!(gauge.full_mah, Some(1900));
+        let est = crate::battery_estimate::estimate_full(&history, history.last().unwrap().t, None, gauge);
+        let Some(Estimate::Left { secs, basis: Basis::Draw { ma }, .. }) = est else { panic!("a time left from the draw: {est:?}") };
+        assert!((5.5..=7.0).contains(&(secs as f32 / 3600.0)) && (200..=260).contains(&ma), "{secs} s at {ma} mA");
+        assert!(!crate::low_battery::read(&dir).unwrap().external_power, "the low-battery guard watches it");
+
+        std::fs::write(port.join("online"), "1\n").unwrap();
+        assert_eq!(read_charge(&dir), Charge::Full, "the cable in: plugged in, not charging");
     }
 
     #[test]

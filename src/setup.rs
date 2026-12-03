@@ -721,6 +721,16 @@ pub struct Setup {
     android_page: Option<&'static str>,
     /// The level "How cozy should it be?" was left with, once (`take_cozy`).
     cozy_chosen: Option<crate::cozy_level::CozyLevel>,
+    /// The rerun's Wi-Fi page keeps its selection on Continue while Wi-Fi is off (`pin_continue`).
+    wifi_pin: bool,
+    /// The pin is B's from "Your games" (`back_from_games`): it holds Continue with the radio on too.
+    wifi_back: bool,
+    /// The Wi-Fi page was left from its Continue row (`leave_wifi`): B from "Your games" comes back onto it.
+    wifi_left_continue: bool,
+    /// "How cozy should it be?" opened on a mix of the player's own: its "As now" row is there (`enter_cozy`).
+    cozy_as_now: bool,
+    /// The row it opened on: A there changes nothing.
+    cozy_start: usize,
     /// Settings › Look › Lived-in shelf as the app has it (`with_lived_in`): the cozy page opens on the level it stands at.
     lived_in: bool,
 }
@@ -1318,6 +1328,10 @@ impl Setup {
                     n => format!("{n} games"),
                 };
                 let line = text.fit(Face::Body, 24, &format!("{}, {count}", sys.folder), w);
+                // Everything under the name goes down by what its letters need where they would meet the name's (hanzi,
+                // hangul and kana under "Game Boy" on the square's page at Large text; 0 elsewhere, `Text::lower_under`).
+                let (shown_name, shown_line) = (text.translated(&name).to_string(), text.translated(&line).to_string());
+                let top = top + text.lower_under((Face::Title, 37, &shown_name), (Face::Body, 24, &shown_line), 36);
                 text.draw(c, Face::Body, 24, x, top + 86, pal().dust, &line);
                 let (exts, bios) = systems_grid::details(sys, &crate::hostsys::bios_dir());
                 text.draw(c, Face::Body, 24, x, top + 124, pal().dust, "Files");
@@ -1333,30 +1347,44 @@ impl Setup {
                 };
                 // Above the hint bar: on a 768-line screen (the Brick) the third line of an unknown BIOS ran under "From your phone".
                 let bar = crate::kit::hint_bar_top(c.h) - 8;
-                let room = |y: i32| ((bar - y) / 32 + 1).max(1) as usize;
-                let bios_lines = text.wrap_prose_at_most(Face::Body, 24, &line, w - label_w, room(top + 160).min(3));
+                let room = |y: i32, step: i32| ((bar - y) / step + 1).max(1) as usize;
+                let mut bios_lines = text.wrap_prose_at_most(Face::Body, 24, &line, w - label_w, room(top + 160, 32).min(3));
+                // 32 apart, more where the lines' letters would meet (`Text::line_step`); the room counted again at that step.
+                let step = text.line_step(Face::Body, 24, &bios_lines, 32);
+                if bios_lines.len() > room(top + 160, step) {
+                    bios_lines = text.wrap_prose_at_most(Face::Body, 24, &line, w - label_w, room(top + 160, step).min(3));
+                }
                 for (i, l) in bios_lines.iter().enumerate() {
-                    text.draw(c, Face::Body, 24, x + label_w, top + 160 + i as i32 * 32, color, l);
+                    text.draw(c, Face::Body, 24, x + label_w, top + 160 + i as i32 * step, color, l);
                 }
                 // One plain caution where the handheld runs the system but not every game of it smoothly.
                 if let Some(note) = crate::system_notes::note(&sys.id) {
-                    let y = top + 160 + bios_lines.len() as i32 * 32 + 14;
+                    let y = top + 160 + bios_lines.len() as i32 * step + 14;
                     if y < bar {
-                        for (i, l) in text.wrap_prose_at_most(Face::Body, 24, note, w, room(y).min(2)).iter().enumerate() {
-                            text.draw(c, Face::Body, 24, x, y + i as i32 * 32, pal().dust, l);
+                        let lines = text.wrap_prose_at_most(Face::Body, 24, note, w, room(y, 32).min(2));
+                        let step = text.line_step(Face::Body, 24, &lines, 32);
+                        for (i, l) in lines.iter().enumerate().filter(|(i, _)| *i == 0 || y + *i as i32 * step < bar) {
+                            text.draw(c, Face::Body, 24, x, y + i as i32 * step, pal().dust, l);
                         }
                     }
                 }
             }
             Some(Tile::More) => {
-                text.draw(c, Face::Title, 37, x, top + 50, pal().chalk, if grid.expanded { "Fewer systems" } else { "All systems" });
+                let title = if grid.expanded { "Fewer systems" } else { "All systems" };
+                text.draw(c, Face::Title, 37, x, top + 50, pal().chalk, title);
                 let about = if grid.expanded {
                     "Press A to collapse back to popular systems and ones with games."
                 } else {
                     "Every system ROCKNIX supports, each with its own folder in roms."
                 };
-                for (i, l) in text.wrap_prose(Face::Body, 24, about, w).iter().take(3).enumerate() {
-                    text.draw(c, Face::Body, 24, x, top + 86 + i as i32 * 32, pal().dust, l);
+                let lines: Vec<String> = text.wrap_prose(Face::Body, 24, about, w).into_iter().take(3).collect();
+                // Under the title and apart by what the letters need where they would meet (`Text::lower_under`,
+                // `Text::line_step`; 36 and 32 elsewhere).
+                let shown = text.translated(title).to_string();
+                let lower = lines.first().map_or(0, |l| text.lower_under((Face::Title, 37, &shown), (Face::Body, 24, l), 36));
+                let step = text.line_step(Face::Body, 24, &lines, 32);
+                for (i, l) in lines.iter().enumerate() {
+                    text.draw(c, Face::Body, 24, x, top + 86 + lower + i as i32 * step, pal().dust, l);
                 }
             }
             None => {}
@@ -1390,10 +1418,17 @@ impl Setup {
                 None if self.only.is_none() && crate::card_health::games_drive() => GAMES_DRIVE_FIRST_WAY,
                 None => offline_way_here(&d).1,
             };
-            // Above the hint bar ("estas carpetas." ran into it at Large text on 768 lines, the Brick).
-            let room = (((crate::kit::hint_bar_top(c.h) - 8 - (top + 92)) / 32 + 1).max(1) as usize).min(4);
-            for (i, l) in text.wrap_prose_at_most(Face::Body, 24, about, w, room).iter().enumerate() {
-                text.draw(c, Face::Body, 24, x, top + 92 + i as i32 * 32, pal().dust, l);
+            // Above the hint bar ("estas carpetas." ran into it at Large text on 768 lines, the Brick). 32 apart, more where
+            // the lines' letters would meet (`Text::line_step`: Vietnamese marks on the square's page at Large text); the
+            // room is counted again at that step.
+            let room = |step: i32| (((crate::kit::hint_bar_top(c.h) - 8 - (top + 92)) / step + 1).max(1) as usize).min(4);
+            let mut lines = text.wrap_prose_at_most(Face::Body, 24, about, w, room(32));
+            let step = text.line_step(Face::Body, 24, &lines, 32);
+            if step > 32 && lines.len() > room(step) {
+                lines = text.wrap_prose_at_most(Face::Body, 24, about, w, room(step));
+            }
+            for (i, l) in lines.iter().enumerate() {
+                text.draw(c, Face::Body, 24, x, top + 92 + i as i32 * step, pal().dust, l);
             }
             return;
         };
@@ -1959,6 +1994,11 @@ impl Setup {
             android_folders_taken: Vec::new(),
             android_page: None,
             cozy_chosen: None,
+            wifi_pin: false,
+            wifi_back: false,
+            wifi_left_continue: false,
+            cozy_as_now: false,
+            cozy_start: 1,
             lived_in: false,
             text_size_chosen: None,
             animations: None,
@@ -2906,6 +2946,7 @@ impl Setup {
     pub fn on_event(&mut self, ev: SetupEvent) {
         self.take_event(ev);
         self.keep_watch();
+        self.pin_continue();
     }
 
     fn take_event(&mut self, ev: SetupEvent) {
@@ -3202,7 +3243,9 @@ impl Setup {
                     Ok(()) if installing && needs_files.is_some() => (format!("{title} is installed. It needs your game files before it can start."), false),
                     Ok(()) if installing => (format!("{title} is installed. Find it under Ports."), false),
                     Ok(()) => (format!("{title} was removed."), false),
-                    Err(e) => (format!("{title}: {e}"), true),
+                    // The reason is a whole line of the table ("Download didn't finish. …"); after "{title}: " the
+                    // painter can't find it any more, so it is translated before it is put together.
+                    Err(e) => (format!("{title}: {}", crate::i18n::tr(e)), true),
                 });
                 // A port that can't run here was listed only to be removed: once it is, it leaves the list.
                 if result.is_ok() && !installing && self.ports.iter().any(|p| p.name == name && p.remove_only) {
@@ -3616,6 +3659,7 @@ impl Setup {
         if self.only.is_none() {
             // Asked for to connect: the networks first, not the Continue row it may have been left on.
             self.sel = 0;
+            self.wifi_pin = false;
             self.enter_wifi();
         } else {
             let page = matches!(self.step, Step::Phone(_));
@@ -3658,6 +3702,7 @@ impl Setup {
 
     /// A tap on a tile of the row of ways moves the selection there by `n` (0: the one that is, now with the focus).
     pub fn ways_steps(&mut self, n: i32) {
+        self.wifi_pin = false;
         if let Step::Extras { sel } = &mut self.step {
             *sel = (*sel as i32 + n).clamp(0, extras_rows() as i32 - 1) as usize;
             return;
@@ -4022,7 +4067,50 @@ impl Setup {
             self.enter_zone();
         } else {
             self.enter_wifi();
+            // The first start run again with Wi-Fi switched off starts on Continue, and stays there while rows come and go
+            // until the player moves: A keeps Wi-Fi off (the owner, 02.12.2026: A pressed through a rerun never changes
+            // what is set). "Wi-Fi is off" stays the first row; a new device still starts on it.
+            self.wifi_pin = self.again;
+            self.wifi_back = false;
+            self.pin_continue();
             self.guess_zone();
+        }
+    }
+
+    /// B on "Your games": the page before, on the row it was left on ("Continue offline"). The rerun's pin on Continue
+    /// (`after_welcome`) is for the way in from the welcome only: with the radio on it put the selection back on the
+    /// first network row (nav explorer 02.12.2026, RG DS Plus).
+    /// Left on Continue, it stays on Continue while a new scan adds or drops networks above it, until the player moves
+    /// (Sol 02.12.2026: an index alone landed on Scan again once a network came).
+    fn back_from_games(&mut self) {
+        let sel = self.sel;
+        let on_continue = self.wifi_left_continue;
+        self.after_welcome();
+        if matches!(self.step, Step::Wifi) {
+            self.wifi_pin = on_continue;
+            self.wifi_back = on_continue;
+            self.sel = sel;
+            self.pin_continue();
+        }
+    }
+
+    /// While the rerun's Wi-Fi page keeps its selection on Continue (`wifi_pin`): there with the radio off, whatever rows
+    /// came (a time zone row, a sign-in row); the radio on (a wish that was on brings it up), the networks first as on any
+    /// first start, and the pin is over. A press or a tap ends it too.
+    fn pin_continue(&mut self) {
+        if !self.wifi_pin || !matches!(self.step, Step::Wifi) {
+            return;
+        }
+        // B from "Your games" back onto Continue: the last row, whatever the radio and the scan bring.
+        if self.wifi_back {
+            self.sel = self.wifi_rows().saturating_sub(1);
+            return;
+        }
+        if self.radio.is_off() && !self.no_radio() {
+            self.sel = self.wifi_rows().saturating_sub(1);
+        } else if self.radio.is_on() {
+            self.wifi_pin = false;
+            self.sel = 0;
         }
     }
 
@@ -4030,6 +4118,8 @@ impl Setup {
     /// it) and the games come next; an unsure one opens the time zone step, which can be skipped.
     /// Sent here from the phone page: back to it instead (`back_to_phone`). The time zone is asked once only.
     fn leave_wifi(&mut self) {
+        // Noted now: a scan while "Your games" is open may move the rows under the index (Sol 02.12.2026).
+        self.wifi_left_continue = self.wifi_tail_at(self.sel.checked_sub(self.lead())) == Some(WifiRow::Continue);
         if std::mem::take(&mut self.wifi_for_phone) {
             self.back_to_phone();
             return;
@@ -4115,8 +4205,15 @@ impl Setup {
         if self.handheld_rows().is_empty() {
             self.enter_look();
         } else {
-            self.step = Step::Handheld { sel: 0 };
+            self.step = Step::Handheld { sel: self.handheld_first_row() };
         }
+    }
+
+    /// The row "Your handheld" opens on: the Home app on a first start, Next when it runs again from Settings, so
+    /// clicking through with A changes nothing there (A on the Home app row brings up Android's Home question).
+    fn handheld_first_row(&self) -> usize {
+        let rows = self.handheld_rows();
+        if self.again { rows.iter().position(|r| *r == HandheldRow::Continue).unwrap_or(0) } else { 0 }
     }
 
     /// The rows of "Your handheld": the Home app where the app has it, then Continue; none without the Home app (the
@@ -4158,12 +4255,14 @@ impl Setup {
         self.step = Step::Look;
     }
 
-    /// "How cozy should it be?", on the level the switches stand at now (Cozy on a new device, `CozyLevel::start`).
+    /// "How cozy should it be?", on the level the switches stand at now (Cozy on a new device); a mix of the player's own
+    /// adds "As now" and opens there, so A as the page opens never overwrites a setting (`CozyLevel::start_row`).
     fn enter_cozy(&mut self) {
         use crate::cozy_level::{Cozy, CozyLevel};
         let now = Cozy { animations: self.animations_shown(), lived_in: self.lived_in, extras: crate::cozy_extras::get() };
-        let sel = CozyLevel::ALL.iter().position(|l| *l == CozyLevel::start(&now)).unwrap_or(1);
-        self.step = Step::Cozy { sel };
+        self.cozy_as_now = CozyLevel::of(&now).is_none();
+        self.cozy_start = CozyLevel::start_row(&now);
+        self.step = Step::Cozy { sel: self.cozy_start };
     }
 
     /// The level the first start was finished with on "How cozy should it be?", once: the app sets its switches and keeps
@@ -4256,6 +4355,8 @@ impl Setup {
     /// Makes `zone` the system's zone (nothing to do when it already is). False, with the reason on screen, when refused.
     fn set_zone(&mut self, zone: &str) -> bool {
         if self.hw.timezone().as_deref() == Some(zone) {
+            // Nothing to set, but taken: noted as chosen (a fresh card's New York picked on purpose stays after a restart).
+            self.hw.keep_zone_as_chosen();
             return true;
         }
         match self.hw.set_timezone(zone) {
@@ -4387,8 +4488,13 @@ impl Setup {
             self.zone_back();
             return;
         }
-        // Nothing guessed to keep: the clock stays as the system has it, said as unconfirmed when that is UTC.
+        // Nothing guessed to keep: the clock stays as the system has it, said as unconfirmed when that is UTC. A zone
+        // nobody chose (a fresh ROCKNIX card's New York) is no answer either: UTC, as the step showed.
         self.zone_utc = matches!(&self.step, Step::Zone(z) if matches!(z.guess, Guess::Utc));
+        // A refusal is on screen; skipping goes on all the same.
+        if self.zone_utc && matches!(&self.step, Step::Zone(z) if !z.loading) {
+            self.set_zone("UTC");
+        }
         self.after_zone();
     }
 
@@ -4396,12 +4502,15 @@ impl Setup {
     fn leave_zone(&mut self, pick: Option<String>) {
         let Step::Zone(z) = &self.step else { return };
         let chosen = pick.is_some();
+        let unconfirmed = pick.is_none() && matches!(z.guess, Guess::Utc);
         let want = pick.or_else(|| match &z.guess {
-            // No guess to keep: UTC (or a whole country) leaves the zone as it is.
-            Guess::Utc | Guess::Several { .. } => None,
+            // "Keep UTC": the clock goes on UTC, also from a zone nobody chose (a fresh ROCKNIX card's New York).
+            Guess::Utc if !z.loading => Some("UTC".to_string()),
+            Guess::Utc => None,
+            // A whole country leaves the zone as it is.
+            Guess::Several { .. } => None,
             g => g.zone().map(String::from),
         });
-        let unconfirmed = want.is_none() && matches!(z.guess, Guess::Utc);
         if want.as_ref().is_none_or(|zone| self.set_zone(zone)) {
             self.zone_utc = unconfirmed;
             // Chosen in a list, or on the Wi-Fi page's row: kept, a guess after a later connection leaves it alone.
@@ -4492,6 +4601,10 @@ impl Setup {
     }
 
     pub fn press(&mut self, b: Button) -> bool {
+        // The player moves on the Wi-Fi page: the rerun's selection on Continue is theirs now (`pin_continue`).
+        if matches!(self.step, Step::Wifi) {
+            self.wifi_pin = false;
+        }
         if b == Button::Start && !self.pictures_painted && self.on_pictures_page() {
             return false;
         }
@@ -4600,11 +4713,11 @@ impl Setup {
                 true
             }
             Step::Found { .. } => {
-                self.after_welcome();
+                self.back_from_games();
                 true
             }
             Step::Look if !self.handheld_rows().is_empty() => {
-                self.step = Step::Handheld { sel: 0 };
+                self.step = Step::Handheld { sel: self.handheld_first_row() };
                 true
             }
             Step::Look | Step::Handheld { .. } => {
@@ -4803,9 +4916,12 @@ impl Setup {
             // START: ends it with the switches as they are, `press_first_start`).
             Step::Cozy { sel } => match b {
                 Button::Up => *sel = sel.saturating_sub(1),
-                Button::Down => *sel = (*sel + 1).min(crate::cozy_level::CozyLevel::ALL.len() - 1),
+                Button::Down => *sel = (*sel + 1).min(crate::cozy_level::CozyLevel::ALL.len() - usize::from(!self.cozy_as_now)),
+                // A level: taken for all the cozy switches. The row the page opened on (the level the switches stand at, or
+                // "As now"): every switch as it is, as START does; taking the level again would still reset a choice
+                // within it, such as Playful cases set On on its own (Sol 02.12.2026).
                 Button::East => {
-                    self.cozy_chosen = Some(crate::cozy_level::CozyLevel::ALL[*sel]);
+                    self.cozy_chosen = if *sel == self.cozy_start { None } else { crate::cozy_level::CozyLevel::ALL.get(*sel).copied() };
                     return true;
                 }
                 _ => {}
@@ -5042,6 +5158,7 @@ impl Setup {
                 // No Wi-Fi: the first start goes back to its Wi-Fi step; from Settings the app opens Wi-Fi.
                 crate::phone_upload_page::Action::Wifi if self.only.is_none() => {
                     self.wifi_for_phone = true;
+                    self.wifi_pin = false;
                     // To connect: the networks first, not the Continue row Wi-Fi was left on.
                     self.sel = 0;
                     self.step = Step::Wifi;
@@ -5281,7 +5398,7 @@ impl Setup {
             }
             Step::Cozy { sel } => {
                 // Its rows take a finger as Your games' rows do (`row_taps`): a tap selects a level, a second takes it.
-                let hits = crate::cozy_level::paint(c, text, *sel);
+                let hits = crate::cozy_level::paint(c, text, *sel, self.cozy_as_now);
                 let mut touch = self.stage_touch.borrow_mut();
                 for &(area, i) in &hits.choices {
                     touch.row(area, i);
@@ -5625,16 +5742,22 @@ impl Setup {
         self.android_page.take()
     }
 
-    /// Android: the BIOS the systems found still want, as lines naming the ROMs folders' `bios`.
+    /// Android: the BIOS the systems found still want, as lines naming the ROMs folders' `bios`; then a chosen app that
+    /// isn't installed (`android_first_start::missing_choices`: the choice is kept, never replaced by Continue).
     fn android_bios_lines(&self) -> Vec<(bool, String)> {
         if !crate::device::android_profile() {
             return Vec::new();
         }
         let names = crate::android_first_start::facts().map(|f| f.bios).unwrap_or_default();
-        crate::android_first_start::missing_bios(&self.android_systems(), |s| crate::android_first_start::bios_among(s, names.iter().map(String::as_str)))
+        let mut lines: Vec<(bool, String)> = crate::android_first_start::missing_bios(&self.android_systems(), |s| crate::android_first_start::bios_among(s, names.iter().map(String::as_str)))
             .into_iter()
             .map(|n| (n.required, n.line(false).to_string()))
-            .collect()
+            .collect();
+        if let Some(phone) = crate::play_route::phone() {
+            let missing = crate::android_first_start::missing_choices(&phone, &crate::play_route::prefs().plays_with, &self.android_systems());
+            lines.extend(missing.into_iter().map(|(_, line)| (false, line)));
+        }
+        lines
     }
 
     /// Android: the BIOS lines of "Your games" from `y` down at most, one sentence each (two lines when it must wrap), a
@@ -6209,9 +6332,12 @@ impl Setup {
             let mut sy = y + 30;
             for (n, step) in [CARD_PORTS_STEP_1, CARD_PORTS_STEP_2, place].iter().enumerate() {
                 text.draw(c, Face::Title, 30, MARGIN, sy, pal().chalk, &format!("{}", n + 1));
-                for l in text.wrap_prose(Face::Body, 26, step, c.w - 2 * MARGIN - 50) {
+                let lines = text.wrap_prose(Face::Body, 26, step, c.w - 2 * MARGIN - 50);
+                // 36 apart, more where the lines' letters would meet (`Text::line_step`: the square's page at Large).
+                let line_step = text.line_step(Face::Body, 26, &lines, 36);
+                for l in lines {
                     text.draw(c, Face::Body, 26, MARGIN + 50, sy, pal().dust, &l);
-                    sy += 36;
+                    sy += line_step;
                 }
                 sy += 14;
             }
@@ -6473,6 +6599,9 @@ impl Setup {
     /// The first start again, from Settings › Help & tools: B on the welcome goes back to Settings.
     pub fn again(mut self) -> Self {
         self.again = true;
+        // Android's "Use the emulator apps found" starts Off: A through "Your games" assigns no app that came since (the
+        // player switches it on to take them). A first start keeps it On.
+        self.android_apps = false;
         self
     }
 
@@ -6821,6 +6950,8 @@ impl Setup {
             _ if self.switching == Some(true) => (format!("Turning Wi-Fi on{dots}"), pal().dust),
             _ if self.switching == Some(false) => (format!("Turning Wi-Fi off{dots}"), pal().dust),
             (Some((msg, true)), _) => (msg.clone(), pal().alert),
+            // Off, the selection elsewhere (a rerun starts on Continue): A there doesn't turn it on, so the line doesn't say so.
+            _ if self.radio.is_off() && self.lead() > 0 && self.sel >= self.lead() && !self.no_radio() => ("Wi-Fi is off.".into(), pal().dust),
             _ if self.radio.is_off() => ("Wi-Fi is off. Press A to turn it on.".into(), pal().dust),
             _ if self.advance_pending.is_some() => (format!("Connected to {}", self.advance_pending.as_deref().unwrap_or("")), pal().chalk),
             _ if self.confirming().is_some() => {
@@ -7119,15 +7250,16 @@ fn paint_keyboard(c: &mut Canvas, text: &mut Text, kb: &Keyboard) {
     paint_keyboard_with(c, text, kb, "Connect");
 }
 
-/// The keyboard with its last key named `done` (Connect for a password, Search for a time zone).
-pub fn paint_keyboard_with(c: &mut Canvas, text: &mut Text, kb: &Keyboard, done: &str) {
-    paint_keyboard_shown(c, text, kb, done, &kb.text);
+/// The keyboard with its last key named `done` (Connect for a password, Search for a time zone); returns where its
+/// last row ends (a line under the keys starts below it, as `paint_keyboard_noted`'s).
+pub fn paint_keyboard_with(c: &mut Canvas, text: &mut Text, kb: &Keyboard, done: &str) -> i32 {
+    paint_keyboard_shown(c, text, kb, done, &kb.text)
 }
 
 /// `paint_keyboard_with`, its field showing `shown` instead of the text (a sign-in page's password as dots,
 /// `portal_form`).
-pub fn paint_keyboard_shown(c: &mut Canvas, text: &mut Text, kb: &Keyboard, done: &str, shown: &str) {
-    paint_keyboard_room(c, text, kb, done, shown, 0);
+pub fn paint_keyboard_shown(c: &mut Canvas, text: &mut Text, kb: &Keyboard, done: &str, shown: &str) -> i32 {
+    paint_keyboard_room(c, text, kb, done, shown, 0)
 }
 
 /// `paint_keyboard_with` and a line of explanation under the keys, in the dim colour: at 790 px on a 1080-line screen,
@@ -7135,14 +7267,15 @@ pub fn paint_keyboard_shown(c: &mut Canvas, text: &mut Text, kb: &Keyboard, done
 pub fn paint_keyboard_noted(c: &mut Canvas, text: &mut Text, kb: &Keyboard, done: &str, note: &str) {
     let short = c.h < 900;
     let reserve = if short { 40 } else { 0 };
-    paint_keyboard_room(c, text, kb, done, &kb.text, reserve);
+    let keys_end = paint_keyboard_room(c, text, kb, done, &kb.text, reserve);
     let (px, note) = text.fit_sizes(Face::Body, &[24, 21], note, c.w - 2 * MARGIN);
-    let y = if short { crate::kit::content_bottom(c.h) - reserve + 30 } else { 790 };
+    // Under the keys at least 50 px (the RG Rotate's taller keys end at 865).
+    let y = if short { crate::kit::content_bottom(c.h) - reserve + 30 } else { 790.max(keys_end + 50) };
     text.draw(c, Face::Body, px, MARGIN, y, pal().dust, &note);
 }
 
-/// The keyboard, leaving `reserve` px above the hints free of keys.
-fn paint_keyboard_room(c: &mut Canvas, text: &mut Text, kb: &Keyboard, done: &str, shown: &str, reserve: i32) {
+/// The keyboard, leaving `reserve` px above the hints free of keys; returns where its last row ends.
+fn paint_keyboard_room(c: &mut Canvas, text: &mut Text, kb: &Keyboard, done: &str, shown: &str, reserve: i32) -> i32 {
     let width = c.w - 2 * MARGIN;
     // Text field with a caret; the Wi-Fi password is shown, it is typed on a handheld nobody else reads.
     c.rect(MARGIN, 150, width, 84, pal().label);
@@ -7157,7 +7290,8 @@ fn paint_keyboard_room(c: &mut Canvas, text: &mut Text, kb: &Keyboard, done: &st
     // Under 768 lines (the Smart Pro's 720) they start 28 px higher, closer under the text field (it ends at 234): at Large
     // text the note under them ran into the bottom row.
     let (gap, top) = (10, if c.h < 768 { 268 } else { 290 });
-    let key_h = ((crate::kit::content_bottom(c.h) - reserve - top - 4 * gap) / 5).clamp(48, 82);
+    // On the RG Rotate's square the room under them is there: up to 107 (`type_scale::keyboard_key`).
+    let key_h = ((crate::kit::content_bottom(c.h) - reserve - top - 4 * gap) / 5).clamp(48, crate::type_scale::keyboard_key(82, c.w, c.h));
     for (r, row) in kb.rows().iter().enumerate() {
         let y = top + r as i32 * (key_h + gap);
         // Character rows share one key width; the special row gets wider keys.
@@ -7190,6 +7324,7 @@ fn paint_keyboard_room(c: &mut Canvas, text: &mut Text, kb: &Keyboard, done: &st
             x += widths[col] + gap;
         }
     }
+    top + kb.rows().len() as i32 * (key_h + gap) - gap
 }
 
 /// Button hints along the bottom edge, as on the shelf.
@@ -7520,6 +7655,52 @@ mod tests {
         }
     }
 
+    /// The owner, 02.12.2026: A pressed through the first start, run again, never changes what is set. With Wi-Fi off a
+    /// rerun's Wi-Fi step starts on Continue (A keeps it off, the line doesn't promise A turns it on); "Wi-Fi is off" stays
+    /// the first row. A first start on a new device still starts on "Turn on".
+    #[test]
+    fn a_rerun_with_wifi_off_starts_on_continue_and_a_keeps_it_off() {
+        let off = |wanted: bool| {
+            let fake = FakeNet::new(Radio::Off(Cause::Soft));
+            fake.script().wanted = Some(wanted);
+            fake.script().scans = std::collections::VecDeque::from([Ok(nets("Home:78:WPA2:*\nCafe guest:41::\n"))]);
+            fake
+        };
+        let rerun = |name: &str, fake: &Arc<FakeNet>| {
+            let mut s = setup(name, "UTC", Some(IW_AT)).0.with_net(NetState::inline(fake.clone())).again();
+            s.settle();
+            at_wifi(&mut s);
+            s
+        };
+        let on_continue = |s: &Setup| s.wifi_tail_at(s.sel.checked_sub(s.lead())) == Some(WifiRow::Continue);
+        // The welcome's A, as a player clicks through: Wi-Fi on Continue, whatever rows came meanwhile.
+        let fake = off(false);
+        let mut s = rerun("wifi-rerun-off", &fake);
+        assert_eq!(s.lead_kind(), Some(Lead::Off), "the off row is still there");
+        assert!(on_continue(&s), "starts on Continue: sel {} of {}", s.sel, s.wifi_rows());
+        assert_eq!(status(&s), "Wi-Fi is off.");
+        press(&mut s, &[Button::East]);
+        assert_ne!(s.at(), "wifi", "A went on");
+        assert!(s.radio.is_off() && !fake.log().iter().any(|l| l == "set_radio true"), "and left Wi-Fi off: {:?}", fake.log());
+        // Up to the off row: A turns it on, as before.
+        let fake = off(false);
+        let mut s = rerun("wifi-rerun-off-up", &fake);
+        for _ in 0..s.wifi_rows() {
+            press(&mut s, &[Button::Up]);
+        }
+        assert_eq!((s.sel, status(&s).as_str()), (0, "Wi-Fi is off. Press A to turn it on."));
+        // A wish that was on brings the radio up: the networks first, as on any first start (no row taken by surprise).
+        let fake = off(true);
+        let s = rerun("wifi-rerun-wish-on", &fake);
+        assert!(s.radio.is_on() && s.sel == 0 && s.lead_kind().is_none(), "sel {} radio {:?}", s.sel, s.radio);
+        // A new device's first start: on "Turn on".
+        let fake = off(false);
+        let mut s = setup("wifi-fresh-off", "UTC", Some(IW_AT)).0.with_net(NetState::inline(fake.clone()));
+        s.settle();
+        at_wifi(&mut s);
+        assert_eq!((s.sel, status(&s).as_str()), (0, "Wi-Fi is off. Press A to turn it on."));
+    }
+
     /// First start up to the Wi-Fi step: A on the welcome.
     fn at_wifi(s: &mut Setup) {
         press(s, &[Button::East]);
@@ -7612,6 +7793,36 @@ mod tests {
         assert_eq!(s.at(), "your games");
         assert_eq!(hw.timezone().as_deref(), Some("UTC"), "skipped: nothing set");
         assert!(s.zone_utc, "the clock stays on UTC, unconfirmed");
+    }
+
+    /// A fresh ROCKNIX card (RG Rotate 01.12.2026): the zone is the image's New York, nobody chose it. With the Wi-Fi
+    /// country it is taken at once; without one the step asks, and Keep UTC really puts the clock on UTC
+    /// (before: Keep UTC said UTC and left New York, 6 h off in Vienna).
+    #[test]
+    fn a_fresh_rocknix_card_s_new_york_is_asked_about_and_keep_utc_means_utc() {
+        let fresh_card = |reg: Option<&str>| {
+            Arc::new(MockHw::new(MockState { zone: "America/New_York".into(), zone_unchosen: true, regdomain: reg.map(String::from), ..MockState::default() })
+                .with_zoneinfo(zoneinfo()))
+        };
+        fresh("zone-rocknix-at");
+        let hw = fresh_card(Some(IW_AT));
+        let mut s = setup_on(hw.clone(), "zone-rocknix-at");
+        at_wifi(&mut s);
+        wifi_continue(&mut s);
+        assert_eq!(s.at(), "your games", "the Wi-Fi country's one zone: taken, not asked");
+        assert_eq!(hw.state().zone, "Europe/Vienna");
+        for (name, key) in [("zone-rocknix-keep", Button::East)] {
+            fresh(name);
+            let hw = fresh_card(None);
+            let mut s = setup_on(hw.clone(), name);
+            at_wifi(&mut s);
+            wifi_continue(&mut s);
+            assert_eq!(s.at(), "zone", "{name}: New York nobody chose is no answer: asked");
+            press(&mut s, &[key]);
+            assert_eq!(s.at(), "your games", "{name}");
+            assert_eq!(hw.state().zone, "UTC", "{name}: the clock the step showed");
+            assert!(s.zone_utc, "{name}: said as unconfirmed");
+        }
     }
 
     /// First-start walk 2026-11-06: skipped once, the time zone was asked again every time Wi-Fi was left (L1 back and
@@ -7737,6 +7948,36 @@ mod tests {
         s.only = None;
         s.step = Step::HiddenName { kb: Keyboard::default() };
         assert!(!s.press(Button::Start), "the keyboard's START is its own");
+    }
+
+    /// Nav explorer 02.12.2026 (RG DS Plus, the first start run again from Settings): B on "Your games" went back to the
+    /// Wi-Fi page on its first row ("Other network…"), not on "Continue offline" where the player left it: the rerun's pin
+    /// on Continue (b0a9fe2b5) ran again on the way back and, with the radio on, chose row 0. Missed before: the back test
+    /// walked a first start only and never read the row it came back to. Both, a first start and a rerun.
+    #[test]
+    fn b_from_your_games_comes_back_to_the_wifi_row_it_left() {
+        for again in [false, true] {
+            fresh("b-back-row");
+            let (s, _hw) = setup("b-back-row", "UTC", Some(IW_AT));
+            let mut s = if again { s.again() } else { s };
+            s.games = vec![("snes".into(), PathBuf::from("/storage/roms/snes/a.sfc"))];
+            at_wifi(&mut s);
+            wifi_continue(&mut s);
+            assert_eq!(s.at(), "your games");
+            // A scan brings a network while "Your games" is open: the index Continue had is Scan again's now.
+            s.entries.push(crate::wifi::Entry { ssid: "Home".into(), signal: Some(80), secure: true, active: false, saved: None });
+            press(&mut s, &[Button::South]);
+            assert_eq!(s.at(), "wifi", "again: {again}");
+            assert_eq!(s.wifi_tail_at(s.sel.checked_sub(s.lead())), Some(WifiRow::Continue), "again: {again}: back on Continue offline");
+            // A network that came while "Your games" was open, and one more after: still on Continue.
+            assert_eq!(s.at(), "wifi");
+            s.entries.push(crate::wifi::Entry { ssid: "Cafe".into(), signal: Some(70), secure: true, active: false, saved: None });
+            s.pin_continue();
+            assert_eq!(s.wifi_tail_at(s.sel.checked_sub(s.lead())), Some(WifiRow::Continue), "again: {again}: a network came, still on Continue");
+            // And A there goes on again, as before.
+            press(&mut s, &[Button::East]);
+            assert_eq!(s.at(), "your games", "again: {again}");
+        }
     }
 
     /// L1 goes back a stage (Alex's review of the first start, 2026-11-06): the look to your games, your games to
@@ -8079,6 +8320,78 @@ mod tests {
         assert_eq!(s.at(), "welcome");
     }
 
+    /// Neon 0.8.2 #2: on Android, the first start run again opened "Your handheld" on the Home app row (A brought up
+    /// Android's Home question) and took the emulator apps found, as "Use the apps found" stood On. The rule since
+    /// ed30ab028/daa905d1c: clicking a rerun through with A changes nothing. Missed before: the Android walks were all
+    /// first starts. Now the rerun opens the page on Next and the apps switch Off; a first start keeps both as they were.
+    #[test]
+    fn android_first_start_again_clicked_through_with_a_asks_and_takes_nothing() {
+        if !crate::device::android_profile() {
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "setup::tests::android_first_start_again_clicked_through_with_a_asks_and_takes_nothing", "--nocapture"])
+                .env(crate::device::ANDROID_PROFILE_ENV, "1")
+                .output()
+                .unwrap();
+            let said = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+            assert!(out.status.success() && said.contains("1 passed"), "{said}");
+            return;
+        }
+        use crate::android_first_start::{self as afs, Facts, FoundFolder};
+        for again in [true, false] {
+            // A player with games and an emulator app installed since (ARMSX2 for the PlayStation 2 games).
+            let folders = vec![FoundFolder { path: "/storage/emulated/0/ROMs".into(), card: false, usual: true, games: Some(3), systems: vec![("ps2", Some(3))] }];
+            afs::set_facts(Some(Facts { folders: Some(folders), can_read: true, bios: vec![] }));
+            crate::play_route::set_phone(crate::play_route::Phone::from_json(r#"{"apps": {"ps2": [{"p": "com.armsx2", "l": "ARMSX2"}]}}"#));
+            crate::play_route::set_prefs(Default::default());
+            fresh("android-again");
+            let (s, _hw) = setup("android-again", "UTC", None);
+            let s = s.with_home_app(Some(false));
+            let mut s = if again { s.again() } else { s };
+            press(&mut s, &[Button::East]);
+            assert_eq!(s.at(), "your games");
+            // The count of the card's games has come in; this player has three (the test's card has none).
+            s.settle();
+            s.games_counted = Some(3);
+            // No recount of the (empty) test card on a slow press (`RECOUNT_AFTER`): the three games stay.
+            s.counted_at = Instant::now() + std::time::Duration::from_secs(3600);
+            assert!(s.found_rows().contains(&FoundRow::Apps), "the apps' row is there: {:?}", s.found_rows());
+            assert!(matches!(s.step, Step::Found { sel: 0 }) && s.found_rows()[0] == FoundRow::Continue, "{:?}", s.found_rows());
+            press(&mut s, &[Button::East]);
+            assert_eq!(s.at(), "your handheld");
+            let taken = s.take_android_apps().map(|t| t.iter().map(|o| o.app.package.clone()).collect::<Vec<_>>());
+            let Step::Handheld { sel } = s.step else { unreachable!() };
+            let on = s.handheld_rows()[sel];
+            if again {
+                assert_eq!(taken, None, "the rerun takes no app by A alone");
+                assert_eq!(on, HandheldRow::Continue, "the rerun opens on Next");
+                press(&mut s, &[Button::East]);
+                assert!(!s.take_home_app_ask(), "A never brings up Android's Home question");
+                assert_eq!(s.at(), "look");
+                // B from the look comes back on Next too.
+                press(&mut s, &[Button::South]);
+                assert!(matches!(s.step, Step::Handheld { sel } if s.handheld_rows()[sel] == HandheldRow::Continue));
+                // Switched On by the player, the rerun takes the apps as a first start does (Sol 02.12.2026).
+                press(&mut s, &[Button::South]);
+                assert_eq!(s.at(), "your games");
+                s.games_counted = Some(3);
+                s.counted_at = Instant::now() + std::time::Duration::from_secs(3600);
+                let apps = s.found_rows().iter().position(|r| *r == FoundRow::Apps).unwrap();
+                press(&mut s, &[Button::Up; 8]);
+                for _ in 0..apps {
+                    press(&mut s, &[Button::Down]);
+                }
+                press(&mut s, &[Button::East]);
+                assert!(s.android_apps, "A on the row switches it On");
+                press(&mut s, &[Button::Up; 8]);
+                press(&mut s, &[Button::East]);
+                assert_eq!(s.take_android_apps().map(|t| t.len()), Some(1), "On: the app found is taken");
+            } else {
+                assert_eq!(taken, Some(vec!["com.armsx2".to_string()]), "a first start takes the apps found, as before");
+                assert_eq!(on, HandheldRow::HomeApp, "a first start opens on the Home app, as before");
+            }
+        }
+    }
+
     /// Android's "Your games" (18.11.2026): a games folder of another app is a row A adds, the emulator apps found are one
     /// switch taken on leaving, a system with games and no app gets its app's official page, and a missing Saturn BIOS is
     /// said. Walked with the D-pad in the Handheld view's profile (a child process: the profile is read once).
@@ -8263,18 +8576,38 @@ mod tests {
         assert!(s.press(Button::East), "A on a level ends the first start");
         assert_eq!(s.take_cozy(), Some(CozyLevel::Plain));
         assert_eq!(s.take_cozy(), None, "taken once");
+        // A on the level the switches already stand at takes nothing: every switch stays (Sol 02.12.2026: taking Cozy again
+        // reset Playful cases set On on its own).
+        let (mut s, _hw) = setup("cozy", "UTC", Some(IW_AT));
+        s.enter_look();
+        press(&mut s, &[Button::East]);
+        assert!(matches!(s.step, Step::Cozy { sel: 1 }));
+        assert!(s.press(Button::East), "A ends the first start");
+        assert_eq!(s.take_cozy(), None, "A on the row it opened on changes nothing");
         // START: ends it, no level taken (every switch as it is).
         let (mut s, _hw) = setup("cozy", "UTC", Some(IW_AT));
         s.enter_look();
         press(&mut s, &[Button::East]);
         assert_eq!(s.press_first_start(Button::Start), Some(true));
         assert_eq!(s.take_cozy(), None);
-        // The lived-in shelf on: no level has it, the page opens on the player's own mix (Cozy row).
+        // The lived-in shelf on: no level has it, so the page opens on "As now" after the levels, and A there keeps every
+        // switch as it is (the owner, 02.12.2026: running the first start again never overwrites a setting); Up picks
+        // Everything, Down stops at As now.
         let (s, _hw) = setup("cozy", "UTC", Some(IW_AT));
         let mut s = s.with_lived_in(true);
         s.enter_look();
         press(&mut s, &[Button::East]);
-        assert!(matches!(s.step, Step::Cozy { sel: 1 }));
+        assert!(matches!(s.step, Step::Cozy { sel: 3 }), "As now");
+        press(&mut s, &[Button::Down]);
+        assert!(matches!(s.step, Step::Cozy { sel: 3 }), "the last row");
+        assert!(s.press(Button::East), "A on As now ends the first start");
+        assert_eq!(s.take_cozy(), None, "no level taken: every switch as it is");
+        let (s, _hw) = setup("cozy", "UTC", Some(IW_AT));
+        let mut s = s.with_lived_in(true);
+        s.enter_look();
+        press(&mut s, &[Button::East, Button::Up]);
+        assert!(s.press(Button::East));
+        assert_eq!(s.take_cozy(), Some(CozyLevel::Everything), "a level still takes them all");
     }
 
     /// 0.8 (26.11.2026): where Box art & downloads has the ScreenScraper row, "Your games" has it under Box art, Off until

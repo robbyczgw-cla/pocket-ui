@@ -34,11 +34,12 @@ fn meet(a: Rect, b: Rect) -> bool {
 }
 
 /// (system, name, extension): carts landscape and upright, a jewel case, a DVD case, the handhelds (their handheld in the
-/// TV's place), the PSP's UMD and the DS's card box.
-const SYSTEMS: [(&str, &str, &str); 7] = [
+/// TV's place, wider than the TV into the console's empty place: the GBA, the PSP), the PSP's UMD, the DS's card box and
+/// the PC's wide big box (no console).
+const SYSTEMS: [(&str, &str, &str); 9] = [
     ("gba", "Game Boy Advance", "gba"), ("n64", "Nintendo 64", "z64"), ("nds", "Nintendo DS", "nds"),
     ("nes", "Nintendo Entertainment System", "nes"), ("ps2", "PlayStation 2", "iso"), ("psx", "PlayStation", "bin"),
-    ("snes", "Super Nintendo", "sfc"),
+    ("snes", "Super Nintendo", "sfc"), ("psp", "PlayStation Portable", "iso"), ("pc", "PC", "exe"),
 ];
 /// Games a shelf: more than a row of the widest screen shows, so the shelf scrolls and its end stands at the TV.
 const GAMES: usize = 26;
@@ -127,6 +128,7 @@ fn the_case_out_of_its_shelf_and_its_open_game_never_stand_over_the_tv() {
                 assert!(lines.len() > GAMES * SYSTEMS.len(), "{size} {look}: one outcome a key, got {}", lines.len());
                 let mut ajar = 0;
                 let mut consoles = 0;
+                let mut wider = 0;
                 let first_place = lines.iter().find_map(|f| rect(&f["console_place"]));
                 for (step, f) in lines.iter().enumerate() {
                     let Some(tv) = rect(&f["place"]) else { continue };
@@ -155,7 +157,22 @@ fn the_case_out_of_its_shelf_and_its_open_game_never_stand_over_the_tv() {
                             local.push(format!("{size} {look} open={open} key {step}: the {what} {r:?} stands on the TV {tv:?}"));
                         }
                     }
+                    // What was painted there: a handheld wider than the TV reaches left into the console's empty place,
+                    // never past it (the GBA and the PSP, `HAND_WIDE`), and the case and its game keep clear of it too.
+                    let drawn = rect(&f["drawn"]);
+                    if let Some(d) = drawn {
+                        let left = place.map_or(tv.0, |p| p.0);
+                        if d.0 < left || d.0 + d.2 > tv.0 + tv.2 {
+                            local.push(format!("{size} {look} open={open} key {step}: painted at {d:?}, out of the TV's place {tv:?} and the console's {place:?}"));
+                        }
+                        if f["handheld"] == "true" && place.is_some() && d.2 > tv.2 {
+                            wider += 1;
+                        }
+                    }
                     for (what, r) in [("case", Some(case)), ("open game", game)] {
+                        if let (Some(r), Some(d)) = (r, drawn.filter(|d| r.is_some_and(|r| meet(r, *d)))) {
+                            local.push(format!("{size} {look} open={open} key {step}: the {what} {r:?} stands over the painted TV or handheld {d:?}"));
+                        }
                         if let Some(r) = r.filter(|r| meet(*r, tv)) {
                             local.push(format!("{size} {look} open={open} key {step}: the {what} {r:?} stands over the TV {tv:?}"));
                         }
@@ -164,12 +181,13 @@ fn the_case_out_of_its_shelf_and_its_open_game_never_stand_over_the_tv() {
                         }
                     }
                 }
-                // Five of the seven systems are home consoles: where the console has its place, it stands on their shelves.
+                // Five of the nine systems are home consoles: where the console has its place, it stands on their shelves.
                 if first_place.is_some() {
                     assert!(consoles > GAMES * 4, "{size} {look}: the console stood beside the TV in {consoles} of {} keys", lines.len());
                 }
                 if ["640x480", "1024x768", "1280x720"].contains(&size) {
                     assert!(first_place.is_some(), "{size} {look}: the console has its place beside the TV");
+                    assert!(wider > 0, "{size} {look}: no handheld stood wider than the TV in the console's empty place");
                 }
                 if open {
                     assert!(ajar > GAMES * SYSTEMS.len() / 2, "{size} {look}: the cases stood open ({ajar} of {} keys)", lines.len());

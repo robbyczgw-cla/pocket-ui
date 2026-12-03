@@ -707,6 +707,8 @@ This device doesn't report a battery.	この機種はバッテリー情報を報
 At the current rate: under 1% an hour, measured over the last {n} min.	現在の消費ペース：1 時間あたり 1% 未満（直近 {n} 分間の計測）。
 At the current rate: {n}% an hour, measured over the last {m} min.	現在の消費ペース：1 時間あたり {n}%（直近 {m} 分間の計測）。
 Based on how this battery drains, measured over the last {n} min.	このバッテリーの消費傾向に基づく推定（直近 {n} 分間の計測）。
+At the current draw of {n} mA, averaged over the last {m} min.	現在の消費電流 {n} mA に基づく（直近 {m} 分間の平均）。
+The draw just changed. The time left follows once it is steady.	消費電力が変わったところです。安定すると残り時間が表示されます。
 Full in {t}	満充電まで {t}
 On the charger, about {n}% an hour at the moment.	充電中：現在 1 時間あたり約 {n}%。
 Time until full needs a few more minutes on the charger.	満充電までの時間を推定するには、あと数分の充電が必要です。
@@ -756,17 +758,21 @@ Couldn't save slot {n}	スロット {n} にセーブできませんでした
 slot {n}	スロット {n}
 the auto state	オートステート
 the state before the load	ロード直前のステート
+the previous quit	前回の終了時点
 There is no {t}	{t} がありません
 There is no slot {n}	スロット {n} がありません
 There is no auto state	オートステートがありません
 There is no state before the load	ロード直前のステートがありません
+There is no previous quit	前回の終了時点がありません
 Slot {n} is empty	スロット {n} は空です
 The auto state is empty	オートステートは空です
 The state before the load is empty	ロード直前のステートは空です
+The previous quit is empty	前回の終了時点は空です
 The {t} is empty	{t} は空です
 Loaded slot {n}	スロット {n} をロードしました
 Loaded the auto state	オートステートをロードしました
 Loaded the state before the load	ロード直前のステートをロードしました
+Loaded the previous quit	前回の終了時点をロードしました
 Loaded {t}	{t} をロードしました
 Couldn't load slot {n}: {s}	スロット {n} をロードできませんでした：{s}
 Couldn't load {t}: {s}	{t} をロードできませんでした：{s}
@@ -1211,6 +1217,7 @@ can't write the heartbeat	ハートビートを書き込めません
 Sample game	サンプルゲーム
 Sample game {n}	サンプルゲーム {n}
 Sample series	サンプルシリーズ
+Sample console	サンプル機種
 More like Sample game	サンプルゲームに似た作品
 {s}, Short sessions	{s}、短時間プレイ
 GBA · arcade racer, fast	GBA · アーケードレース、ハイスピード
@@ -2055,7 +2062,7 @@ PortMaster says	PortMaster からのメッセージ
 # --- PortMaster
 Couldn't load the PortMaster catalogue. Check Wi-Fi.	PortMaster カタログを読み込めませんでした。Wi-Fi を確認してください。
 Couldn't prepare PortMaster.	PortMaster を準備できませんでした。
-PortMaster reported an error	PortMaster でエラーが発生しました
+PortMaster couldn't finish. Try again.	PortMaster の処理を完了できませんでした。もう一度お試しください。
 PortMaster finished, but the game is missing.	PortMaster の処理は完了しましたが、ゲームが見つかりません。
 
 # --- Power menu
@@ -2231,6 +2238,7 @@ Scanning	スキャン中
 No networks found. Press X to scan again.	ネットワークが見つかりません。X で再スキャンします。
 Couldn't search for networks. Try again (X).	ネットワークを検索できませんでした。X で再試行してください。
 Wi-Fi is off. Press A to turn it on.	Wi-Fi はオフです。A でオンにできます。
+Wi-Fi is off.	Wi-Fi はオフです。
 Wi-Fi is off	Wi-Fi はオフ
 Turn on	オンにする
 Turning Wi-Fi on{s}	Wi-Fi をオンにしています{s}
@@ -2412,6 +2420,9 @@ Where I quit · {t}	終了時点 · {t}
 Where I quit · none yet	終了時点 · まだなし
 Before load · {t}	ロード直前 · {t}
 Before load · none	ロード直前 · なし
+Previous quit	前回の終了時点
+Previous quit · {t}	前回の終了時点 · {t}
+Previous quit · none	前回の終了時点 · なし
 Earlier	少し前
 None yet	まだなし
 Earlier · none yet · keeps a moment every 5 min of play	少し前 · まだなし · プレイ 5 分ごとに自動記録
@@ -3145,6 +3156,8 @@ Measured the last time it ran: one thread at {n}% of a core while the rest of th
 under 1% an hour	1 時間あたり 1% 未満
 {n}% an hour	1 時間あたり {n}%
 About {n}% an hour	1 時間あたり約 {n}%
+About {n}% an hour ({s} games)	1 時間あたり約 {n}%（{s} ゲーム）
+About {n}% an hour (all games)	1 時間あたり約 {n}%（全ゲーム）
 Measuring this game…	このゲームを計測中…
 {t} in this game	このゲーム：{t}
 
@@ -4691,6 +4704,13 @@ Settings › Look › Text size, Settings › Look › Motion	設定 › 外観 
 {s} held	{s} を長押し中
 # --- Where was I? (the card over a moment continued after a long break)
 Console boot screen	本体起動画面
+Cartridge mode	カートリッジモード
+A games card with one game starts it at power on. Quit powers off.	ゲーム用カードにゲームが 1 本だけなら、電源オンですぐ起動。終了で電源オフ。
+For the shelf, hold any button while it starts, or pick Shelf in the game's HOME menu.	シェルフを出すには、起動中にボタンを押し続けるか、ゲームの HOME メニューでシェルフを選びます。
+Save & power off	保存して電源オフ
+Quits to your shelf. Your handheld stays on.	シェルフに戻ります。本体の電源は入ったままです。
+Powers off. The next start continues from this moment.	電源を切ります。次の起動ではこの場面から続きます。
+Powers off. In-game saves are kept.	電源を切ります。ゲーム内セーブは残ります。
 A fresh start shows the console's own boot screen. Needs your BIOS file.	最初から起動するときにゲーム機本体の起動画面を表示します。BIOS ファイルが必要です。
 Plays classic console boot logos on GB, GBA, PS1, Dreamcast, Saturn, Mega-CD and PC Engine CD on fresh launches. Needs BIOS in roms/bios.	GB、GBA、PS1、Dreamcast、Saturn、Mega-CD、PC Engine CD で新規起動時に実機の起動ロゴを再生します。roms/bios に BIOS が必要です。
 No boot screen: needs the original {s} in roms/bios	起動画面なし：roms/bios に正規の {s} が必要です
@@ -4939,6 +4959,7 @@ Couldn't save this setting for next launch.	次回起動用にこの設定を保
 The emulator couldn't start this game.	エミュレーターがこのゲームを起動できませんでした。
 Nothing earlier yet: a moment is kept every 5 min of play.	少し前のステートはまだありません：プレイ 5 分ごとに自動保存されます。
 Couldn't move a save state back to the SD card. It's safe and will restore on next launch.	ステートを SD カードへ戻せませんでした。データは無事なので次回起動時に復元されます。
+The game seemed stuck, so your last Continue was kept.	ゲームが止まっていたようなので、最後の続きからの時点を残しました。
 Load cancelled: couldn't back up current state. Game untouched.	ロードを中止しました：現在のステートをバックアップできなかったため、ゲームはそのままです。
 RetroArch didn't confirm a new save. Check before quitting.	RetroArch から新しいセーブの完了応答がありませんでした。終了前に確認してください。
 Couldn't confirm that RetroArch received the load request and had a save to load.	RetroArch がロード要求を受け取り、読み込めるセーブがあったか確認できませんでした。
@@ -5455,6 +5476,7 @@ The turning, tilting floors of Super Mario Kart, F-Zero and Pilotwings. HD draws
 {n} systems on the SD card	SD カードに {n} 機種
 1 system on the SD card	SD カードに 1 機種
 Found on this device: {s}. They handle systems pocket-ui doesn't; changeable per system later.	この端末で見つかりました：{s}。pocket-ui 非対応の機種を動かせます。後で機種ごとに変更できます。
+{t} is set to {s}, which isn't installed. Change it on a game's Runs on page.	{t} は {s} に設定されていますが、インストールされていません。ゲームの「実行コア」ページで変更できます。
 Saturn needs a BIOS: put saturn_bios.bin, sega_101.bin or mpr-17933.bin in ROMs/bios.	Saturn には BIOS が必要です：saturn_bios.bin、sega_101.bin、または mpr-17933.bin を ROMs/bios に入れてください。
 Saturn needs a BIOS: put saturn_bios.bin, sega_101.bin or mpr-17933.bin in a folder named bios beside your games.	Saturn には BIOS が必要です：saturn_bios.bin、sega_101.bin、または mpr-17933.bin をゲームと同じ場所の bios フォルダに入れてください。
 Dreamcast plays without a BIOS. For better compatibility, put dc_boot.bin and dc_flash.bin in ROMs/bios.	Dreamcast は BIOS なしでも動作します。互換性を高めるには dc_boot.bin と dc_flash.bin を ROMs/bios に入れてください。
@@ -5540,6 +5562,8 @@ From your RomM server	RomM サーバーより
 Talking to RomM	RomM と通信中
 Talking to RomM{s}	RomM と通信中{s}
 How cozy should it be?	どのくらいゆったり演出しますか？
+As now	今のまま
+Every touch stays as you set it.	各演出はあなたの設定のままです。
 One choice for all the little touches. Each one stays in Settings › Look.	細かな演出をまとめて選べます。各項目は設定 › 外観で個別に調整できます。
 Plain	標準
 Everything	すべて
@@ -6093,9 +6117,6 @@ By console	機種別
 By series	シリーズ別
 A shelf for each console.	機種ごとに棚ひとつ。
 A shelf for each series, every console's games in release order.	シリーズごとに棚ひとつ、全機種のゲームを発売順に。
-One of a kind	単独タイトル
-1 game that stands alone	単独タイトル 1本
-{n} games that stand alone	単独タイトル {n}本
 {t} · {s} · since {n}	{t} · {s} · {n}年から
 {s} · since {n}	{s} · {n}年から
 {n} games · {n2} to {n3}	{n}本 · {n2}〜{n3}年
@@ -6113,8 +6134,6 @@ Key games	代表作
 On your Pocket	Pocketにあり
 Your games of this series	このシリーズの手持ち
 Your games of this series, in release order.	このシリーズの手持ちゲーム、発売順。
-Games that are not part of a series, or the only one of theirs on your Pocket.	シリーズに属さない、またはPocketにそのシリーズが1本だけのゲーム。
-No series found among your games yet. Games of one series join their own shelf once two of them are on your Pocket.	まだシリーズは見つかっていません。同じシリーズのゲームが2本Pocketに入ると専用の棚ができます。
 Facts: Wikipedia, written for pocket-ui	情報: Wikipedia、pocket-ui向けに執筆
 
 # The series cards' stories (series_facts_data.rs, painted by series_page.rs)
@@ -6237,6 +6256,7 @@ Getting spines {n} of {m}	背表紙を取得中 {n}/{m}
 That's all for today. The rest comes tomorrow.	今日はここまでです。残りは明日取得します。
 ScreenScraper didn't hand out pictures just now. Try again later.	ScreenScraper から今は画像を取得できませんでした。後でもう一度お試しください。
 Spines: more tomorrow	背表紙：続きは明日
+ScreenScraper: sign-in failed	ScreenScraper：ログインに失敗しました
 Hack	ハック
 More of the game at the sides, in 16:9. Patch: a fix made for the game, if it has one. Hack: every 3D game, but the sides can show gaps. Takes effect the next time the game starts.	ゲームの左右を16:9でより広く表示します。パッチ：そのゲーム用の修正があれば使います。ハック：すべての3Dゲーム、ただし左右にすき間が見えることがあります。次にゲームを始めたときから有効です。
 {s} didn't start: pocket-ui couldn't write to the device's storage. Make some room and try again.	{s} を起動できませんでした：pocket-ui が端末のストレージに書き込めませんでした。空き容量を増やしてからもう一度お試しください。
@@ -6307,6 +6327,8 @@ Shape of the picture. Fullscreen fills the screen's width.	画面の形。フル
 Frames per second on screen. With Rice some handhelds can't show it.	画面にフレームレートを表示します。Rice では表示できない携帯機もあります。
 Software (default): most accurate, always at 1x. OpenGL: uses the GPU and allows higher resolutions.	Software (既定): 最も正確で、常に 1x。OpenGL: GPU を使い、より高い解像度にできます。
 OpenGL only: set Renderer above to OpenGL. Software always runs at 1x.	OpenGL のみ: 上のレンダラーで OpenGL を選んでください。Software は常に 1x です。
+Software only: OpenGL needs more memory than this device's 1 GB and can freeze it for minutes.	Software のみ: OpenGL はこの端末の 1 GB より多くのメモリが必要で、数分間固まることがあります。
+Software always runs at 1x. Higher resolutions need OpenGL, too heavy for 1 GB of memory.	Software は常に 1x です。高い解像度には OpenGL が必要ですが、1 GB のメモリには重すぎます。
 Rice (default): fastest and lightest. GLideN64: more accurate in most games and allows higher resolutions.	Rice (既定): 最も速く軽量。GLideN64: 多くのゲームでより正確で、高い解像度にできます。
 GLideN64 only (Video plugin above). Screen: matches this screen. 1x: the N64's own 240p; 2x and up are sharper.	GLideN64 のみ (上のビデオプラグイン)。画面: この画面に合わせます。1x: N64 本来の 240p、2x 以上はより鮮明です。
 Flycast's widescreen hack: shows more on the sides in 3D games. On: 16:9. Super wide: fills the whole screen.	Flycast のワイドスクリーンハック: 3D ゲームで左右をより広く表示します。オン: 16:9。超ワイド: 画面全体を使います。
@@ -6343,3 +6365,22 @@ Anti-aliasing	アンチエイリアス
 Smooths the edges of 3D, as the DS does. Off costs less.	DS と同じように 3D の輪郭を滑らかにします。オフの方が軽量です。
 When the game runs slow, DSperate skips drawing frames to keep its speed. Higher skips more.	ゲームが重いとき、DSperate は速度を保つためにフレームの描画を省きます。数値が大きいほど多く省きます。
 Sharp pixels, no uneven scaling. Letterbox: smaller, shows everything. Crop: larger, trims the edges.	くっきりしたドット、不均一な拡大なし。レターボックス: 小さめで全体が見えます。クロップ: 大きめで端を切ります。
+# The charge screen (src/app_charge.rs)
+Charged	充電完了
+Not charging	充電していません
+Battery level unknown	バッテリー残量不明
+Starting…	起動中…
+Hold Power to start	電源を長押しで起動
+Legacy	従来
+With backgrounds	背景も
+Legacy (default): faster, fine for most games. New: more accurate 3D, harder to run.	従来(標準):軽く、ほとんどのゲームで十分。新規:より正確な3D、負荷が高い。
+Shows more of the 3D world at the sides on a wide screen. With backgrounds: the 2D backgrounds widen too. Menus and the HUD keep the arcade shape.	ワイド画面で3Dの世界を左右に広く表示。背景も:2Dの背景も広がる。メニューや画面表示はアーケードの形のまま。
+Fills the screen, stretching the picture. Off keeps the arcade's shape and lets Widescreen show more.	画面いっぱいに引き伸ばして表示。オフはアーケードの形のままで、ワイド画面でより広く見えます。
+The emulated arcade CPU. Auto: the speed ROCKNIX set for this game. Lower: runs faster on this handheld, some games then stutter. Higher: fewer slowdowns inside the game, needs more of this device's CPU.	エミュレートするアーケード基板のCPU。自動:ROCKNIXがこのゲーム用に設定した速度。低く:この携帯機で速く動くが、カクつくゲームもある。高く:ゲーム内の処理落ちが減るが、この端末のCPUをより使う。
+
+# --- armGBA in Runs on: its own moments (src/armgba.rs), its line in the list (emu_choice::note)
+Your other saved moments of this game are for {s}: choose it in Runs on to load them. Your in-game save is shared.	このゲームの他のステートは {s} 用です。読み込むには「実行コア」で選んでください。ゲーム内セーブは共有されます。
+Your other saved moments of this game are for another emulator: choose it in Runs on to load them. Your in-game save is shared.	このゲームの他のステートは別のエミュレーター用です。読み込むには「実行コア」でそのエミュレーターを選んでください。ゲーム内セーブは共有されます。
+pocket-ui's own host with armGBA: continues where you left off, eight save slots, Options and achievements. Saved moments stay with the emulator that made them; in-game saves are shared.	armGBA を使う pocket-ui 独自のホストです。前回の続きから再開でき、8 つのセーブ枠、オプション、実績に対応します。ステートは作成したエミュレーター専用で、ゲーム内セーブは共有されます。
+# --- armGBA on Android: Settings → Plays with (android/src/plays_with_page.rs)
+armGBA is an optional emulator for the Game Boys in pocket-ui's player. Saved moments stay with their emulator; in-game saves are shared.	armGBA は pocket-ui のプレイヤーで使える Game Boy 用の追加エミュレーターです。ステートは各エミュレーター専用ですが、ゲーム内セーブは共有されます。

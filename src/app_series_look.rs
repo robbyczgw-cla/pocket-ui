@@ -37,7 +37,7 @@ pub(super) enum SeriesFront {
 impl App {
     /// Series `i`'s front at `k` times the shelf size of `m` (module docs).
     pub(super) fn series_front(&mut self, i: usize, m: Medium, k: f32) -> SeriesFront {
-        let Some(shelf) = self.series.shelves.get(i).filter(|s| !s.alone) else { return SeriesFront::Plain };
+        let Some(shelf) = self.series.shelves.get(i) else { return SeriesFront::Plain };
         let (fw, fh) = media::front_size(m, k);
         let key = (shelf.name.clone(), fh);
         if let Some(done) = self.cabinet.series_fronts.get(&key) {
@@ -181,7 +181,7 @@ impl App {
         if !pocket_ui::series_look::SERIES_LOGOS || !self.screenscraper_shows(Face::BoxSide) {
             return None;
         }
-        let name = self.series.shelves.get(i).filter(|s| !s.alone)?.name.clone();
+        let name = self.series.shelves.get(i)?.name.clone();
         let file = match self.cabinet.logo_files.get(&name) {
             Some(f) => f.clone(),
             None => {
@@ -218,9 +218,6 @@ impl App {
     /// `series-look <name>|cases=<n>|plain|logo` (`cases=0`: the plain front; `name`: the spine's printed name).
     pub(crate) fn series_look_report(&mut self) {
         for i in 0..self.series.shelves.len() {
-            if self.series.shelves[i].alone {
-                continue;
-            }
             let cases = match self.series_front(i, Medium::Keep, 1.0) {
                 SeriesFront::Cases(_) => {
                     let ranked = self.series_ranked(i);

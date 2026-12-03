@@ -188,6 +188,8 @@ system that needs one, that its BIOS is in `roms/bios`: Settings → Games → *
 system. When pocket-ui knows the system's BIOS and it is missing (Sega CD, PC Engine CD and others), the line names the
 files instead: "... didn't start. Sega CD needs a BIOS file in roms/bios: bios_CD_U.bin, bios_CD_E.bin or bios_CD_J.bin. BIOS files come from your own console."
 Neo Geo games name `neogeo.zip`, which may also sit next to the games ([Arcade games](arcade.md#when-a-game-does-not-start)).
+A missing BIOS is yours to add, so that notice has no "To report it" line. On the TrimUI Brick, PC Engine CD games
+need `syscard3.pce` itself (the other System Cards don't start them there), and Game check names it.
 A game that never started is not counted as played: it does not become Continue and is not in the switcher.
 For a zip file, pocket-core says what is wrong with it: [see below](#a-zip-game-says-it-holds-several-games-is-damaged-or-cant-be-opened).
 

@@ -82,8 +82,9 @@ System (ROCKNIX) and port updates never pop up on the shelf.
 To see which handheld models and pocket-ui versions are in use, pocket-ui also has **Send anonymous device model and
 version** switched On by default under Settings → System → Updates (on Android, **Send anonymous chip class, memory and
 version** counts only a coarse chip class and memory size bucket alongside your pocket-ui version). At most once a day,
-right after a successful update check over Wi-Fi, it fetches a tiny release file for your device model (or Android chip
-and memory bucket) from that release on GitHub. Nothing else is sent: no device ID, no machine ID, no game list, no
+right after a successful update check over Wi-Fi, it fetches a tiny counter file for your device model (or Android chip
+and memory bucket) and pocket-ui version from a separate counter release on GitHub ("pocket-ui anonymous usage counter",
+not a download). Nothing else is sent: no device ID, no machine ID, no game list, no
 saves and no account. Failures are quiet and never slow startup or block offline play. Switch it Off at any time to make
 no request beyond the normal update check.
 

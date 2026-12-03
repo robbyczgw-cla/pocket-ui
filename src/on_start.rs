@@ -72,7 +72,16 @@ pub fn note_started(data_dir: &Path, path: &Path) {
     write(data_dir, &LastGame { path: path.to_path_buf(), ended: Ended::Playing });
 }
 
-/// Notes how the game `path` ended. `failed`: it ended with an error and nobody asked it to quit.
+/// Whether a game's end counts as failed: it ended with an error and nobody asked it to quit. A standalone emulator
+/// that pocket-ui closed after Quit often ends "with an error": ARMSX2 (PCSX2's Qt host) ends on the Quit plan's second
+/// SIGTERM with `quick_exit(1)`, after the resume state and the memory cards are written, and on the RG556 it first
+/// shows two "Error" dialogs about its render window (01.12.2026). runemu.sh then logs "exiting with 1"; that is no
+/// failed game.
+pub fn ended_failed(exit_ok: bool, quit_requested: bool) -> bool {
+    !exit_ok && !quit_requested
+}
+
+/// Notes how the game `path` ended. `failed`: it ended with an error and nobody asked it to quit (`ended_failed`).
 pub fn note_ended(data_dir: &Path, path: &Path, failed: bool) {
     write(data_dir, &LastGame { path: path.to_path_buf(), ended: if failed { Ended::Failed } else { Ended::Ok } });
 }
@@ -155,6 +164,15 @@ pub fn decide(f: &Facts) -> Decision {
 
 #[cfg(test)]
 mod tests {
+    /// RG556 30.11./01.12.2026: every Save & quit of ARMSX2 ended with runemu "exiting with 1" (its second SIGTERM);
+    /// a Quit pocket-ui asked for is never a failed game, whatever the exit status. An error nobody asked for is.
+    #[test]
+    fn an_exit_error_after_quit_is_no_failed_game() {
+        assert!(!super::ended_failed(false, true), "ARMSX2 closed by Quit with exit 1");
+        assert!(!super::ended_failed(true, false));
+        assert!(super::ended_failed(false, false), "a crash nobody asked for");
+    }
+
     use super::*;
     use crate::testutil::TestDir;
 

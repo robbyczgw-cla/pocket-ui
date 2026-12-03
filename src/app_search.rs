@@ -37,12 +37,13 @@ const NO_MATCH: &str = "It may not be in your games folder. Or check the spellin
 /// (`kit::content_bottom`), so the keyboard stays clear of it on every screen (610 on 1080 lines, 490 on the Mini V1's 960).
 const LIST_TOP: i32 = 208;
 
-fn kb_top(h: i32) -> i32 {
-    pocket_ui::kit::content_bottom(h) - (5 * key_h(h) + 4 * pocket_ui::kit::chrome(KEY_GAP, h))
+fn kb_top(w: i32, h: i32) -> i32 {
+    pocket_ui::kit::content_bottom(h) - (5 * key_h(w, h) + 4 * pocket_ui::kit::chrome(KEY_GAP, h))
 }
-/// The keyboard keeps its share of the screen on the Brick, leaving room for results above it.
-fn key_h(h: i32) -> i32 {
-    if h < 740 && pocket_ui::kit::short_screen(h) { 58 } else { pocket_ui::kit::chrome(62, h) }
+/// The keyboard keeps its share of the screen on the Brick, leaving room for results above it; on the RG Rotate's
+/// square the keys are taller (`type_scale::keyboard_key`), four results still fit over them.
+fn key_h(w: i32, h: i32) -> i32 {
+    if h < 740 && pocket_ui::kit::short_screen(h) { 58 } else { pocket_ui::type_scale::keyboard_key(pocket_ui::kit::chrome(62, h), w, h) }
 }
 const KEY_GAP: i32 = 8;
 /// Rows of results while typing (four fit over the keyboard) and in the results (the keyboard stepped aside).
@@ -427,8 +428,18 @@ impl App {
         self.close_search();
         let found = self.systems.iter().enumerate().find_map(|(s, sys)| sys.games.iter().position(|g| g.path == path).map(|g| (s, g)));
         let Some((s, g)) = found else { return };
-        self.home_item = Some(Item::System(s));
-        self.screen = Screen::Games(s);
+        // By series, a game on a series' shelf is not on its console's: B leads back to that series (Sol 01.12.2026).
+        let series = if self.on_console_shelf(path) { None } else { self.series.shelves.iter().position(|sh| sh.games.iter().any(|(at, p, _)| *at == (s, g) && p == path)) };
+        match series {
+            Some(i) => {
+                self.home_item = Some(Item::Series(i));
+                self.screen = Screen::Series(i);
+            }
+            None => {
+                self.home_item = Some(Item::System(s));
+                self.screen = Screen::Games(s);
+            }
+        }
         self.rebuild();
         if let Some(at) = self.items.iter().position(|i| *i == Item::Game(s, g)) {
             self.sel = at;
@@ -533,7 +544,7 @@ impl App {
             c.rect(text_x + w + 4, field_y + caret_inset, 4, caret_h, ink);
         }
 
-        let bottom = if typing { kb_top(c.h) - 16 } else { pocket_ui::kit::content_bottom(c.h) };
+        let bottom = if typing { kb_top(c.w, c.h) - 16 } else { pocket_ui::kit::content_bottom(c.h) };
         if page.showing_recent() {
             self.paint_recent(c, page, bottom);
         } else if page.hits.is_empty() && !page.waiting() {
@@ -556,7 +567,7 @@ impl App {
             let step = pocket_ui::type_scale::line(font, 10);
             // Over the keys, only the lines that end above them (1280x720 and 1024x768 in Large text: the reason ran
             // under the first key row); the last one that fits ends with "…".
-            let fit = if over_keys { (if kb_top(c.h) - 16 < y { 0 } else { (kb_top(c.h) - 16 - y) / step + 1 }).clamp(0, 2) as usize } else { 2 };
+            let fit = if over_keys { (if kb_top(c.w, c.h) - 16 < y { 0 } else { (kb_top(c.w, c.h) - 16 - y) / step + 1 }).clamp(0, 2) as usize } else { 2 };
             for line in self.text.wrap_prose_at_most(Face::Body, font, NO_MATCH, width, fit).into_iter().take(fit) {
                 self.text.draw(c, Face::Body, font, MARGIN, y, pal().dust, &line);
                 y += step;
@@ -707,8 +718,8 @@ impl App {
         let width = c.w - 2 * MARGIN;
         let key_w = (width - KEY_GAP * 9) / 10;
         for (r, row) in page.kb.rows().iter().enumerate() {
-            let key_h = key_h(c.h);
-            let y = kb_top(c.h) + r as i32 * (key_h + pocket_ui::kit::chrome(KEY_GAP, c.h));
+            let key_h = key_h(c.w, c.h);
+            let y = kb_top(c.w, c.h) + r as i32 * (key_h + pocket_ui::kit::chrome(KEY_GAP, c.h));
             let widths: Vec<i32> = row
                 .iter()
                 .map(|k| match k {

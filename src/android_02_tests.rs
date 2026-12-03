@@ -95,9 +95,15 @@ fn mobile_launcher_says_when_preferences_cannot_be_saved() {
 }
 
 /// The languages the fit tests walk: English, German and Spanish; in the merge gate's sample (`POCKETUI_TEST_QUICK`,
-/// scripts/gate.sh) German only, the longest of them. The nightly run and the release check walk all three.
+/// scripts/gate.sh) German only, the longest of them. The nightly run and the release check walk all three, and so does a
+/// merge gate whose change touches visible text (its text lane sets `POCKETUI_TEST_ALL_LANGS`; 30.11.2026: a Spanish switch
+/// label cut on a 720x1600 phone passed the German-only sample and went red first in the release's pre stage).
 pub(crate) fn sample_languages() -> &'static [&'static str] {
-    if std::env::var_os("POCKETUI_TEST_QUICK").is_some() { &["de"] } else { &["en", "de", "es"] }
+    if std::env::var_os("POCKETUI_TEST_QUICK").is_some() && std::env::var_os("POCKETUI_TEST_ALL_LANGS").is_none() {
+        &["de"]
+    } else {
+        &["en", "de", "es"]
+    }
 }
 /// The text record is process-wide, and the long fit tests walk three languages. Their parent only
 /// supervises: it starts one child process per language, all at once (the test then takes as long as its slowest
@@ -2178,17 +2184,27 @@ fn plays_page(apps: &[&str]) -> ui::Ui {
 #[test]
 fn plays_with_offers_ds_cores_and_installed_apps_and_is_reached_with_the_d_pad() {
     use pocket_ui::pad::Button;
-    // Even without an installed app, DS offers the two bundled cores.
+    // Even without an installed app, DS offers the two bundled cores and Game Boy Advance armGBA (01.12.2026).
     let mut u = plays_page(&[]);
     assert!(matches!(choose(&mut u, "Plays with"), ui::Command::None));
     assert!(u.screen == ui::Screen::PlaysWith);
-    assert_eq!(sheet_rows(&mut u), ["Nintendo DS · melonDS", "Back"]);
+    assert_eq!(sheet_rows(&mut u), ["Game Boy Advance · pocket-ui", "Nintendo DS · melonDS", "Back"]);
     assert!(!page_words(&mut u).contains("Nothing to choose yet"), "{}", page_words(&mut u));
+    assert!(page_words(&mut u).contains("in-game saves are shared"), "{}", page_words(&mut u));
+    dpad_to(&mut u, "Nintendo DS");
     assert!(matches!(u.press(Button::East), ui::Command::Persist));
     assert_eq!(u.prefs.plays_with.get("nds").map(String::as_str),Some("own:dsperate"));
-    assert_eq!(sheet_rows(&mut u), ["Nintendo DS · DSperate", "Back"]);
+    assert_eq!(sheet_rows(&mut u), ["Game Boy Advance · pocket-ui", "Nintendo DS · DSperate", "Back"]);
     assert!(matches!(u.press(Button::East), ui::Command::Persist));
     assert!(!u.prefs.plays_with.contains_key("nds"));
+    // Game Boy Advance: our player with its usual core, then armGBA, then the usual one again.
+    dpad_to(&mut u, "Game Boy Advance");
+    assert!(matches!(u.press(Button::East), ui::Command::Persist));
+    assert_eq!(u.prefs.plays_with.get("gba").map(String::as_str), Some("own:armgba"));
+    assert_eq!(sheet_rows(&mut u), ["Game Boy Advance · armGBA", "Nintendo DS · melonDS", "Back"]);
+    assert!(matches!(u.press(Button::East), ui::Command::Persist));
+    assert!(!u.prefs.plays_with.contains_key("gba"));
+    assert_eq!(sheet_rows(&mut u), ["Game Boy Advance · pocket-ui", "Nintendo DS · melonDS", "Back"]);
     u.press(Button::South);
     assert!(u.screen == ui::Screen::Settings);
     paint(&mut u, 960, 1600);
@@ -2197,7 +2213,7 @@ fn plays_with_offers_ds_cores_and_installed_apps_and_is_reached_with_the_d_pad()
     // Only PPSSPP is there: PSP is offered; the systems without an app, and PS2 (no player of ours), are not.
     let mut u = plays_page(&["psp", "ps2"]);
     choose(&mut u, "Plays with");
-    assert_eq!(sheet_rows(&mut u), ["Nintendo DS · melonDS", "PlayStation Portable · pocket-ui", "Back"]);
+    assert_eq!(sheet_rows(&mut u), ["Game Boy Advance · pocket-ui", "Nintendo DS · melonDS", "PlayStation Portable · pocket-ui", "Back"]);
     assert!(page_words(&mut u).contains("Continue and the pause menu are then that app's own"), "{}", page_words(&mut u));
     assert!(page_words(&mut u).contains("Experimental in pocket-ui's player: PlayStation Portable"), "our player's word stays visible on the page: {}", page_words(&mut u));
     // RetroArch as well: its systems join, each row reachable with the D-pad, the Back row last.
@@ -2213,7 +2229,7 @@ fn plays_with_offers_ds_cores_and_installed_apps_and_is_reached_with_the_d_pad()
     // The phone's apps changed while the page was open (installed from the store and back): the rows follow.
     choose(&mut u, "Plays with");
     u.set_installed_apps(&phone_apps(&[]));
-    assert_eq!(sheet_rows(&mut u), ["Nintendo DS · melonDS", "Back"]);
+    assert_eq!(sheet_rows(&mut u), ["Game Boy Advance · pocket-ui", "Nintendo DS · melonDS", "Back"]);
 }
 
 #[cfg(test)]

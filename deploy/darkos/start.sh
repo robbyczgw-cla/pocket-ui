@@ -230,15 +230,18 @@ esac
 mkdir -p "$VIEW/storage"
 mount --bind "$DATA/storage" "$VIEW/storage" || die "Could not set up the games folder view." "Details are in logs/start.log."
 # Read the installed ES inventory (including a user's override), retaining its host launch commands.
-if [ -f "$ROOT/bin/cores/dsperate_libretro.so" ]; then
+if [ -f "$ROOT/bin/cores/dsperate_libretro.so" ] || [ -f "$ROOT/bin/cores/armgba_libretro.so" ]; then
   # A private, temporary view: the installed system cores remain untouched. Each core's .info comes along: pocket-core
   # finds the core's name there, and with it dArkOS's RetroArch options (hw_render::retroarch_options); without them
-  # dArkOS's flycast ran on its bare defaults and crashed on every save state (0.6.0).
+  # dArkOS's flycast ran on its bare defaults and crashed on every save state (0.6.0). Then the port's own cores
+  # (DSperate, armGBA), which win over a system core of the same name.
   mkdir -p "$RUN/cores"
   for f in "$CORES"/*_libretro.so "$CORES"/*_libretro.info; do
     [ -f "$f" ] && ln -sf "$f" "$RUN/cores/$(basename "$f")"
   done
-  ln -sf "$ROOT/bin/cores/dsperate_libretro.so" "$RUN/cores/dsperate_libretro.so"
+  for f in "$ROOT"/bin/cores/*_libretro.so; do
+    [ -f "$f" ] && ln -sf "$f" "$RUN/cores/$(basename "$f")"
+  done
   CORES=$RUN/cores
 fi
 c=$DATA/storage/.config

@@ -33,15 +33,33 @@ impl App {
         self.paint_shelf_notice(c);
     }
 
-    /// The file-access sheet takes the whole screen. A pending notice waits for the shelf.
+    /// Whether a notice is painted over the page this frame and owns A and B (Home's own or `paint_notice_over_page`),
+    /// asked before the page paints its hint bar. Not under Kids Mode's screens: they take every button first
+    /// (`kids_pad`), so their own hints stay (Sol 02.12.2026). Not while something is painted over the notice either
+    /// (`overlay_over_notice`).
+    pub(crate) fn notice_over_page_now(&self) -> bool {
+        self.notice.is_some() && !self.android_files_ask && self.running.is_none() && self.sleep.overlay().is_none() && self.kids_view().is_none()
+            && !self.overlay_over_notice()
+    }
+
+    /// Quick settings, the power menu and the time screens (`sys`), and the dialog before EmulationStation (`leave`),
+    /// paint after the notice and cover it: while one is open its A and B are its own, and the notice waits behind it
+    /// (0.8.2: A on the power menu's Sleep only closed the hidden notice; under the update notice it opened Updates).
+    fn overlay_over_notice(&self) -> bool {
+        self.sys.is_open() || self.leave.is_some()
+    }
+
+    /// The file-access sheet takes the whole screen. A pending notice waits for the shelf. Under quick settings, the
+    /// power menu or the EmulationStation dialog it waits too: its "Press A to close." would stand over the menu that
+    /// owns A, and a notice not on the screen is never closed unseen (`notice_can_close` asks `notice_painted`).
     pub(crate) fn paint_shelf_notice(&mut self, c: &mut Canvas) -> i32 {
-        let bottom = self.notice.as_ref().filter(|_| !self.android_files_ask).map_or(0, |n| n.paint(c, &mut self.text));
+        let bottom = self.notice.as_ref().filter(|_| !self.android_files_ask && !self.overlay_over_notice()).map_or(0, |n| n.paint(c, &mut self.text));
         self.notice_painted = bottom > 0;
         bottom
     }
 
     fn notice_can_close(&self) -> bool {
-        !self.android_files_ask && self.notice_painted && self.notice.is_some() && self.running.is_none()
+        !self.android_files_ask && self.notice_painted && self.notice.is_some() && self.running.is_none() && !self.overlay_over_notice()
     }
 
     /// A or B closes a notice that is on the screen, and nothing else happens with that press. Any other button

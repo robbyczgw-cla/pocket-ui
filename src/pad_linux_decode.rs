@@ -30,10 +30,28 @@ pub struct Decoder {
     guide_echo: bool,
     select_down_at: Option<std::time::SystemTime>,
     guide_dropped: bool,
+    /// On the RG Rotate a d-pad press can close the opposite contact for 40–70 ms right after it (measured 01.12.2026 on
+    /// Alex's unit: every LEFT press also fired the RIGHT line 3–13 ms later, its GPIO interrupt count rising by two).
+    /// InputPlumber's hat then flips to the other side and back to the middle, while the first direction is still held.
+    /// A flip to the other side within `DPAD_REBOUND` of the press is that rebound: dropped, the first direction stays.
+    dpad_rebound: bool,
+    /// Per hat axis: the direction last pressed and when, and whether a rebound of it was dropped.
+    hat_press: BTreeMap<u16, (i32, std::time::SystemTime, bool)>,
 }
 
 /// How close behind a SELECT press a Guide press counts as InputPlumber's copy of it (both come from one source event).
 pub const GUIDE_ECHO: std::time::Duration = std::time::Duration::from_millis(60);
+
+/// How soon after a d-pad press a flip of the hat to the opposite side counts as the RG Rotate's rebound (`dpad_rebound`):
+/// measured 3–13 ms; a thumb rocking from one side to the other takes far longer. A real flip this fast is lost for as
+/// long as it is held (the hat sends nothing more until it changes), so the window stays short.
+pub const DPAD_REBOUND: std::time::Duration = std::time::Duration::from_millis(20);
+
+/// Whether a pad gets the d-pad rebound filter (`Decoder::dpad_rebound`): on the RG Rotate, only InputPlumber's virtual
+/// DualSense (`01-rg-rotate.yaml`, `target_devices: ds5`, made through uhid); a Bluetooth or USB pad keeps every flip.
+pub fn dpad_rebound_for(rotate: bool, bus: u16, vendor: u16, product: u16, virtual_dev: bool) -> bool {
+    rotate && virtual_dev && bus == 0x03 && vendor == 0x054c && product == 0x0ce6
+}
 
 /// Whether a pad gets the Guide-echo filter (`Decoder::guide_echo`): on an RK3566 board, only InputPlumber's virtual pad,
 /// the DualSense target of ROCKNIX's RK3566 maps (`target_devices: ds5`, USB bus, 054c:0ce6), made through uhid (`virtual_dev`:
@@ -78,8 +96,13 @@ impl Decoder {
         let keys = dev.supported_keys().map(|k| k.iter().map(|k| k.0).collect()).unwrap_or_default();
         let ranges = dev.get_absinfo().map(|a| a.map(|(c, a)| (c.0, a.minimum(), a.maximum())).collect()).unwrap_or_default();
         let mut d = Self::with_caps(id.bus_type().0, id.vendor(), id.product(), id.version(), dev.name().unwrap_or(""), keys, ranges);
-        // InputPlumber's pad is a uhid device: only then is a Guide right after SELECT its copy (`guide_echo_for`).
-        d.guide_echo = d.guide_echo && is_virtual(dev);
+        // InputPlumber's pad is a uhid device: only then is a Guide right after SELECT its copy (`guide_echo_for`), and
+        // only then is a flip of the d-pad the RG Rotate's rebound (`dpad_rebound_for`).
+        if d.guide_echo || d.dpad_rebound {
+            let virtual_dev = is_virtual(dev);
+            d.guide_echo = d.guide_echo && virtual_dev;
+            d.dpad_rebound = d.dpad_rebound && virtual_dev;
+        }
         d
     }
 
@@ -107,9 +130,11 @@ impl Decoder {
         keys.sort_by_key(|k| (*k < 0x120, *k));
         ranges.sort_by_key(|a| a.0);
         // Virtual or not is read from the device (`Decoder::new`, `is_virtual`); fixtures are taken as InputPlumber's own.
-        let guide_echo = guide_echo_for(crate::device::current().model.is_some_and(|m| m.is_rk3566()), bus, vendor, product, true);
+        let model = crate::device::current().model;
+        let guide_echo = guide_echo_for(model.is_some_and(|m| m.is_rk3566()), bus, vendor, product, true);
+        let dpad_rebound = dpad_rebound_for(model == Some(crate::device::Model::RgRotate), bus, vendor, product, true);
         let mut out = Self { keys: BTreeMap::new(), axes: BTreeMap::new(), hats: BTreeMap::new(), held: BTreeMap::new(), name: name.into(), backlog: BTreeMap::new(),
-            guide_echo, select_down_at: None, guide_dropped: false };
+            guide_echo, select_down_at: None, guide_dropped: false, dpad_rebound, hat_press: BTreeMap::new() };
         // The built-in Brick pad borrows the Xbox 360 USB ID. Its measured layout
         // (including F1/F2 and analog triggers) wins over generic Xbox/SDL guesses.
         let brick = name.trim() == "TRIMUI Player1";
@@ -241,6 +266,33 @@ impl Decoder {
         self
     }
 
+    /// The RG Rotate d-pad rebound filter on or off (`dpad_rebound`), for tests; live readers take it from the device.
+    #[doc(hidden)]
+    pub fn with_dpad_rebound(mut self, on: bool) -> Self {
+        self.dpad_rebound = on;
+        self
+    }
+
+    /// `dpad_rebound`: whether this hat value is the opposite contact's rebound right after a press, to be dropped. The
+    /// middle that ends the rebound goes on: it is the release (the hat no longer says whether the first side is still
+    /// held, so holding it ends there, a tap stays one step).
+    fn hat_rebound(&mut self, code: u16, value: i32, at: std::time::SystemTime) -> bool {
+        if !self.dpad_rebound { return false; }
+        let value = value.signum();
+        match self.hat_press.get(&code).copied() {
+            Some((pressed, since, _)) if pressed != 0 && value == -pressed
+                // A clock stepped back (no time since the press to be had) is no rebound: the flip goes on.
+                && at.duration_since(since).is_ok_and(|d| d <= DPAD_REBOUND) => {
+                self.hat_press.insert(code, (pressed, since, true));
+                true
+            }
+            _ => {
+                self.hat_press.insert(code, (value, at, false));
+                false
+            }
+        }
+    }
+
     /// `guide_echo`: whether this key event is InputPlumber's Guide copy of SELECT (or its release), to be dropped.
     fn guide_copy(&mut self, code: KeyCode, value: i32, at: std::time::SystemTime) -> bool {
         if !self.guide_echo { return false; }
@@ -276,6 +328,7 @@ impl Decoder {
                         self.button(source, 3, code.0, b, value >= if was { RELEASE } else { PRESS }, &mut out);
                     }
                 } else if let Some(bindings) = self.hats.get(&code.0).cloned() {
+                    if self.hat_rebound(code.0, value, event.timestamp()) { return out; }
                     for (b, sign) in bindings { self.button(source, 3, code.0, b, value.signum() == sign, &mut out); }
                 }
             }
@@ -799,5 +852,82 @@ mod hat_direction_tests {
             checked += 1;
         }
         assert!(checked > 100, "only {checked} hat records checked");
+    }
+}
+
+/// The RG Rotate's d-pad rebound (01.12.2026, Alex's unit, evtest on InputPlumber's DualSense): LEFT pressed, the hat
+/// says left, 3–13 ms later right (the RIGHT contact closes too), ~50 ms after that the middle.
+#[cfg(test)]
+mod rgrotate_dpad_rebound_tests {
+    use super::*;
+    use std::time::{Duration, UNIX_EPOCH};
+
+    fn hat(ms: u64, code: Abs, value: i32) -> InputEvent {
+        let e = InputEvent::new(evdev::EventType::ABSOLUTE.0, code.0, value);
+        let d = (UNIX_EPOCH + Duration::from_millis(1_000_000 + ms)).duration_since(UNIX_EPOCH).unwrap();
+        InputEvent::from(libc::input_event {
+            time: libc::timeval { tv_sec: d.as_secs() as _, tv_usec: d.subsec_micros() as _ },
+            type_: e.event_type().0, code: e.code(), value: e.value(),
+        })
+    }
+
+    fn pad(on: bool) -> Decoder {
+        // InputPlumber's DS5 target as the RG Rotate's `/proc/bus/input/devices` shows it: buttons, two sticks, the hat.
+        Decoder::with_caps_profile((3, 0x054c, 0x0ce6, 0x8111), "Sony Interactive Entertainment DualSense Wireless Controller",
+            vec![304, 305, 307, 308, 310, 311, 312, 313, 314, 315, 316, 317, 318],
+            vec![(0, 0, 255), (1, 0, 255), (2, 0, 255), (3, 0, 255), (4, 0, 255), (5, 0, 255), (16, -1, 1), (17, -1, 1)], false)
+            .with_dpad_rebound(on)
+    }
+
+    fn run(d: &mut Decoder, events: &[InputEvent]) -> Vec<(Button, bool)> {
+        events.iter().flat_map(|e| d.event(0, *e)).filter_map(|e| match e {
+            PadEvent::Button { button, pressed, .. } => Some((button, pressed)),
+            _ => None,
+        }).collect()
+    }
+
+    /// Measured at 1796141804.653 / .663 / .715: one LEFT press is one step left, never a step right.
+    #[test]
+    fn a_left_press_with_the_right_contact_bouncing_is_one_left() {
+        let measured = [hat(0, Abs::ABS_HAT0X, -1), hat(10, Abs::ABS_HAT0X, 1), hat(62, Abs::ABS_HAT0X, 0)];
+        assert_eq!(run(&mut pad(true), &measured), [(Button::Left, true), (Button::Left, false)]);
+        // The old reading: left, then right, the cursor jumps back.
+        assert_eq!(run(&mut pad(false), &measured), [(Button::Left, true), (Button::Left, false), (Button::Right, true), (Button::Right, false)]);
+        // The fastest one measured (3 ms) and five in a row.
+        let mut d = pad(true);
+        for i in 0..5u64 {
+            let t = i * 700;
+            assert_eq!(run(&mut d, &[hat(t, Abs::ABS_HAT0X, -1), hat(t + 3, Abs::ABS_HAT0X, 1), hat(t + 50, Abs::ABS_HAT0X, 0)]),
+                [(Button::Left, true), (Button::Left, false)], "press {i}");
+        }
+    }
+
+    #[test]
+    fn clean_presses_holds_and_a_thumb_rocking_across_are_kept() {
+        let mut d = pad(true);
+        // RIGHT, measured clean: 1796141799.461 → .739.
+        assert_eq!(run(&mut d, &[hat(0, Abs::ABS_HAT0X, 1), hat(278, Abs::ABS_HAT0X, 0)]), [(Button::Right, true), (Button::Right, false)]);
+        // Held left rocked over to right: a real change of side, long after the press.
+        assert_eq!(run(&mut d, &[hat(1000, Abs::ABS_HAT0X, -1), hat(1250, Abs::ABS_HAT0X, 1), hat(1500, Abs::ABS_HAT0X, 0)]),
+            [(Button::Left, true), (Button::Left, false), (Button::Right, true), (Button::Right, false)]);
+        // A flip just past the window is a real one; so is a flip after the clock stepped back.
+        assert_eq!(run(&mut d, &[hat(1700, Abs::ABS_HAT0X, -1), hat(1725, Abs::ABS_HAT0X, 1), hat(1800, Abs::ABS_HAT0X, 0)]),
+            [(Button::Left, true), (Button::Left, false), (Button::Right, true), (Button::Right, false)]);
+        assert_eq!(run(&mut d, &[hat(1900, Abs::ABS_HAT0X, -1), hat(1850, Abs::ABS_HAT0X, 1), hat(1950, Abs::ABS_HAT0X, 0)]),
+            [(Button::Left, true), (Button::Left, false), (Button::Right, true), (Button::Right, false)]);
+        // Up and down are their own axis: a quick left while up is held is no rebound of up.
+        assert_eq!(run(&mut d, &[hat(2000, Abs::ABS_HAT0Y, -1), hat(2010, Abs::ABS_HAT0X, -1), hat(2100, Abs::ABS_HAT0X, 0), hat(2200, Abs::ABS_HAT0Y, 0)]),
+            [(Button::Up, true), (Button::Left, true), (Button::Left, false), (Button::Up, false)]);
+        // The same rebound on the up/down axis is dropped too.
+        assert_eq!(run(&mut d, &[hat(3000, Abs::ABS_HAT0Y, 1), hat(3008, Abs::ABS_HAT0Y, -1), hat(3060, Abs::ABS_HAT0Y, 0)]),
+            [(Button::Down, true), (Button::Down, false)]);
+    }
+
+    #[test]
+    fn only_inputplumbers_pad_on_the_rg_rotate_gets_the_filter() {
+        assert!(dpad_rebound_for(true, 3, 0x054c, 0x0ce6, true), "InputPlumber's DualSense on the RG Rotate");
+        assert!(!dpad_rebound_for(true, 3, 0x054c, 0x0ce6, false), "a real DualSense paired with the RG Rotate");
+        assert!(!dpad_rebound_for(false, 3, 0x054c, 0x0ce6, true), "InputPlumber's DualSense on another handheld");
+        assert!(!dpad_rebound_for(true, 0x19, 0x0001, 0x0001, false), "the raw gpio-keys pad");
     }
 }

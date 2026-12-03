@@ -706,6 +706,8 @@ This device doesn't report a battery.	此设备未上报电池信息。
 At the current rate: under 1% an hour, measured over the last {n} min.	按当前耗电速度：每小时低于 1%，基于最近 {n} 分钟测得。
 At the current rate: {n}% an hour, measured over the last {m} min.	按当前耗电速度：每小时 {n}%，基于最近 {m} 分钟测得。
 Based on how this battery drains, measured over the last {n} min.	根据此电池的既往放电表现，基于最近 {n} 分钟测得。
+At the current draw of {n} mA, averaged over the last {m} min.	按当前 {n} mA 的耗电，基于最近 {m} 分钟的平均值。
+The draw just changed. The time left follows once it is steady.	耗电刚刚变化。稳定后会显示剩余时间。
 Full in {t}	约 {t} 后充满
 On the charger, about {n}% an hour at the moment.	正在充电，当前约每小时 {n}%。
 Time until full needs a few more minutes on the charger.	需要再充几分钟才能估算充满时间。
@@ -755,17 +757,21 @@ Couldn't save slot {n}	无法保存到槽位 {n}
 slot {n}	槽位 {n}
 the auto state	自动即时存档
 the state before the load	读档前的即时存档
+the previous quit	再上次退出处
 There is no {t}	没有{t}
 There is no slot {n}	没有槽位 {n}
 There is no auto state	没有自动即时存档
 There is no state before the load	没有读档前的即时存档
+There is no previous quit	没有再上次退出处
 Slot {n} is empty	槽位 {n} 为空
 The auto state is empty	自动即时存档为空
 The state before the load is empty	读档前的即时存档为空
+The previous quit is empty	再上次退出处为空
 The {t} is empty	{t}为空
 Loaded slot {n}	已读取槽位 {n}
 Loaded the auto state	已读取自动即时存档
 Loaded the state before the load	已读取读档前的即时存档
+Loaded the previous quit	已读取再上次退出处
 Loaded {t}	已读取{t}
 Couldn't load slot {n}: {s}	无法读取槽位 {n}：{s}
 Couldn't load {t}: {s}	无法读取{t}：{s}
@@ -1210,6 +1216,7 @@ can't write the heartbeat	无法写入心跳信号
 Sample game	示例游戏
 Sample game {n}	示例游戏 {n}
 Sample series	示例系列
+Sample console	示例主机
 More like Sample game	更多类似示例游戏的作品
 {s}, Short sessions	{s}，短局游玩
 GBA · arcade racer, fast	GBA · 街机竞速，快节奏
@@ -2054,7 +2061,7 @@ PortMaster says	PortMaster 提示
 # --- PortMaster
 Couldn't load the PortMaster catalogue. Check Wi-Fi.	无法加载 PortMaster 目录，请检查 Wi-Fi。
 Couldn't prepare PortMaster.	无法准备 PortMaster 环境。
-PortMaster reported an error	PortMaster 报告了错误
+PortMaster couldn't finish. Try again.	PortMaster 未能完成操作。请重试。
 PortMaster finished, but the game is missing.	PortMaster 已完成安装，但未找到游戏文件。
 
 # --- Power menu
@@ -2230,6 +2237,7 @@ Scanning	正在扫描
 No networks found. Press X to scan again.	未找到网络。按 X 重新扫描。
 Couldn't search for networks. Try again (X).	无法搜索网络，按 X 重试。
 Wi-Fi is off. Press A to turn it on.	Wi-Fi 已关闭，按 A 开启。
+Wi-Fi is off.	Wi-Fi 已关闭。
 Wi-Fi is off	Wi-Fi 已关闭
 Turn on	开启
 Turning Wi-Fi on{s}	正在开启 Wi-Fi{s}
@@ -2411,6 +2419,9 @@ Where I quit · {t}	上次退出处 · {t}
 Where I quit · none yet	上次退出处 · 暂无
 Before load · {t}	读档前 · {t}
 Before load · none	读档前 · 无
+Previous quit	再上次退出处
+Previous quit · {t}	再上次退出处 · {t}
+Previous quit · none	再上次退出处 · 无
 Earlier	早期存档
 None yet	暂无
 Earlier · none yet · keeps a moment every 5 min of play	早期存档 · 暂无 · 每游玩 5 分钟自动记录一次
@@ -3144,6 +3155,8 @@ Measured the last time it ran: one thread at {n}% of a core while the rest of th
 under 1% an hour	每小时低于 1%
 {n}% an hour	每小时 {n}%
 About {n}% an hour	约每小时 {n}%
+About {n}% an hour ({s} games)	约每小时 {n}%（{s} 游戏）
+About {n}% an hour (all games)	约每小时 {n}%（全部游戏）
 Measuring this game…	正在测算此游戏耗电…
 {t} in this game	此游戏约 {t}
 
@@ -4690,6 +4703,13 @@ Settings › Look › Text size, Settings › Look › Motion	设置 › 外观 
 {s} held	已按住 {s}
 # --- Where was I? (the card over a moment continued after a long break)
 Console boot screen	主机开机画面
+Cartridge mode	卡带模式
+A games card with one game starts it at power on. Quit powers off.	游戏卡上只有一款游戏时，开机即启动。退出即关机。
+For the shelf, hold any button while it starts, or pick Shelf in the game's HOME menu.	要回到书架：开机时按住任意键，或在游戏的 HOME 菜单中选择“书架”。
+Save & power off	存档并关机
+Quits to your shelf. Your handheld stays on.	退出到书架，掌机保持开机。
+Powers off. The next start continues from this moment.	关机。下次开机将从此进度继续。
+Powers off. In-game saves are kept.	关机。游戏内存档会保留。
 A fresh start shows the console's own boot screen. Needs your BIOS file.	从头启动游戏时播放原机开机动画，需要提供对应的 BIOS 文件。
 Plays classic console boot logos on GB, GBA, PS1, Dreamcast, Saturn, Mega-CD and PC Engine CD on fresh launches. Needs BIOS in roms/bios.	全新启动时为 GB、GBA、PS1、Dreamcast、Saturn、Mega-CD 和 PC Engine CD 播放经典原机开机动画，需在 roms/bios 放入对应 BIOS。
 No boot screen: needs the original {s} in roms/bios	无开机画面：需要在 roms/bios 中放置原版 {s}
@@ -4938,6 +4958,7 @@ Couldn't save this setting for next launch.	无法为下次启动保存此设置
 The emulator couldn't start this game.	模拟器无法启动此游戏。
 Nothing earlier yet: a moment is kept every 5 min of play.	尚无早期存档：每游玩 5 分钟自动保留一次。
 Couldn't move a save state back to the SD card. It's safe and will restore on next launch.	无法将即时存档移回 SD 卡。该存档完好，将在下次启动游戏时恢复。
+The game seemed stuck, so your last Continue was kept.	游戏似乎卡住了，已保留你上一次的继续进度。
 Load cancelled: couldn't back up current state. Game untouched.	已取消读档：无法备份当前进度，游戏未受影响。
 RetroArch didn't confirm a new save. Check before quitting.	RetroArch 未确认新存档，退出前请检查。
 Couldn't confirm that RetroArch received the load request and had a save to load.	未能确认 RetroArch 收到读档请求或存在可读存档。
@@ -5454,6 +5475,7 @@ The turning, tilting floors of Super Mario Kart, F-Zero and Pilotwings. HD draws
 {n} systems on the SD card	SD 卡上有 {n} 个系统
 1 system on the SD card	SD 卡上有 1 个系统
 Found on this device: {s}. They handle systems pocket-ui doesn't; changeable per system later.	本机已检测到：{s}。它们将运行 pocket-ui 未内置的系统，之后可按系统单独更改。
+{t} is set to {s}, which isn't installed. Change it on a game's Runs on page.	{t} 设为 {s}，但它未安装。可在游戏的“运行核心”页面更改。
 Saturn needs a BIOS: put saturn_bios.bin, sega_101.bin or mpr-17933.bin in ROMs/bios.	Saturn 需要 BIOS：请将 saturn_bios.bin、sega_101.bin 或 mpr-17933.bin 放入 ROMs/bios。
 Saturn needs a BIOS: put saturn_bios.bin, sega_101.bin or mpr-17933.bin in a folder named bios beside your games.	Saturn 需要 BIOS：请将 saturn_bios.bin、sega_101.bin 或 mpr-17933.bin 放入游戏旁的 bios 文件夹中。
 Dreamcast plays without a BIOS. For better compatibility, put dc_boot.bin and dc_flash.bin in ROMs/bios.	Dreamcast 无需 BIOS 即可运行。为获得更好兼容性，可将 dc_boot.bin 和 dc_flash.bin 放入 ROMs/bios。
@@ -5539,6 +5561,8 @@ From your RomM server	来自你的 RomM 服务器
 Talking to RomM	正在连接 RomM
 Talking to RomM{s}	正在连接 RomM{s}
 How cozy should it be?	想要多丰富的氛围细节？
+As now	保持现状
+Every touch stays as you set it.	每项细节都保持你的设定。
 One choice for all the little touches. Each one stays in Settings › Look.	一键设定所有小细节，每项之后仍可在“设置 › 外观”中单独调整。
 Plain	极简清爽
 Everything	全部开启
@@ -6092,9 +6116,6 @@ By console	按主机
 By series	按系列
 A shelf for each console.	每台主机一个架子。
 A shelf for each series, every console's games in release order.	每个系列一个架子，各主机的游戏按发售顺序排列。
-One of a kind	独立作品
-1 game that stands alone	1 款独立作品
-{n} games that stand alone	{n} 款独立作品
 {t} · {s} · since {n}	{t} · {s} · 始于 {n}
 {s} · since {n}	{s} · 始于 {n}
 {n} games · {n2} to {n3}	{n} 款游戏 · {n2} 至 {n3}
@@ -6112,8 +6133,6 @@ Key games	代表作
 On your Pocket	在你的 Pocket 上
 Your games of this series	你的本系列游戏
 Your games of this series, in release order.	你的本系列游戏，按发售顺序。
-Games that are not part of a series, or the only one of theirs on your Pocket.	不属于任何系列，或是该系列在你 Pocket 上唯一的游戏。
-No series found among your games yet. Games of one series join their own shelf once two of them are on your Pocket.	你的游戏中还没有系列。同一系列的游戏在 Pocket 上有两款时，就会有自己的架子。
 Facts: Wikipedia, written for pocket-ui	资料：维基百科，为 pocket-ui 撰写
 
 # The series cards' stories (series_facts_data.rs, painted by series_page.rs)
@@ -6208,6 +6227,7 @@ ScreenScraper didn't hand out pictures just now. Try again later.	ScreenScraper 
 Run in background	后台运行
 On: Android lets pocket-ui keep working in the background, like a download with the screen off.	开：Android 允许 pocket-ui 在后台继续工作，比如息屏时继续下载。
 Spines: more tomorrow	侧脊：明天继续
+ScreenScraper: sign-in failed	ScreenScraper：登录失败
 Real box pictures (ScreenScraper)	真实包装图片（ScreenScraper）
 Real spines, labels, box backs and manuals. A shows each with a real example to pick from. No account needed.	真实的盒脊、标签、盒背和说明书。按 A 可逐项查看真实示例并选择。无需账号。
 Game manual	游戏说明书
@@ -6305,6 +6325,8 @@ Shape of the picture. Fullscreen fills the screen's width.	画面形状。“全
 Frames per second on screen. With Rice some handhelds can't show it.	在画面上显示每秒帧数。使用 Rice 时部分掌机无法显示。
 Software (default): most accurate, always at 1x. OpenGL: uses the GPU and allows higher resolutions.	Software（默认）：最精确，始终为 1x。OpenGL：使用 GPU，可用更高分辨率。
 OpenGL only: set Renderer above to OpenGL. Software always runs at 1x.	仅限 OpenGL：请在上方渲染器中选择 OpenGL。Software 始终为 1x。
+Software only: OpenGL needs more memory than this device's 1 GB and can freeze it for minutes.	仅限 Software：OpenGL 需要的内存超过本机的 1 GB，可能让设备卡住几分钟。
+Software always runs at 1x. Higher resolutions need OpenGL, too heavy for 1 GB of memory.	Software 始终为 1x。更高分辨率需要 OpenGL，对 1 GB 内存来说太重。
 Rice (default): fastest and lightest. GLideN64: more accurate in most games and allows higher resolutions.	Rice（默认）：最快、最轻量。GLideN64：多数游戏更精确，可用更高分辨率。
 GLideN64 only (Video plugin above). Screen: matches this screen. 1x: the N64's own 240p; 2x and up are sharper.	仅限 GLideN64（上方视频插件）。“屏幕”：匹配本机屏幕。1x：N64 原生 240p；2x 及以上更清晰。
 Flycast's widescreen hack: shows more on the sides in 3D games. On: 16:9. Super wide: fills the whole screen.	Flycast 的宽屏修改：在 3D 游戏中两侧显示更多。“开”：16:9。“超宽”：填满整个屏幕。
@@ -6341,3 +6363,22 @@ Anti-aliasing	抗锯齿
 Smooths the edges of 3D, as the DS does. Off costs less.	像 DS 本身一样平滑 3D 边缘。关闭更省资源。
 When the game runs slow, DSperate skips drawing frames to keep its speed. Higher skips more.	游戏变慢时，DSperate 跳过绘制帧以保持速度。数值越高跳过越多。
 Sharp pixels, no uneven scaling. Letterbox: smaller, shows everything. Crop: larger, trims the edges.	像素清晰，无不均匀缩放。“留边”：画面较小，完整显示。“裁切”：画面较大，裁掉边缘。
+# The charge screen (src/app_charge.rs)
+Charged	已充满
+Not charging	未在充电
+Battery level unknown	电池电量未知
+Starting…	正在启动…
+Hold Power to start	按住电源键启动
+Legacy	传统
+With backgrounds	含背景
+Legacy (default): faster, fine for most games. New: more accurate 3D, harder to run.	传统(默认):更快,适合大多数游戏。新:3D 更准确,负担更大。
+Shows more of the 3D world at the sides on a wide screen. With backgrounds: the 2D backgrounds widen too. Menus and the HUD keep the arcade shape.	在宽屏上显示更多两侧的 3D 画面。含背景:2D 背景也随之变宽。菜单和界面保持街机比例。
+Fills the screen, stretching the picture. Off keeps the arcade's shape and lets Widescreen show more.	拉伸画面填满屏幕。关则保持街机比例，宽屏可显示更多。
+The emulated arcade CPU. Auto: the speed ROCKNIX set for this game. Lower: runs faster on this handheld, some games then stutter. Higher: fewer slowdowns inside the game, needs more of this device's CPU.	模拟的街机 CPU。自动:ROCKNIX 为这款游戏设定的速度。更低:在这台掌机上跑得更快,部分游戏会卡顿。更高:游戏内减速更少,更吃本机 CPU。
+
+# --- armGBA in Runs on: its own moments (src/armgba.rs), its line in the list (emu_choice::note)
+Your other saved moments of this game are for {s}: choose it in Runs on to load them. Your in-game save is shared.	这个游戏的其他即时存档属于 {s}：请在“运行核心”中选择它以读取。游戏内存档是共用的。
+Your other saved moments of this game are for another emulator: choose it in Runs on to load them. Your in-game save is shared.	这个游戏的其他即时存档属于另一个模拟器：请在“运行核心”中选择它以读取。游戏内存档是共用的。
+pocket-ui's own host with armGBA: continues where you left off, eight save slots, Options and achievements. Saved moments stay with the emulator that made them; in-game saves are shared.	使用 armGBA 的 pocket-ui 自带运行核心：可从上次进度继续，支持 8 个即时存档槽位、选项和成就。即时存档仅与创建它的模拟器兼容；游戏内存档是共用的。
+# --- armGBA on Android: Settings → Plays with (android/src/plays_with_page.rs)
+armGBA is an optional emulator for the Game Boys in pocket-ui's player. Saved moments stay with their emulator; in-game saves are shared.	armGBA 是 pocket-ui 播放器中可选的 Game Boy 模拟器。即时存档各自独立，游戏内存档共用。

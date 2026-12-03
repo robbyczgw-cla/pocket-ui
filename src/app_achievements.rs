@@ -451,12 +451,16 @@ impl App {
         let lines = self.text.wrap(Face::Title, 44, &status, width);
         let shown = lines.len().clamp(1, 2) as i32;
         let panel_top = y - 30;
-        let panel_h = 30 + 48 + (shown - 1) * pocket_ui::type_scale::line(44, 8) + 24 + pocket_ui::type_scale::grow(44);
+        // Hangul, hanzi and Vietnamese stacked marks stand taller than capitals, and what the label reaches below its
+        // line grows with the type: the state goes down by what it needs to stay clear of the label (`Text::step_under`;
+        // 48 for Latin text).
+        let first_line = lines.first().cloned().unwrap_or_default();
+        let label = self.text.translated("Status").to_string();
+        let step = self.text.step_under((Face::Body, 24, &label), (Face::Title, 44, &first_line), 48, 6);
+        let panel_h = 30 + step + (shown - 1) * pocket_ui::type_scale::line(44, 8) + 24 + pocket_ui::type_scale::grow(44);
         pocket_ui::kit::panel(c, pad, panel_top, c.w - 2 * pad, panel_h);
         self.text.draw(c, Face::Body, 24, left, y, pal().dust, "Status");
-        // Hangul, hanzi and Vietnamese stacked marks stand taller than capitals: down by the difference, clear of the
-        // label (`Text::cjk_rise`; 0 for every other line).
-        y += 48 + lines.first().map_or(0, |l| self.text.cjk_rise(Face::Title, 44, l));
+        y += step;
         for line in lines.iter().take(2) {
             self.text.draw(c, Face::Title, 44, left, y, color, line);
             y += pocket_ui::type_scale::line(44, 8);

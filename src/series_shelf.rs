@@ -1,6 +1,7 @@
-//! The shelf by series (Settings › Look › Layout › Order: By series; docs/SERIES-SHELF.md): Home's systems make way
-//! for one shelf per game series, every game of it from every console in release order, and one more shelf, "One of a
-//! kind", for the games of no series and the only game of theirs on the Pocket. Pure logic; Connections' index
+//! The shelf by series (Settings › Look › Layout › Order: By series; docs/SERIES-SHELF.md): one shelf per game series
+//! the player has two or more games of, every game of it from every console in release order; the games of no series
+//! and the only game of theirs on the Pocket stay on their console's shelf (reukiodo, 01.12.2026: one Crazy Taxi stays
+//! a Dreamcast game). Pure logic; Connections' index
 //! ([`crate::connections::Index`]) arranges its games so when it is built, on Curator's thread, and the App only
 //! filters that for the systems and games the shelf shows ([`Arrangement::shown`]).
 //!
@@ -9,19 +10,15 @@
 //!    cache, the one its title gives), the first of them: their aliases put a series' sub-series on its shelf ("Super
 //!    Mario Land" on Super Mario's).
 //! 2. Else the first of its series that another title of the player's has too.
-//! 3. Else none: One of a kind. So is a series of one title once the others are counted: the same game on two
-//!    systems is one title (`connections`' rule), and a series needs two.
+//! 3. Else none: the game stays on its console's shelf. So does a series of one title once the others are counted: the
+//!    same game on two systems is one title (`connections`' rule), and a series needs two.
 //!
 //! On a shelf: by release year, then by the number in the series (ScreenScraper's), then by name; a game without a
-//! year after the ones with one. The shelves by name as Home sorts its systems ("The" doesn't count), One of a kind
-//! last, its games by name.
+//! year after the ones with one. The shelves by name as Home sorts its systems ("The" doesn't count).
 
 use std::collections::{HashMap, HashSet};
 
 use crate::connections::{key, parts, Kind};
-
-/// The name of the shelf of the games of no series, as Home and the cabinet's sign show it.
-pub const ONE_OF_A_KIND: &str = "One of a kind";
 
 /// One series' shelf: its name, its card's facts (an index into `series_facts::ALL`) and its games (indexes into
 /// the index's games) in shelf order.
@@ -32,7 +29,7 @@ pub struct Shelf {
     pub games: Vec<usize>,
 }
 
-/// The library by series: the series' shelves in Home's order, then the games of none.
+/// The library by series: the series' shelves in Home's order, and the games of none (they stay on their consoles).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Arrangement {
     pub shelves: Vec<Shelf>,
@@ -132,34 +129,25 @@ pub fn arrange(members: &[Member]) -> Arrangement {
     Arrangement { shelves, alone }
 }
 
-/// A shelf as Home shows it: the series' shelves, One of a kind last (`alone`).
+/// A series' shelf as Home shows it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Shown {
     pub name: String,
     pub facts: Option<usize>,
     pub games: Vec<usize>,
-    pub alone: bool,
 }
 
 impl Arrangement {
-    /// The shelves with only the games `keep` lets on (a hidden system's, a game in Shelf space's crate are not): a
-    /// series left with one title joins One of a kind, an empty one goes. `title`: each game's title key. One of a
-    /// kind is there while it has a game.
+    /// The series' shelves with only the games `keep` lets on (a hidden system's, a game in Shelf space's crate are
+    /// not): a series left with one title goes, its game back to its console's shelf, as every game of no shelf here.
     pub fn shown(&self, keep: impl Fn(usize) -> bool, members: &[Member]) -> Vec<Shown> {
         let mut out = Vec::new();
-        let mut alone: Vec<usize> = self.alone.iter().copied().filter(|&i| keep(i)).collect();
         for s in &self.shelves {
             let games: Vec<usize> = s.games.iter().copied().filter(|&i| keep(i)).collect();
             let distinct: HashSet<&str> = games.iter().map(|&i| members[i].title).collect();
             if distinct.len() >= 2 {
-                out.push(Shown { name: s.name.clone(), facts: s.facts, games, alone: false });
-            } else {
-                alone.extend(games);
+                out.push(Shown { name: s.name.clone(), facts: s.facts, games });
             }
-        }
-        if !alone.is_empty() {
-            alone_order(members, &mut alone);
-            out.push(Shown { name: ONE_OF_A_KIND.into(), facts: None, games: alone, alone: true });
         }
         out
     }
@@ -311,7 +299,7 @@ mod tests {
     }
 
     #[test]
-    fn shelves_by_name_without_the_and_what_the_shelf_hides_moves_a_series_to_one_of_a_kind() {
+    fn shelves_by_name_without_the_and_what_the_shelf_hides_sends_a_series_of_one_back_to_its_console() {
         let gs = [
             g("Zelda II", Some(1987), &["The Legend of Zelda"]),
             g("The Legend of Zelda", Some(1986), &["The Legend of Zelda"]),
@@ -323,13 +311,10 @@ mod tests {
         let m = members(&gs);
         let a = arrange(&m);
         assert_eq!(a.shelves.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["Aero Fighters", "Burnout", "The Legend of Zelda"]);
-        // Burnout Revenge's system is hidden: Burnout is one title now.
+        // Burnout Revenge's system is hidden: Burnout is one title now, no series' shelf (its game stays on its console's).
         let shown = a.shown(|i| i != 3, &m);
-        assert_eq!(shown.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["Aero Fighters", "The Legend of Zelda", ONE_OF_A_KIND]);
-        assert!(shown.last().unwrap().alone);
-        assert_eq!(names(&gs, &shown.last().unwrap().games), ["Burnout"]);
-        // Nothing hidden and no game of no series: no One of a kind.
-        assert!(a.shown(|_| true, &m).iter().all(|s| !s.alone));
+        assert_eq!(shown.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["Aero Fighters", "The Legend of Zelda"]);
+        assert!(shown.iter().all(|s| !s.games.contains(&2)), "{shown:?}");
         // Nothing on the shelf: no shelf at all (Home says so itself).
         assert!(a.shown(|_| false, &m).is_empty());
     }

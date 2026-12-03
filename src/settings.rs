@@ -163,6 +163,10 @@ pub struct Settings {
     /// game runs through the console's own boot screen when the player's BIOS file is there. Off unless switched on; only On is written.
     #[serde(default, deserialize_with = "lenient", skip_serializing_if = "std::ops::Not::not")]
     pub boot_screen: bool,
+    /// Settings > System > Cartridge mode (`cartridge`): a games card with exactly one game starts it at power on, and
+    /// quitting it powers off. Off unless switched on; only On is written.
+    #[serde(default, deserialize_with = "lenient", skip_serializing_if = "std::ops::Not::not")]
+    pub cartridge: bool,
     /// Settings > Screen & sound > Photos of big moments (`album`): a photo of the game's picture when its save shows a big step.
     /// Off unless switched on (19.11.); only On is written.
     #[serde(default, deserialize_with = "lenient", skip_serializing_if = "std::ops::Not::not")]
@@ -249,8 +253,8 @@ pub struct Settings {
     pub screenscraper_no_labels: bool,
     #[serde(default, deserialize_with = "lenient", skip_serializing_if = "std::ops::Not::not")]
     pub screenscraper_backs: bool,
-    /// Settings → Look → Text size; Normal when unset (and not written then), so nothing changes for a
-    /// settings.json from before it.
+    /// Settings → Look → Text size; the device's when unset (and not written then: Normal, Large on the RG Rotate,
+    /// `TextSize::for_device`), so nothing changes for a settings.json from before it.
     #[serde(default, deserialize_with = "lenient", skip_serializing_if = "is_normal")]
     pub text_size: TextSize,
     /// Settings → Playing → Over the game: what pocket-core draws over every game that has no choice of its own in
@@ -321,8 +325,10 @@ impl Settings {
     }
 }
 
+/// The device's own size is not written (`TextSize::default`), so a settings.json carries only a choice: on the RG
+/// Rotate, whose own size is Large, a chosen Normal is written and stays Normal after a restart.
 fn is_normal(t: &TextSize) -> bool {
-    *t == TextSize::Normal
+    *t == TextSize::default()
 }
 
 const FILE: &str = "settings.json";
@@ -455,8 +461,8 @@ pub fn game_pictures(data_dir: &Path) -> bool {
     !std::fs::read(data_dir.join(FILE)).ok().and_then(|b| serde_json::from_slice::<Only>(&b).ok()).unwrap_or_default().box_art_only
 }
 
-/// Settings → Look → Text size as saved, Normal when unset or unreadable; for safe mode, which reads only the
-/// fields it needs.
+/// Settings → Look → Text size as saved, the device's own size (`TextSize::default`: Normal, Large on the RG Rotate)
+/// when unset or unreadable; for safe mode, which reads only the fields it needs.
 pub fn text_size(data_dir: &Path) -> TextSize {
     #[derive(serde::Deserialize, Default)]
     struct Only {
@@ -491,6 +497,18 @@ pub fn boot_screen(data_dir: &Path) -> bool {
         boot_screen: bool,
     }
     std::fs::read(data_dir.join(FILE)).ok().and_then(|b| serde_json::from_slice::<Only>(&b).ok()).unwrap_or_default().boot_screen
+}
+
+/// Settings → System → Cartridge mode alone: the start reads it before the settings, to know whether its game list must
+/// come from the folders rather than the cache (`cartridge`). Off when the file or the field is missing or unreadable.
+pub fn cartridge(data_dir: &Path) -> bool {
+    #[derive(serde::Deserialize, Default)]
+    struct Only {
+        #[serde(default, deserialize_with = "lenient")]
+        cartridge: bool,
+    }
+    // The backup too, as `Settings::load` reads it (Sol review 30.11.): the cache decision and the app agree.
+    fsutil::read_json_or_backup::<Only>(&data_dir.join(FILE)).unwrap_or_default().cartridge
 }
 
 /// Settings → Look → Style, Retro's palette and its letters alone (pocket-core's overlays paint with them, `retro`): read
@@ -534,6 +552,7 @@ mod tests {
             zoom_in_pause: true,
             lived_in: true,
             boot_screen: true,
+            cartridge: true,
             moment_photos: true,
             moment_in_play: true,
             big_shelf: false,
@@ -680,27 +699,33 @@ mod tests {
     #[test]
     fn the_text_size_is_normal_until_chosen_survives_a_restart_and_falls_back_when_unknown() {
         let d = dir("text-size");
-        assert_eq!(Settings::load(&d).text_size, TextSize::Normal, "a new device");
+        assert_eq!(Settings::load(&d).text_size, TextSize::default(), "a new device: its own size");
         std::fs::write(d.join(FILE), br#"{"theme": "split", "onboarded": true}"#).unwrap();
-        assert_eq!(Settings::load(&d).text_size, TextSize::Normal, "a settings.json from before it");
-        Settings { text_size: TextSize::Large, ..chosen() }.save(&d);
-        assert_eq!(Settings::load(&d).text_size, TextSize::Large);
-        assert!(std::fs::read_to_string(d.join(FILE)).unwrap().contains(r#""text_size": "large""#));
-        Settings { text_size: TextSize::Medium, ..chosen() }.save(&d);
-        assert_eq!(Settings::load(&d).text_size, TextSize::Medium);
-        assert!(std::fs::read_to_string(d.join(FILE)).unwrap().contains(r#""text_size": "medium""#));
-        Settings { text_size: TextSize::Normal, ..chosen() }.save(&d);
-        assert!(!std::fs::read_to_string(d.join(FILE)).unwrap().contains("text_size"), "the default is not written");
+        assert_eq!(Settings::load(&d).text_size, TextSize::default(), "a settings.json from before it");
+        // Every size survives a restart; only the device's own (Normal, Large on the RG Rotate) is left out of the file, so on
+        // the Rotate a chosen Normal is written and stays Normal.
+        for (size, name) in [(TextSize::Large, "large"), (TextSize::Medium, "medium"), (TextSize::Normal, "normal")] {
+            Settings { text_size: size, ..chosen() }.save(&d);
+            assert_eq!(Settings::load(&d).text_size, size);
+            let written = std::fs::read_to_string(d.join(FILE)).unwrap();
+            if size == TextSize::default() {
+                assert!(!written.contains("text_size"), "the device's own size is not written");
+            } else {
+                assert!(written.contains(&format!(r#""text_size": "{name}""#)), "{name} is a choice: written");
+            }
+        }
+        #[cfg(not(target_os = "android"))]
+        assert_eq!(TextSize::default(), TextSize::for_device(crate::device::current().model), "the unset size is the device's own");
         std::fs::write(d.join(FILE), br#"{"theme": "cabinet", "text_size": "huge"}"#).unwrap();
         let s = Settings::load(&d);
-        assert_eq!((s.text_size, s.theme), (TextSize::Normal, Theme::Cabinet), "a size this version doesn't know is dropped, not the file");
+        assert_eq!((s.text_size, s.theme), (TextSize::default(), Theme::Cabinet), "a size this version doesn't know is dropped, not the file");
         assert_eq!(TextSize::ALL.map(|t| t.next()), [TextSize::Medium, TextSize::Large, TextSize::Normal]);
         assert_eq!(TextSize::ALL.map(|t| t.previous()), [TextSize::Large, TextSize::Normal, TextSize::Medium]);
-        assert_eq!(text_size(&d), TextSize::Normal, "safe mode's read: the unknown value is Normal");
+        assert_eq!(text_size(&d), TextSize::default(), "safe mode's read: the unknown value is the device's own size");
         std::fs::write(d.join(FILE), br#"{"text_size": "large", "theme": 7}"#).unwrap();
         assert_eq!(text_size(&d), TextSize::Large, "the one field, whatever else is wrong");
         std::fs::write(d.join(FILE), "{damaged").unwrap();
-        assert_eq!(text_size(&d), TextSize::Normal);
+        assert_eq!(text_size(&d), TextSize::default());
     }
 
     #[test]
@@ -1058,6 +1083,23 @@ mod tests {
         assert!(!crate::album::on(&d), "Off again");
         std::fs::write(d.join(FILE), b"{ not json").unwrap();
         assert!(!crate::album::on(&d), "an unreadable file: Off");
+    }
+
+    #[test]
+    fn cartridge_mode_is_off_until_switched_on_and_the_start_reads_it_alone() {
+        let d = crate::testutil::TestDir::new("settings-cartridge");
+        assert!(!Settings::load(&d).cartridge && !cartridge(&d), "a new device: Off");
+        Settings { cartridge: true, ..chosen() }.save(&d);
+        assert!(Settings::load(&d).cartridge && cartridge(&d), "On is written and kept");
+        Settings { cartridge: false, ..chosen() }.save(&d);
+        assert!(!std::fs::read_to_string(d.join(FILE)).unwrap().contains("cartridge"), "Off is not written");
+        assert!(!cartridge(&d));
+        // Sol review 30.11.: a damaged settings.json is read from its backup by the app; the start's cache decision too.
+        Settings { cartridge: true, ..chosen() }.save(&d);
+        std::fs::copy(d.join(FILE), fsutil::backup_path(&d.join(FILE))).unwrap();
+        std::fs::write(d.join(FILE), b"{ cut off").unwrap();
+        assert!(Settings::load(&d).cartridge, "the app recovers On from the backup");
+        assert!(cartridge(&d), "the start reads the same");
     }
 
     #[test]

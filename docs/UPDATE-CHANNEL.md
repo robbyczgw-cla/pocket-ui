@@ -257,6 +257,8 @@ On the build machine, from a clean checkout of the release commit. Nothing below
    Write the release notes into `release-out/NOTES.txt` (shown on the Updates page and on the release page).
    For packaged gpSP artefacts, invoke `scripts/check-release-tree.py --allowlist deploy/gpsp/release-allowlist.txt`
    with the app archive, install zip or image. The normal source-tree check keeps rejecting third-party cores.
+   armGBA (`--armgba BUILD_DIR` from `scripts/build-armgba.sh` to `make-install-zip.sh`, `make-fat-install.sh`,
+   `release-channel.sh` and the image builders) is in the same list.
 3. **Get the list that is live now**, so that what this release does not replace (a system update) is carried over:
 
    ```sh

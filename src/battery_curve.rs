@@ -159,7 +159,7 @@ mod tests {
         let at = night.iter().position(|x| x.capacity == 40).unwrap();
         let real = night.iter().find(|x| x.capacity == 2).unwrap().t - night[at].t;
         let secs = |curve: Option<&Curve>| match crate::battery_estimate::estimate_with(&night[..=at], night[at].t, curve) {
-            Some(crate::battery_estimate::Estimate::Left { secs, curve: used, .. }) => (secs, used),
+            Some(crate::battery_estimate::Estimate::Left { secs, basis, .. }) => (secs, basis == crate::battery_estimate::Basis::Curve),
             other => panic!("{other:?}"),
         };
         let (line, used) = secs(None);

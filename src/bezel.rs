@@ -1278,6 +1278,65 @@ mod tests {
         }
     }
 
+    /// Alex's RG Rotate (01.12.2026): a GBA at exactly 3x spans the 720x720 screen's whole width (the CubeXX's too), so a
+    /// handheld frame has room only above and below it, and its dark glass showed there as a strip of leftover border ("lassen
+    /// oben unten bissl was übrig"). The DS's stacked screens at the full height had the same strips beside them. The body
+    /// now meets the picture (a TV's tube keeps only its thin edge): just outside it the frame is about as bright as further
+    /// out in the band, and the power light stays (on the body).
+    #[test]
+    fn a_picture_across_the_whole_screen_gets_no_strip_of_glass_beside_it() {
+        let luma = |b: &Bezel, x: u32, y: u32| {
+            let i = ((y * b.w + x) * 4) as usize;
+            assert_eq!(b.rgba[i + 3], 255, "opaque body at {x},{y}");
+            0.3 * b.rgba[i] as f32 + 0.59 * b.rgba[i + 1] as f32 + 0.11 * b.rgba[i + 2] as f32
+        };
+        let gba = Rect { x: 0, y: 120, w: 720, h: 480 };
+        let ds = Rect { x: 120, y: 0, w: 480, h: 720 };
+        let mut styles: Vec<Style> = BrickColour::ALL.iter().map(|&c| Style::Brick(c)).collect();
+        styles.extend(SlimFinish::ALL.iter().map(|&f| Style::PocketSlim(f)));
+        styles.extend(ClamFinish::ALL.iter().map(|&f| Style::Clamshell(f)));
+        styles.extend(SwanFinish::ALL.iter().map(|&f| Style::Swan(f)));
+        styles.push(Style::Wide);
+        styles.extend([Colourway::Grey, Colourway::Indigo, Colourway::AtomicPurple, Colourway::White].map(Style::Shell));
+        styles.extend([Style::Crt(Cabinet::Plastic), Style::Crt(Cabinet::Wood)]);
+        for style in styles {
+            let b = generate(style, 720, 720, gba, 3.0).unwrap_or_else(|| panic!("{style:?} has room above and below"));
+            // The power light that sat on the glass moves onto the body.
+            // (The Shell's light is painted steady, as on its lens; a TV has none.)
+            assert!(b.led.is_some() || matches!(style, Style::Shell(_) | Style::Crt(_)), "{style:?}: its power light");
+            if let Style::Shell(_) = style {
+                let i = ((((gba.y as f32 - bands(style, 720, 720, gba)[2] / 2.0) as u32) * 720 + (gba.w as f32 * 0.045) as u32) * 4) as usize;
+                assert!(b.rgba[i] > b.rgba[i + 1] + 60, "{style:?}: its red light on the body");
+            }
+            let [_, _, top, bottom] = bands(style, 720, 720, gba);
+            for (near, far) in [(gba.y - 8, gba.y - (top * 0.6) as u32), (gba.y + gba.h + 7, gba.y + gba.h + (bottom * 0.3) as u32)] {
+                let (n, f) = (luma(&b, 360, near), luma(&b, 360, far));
+                assert!(n >= f * 0.6, "{style:?}: dark glass right at the picture ({n:.0} at y {near}, body {f:.0} at y {far})");
+            }
+        }
+        // The PSP across the width: the piano black body is darker than its glass was, so the glass strip shows as a step
+        // to near black at the picture.
+        let psp = Rect { x: 0, y: 155, w: 720, h: 409 };
+        let b = generate(Style::Gloss, 720, 720, psp, 720.0 / 480.0).unwrap();
+        let [_, _, top, _] = bands(Style::Gloss, 720, 720, psp);
+        let (n, f) = (luma(&b, 360, psp.y - 15), luma(&b, 360, psp.y - (top * 0.6) as u32));
+        assert!(n >= f * 0.5, "Gloss: dark glass right at the picture ({n:.1}, body {f:.1})");
+        // A Game Boy at 5x on the Smart Pro's 1280x720 meets the top and bottom: the light moves into the band beside it.
+        let gb = Rect { x: 240, y: 0, w: 800, h: 720 };
+        for style in [Style::Brick(BrickColour::Grey), Style::PocketSlim(SlimFinish::Clear), Style::Swan(SwanFinish::Pastel), Style::Clamshell(ClamFinish::Cobalt)] {
+            let b = generate(style, 1280, 720, gb, 5.0).unwrap();
+            let led = b.led.unwrap_or_else(|| panic!("{style:?}: its power light beside the picture"));
+            let (x0, x1) = (gb.x as f32, (gb.x + gb.w) as f32);
+            assert!(led.spot.x + led.spot.r < x0 || led.spot.x - led.spot.r > x1, "{style:?}: the light is off the picture");
+        }
+        let b = generate(Style::Twin, 720, 720, ds, 720.0 / 384.0).expect("room beside the stacked screens");
+        let [left, right, _, _] = bands(Style::Twin, 720, 720, ds);
+        for (near, far) in [(ds.x - 8, ds.x - (left * 0.6) as u32), (ds.x + ds.w + 7, ds.x + ds.w + (right * 0.6) as u32)] {
+            let (n, f) = (luma(&b, near, 180), luma(&b, far, 180));
+            assert!(n >= f * 0.6, "Twin: dark glass right beside the screens ({n:.0} at x {near}, body {f:.0} at x {far})");
+        }
+    }
+
     /// Every style at the Native and one-smaller geometries of GB, GBA and SNES, with a fingerprint of
     /// everything a frame holds (pixels, hole, light, inlay) and how long it took. Not run by default:
     /// `cargo test --release --lib frame_fingerprints -- --ignored --nocapture` before and after a

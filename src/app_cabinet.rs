@@ -48,6 +48,12 @@ fn lift(h: i32) -> i32 {
     if h < 768 { SHORT_LIFT + 15 } else if h < SHORT_H { SHORT_LIFT } else { 0 }
 }
 
+/// The scene's top on a screen `h` lines high, under the title block and the shelf's position (where the tallest case's
+/// showcase begins, `showcase`): the square's bigger TV never stands over it (`app_cabinet_tv::square_scale`).
+pub(crate) fn scene_top(h: i32) -> i32 {
+    SCENE_TOP - lift(h)
+}
+
 /// Where the bar of button hints (`paint_hint_row`) begins on a screen `h` high: a scene's console stays above it.
 pub(crate) fn hint_band_top(h: i32) -> i32 {
     pocket_ui::kit::hint_bar_top(h)
@@ -1188,6 +1194,29 @@ impl App {
         cab.box_game = None;
     }
 
+    /// For tests/series_shelf.rs (`--snapshot series:cabinet`): each series' and console's shelf of the cabinet with its
+    /// games, a line each: `cabinet-shelf series <name>|<system>/<game>;…` or `cabinet-shelf console <system>|…`.
+    pub(crate) fn cabinet_series_report(&mut self) {
+        self.cabinet.dirty = true;
+        self.cabinet_shelves();
+        for shelf in &self.cabinet.cab.shelves {
+            let name = match shelf.key {
+                ShelfKey::Series(i) => format!("series {}", self.series.shelves[i].name),
+                ShelfKey::System(s) => format!("console {}", self.systems[s].name),
+                _ => continue,
+            };
+            let games: Vec<String> = shelf
+                .cases
+                .iter()
+                .filter_map(|c| match c.item {
+                    Item::Game(s, g) => Some(format!("{}/{}", self.systems[s].name, self.systems[s].games[g].name)),
+                    _ => None,
+                })
+                .collect();
+            println!("cabinet-shelf {name}|{}", games.join(";"));
+        }
+    }
+
     /// The shelves, made again when something on them changed.
     fn cabinet_shelves(&mut self) {
         // Looking around an empty card (`app_starter`): no Curator shelf, which needs games to mean anything.
@@ -1211,18 +1240,23 @@ impl App {
             .map(|i| case(self, i))
             .collect();
         let favorites: Vec<Case> = self.favorite_items().into_iter().map(|i| case(self, i)).collect();
-        let systems: Vec<(ShelfKey, Vec<Case>)> = if self.series_on() {
-            // By series (`app_series`): a shelf per series, each game in its own console's case.
+        // By series (`app_series`): a shelf per series first, each game in its own console's case; then the consoles'
+        // shelves with their games on no series' shelf (`on_console_shelf`) and not in Shelf space's crate, as Home's rows
+        // and lists count them; a console left without one goes.
+        let by_series = self.series_on();
+        let mut systems: Vec<(ShelfKey, Vec<Case>)> = if by_series {
             (0..self.series.shelves.len()).map(|i| (ShelfKey::Series(i), self.series_items(i).into_iter().map(|it| case(self, it)).collect())).collect()
         } else {
-            pocket_ui::shelf::visible_systems(self.systems.iter().map(|s| s.name.as_str()), &self.hidden)
-                .into_iter()
-                .map(|s| {
-                    let (ff, medium) = (FormFactor::of(&self.systems[s].name), Medium::of(&self.systems[s].name));
-                    (ShelfKey::System(s), (0..self.systems[s].games.len()).map(|g| Case { item: Item::Game(s, g), ff, medium }).collect())
-                })
-                .collect()
+            Vec::new()
         };
+        systems.extend(pocket_ui::shelf::visible_systems(self.systems.iter().map(|s| s.name.as_str()), &self.hidden).into_iter().filter_map(|s| {
+            let (ff, medium) = (FormFactor::of(&self.systems[s].name), Medium::of(&self.systems[s].name));
+            let cases: Vec<Case> = (0..self.systems[s].games.len())
+                .filter(|&g| !by_series || (self.shelf_space.on_shelf(&self.systems[s].games[g].path) && self.on_console_shelf(&self.systems[s].games[g].path)))
+                .map(|g| Case { item: Item::Game(s, g), ff, medium })
+                .collect();
+            (!by_series || !cases.is_empty()).then_some((ShelfKey::System(s), cases))
+        }));
         let curator_shelves = curator.iter().map(|&k| (k, self.cabinet_curator_items(k).into_iter().map(|i| case(self, i)).collect())).collect();
         self.cabinet.curator_keys = curator;
         self.cabinet.cab = Cabinet::build_keyed(recent, favorites, curator_shelves, systems);
@@ -3777,10 +3811,10 @@ impl App {
         // The pixels the frame cleared, against the page's own (`page_px`, screen pixels; `gfx::take_cleared`): the whole
         // page once, not twice.
         let cleared = pocket_ui::gfx::take_cleared();
-        println!("cabinet-outcome case={x},{y},{w},{case_h} shelf={top},{} showcase={} tv={} hints={} board={} place={place} ajar={ajar} handheld={} cleared={cleared}/{} console={} console_place={} window={} plate={}",
+        println!("cabinet-outcome case={x},{y},{w},{case_h} shelf={top},{} showcase={} tv={} hints={} board={} place={place} ajar={ajar} handheld={} cleared={cleared}/{} console={} console_place={} drawn={} window={} plate={} case_room={}",
             top + self.cabinet.cab.shelves[s].height, self.cabinet.show_room,
             self.cabinet.tv.left.is_some(), pocket_ui::kit::hint_bar_top(h), self.cabinet.show_top.target().round() as i32, self.cabinet.tv.handheld, page_px,
-            rect(self.cabinet.tv.console_at), rect(self.cabinet.tv.console_place), rect(self.cabinet.window_at), self.cabinet.plate_shown);
+            rect(self.cabinet.tv.console_at), rect(self.cabinet.tv.console_place), rect(self.cabinet.tv.drawn), rect(self.cabinet.window_at), self.cabinet.plate_shown, self.case_room(self.cabinet.show_room));
     }
 
     /// Playful animations in a Shelf snapshot: `POCKETUI_SNAPSHOT_HELD=<steps>:<ms>` paints Right held for `steps`

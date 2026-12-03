@@ -82,11 +82,27 @@ impl Rotation {
         }
     }
 
+    /// Both turns one after the other (quarter turns add up; the order does not matter).
+    pub fn then(self, other: Rotation) -> Rotation {
+        let deg = |r: Rotation| match r {
+            Rotation::Deg0 => 0,
+            Rotation::Deg90 => 90,
+            Rotation::Deg180 => 180,
+            Rotation::Deg270 => 270,
+        };
+        Rotation::from_degrees((deg(self) + deg(other)) % 360).unwrap_or(Rotation::Deg0)
+    }
+
+    /// `POCKETUI_TOUCH_ROTATE`'s turn, when it names one (degrees 0, 90, 180, 270).
+    pub fn from_env(env: Option<&str>) -> Option<Rotation> {
+        env.and_then(|e| e.trim().parse::<i32>().ok()).and_then(Rotation::from_degrees)
+    }
+
     /// Which way to turn: `POCKETUI_TOUCH_ROTATE` (degrees) wins, then the framebuffer console's rotation
     /// when it fits the shapes (a portrait panel under a landscape screen needs a quarter turn), else the
     /// quarter turn a portrait panel needs, else none.
     pub fn resolve(env: Option<&str>, fbcon: Option<i32>, panel_portrait: bool, screen_landscape: bool) -> Rotation {
-        if let Some(r) = env.and_then(|e| e.trim().parse::<i32>().ok()).and_then(Rotation::from_degrees) {
+        if let Some(r) = Rotation::from_env(env) {
             return r;
         }
         let needs_turn = panel_portrait == screen_landscape;
@@ -118,6 +134,125 @@ impl Axes {
             return 0.0;
         }
         ((raw - min) as f32 / (max - min) as f32).clamp(0.0, 1.0)
+    }
+}
+
+/// The RG Rotate's swivel (`device::Model::lid_turns_screen`): its hall sensor's `SW_LID` level, 1 = turned ("closed"),
+/// as the newest lid reader last published it. The T618 card's `lid-rotate` service sets the sway output's transform
+/// from that level (`SwivelTurns`), but pocket-ui reads the touch panel's raw evdev coordinates, which do not turn with
+/// the picture: the touch reader turns each report as the swivel stands then.
+///
+/// Who publishes: every pad reader of a lid (`pad::linux`), from each lid event and from the level it reads when it
+/// starts (a swivel already turned at start sends no event), tagged with its source number. Sources only grow, so a
+/// retiring reader's late event can't undo what its replacement published (Sol review 01.12.2026). The touch reader
+/// seeds the level itself when nobody has published yet (`seed`), so a tap before the lid reader's start is turned too.
+///
+/// The window that stays: the level changes here when the pad thread reads the event, sway turns the picture when
+/// `lid-rotate` has read the same event, queried the level and run `swaymsg` (tens of ms, while the screen is being
+/// swivelled); a tap inside that window is mapped for the picture that is about to come.
+pub struct Swivel(std::sync::atomic::AtomicU64);
+
+/// `Swivel`'s word: bit 0 turned, bit 1 known, the rest the publisher's generation (source + 1; 0 for a seed).
+const KNOWN: u64 = 2;
+
+impl Swivel {
+    pub const fn new() -> Self {
+        Swivel(std::sync::atomic::AtomicU64::new(0))
+    }
+
+    /// The lid reader `source` read `turned`. False (and nothing changes) when a newer reader already published.
+    pub fn publish(&self, source: usize, turned: bool) -> bool {
+        use std::sync::atomic::Ordering;
+        let gen = source as u64 + 1;
+        let mut cur = self.0.load(Ordering::Acquire);
+        loop {
+            if cur & KNOWN != 0 && cur >> 2 > gen {
+                return false;
+            }
+            match self.0.compare_exchange_weak(cur, gen << 2 | KNOWN | turned as u64, Ordering::AcqRel, Ordering::Acquire) {
+                Ok(_) => return true,
+                Err(now) => cur = now,
+            }
+        }
+    }
+
+    /// The level read by someone else than a lid reader (the touch reader at its start): only while nothing is known.
+    pub fn seed(&self, turned: bool) -> bool {
+        use std::sync::atomic::Ordering;
+        self.0.compare_exchange(0, KNOWN | turned as u64, Ordering::AcqRel, Ordering::Acquire).is_ok()
+    }
+
+    /// None while no level was published or seeded.
+    pub fn turned(&self) -> Option<bool> {
+        let cur = self.0.load(std::sync::atomic::Ordering::Acquire);
+        (cur & KNOWN != 0).then_some(cur & 1 != 0)
+    }
+}
+
+impl Default for Swivel {
+    fn default() -> Self {
+        Swivel::new()
+    }
+}
+
+/// Whether the touch reader follows the swivel: on a handheld whose lid turns the screen (the RG Rotate), unless
+/// `POCKETUI_TOUCH_ROTATE` names a turn. That override is the documented way to correct a panel's turn by hand, and it
+/// wins on every handheld (Sol recheck 01.12.2026: followed, the swivel's turn replaced it as soon as a level was known).
+pub fn follows_swivel(turns_screen: bool, env: Option<&str>) -> bool {
+    turns_screen && Rotation::from_env(env).is_none()
+}
+
+/// This process's swivel (`Swivel`): pocket-ui and pocket-core each read the pads and the touch panel themselves.
+pub static SWIVEL: Swivel = Swivel::new();
+
+/// How the touch panel is turned for each swivel position: the sway transforms `lid-rotate` sets, as its
+/// `get_setting system.lid.transform_open` / `transform_closed` read them (defaults 0 and 90), each as the turn of
+/// `fbcon/rotate` with the same number (ROCKNIX's `111-sway-init` makes fbcon 1 sway's `transform 90`, measured on the
+/// Mini V2 as `Deg270`: screen x = panel y, screen y = 1 - panel x).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SwivelTurns {
+    pub open: Rotation,
+    pub closed: Rotation,
+}
+
+impl Default for SwivelTurns {
+    fn default() -> Self {
+        SwivelTurns { open: Rotation::Deg0, closed: Rotation::from_fbcon(1) }
+    }
+}
+
+impl SwivelTurns {
+    /// From ROCKNIX's system.cfg text: `get_setting <key>` looks at `system.<key>`, then `<key>`, then `global.<key>`; a value
+    /// that is not 0, 90, 180 or 270 (sway's `flipped-*` too) keeps the default.
+    pub fn from_cfg(cfg: &str) -> SwivelTurns {
+        SwivelTurns::read(cfg).0
+    }
+
+    /// `from_cfg`, and the `key=value` lines it does not follow. Sway's mirrored transforms (`flipped`, `flipped-90`,
+    /// `flipped-180`, `flipped-270`), which `lid-rotate` passes on to sway as they are, are among them: `Rotation` only
+    /// turns, it cannot mirror, so such a position keeps the default turn (and the touch reader logs it once).
+    pub fn read(cfg: &str) -> (SwivelTurns, Vec<String>) {
+        let get = |key: &str| {
+            [format!("system.{key}"), key.to_string(), format!("global.{key}")].iter().find_map(|k| {
+                cfg.lines().find_map(|l| l.strip_prefix(k.as_str())?.strip_prefix('=')).map(str::trim).filter(|v| !v.is_empty())
+            })
+        };
+        let mut unfollowed = Vec::new();
+        let mut turn = |key: &str, default: Rotation| {
+            let value = get(key);
+            let turn = value.and_then(|v| v.parse::<i32>().ok()).filter(|d| [0, 90, 180, 270].contains(d)).map(|d| Rotation::from_fbcon(d / 90));
+            if let (Some(v), None) = (value, turn) {
+                unfollowed.push(format!("{key}={v}"));
+            }
+            turn.unwrap_or(default)
+        };
+        let d = SwivelTurns::default();
+        let turns = SwivelTurns { open: turn("system.lid.transform_open", d.open), closed: turn("system.lid.transform_closed", d.closed) };
+        (turns, unfollowed)
+    }
+
+    pub fn for_level(self, turned: bool) -> Rotation {
+        if turned { self.closed } else { self.open }
     }
 }
 
@@ -195,6 +330,8 @@ pub const GHOST_AFTER: Duration = Duration::from_secs(3);
 pub struct MtParser {
     axes: Axes,
     rot: Rotation,
+    /// The RG Rotate's swivel: while its level is known, the turn for it replaces `rot`.
+    swivel: Option<(&'static Swivel, SwivelTurns)>,
     single: bool,
     slot: usize,
     active: [bool; SLOTS],
@@ -215,6 +352,7 @@ impl MtParser {
         MtParser {
             axes,
             rot,
+            swivel: None,
             single: single_touch,
             slot: 0,
             active: [false; SLOTS],
@@ -226,6 +364,12 @@ impl MtParser {
             waiting_for_lift: false,
             last: (0.0, 0.0),
         }
+    }
+
+    /// Follows `swivel` (`Swivel`): each report is turned as the picture is at that moment.
+    pub fn following(mut self, swivel: Option<(&'static Swivel, SwivelTurns)>) -> Self {
+        self.swivel = swivel;
+        self
     }
 
     /// Feeds one event; a report (`Sync`) can end in a `TouchEvent`.
@@ -276,7 +420,11 @@ impl MtParser {
     }
 
     fn mapped(&self, slot: usize) -> (f32, f32) {
-        map_raw(&self.axes, self.rot, self.pos[slot].0, self.pos[slot].1)
+        let rot = match self.swivel {
+            Some((swivel, turns)) => swivel.turned().map_or(self.rot, |t| turns.for_level(t)),
+            None => self.rot,
+        };
+        map_raw(&self.axes, rot, self.pos[slot].0, self.pos[slot].1)
     }
 
     fn report(&mut self, now: Instant) -> Option<TouchEvent> {
@@ -657,8 +805,8 @@ pub trait Source {
 
 /// Reads `src` until it fails or `send` refuses: raw events into taps. The parser is new for every call, so a reopened
 /// panel never inherits a finger that was down when the old reading ended (`waiting_for_lift`, a slot still active).
-pub fn read_stream(src: &mut impl Source, axes: Axes, rot: Rotation, single_touch: bool, send: &dyn Fn(TouchEvent) -> bool) -> ReaderEnd {
-    let mut parser = MtParser::new(axes, rot, single_touch);
+pub fn read_stream(src: &mut impl Source, axes: Axes, rot: Rotation, single_touch: bool, swivel: Option<(&'static Swivel, SwivelTurns)>, send: &dyn Fn(TouchEvent) -> bool) -> ReaderEnd {
+    let mut parser = MtParser::new(axes, rot, single_touch).following(swivel);
     loop {
         let Some(batch) = src.next_batch() else { return ReaderEnd::Lost };
         for raw in batch {
@@ -895,14 +1043,32 @@ pub mod linux {
         let fbcon = std::fs::read_to_string("/sys/class/graphics/fbcon/rotate")
             .ok()
             .and_then(|s| s.trim().parse::<i32>().ok());
-        let rot = Rotation::resolve(std::env::var("POCKETUI_TOUCH_ROTATE").ok().as_deref(), fbcon, axes.portrait(), screen_landscape);
+        let env = std::env::var("POCKETUI_TOUCH_ROTATE").ok();
+        let rot = Rotation::resolve(env.as_deref(), fbcon, axes.portrait(), screen_landscape);
+        // The RG Rotate's swivel turns the picture while we read: each report is turned as the swivel is then, by the
+        // transforms lid-rotate reads from system.cfg; the level is read here too if no lid reader has published it yet.
+        let swivel = super::follows_swivel(crate::device::current().lid_turns_screen(), env.as_deref()).then(|| {
+            if super::SWIVEL.turned().is_none() {
+                if let Some(level) = crate::pad::linux::lid_level_now() {
+                    super::SWIVEL.seed(level);
+                }
+            }
+            let cfg = std::fs::read_to_string(crate::emu_settings::SYSTEM_CFG).unwrap_or_default();
+            let (turns, unfollowed) = super::SwivelTurns::read(&cfg);
+            static TOLD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+            if !unfollowed.is_empty() && !TOLD.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                println!("touch screen: {} not followed (a mirrored transform), the default turn is used", unfollowed.join(", "));
+            }
+            (&super::SWIVEL, turns)
+        });
         println!(
-            "touch screen: {}x{} panel, turned {rot:?}{}",
+            "touch screen: {}x{} panel, turned {rot:?}{}{}",
             x_max - x_min + 1,
             y_max - y_min + 1,
-            if multi { "" } else { " (single touch)" }
+            if multi { "" } else { " (single touch)" },
+            swivel.map(|(_, t)| format!(", follows the swivel ({t:?})")).unwrap_or_default()
         );
-        read_stream(&mut EvdevNode { dev, multi, code_x, code_y }, axes, rot, !multi, send)
+        read_stream(&mut EvdevNode { dev, multi, code_x, code_y }, axes, rot, !multi, swivel, send)
     }
 
     /// Between two looks that find nothing, at least this long, however often /dev/input changes: every look opens
@@ -968,7 +1134,7 @@ pub mod linux {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     const PANEL: Axes = Axes {
@@ -1164,6 +1330,154 @@ mod tests {
 
     fn feed_all(p: &mut MtParser, evs: &[RawEvent]) -> Vec<TouchEvent> {
         evs.iter().filter_map(|e| p.feed(*e)).collect()
+    }
+
+    const GOODIX: Axes = Axes { x_min: 0, x_max: 719, y_min: 0, y_max: 719 };
+
+    /// One tap on the raw panel point (`x`, `y`) of the RG Rotate's 720x720 Goodix: the pixel it lands on.
+    pub(crate) fn rotate_tap(p: &mut MtParser, id: i32, x: i32, y: i32) -> (f32, f32) {
+        let down = feed_all(p, &[RawEvent::Slot(0), RawEvent::TrackingId(id), RawEvent::X(x), RawEvent::Y(y), RawEvent::Sync]);
+        feed_all(p, &[RawEvent::TrackingId(-1), RawEvent::Sync]);
+        assert_eq!(down.len(), 1, "{down:?}");
+        assert_eq!(down[0].phase, Phase::Down);
+        to_px((down[0].x, down[0].y), 720, 720)
+    }
+
+    /// The RG Rotate's touch reader as `touch::linux` makes it: no turn of its own (a square panel, fbcon 0), following
+    /// `swivel` with the transforms of `cfg` (system.cfg's text).
+    pub(crate) fn rotate_parser(swivel: &'static Swivel, cfg: &str) -> MtParser {
+        let rot = Rotation::resolve(None, Some(0), GOODIX.portrait(), true);
+        assert_eq!(rot, Rotation::Deg0);
+        MtParser::new(GOODIX, rot, false).following(Some((swivel, SwivelTurns::from_cfg(cfg))))
+    }
+
+    /// The RG Rotate (720x720 Goodix, raw panel coordinates): turning the swivel makes ROCKNIX's `lid-rotate` turn the
+    /// picture (sway `transform 90`), and the panel does not turn with it. Before 01.12.2026 the touch reader kept the
+    /// turn it found at its start, so with the swivel turned a tap on the picture's top-left corner (the shelf's first
+    /// row) landed at its top right.
+    #[test]
+    fn the_rg_rotates_touch_follows_the_swivel_at_every_tap() {
+        static LEVEL: Swivel = Swivel::new();
+        assert_eq!(crate::device::from_override("rgrotate").panel_size(), (720, 720));
+        assert!(crate::device::from_override("rgrotate").lid_turns_screen());
+        let mut p = rotate_parser(&LEVEL, "");
+        // Nothing known yet: the reader's own turn (none).
+        let (x, y) = rotate_tap(&mut p, 1, 712, 8);
+        assert!(x > 700.0 && y < 20.0, "unknown: top right, got {x} {y}");
+        // Open: the panel is the picture, the point is the top right.
+        assert!(LEVEL.publish(0, false));
+        let (x, y) = rotate_tap(&mut p, 2, 712, 8);
+        assert!(x > 700.0 && y < 20.0, "open: top right, got {x} {y}");
+        // Turned: the same panel point is the picture's top left, on the same reading, no reopen.
+        assert!(LEVEL.publish(0, true));
+        let (x, y) = rotate_tap(&mut p, 3, 712, 8);
+        assert!(x < 20.0 && y < 20.0, "turned: top left, got {x} {y}");
+        // Every corner of the turned picture is under the panel corner sway's transform 90 puts there, the middle stays.
+        let turned = SwivelTurns::default().closed;
+        assert_eq!(turned, Rotation::from_fbcon(1), "the Mini V2's measured turn for transform 90");
+        for (raw, want) in [((719, 0), (0.0, 0.0)), ((719, 719), (1.0, 0.0)), ((0, 0), (0.0, 1.0)), ((0, 719), (1.0, 1.0)), ((360, 360), (0.5, 0.5))] {
+            near(map_raw(&GOODIX, turned, raw.0, raw.1), want);
+        }
+        // Back open: as before.
+        assert!(LEVEL.publish(0, false));
+        let (x, y) = rotate_tap(&mut p, 4, 712, 8);
+        assert!(x > 700.0 && y < 20.0, "opened again: top right, got {x} {y}");
+    }
+
+    /// A lid reader that is being retired (its node was replaced) can still deliver an event after its replacement
+    /// published the level it read at its start. Before the Sol review of 01.12.2026 the last writer won: the old
+    /// reader's late "turned" left every tap mapped for a turned picture while the swivel was open.
+    #[test]
+    fn a_retiring_lid_readers_late_level_does_not_undo_its_replacements() {
+        static LEVEL: Swivel = Swivel::new();
+        let mut p = rotate_parser(&LEVEL, "");
+        assert!(LEVEL.publish(3, false), "the old reader");
+        assert!(LEVEL.publish(5, false), "its replacement, at its start");
+        assert!(!LEVEL.publish(3, true), "the old reader's late event is refused");
+        assert_eq!(LEVEL.turned(), Some(false));
+        let (x, y) = rotate_tap(&mut p, 1, 712, 8);
+        assert!(x > 700.0 && y < 20.0, "still open: top right, got {x} {y}");
+        assert!(LEVEL.publish(5, true), "the current reader goes on");
+        assert!(LEVEL.publish(6, false), "and a newer one after it");
+    }
+
+    /// Before the lid reader has published (it starts on its own thread, maybe after the touch reader), the touch reader
+    /// seeds the level it reads itself; a seed never overrides a lid reader's level.
+    #[test]
+    fn the_touch_reader_seeds_the_level_only_while_nobody_published_it() {
+        static LEVEL: Swivel = Swivel::new();
+        let mut p = rotate_parser(&LEVEL, "");
+        assert_eq!(LEVEL.turned(), None);
+        assert!(LEVEL.seed(true), "nothing known: the touch reader's own reading");
+        let (x, y) = rotate_tap(&mut p, 1, 712, 8);
+        assert!(x < 20.0 && y < 20.0, "started turned: the first tap is turned, got {x} {y}");
+        assert!(LEVEL.publish(0, false), "a lid reader's level wins over a seed");
+        assert!(!LEVEL.seed(true), "and a seed never comes after one");
+        assert_eq!(LEVEL.turned(), Some(false));
+    }
+
+    /// `lid-rotate` reads `system.lid.transform_closed` / `transform_open` (defaults 90 and 0) through `get_setting`; the touch
+    /// reader follows the same values. Before the Sol review of 01.12.2026 the turn was always transform 90's: with
+    /// `transform_closed=270` every tap on the turned picture landed on the point opposite.
+    #[test]
+    fn the_turn_follows_the_transforms_lid_rotate_reads() {
+        assert_eq!(SwivelTurns::from_cfg(""), SwivelTurns { open: Rotation::Deg0, closed: Rotation::Deg270 });
+        assert_eq!(SwivelTurns::from_cfg("system.lid.transform_closed=270\n").closed, Rotation::Deg90);
+        assert_eq!(SwivelTurns::from_cfg("system.lid.transform_closed=180\nsystem.lid.transform_open=90\n"), SwivelTurns { open: Rotation::Deg270, closed: Rotation::Deg180 });
+        assert_eq!(SwivelTurns::from_cfg("global.system.lid.transform_closed=270\n").closed, Rotation::Deg90, "get_setting's last fallback");
+        assert_eq!(SwivelTurns::from_cfg("system.lid.transform_closed=flipped-90\n").closed, Rotation::Deg270, "not a quarter turn: the default");
+        // Sway's mirrored transforms can't be a `Rotation`: the default turn, and named so the reader logs them.
+        for v in ["flipped", "flipped-90", "flipped-180", "flipped-270"] {
+            let (turns, unfollowed) = SwivelTurns::read(&format!("system.lid.transform_closed={v}\nsystem.lid.transform_open=0\n"));
+            assert_eq!(turns, SwivelTurns::default(), "{v}");
+            assert_eq!(unfollowed, [format!("system.lid.transform_closed={v}")]);
+        }
+        assert!(SwivelTurns::read("system.lid.transform_closed=270\n").1.is_empty(), "a quarter turn is followed");
+        assert_eq!(SwivelTurns::from_cfg("system.lid.transform_closed=\n").closed, Rotation::Deg270, "empty: the default");
+        static LEVEL: Swivel = Swivel::new();
+        let mut p = rotate_parser(&LEVEL, "system.lid.transform_closed=270\n");
+        assert!(LEVEL.publish(0, true));
+        // Under transform 270 the picture's top-left corner lies over the panel's bottom left (raw x 0, y 719).
+        let (x, y) = rotate_tap(&mut p, 1, 8, 712);
+        assert!(x < 20.0 && y < 20.0, "transform 270: top left, got {x} {y}");
+        let (x, y) = rotate_tap(&mut p, 2, 712, 8);
+        assert!(x > 700.0 && y > 700.0, "the transform-90 spot is the far corner here, got {x} {y}");
+    }
+
+    /// `POCKETUI_TOUCH_ROTATE` corrects a panel's turn by hand (docs/DEVICE-TESTS.md) and wins on every handheld. Before
+    /// the Sol recheck of 01.12.2026 the RG Rotate's reader followed the swivel anyway, so once a lid level was known the
+    /// override was dropped and a tap landed where the swivel's turn put it.
+    #[test]
+    fn the_touch_rotate_override_wins_over_the_swivel() {
+        assert!(follows_swivel(true, None), "the Rotate follows its swivel");
+        assert!(!follows_swivel(true, Some("90")), "an override is the turn");
+        assert!(!follows_swivel(true, Some(" 0 ")), "also no turn at all");
+        assert!(follows_swivel(true, Some("sideways")), "an unreadable value is no override");
+        assert!(!follows_swivel(false, None), "no swivel elsewhere");
+        // The reader as `touch::linux` builds it with POCKETUI_TOUCH_ROTATE=90, the swivel known turned.
+        static LEVEL: Swivel = Swivel::new();
+        assert!(LEVEL.publish(0, true));
+        let env = Some("90");
+        let rot = Rotation::resolve(env, Some(0), GOODIX.portrait(), true);
+        assert_eq!(rot, Rotation::Deg90);
+        let swivel = follows_swivel(true, env).then(|| (&LEVEL, SwivelTurns::default()));
+        let mut p = MtParser::new(GOODIX, rot, false).following(swivel);
+        // Deg90: the picture's top left lies over the panel's bottom left (raw x 0, y 719), whatever the swivel says.
+        let (x, y) = rotate_tap(&mut p, 1, 8, 712);
+        assert!(x < 20.0 && y < 20.0, "the override's turn, got {x} {y}");
+    }
+
+    #[test]
+    fn quarter_turns_add_up() {
+        assert_eq!(Rotation::Deg0.then(Rotation::Deg270), Rotation::Deg270);
+        assert_eq!(Rotation::Deg90.then(Rotation::Deg270), Rotation::Deg0);
+        assert_eq!(Rotation::Deg180.then(Rotation::Deg270), Rotation::Deg90);
+        for a in [Rotation::Deg0, Rotation::Deg90, Rotation::Deg180, Rotation::Deg270] {
+            for b in [Rotation::Deg0, Rotation::Deg90, Rotation::Deg180, Rotation::Deg270] {
+                let (u, v) = a.apply(0.2, 0.7);
+                near(b.apply(u, v), a.then(b).apply(0.2, 0.7));
+            }
+        }
     }
 
     #[test]
@@ -1885,7 +2199,7 @@ mod tests {
         }
 
         fn read(&mut self, dev: Self::Dev, send: &dyn Fn(TouchEvent) -> bool) -> Read {
-            let end = read_stream(&mut Script(dev.into()), PANEL, Rotation::Deg0, false, send);
+            let end = read_stream(&mut Script(dev.into()), PANEL, Rotation::Deg0, false, None, send);
             Read { end, lived: self.lived }
         }
 

@@ -257,17 +257,17 @@ pub fn runtime_status() -> Result<RuntimeStatus, String> {
     if output.status.code() == Some(1) {
         return Ok(if String::from_utf8_lossy(&output.stdout).trim() == "outdated" { RuntimeStatus::Outdated } else { RuntimeStatus::Missing });
     }
-    command_result(output).map(|()| RuntimeStatus::Missing)
+    command_result("runtime status", output).map(|()| RuntimeStatus::Missing)
 }
 
 /// Called only after the player accepts the store's one-time download offer.
 pub fn install_runtime(report: &DownloadReporter, cancel: &DownloadCancel) -> Result<(), String> {
-    command_result(output_with_progress(&mut helper_command(&helper_path(), "ensure"), report, cancel).map_err(|e| e.to_string())?)
+    command_result("runtime ensure", output_with_progress(&mut helper_command(&helper_path(), "ensure"), report, cancel).map_err(|e| e.to_string())?)
 }
 
 /// Explicit removal from a worker: preserve engine runtimes/config, port folders and HOME saves.
 pub fn remove_runtime(report: &DownloadReporter, cancel: &DownloadCancel) -> Result<(), String> {
-    command_result(output_with_progress(&mut helper_command(&helper_path(), "remove-runtime"), report, cancel).map_err(|e| e.to_string())?)
+    command_result("runtime remove-runtime", output_with_progress(&mut helper_command(&helper_path(), "remove-runtime"), report, cancel).map_err(|e| e.to_string())?)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -277,7 +277,7 @@ pub struct RuntimeSpace { pub needed_kib: u64, pub available_kib: u64 }
 pub fn runtime_space() -> Result<RuntimeSpace, String> {
     let output = helper_command(&helper_path(), "space").output().map_err(|e| e.to_string())?;
     let space = parse_runtime_space(&String::from_utf8_lossy(&output.stdout));
-    command_result(output)?;
+    command_result("runtime space", output)?;
     space.ok_or_else(|| "Could not check free card space.".into())
 }
 
@@ -370,6 +370,12 @@ pub fn catalog_with_cancel(data_dir: &Path, cancel: &DownloadCancel) -> Result<V
         } else {
             let _ = std::fs::remove_file(&tmp);
             if cancel.is_cancelled() || crate::covers::game_on() { return Err("Download cancelled.".into()); }
+            // The player reads "Check Wi-Fi" or keeps yesterday's list; the log keeps curl's reason.
+            match &result {
+                Ok(out) => failure_log("catalogue download (curl)", &out.status, &String::from_utf8_lossy(&out.stderr), &String::from_utf8_lossy(&out.stdout))
+                    .iter().for_each(|line| println!("{line}")),
+                Err(error) => println!("ports: catalogue download (curl) failed: {error}"),
+            }
         }
     }
     let bytes = std::fs::read(&cache).map_err(|_| crate::net_check::refine("Couldn't load the PortMaster catalogue. Check Wi-Fi."))?;
@@ -759,7 +765,7 @@ fn harbourmaster_report(args: &[&str], report: Option<&DownloadReporter>, cancel
     ensure_ready()?;
     let mut command = harbourmaster_command(args, trimui_standalone(), &helper_path());
     let out = output_with_progress(&mut command, report.unwrap_or(&|_| {}), cancel).map_err(|e| e.to_string())?;
-    command_result(out)
+    command_result(&format!("harbourmaster {}", args.join(" ")), out)
 }
 
 fn harbourmaster_command(args: &[&str], trimui: bool, helper: &Path) -> Command {
@@ -777,21 +783,156 @@ fn harbourmaster_command(args: &[&str], trimui: bool, helper: &Path) -> Command 
     command
 }
 
-fn command_result(out: std::process::Output) -> Result<(), String> {
+/// A failed PortMaster step, as the player reads it: never a raw line such as "Error null", a Python log line or a
+/// traceback fragment (RG Rotate, 01.12.2026: "Celeste 64: Error null", the retry by hand installed it). `what` names the
+/// command for pocket-ui's log ("harbourmaster install celeste64.zip"), which gets its exit and last output lines.
+fn command_result(what: &str, out: std::process::Output) -> Result<(), String> {
     if out.status.success() { return Ok(()); }
     let stderr = String::from_utf8_lossy(&out.stderr);
     let stdout = String::from_utf8_lossy(&out.stdout);
+    for line in failure_log(what, &out.status, &stderr, &stdout) { println!("{line}"); }
+    Err(failure_message(&stderr, &stdout))
+}
+
+/// Shown when PortMaster's own words say nothing a player can act on.
+pub const PORTMASTER_FAILED: &str = "PortMaster couldn't finish. Try again.";
+/// Shown when the output names a network timeout or a dropped connection.
+pub const PORTMASTER_OFFLINE: &str = "Download didn't finish. Check Wi-Fi and try again.";
+/// Output lines a failure leaves in pocket-ui's log, per stream.
+const LOG_TAIL: usize = 8;
+
+/// The command's output lines, without empty ones; a progress bar's carriage returns split lines too.
+fn output_lines(text: &str) -> impl DoubleEndedIterator<Item = &str> {
+    text.split(['\n', '\r']).map(str::trim).filter(|l| !l.is_empty())
+}
+
+/// For pocket-ui's log: one line with the command and its exit, then the last lines of each stream, cut to their end
+/// (a log line from PortMaster runs to 400 characters). Only the output: never the environment.
+fn failure_log(what: &str, status: &std::process::ExitStatus, stderr: &str, stdout: &str) -> Vec<String> {
+    use std::os::unix::process::ExitStatusExt;
+    let exit = match (status.code(), status.signal()) {
+        (Some(code), _) => format!("exit {code}"),
+        (None, Some(signal)) => format!("signal {signal}"),
+        _ => "exit unknown".into(),
+    };
+    let mut log = vec![format!("ports: {what} failed: {exit}")];
+    for (name, text) in [("stdout", stdout), ("stderr", stderr)] {
+        let lines: Vec<&str> = output_lines(text).rev().take(LOG_TAIL).collect();
+        for line in lines.into_iter().rev() {
+            let line = redact_urls(line);
+            let chars = line.chars().count();
+            let line = if chars > 240 { format!("…{}", line.chars().skip(chars - 240).collect::<String>()) } else { line };
+            log.push(format!("ports:   {name}| {line}"));
+        }
+    }
+    log
+}
+
+/// A log line without what in a web address could be a credential: no "user:password@" after "://", no query
+/// ("?token=…", also on the path alone that urllib3 prints: "with url: /pm.zip?token=…").
+fn redact_urls(line: &str) -> String {
+    let stop = |c: char| c.is_whitespace() || "'\"<>()".contains(c);
+    let mut out = String::new();
+    let mut rest = line;
+    loop {
+        let scheme = rest.find("://");
+        let query = rest.find('?');
+        match (scheme, query) {
+            (Some(at), q) if q.is_none_or(|q| at < q) => {
+                out.push_str(&rest[..at + 3]);
+                let tail = &rest[at + 3..];
+                let authority = tail.find(|c: char| stop(c) || "/?#".contains(c)).unwrap_or(tail.len());
+                rest = tail[..authority].rfind('@').map_or(tail, |user| &tail[user + 1..]);
+            }
+            (_, Some(q)) => {
+                let tail = &rest[q + 1..];
+                let end = tail.find(stop).unwrap_or(tail.len());
+                out.push_str(&rest[..q]);
+                if tail[..end].contains('=') { out.push_str("?…"); } else { out.push('?'); out.push_str(&tail[..end]); }
+                rest = &tail[end..];
+            }
+            _ => break,
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// What the player reads for a failed command: the space it needs, a retry hint when the network failed, the last line
+/// when it is readable, else `PORTMASTER_FAILED`.
+fn failure_message(stderr: &str, stdout: &str) -> String {
     for line in stderr.lines().chain(stdout.lines()) {
         if let Some(rest) = line.strip_prefix("PORTMASTER_SPACE|") {
             let mut fields = rest.split('|');
             if let (Some(needed), Some(available), None) = (fields.next(), fields.next(), fields.next()) {
                 if let (Ok(needed), Ok(available)) = (needed.parse::<u64>(), available.parse::<u64>()) {
-                    return Err(format!("Not enough space on the SD card: {} MiB free, {} MiB needed.", available / 1024, needed.div_ceil(1024)));
+                    return format!("Not enough space on the SD card: {} MiB free, {} MiB needed.", available / 1024, needed.div_ceil(1024));
                 }
             }
         }
     }
-    Err(stderr.lines().rev().chain(stdout.lines().rev()).find(|l| !l.trim().is_empty()).unwrap_or("PortMaster reported an error").trim().to_string())
+    // Last written first: the helper's own reason goes to stderr.
+    // A timeout further up may be one PortMaster got over (its Multiverse list, 01.12.2026): a readable reason at the
+    // end is the real one.
+    let tail: Vec<&str> = output_lines(stderr).rev().chain(output_lines(stdout).rev()).collect();
+    match tail.first() {
+        Some(last) if network_failure(last) => PORTMASTER_OFFLINE.into(),
+        Some(last) if !meaningless(last) => last.to_string(),
+        Some(last) if exception_reason(last).is_some() => exception_reason(last).unwrap_or_default().into(),
+        Some(_) if tail.iter().any(|l| network_failure(l)) => PORTMASTER_OFFLINE.into(),
+        Some(_) => PORTMASTER_FAILED.into(),
+        None => PORTMASTER_FAILED.into(),
+    }
+}
+
+/// The sentence of a Python exception line when it is one ("ValueError: Archive contains a name unsupported by
+/// FAT/exFAT." from the Brick's extractor), not a repr ("KeyError: 'celeste64.zip'", "HTTPSConnectionPool(host=…").
+fn exception_reason(line: &str) -> Option<&str> {
+    let (name, reason) = line.trim().split_once(": ")?;
+    let reason = reason.trim();
+    (python_exception(name) && reason.starts_with(|c: char| c.is_ascii_uppercase()) && reason.contains(' ')
+        && !reason.contains(['(', '<', '=', '[', '{']) && !meaningless(reason)).then_some(reason)
+}
+
+/// "KeyError", "zipfile.BadZipFile", "requests.exceptions.ReadTimeout": the name in front of a Python exception's text.
+fn python_exception(name: &str) -> bool {
+    name != "Error" && !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.')
+        && (["Error", "Exception", "Exit", "Interrupt", "Warning"].iter().any(|end| name.ends_with(end))
+            || name.rsplit_once('.').is_some_and(|(_, class)| class.starts_with(|c: char| c.is_ascii_uppercase())))
+}
+
+/// A timeout, a refused or dropped connection or a name that didn't resolve, as Python's urllib3/requests or curl
+/// word it (curl's exit codes 6, 7, 28, 35 and 56).
+fn network_failure(line: &str) -> bool {
+    const MARKS: [&str; 11] = ["connecttimeout", "readtimeout", "max retries exceeded", "connection refused", "connection reset",
+        "connection aborted", "name or service not known", "temporary failure in name resolution", "network is unreachable",
+        "could not resolve host", "failed to establish a new connection"];
+    let lower = line.to_ascii_lowercase();
+    if MARKS.iter().any(|m| lower.contains(m)) { return true; }
+    lower.contains("curl") && ["6", "7", "28", "35", "56"].iter().any(|code| {
+        lower.contains(&format!("({code})")) || ["exit ", "exit code ", "exit status ", "exited with "].iter().any(|p| {
+            lower.split(p).skip(1).any(|after| after.split(|c: char| !c.is_ascii_digit()).next() == Some(code))
+        })
+    })
+}
+
+/// A line that tells the player nothing: empty words ("Error null", "None", "..."), a progress bar, a Python log line
+/// ("2026-12-01 22:19:16.061 | ERROR    | harbourmaster.util:fetch:63 - …") or a piece of a traceback.
+fn meaningless(line: &str) -> bool {
+    let line = line.trim();
+    let words = line.strip_prefix("Error").or_else(|| line.strip_prefix("error")).or_else(|| line.strip_prefix("ERROR")).unwrap_or(line);
+    let core = words.trim_matches(|c: char| !c.is_alphanumeric());
+    if core.is_empty() || ["null", "none", "nil", "undefined", "unknown", "error", "nan"].contains(&core.to_ascii_lowercase().as_str()) {
+        return true;
+    }
+    let mut fields = line.split(" | ");
+    let log_line = fields.next().is_some_and(|stamp| stamp.starts_with(|c: char| c.is_ascii_digit()))
+        && fields.next().is_some_and(|level| ["TRACE", "DEBUG", "INFO", "SUCCESS", "WARNING", "ERROR", "CRITICAL"].contains(&level.trim()));
+    // "Traceback (most recent call last):", `File "…", line 12, in fetch`, "KeyError: 'x'", "zipfile.BadZipFile: …".
+    let exception = line.split_once(':').is_some_and(|(name, _)| python_exception(name));
+    // "[####      ] - 101.66 KB / 31.14 MB"
+    let progress_bar = line.strip_prefix('[').and_then(|rest| rest.split_once(']')).is_some_and(|(bar, _)| bar.chars().all(|c| " #=->|.*".contains(c)));
+    log_line || exception || progress_bar || line.starts_with("Traceback") || line.starts_with("File \"") || line.starts_with('^')
 }
 
 pub fn install(port: &Port) -> Result<(), String> {
@@ -1165,13 +1306,98 @@ mod tests {
     fn portmaster_space_error_keeps_readable_needed_and_available_sizes() {
         use std::os::unix::process::ExitStatusExt;
         let output = std::process::Output { status: std::process::ExitStatus::from_raw(256), stdout: Vec::new(), stderr: b"PORTMASTER_SPACE|716800|102400\nNot enough free space.\n".to_vec() };
-        assert_eq!(command_result(output), Err("Not enough space on the SD card: 100 MiB free, 700 MiB needed.".into()));
+        assert_eq!(command_result("runtime ensure", output), Err("Not enough space on the SD card: 100 MiB free, 700 MiB needed.".into()));
     }
 
     #[test]
     fn installer_errors_keep_the_helpers_reason() {
         let output = std::process::Output { status: { use std::os::unix::process::ExitStatusExt; std::process::ExitStatus::from_raw(256) }, stdout: b"Preparing...\n".to_vec(), stderr: b"Not enough card space.\n".to_vec() };
-        assert_eq!(command_result(output), Err("Not enough card space.".into()));
+        assert_eq!(command_result("runtime ensure", output), Err("Not enough card space.".into()));
+    }
+
+    fn failed(stdout: &str, stderr: &str) -> std::process::Output {
+        use std::os::unix::process::ExitStatusExt;
+        std::process::Output { status: std::process::ExitStatus::from_raw(256), stdout: stdout.as_bytes().to_vec(), stderr: stderr.as_bytes().to_vec() }
+    }
+
+    /// harbourmaster's own words around a failed install (RG Rotate, 01.12.2026; the retry by hand, which worked, is
+    /// where these lines come from).
+    const HM_START: &str = "2026-12-01 22:18:27.316 | INFO     | harbourmaster.hardware:new_device_info:548 - {'name': 'ROCKNIX', 'version': '20260818', 'device': 'default'}\n\
+Passed file validation.\n  - Done.\n - PortMaster Multiverse: Cache out of date.\n - Updating\n  - Fetching latest info\n  - Loading Ports.\n";
+    const HM_TIMEOUT: &str = "2026-12-01 22:19:16.061 | ERROR    | harbourmaster.util:fetch:63 - Failed to download 'https://github.com/PortsMaster-MV/PortMaster-MV-New/releases/latest/download/ports.json': HTTPSConnectionPool(host='github.com', port=443): Max retries exceeded with url: /PortsMaster-MV/PortMaster-MV-New/releases/latest/download/ports.json (Caused by ConnectTimeoutError(<urllib3.connection.HTTPSConnection object at 0x30ebb790>, 'Connection to github.com timed out. (connect timeout=20)'))";
+
+    #[test]
+    fn a_meaningless_last_line_never_reaches_the_player() {
+        // The RG Rotate's "Celeste 64: Error null".
+        assert_eq!(command_result("harbourmaster install celeste64.zip", failed(HM_START, "Error null\n")), Err(PORTMASTER_FAILED.into()));
+        for last in ["null", "None", "Error", "Error: None", "...", "2026-12-01 22:19:26.903 | ERROR    | harbourmaster.harbour:_install_port:1838 - None",
+            "Traceback (most recent call last):", "  File \"/storage/roms/ports/PortMaster/pylibs/harbourmaster/harbour.py\", line 1838, in _install_port",
+            "KeyError: 'celeste64.zip'", "urllib3.exceptions.SSLError: [SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed", "[####                                    ] - 3.05 MB / 31.14 MB"] {
+            assert_eq!(failure_message(&format!("{last}\n"), HM_START), PORTMASTER_FAILED, "{last}");
+        }
+        assert_eq!(failure_message("", ""), PORTMASTER_FAILED, "no output at all");
+    }
+
+    #[test]
+    fn a_network_timeout_asks_to_check_wi_fi_and_retry() {
+        assert_eq!(command_result("harbourmaster install celeste64.zip", failed(HM_START, &format!("{HM_TIMEOUT}\n"))), Err(PORTMASTER_OFFLINE.into()));
+        // The timeout further up, then a meaningless end.
+        assert_eq!(failure_message(&format!("{HM_TIMEOUT}\n{}Error null\n", "2026-12-01 22:19:27.167 | DEBUG    | harbourmaster.harbour:_install_port:1918 - Extracting x\n".repeat(30)), HM_START), PORTMASTER_OFFLINE);
+        for last in ["curl: (28) Operation timed out after 120001 milliseconds with 0 out of 0 bytes received", "curl: (6) Could not resolve host: github.com",
+            "curl: (7) Failed to connect to github.com port 443 after 20001 ms: Connection refused", "curl: (35) OpenSSL SSL_connect: Connection reset by peer",
+            "curl: (56) Recv failure: Connection reset by peer", "requests.exceptions.ReadTimeout: HTTPSConnectionPool(host='github.com', port=443): Read timed out.",
+            "socket.gaierror: [Errno -3] Temporary failure in name resolution", "curl exited with 28"] {
+            assert_eq!(failure_message(&format!("{last}\n"), ""), PORTMASTER_OFFLINE, "{last}");
+        }
+        assert_eq!(failure_message("curl: (22) The requested URL returned error: 404\n", ""), "curl: (22) The requested URL returned error: 404", "not a network failure");
+    }
+
+    #[test]
+    fn a_readable_reason_stays_even_after_an_earlier_timeout() {
+        // The Multiverse list timed out long before (harbourmaster goes on without it); the reason at the end is the real one.
+        let stderr = format!("{HM_TIMEOUT}\n{}PortMaster: download checksum failed\n", "2026-12-01 22:19:27.167 | DEBUG    | harbourmaster.harbour:_install_port:1918 - Extracting x\n".repeat(30));
+        assert_eq!(failure_message(&stderr, HM_START), "PortMaster: download checksum failed");
+        assert_eq!(failure_message("Error: Unknown port celeste65.zip\n", ""), "Error: Unknown port celeste65.zip");
+        // The timeout right before it changes nothing (Sol 01.12.).
+        assert_eq!(failure_message(&format!("{HM_TIMEOUT}\nPortMaster: download checksum failed\n"), ""), "PortMaster: download checksum failed");
+        // A Python exception that is a sentence keeps the sentence.
+        assert_eq!(failure_message("ValueError: Archive contains a name unsupported by FAT/exFAT.\n", ""), "Archive contains a name unsupported by FAT/exFAT.");
+        assert_eq!(failure_message("zipfile.BadZipFile: File is not a zip file\n", HM_START), "File is not a zip file");
+        assert_eq!(failure_message(&format!("{HM_TIMEOUT}\nValueError: Archive contains a name unsupported by FAT/exFAT.\n"), ""), "Archive contains a name unsupported by FAT/exFAT.");
+    }
+
+    #[test]
+    fn a_failed_command_logs_its_exit_and_last_lines_without_the_environment() {
+        let stderr = format!("{HM_START}{HM_TIMEOUT}\nError null\n");
+        let log = failure_log("harbourmaster install celeste64.zip", &failed("", "").status, &stderr, "one\n\ntwo\r[###   ] - 1 MB / 2 MB\n");
+        assert_eq!(log[0], "ports: harbourmaster install celeste64.zip failed: exit 1");
+        assert_eq!(&log[1..4], ["ports:   stdout| one", "ports:   stdout| two", "ports:   stdout| [###   ] - 1 MB / 2 MB"]);
+        let err: Vec<&String> = log.iter().filter(|l| l.starts_with("ports:   stderr| ")).collect();
+        assert_eq!(err.len(), LOG_TAIL, "the last lines only");
+        assert_eq!(err.last().unwrap().as_str(), "ports:   stderr| Error null");
+        assert!(err.iter().any(|l| l.contains("ConnectTimeoutError") && l.chars().count() < 270), "a long line keeps its end: {err:?}");
+        assert!(!log.iter().any(|l| l.contains("HOME=")), "never the environment");
+        // Built here, so the leak scan finds no credential in the source: a made-up one in a web address.
+        let made_up = ["curl: (22) https:", "//user", ":secret", "@example.com/pm.zip?token=abc failed\n"].concat();
+        let log = failure_log("runtime ensure", &failed("", "").status, &made_up, "");
+        assert_eq!(log[1], "ports:   stderr| curl: (22) https://example.com/pm.zip?… failed", "no credentials from a web address");
+        assert_eq!(redact_urls(HM_TIMEOUT), HM_TIMEOUT, "a plain address stays");
+        assert_eq!(redact_urls("Max retries exceeded with url: /pm.zip?token=demo (Caused by x)"), "Max retries exceeded with url: /pm.zip?… (Caused by x)");
+        assert_eq!(redact_urls("https://example.com?next=a@b.c ok"), "https://example.com?… ok");
+        assert_eq!(redact_urls("Is it ready? Yes. ü://"), "Is it ready? Yes. ü://");
+    }
+
+    #[test]
+    fn the_new_portmaster_lines_are_translated_as_the_store_shows_them() {
+        for message in [PORTMASTER_FAILED, PORTMASTER_OFFLINE] {
+            for lang in crate::i18n::Lang::ALL.into_iter().filter(|l| *l != crate::i18n::Lang::En) {
+                let table = lang.table().expect("a table");
+                assert!(table.translate(message).is_some(), "{lang:?}: {message}");
+            }
+            // The store puts "{title}: " in front after translating it (`SetupEvent::PortDone`).
+            let german = crate::i18n::tr_in(crate::i18n::Lang::De, message);
+            assert!(!german.contains("Try again") && !german.contains("Check Wi-Fi") && !german.contains('—') && !german.contains('–'), "{german}");
+        }
     }
 
     #[test]

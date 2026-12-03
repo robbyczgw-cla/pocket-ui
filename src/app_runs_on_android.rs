@@ -55,7 +55,19 @@ impl App {
 
     /// What `sys` runs with where there is a phone: pocket-ui's own core (when the player has one), nothing from ES's list.
     pub(crate) fn phone_inputs(&self, sys: &System, phone: &Phone) -> Inputs<'static> {
-        Inputs { pocket_core: play_route::own_core(&sys.name, phone.gambatte), pocket_cores: if sys.name=="nds" {pocket_ui::ds::CORES} else {&[]}, file_ok: true, fell_back: false, default_override: None, rocknix_first: false }
+        Inputs { pocket_core: play_route::own_core(&sys.name, phone.gambatte), pocket_cores: Self::phone_pocket_cores(&sys.name, phone), file_ok: true, fell_back: false, default_override: None, rocknix_first: false }
+    }
+
+    /// The cores of our own player that are a choice beside the console's own: DS's two, armGBA on the Game Boys when the
+    /// APK has it (`play_route::named_own_core`; never the default).
+    pub(crate) fn phone_pocket_cores(system: &str, phone: &Phone) -> &'static [&'static str] {
+        if system == "nds" {
+            pocket_ui::ds::CORES
+        } else if pocket_ui::armgba::is_system(system) && phone.cores.contains(pocket_ui::armgba::CORE) {
+            pocket_ui::armgba::with_armgba(&[])
+        } else {
+            &[]
+        }
     }
 
     /// The apps that take the system, as the page's emulator list: no cores, the first one is the default where our own

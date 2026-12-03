@@ -52,6 +52,7 @@ melondsds|https://github.com/JesseTG/melonds-ds|bc4e4b67d2d470d7c682810a1e892caf
 dsperate|https://github.com/thwonp/dsperate-lr|27b9d76fb4c900d29f9629806f316527b5da90c2|.|cmake-dsperate|dsperate_libretro.so
 scummvm|https://github.com/libretro/scummvm|292e409938384ac0b3819a336c61fbb71dcbb9c3|backends/platform/libretro|Makefile|scummvm_libretro.so
 bsnes_hd_beta|https://github.com/DerKoun/bsnes-hd|fc26b25ea236f0f877f0265d2a2c37dfd93dfde9|bsnes|GNUmakefile|bsnes_hd_beta_libretro.so
+armgba|https://github.com/MagnominusGit/armGBA|a70182ade0ff4e8eef3f0c987627739e0aa12401|.|cmake-armgba|armgba_libretro.so
 '
 ONLY=${BRICK_CORES:-}
 mkdir -p "$OUT/cores" "$OUT/licences" "$OUT/sources" "$WORK"
@@ -101,6 +102,8 @@ echo "$CORES" | while IFS='|' read -r id repo commit dir mk so; do
   unset BRICK_TARGET_OVERRIDE
   # One portable DS build serves every Linux device and its OTA package.
   [ "$id" != dsperate ] || export BRICK_TARGET_OVERRIDE=aarch64-linux-gnu.2.17
+  # armGBA (v2.1.1, scripts/build-armgba.sh) too: the same bytes for ROCKNIX, the Brick's card and dArkOS, from either builder.
+  [ "$id" != armgba ] || export BRICK_TARGET_OVERRIDE=aarch64-linux-gnu.2.17
   if [ ! -d "$src/.git" ] || [ "$(git -C "$src" rev-parse HEAD 2>/dev/null)" != "$commit" ]; then
     rm -rf "$src"; git init -q "$src"
     git -C "$src" fetch -q --depth 1 "$repo" "$commit"
@@ -113,7 +116,8 @@ echo "$CORES" | while IFS='|' read -r id repo commit dir mk so; do
     ppsspp) SUBS="ext/aemu_postoffice ext/armips ext/cpu_features ext/glslang ext/libchdr ext/lua ext/miniupnp ext/naett ext/OpenXR-SDK ext/rapidjson ext/rcheevos ext/SPIRV-Cross ext/zstd ext/freetype ffmpeg libretro/libretro-common"; REC=--recursive;;
   esac
   # shellcheck disable=SC2086
-  git -C "$src" submodule update -q --init --depth 1 $REC $SUBS 2>/dev/null || true
+  # (armGBA's only submodule, Armulators, is its SDL app's frontend: the libretro core does not build it.)
+  [ "$id" = armgba ] || git -C "$src" submodule update -q --init --depth 1 $REC $SUBS 2>/dev/null || true
   [ "$(git -C "$src" rev-parse HEAD)" = "$commit" ] || { echo "brick-build-cores: $id is not at $commit" >&2; exit 1; }
   case $id in fake08|tic80) git -C "$src" submodule update --init --depth 1;; esac
   git -C "$src" clean -fdxq
@@ -183,10 +187,27 @@ echo "$CORES" | while IFS='|' read -r id repo commit dir mk so; do
     BRICK_CC_EXTRA="-w -Wno-invalid-specialization -L$WORK/gomp-stub -Wl,-s -Wl,-z,noexecstack -Wl,-z,nodelete"; export BRICK_CC_EXTRA
   fi
   [ "$id" = scummvm ] && XARGS+=(core BUILD_64BIT=1 FORCE_OPENGLNONE=1 USE_LIBCO=0 "AR=$BIN/ar cru" "LDFLAGS=-shared -fPIC -Wl,-z,noexecstack -Wl,-z,nodelete -s -pthread -lm -ldl -Wl,--no-undefined")
+  # armGBA links zlib (-lz: crc32 of games, BIOS and patches; zip reading), which zig's targets lack: zlib 1.3.1, pinned, as a static
+  # library inside the core. Its tree sits in the core's folder as its own repository, so brick-core-source.py puts it into the
+  # corresponding source. Its recompiler syncs the instruction cache with __builtin___clear_cache: scripts/brick-clear-cache.h
+  # in its place, as for PicoDrive and DSperate.
+  if [ "$id" = armgba ]; then
+    rm -rf "$src/zlib" "$WORK/zlib-build"; git init -q "$src/zlib"; mkdir -p "$WORK/zlib-build"
+    git -C "$src/zlib" fetch -q --depth 1 https://github.com/madler/zlib 51b7f2abdade71cd9bb0e7a373ef2610ec6f9daf
+    git -C "$src/zlib" checkout -q --detach FETCH_HEAD
+    [ "$(git -C "$src/zlib" rev-parse HEAD)" = 51b7f2abdade71cd9bb0e7a373ef2610ec6f9daf ] || { echo "brick-build-cores: zlib is not at its pin" >&2; exit 1; }
+    for z in adler32 compress crc32 deflate infback inffast inflate inftrees trees uncompr zutil; do
+      "$BIN/cc" -O2 -fPIC -DHAVE_HIDDEN -c "$src/zlib/$z.c" -o "$WORK/zlib-build/$z.o" || exit 1
+    done
+    "$BIN/ar" rcs "$WORK/zlib-build/libz.a" "$WORK"/zlib-build/*.o
+    BRICK_CC_EXTRA="-I$src/zlib -L$WORK/zlib-build -D__builtin___clear_cache=brick_clear_cache -include $(cd "$(dirname "$0")" && pwd)/brick-clear-cache.h"; export BRICK_CC_EXTRA
+  fi
   if [[ "$mk" = cmake-* ]]; then
     CARGS=(); CXX_EXTRA=
     case $id in
       dsperate) CARGS=("-DCMAKE_C_COMPILER_AR=$BIN/ar" "-DCMAKE_CXX_COMPILER_AR=$BIN/ar" "-DCMAKE_C_COMPILER_RANLIB=$BIN/ranlib" "-DCMAKE_CXX_COMPILER_RANLIB=$BIN/ranlib"); CXX_EXTRA="-D__builtin___clear_cache=brick_clear_cache -include $(cd "$(dirname "$0")" && pwd)/brick-clear-cache.h";;
+      # The recompiler on, no SDL app (it would need the Armulators submodule), no test programs (EXCLUDE_FROM_ALL anyway).
+      armgba) CARGS=(-DARMGBA_JIT=ON -DARMGBA_SDL=OFF "-DCMAKE_C_COMPILER_AR=$BIN/ar" "-DCMAKE_C_COMPILER_RANLIB=$BIN/ranlib");;
       tic80) CARGS=(-DBUILD_LIBRETRO=ON -DBUILD_SDL=OFF -DBUILD_EDITORS=OFF -DBUILD_PLAYER=OFF -DBUILD_TOOLS=OFF -DBUILD_STATIC=ON);;
       # fmt needs an explicit cstdlib include with this libc++; DS networking headers are unconditional upstream.
       melondsds) CXX_EXTRA="-include cstdlib"; CARGS=(-DENABLE_OPENGL=OFF -DENABLE_JIT=ON -DENABLE_NETWORKING=ON -DENABLE_TESTING=OFF -DENABLE_LTO=OFF -DENABLE_LTO_RELEASE=OFF);;
@@ -259,6 +280,8 @@ echo "$CORES" | while IFS='|' read -r id repo commit dir mk so; do
     find . -type f \( -iname 'license*' -o -iname 'licence*' -o -iname 'copying*' -o -iname 'copyright*' -o -iname 'notice*' \) ! -path '*/.git/*' | while read -r p; do
       d="$OUT/licences/$id/$(dirname "${p#./}" | tr '/' '_')"; mkdir -p "$d"; cp "$p" "$d/"; done )
   if [ "$id" = dsperate ]; then cp "$src/include/libretro.h" "$OUT/licences/$id/libretro.h"; fi
+  # armGBA keeps the MPL-2.0 and SameBoy texts in LICENSES/ (names the search above does not take).
+  if [ "$id" = armgba ]; then cp -R "$src/LICENSES" "$OUT/licences/$id/LICENSES"; fi
   # Handy carries its zlib notice in source headers rather than a top-level licence file.
   if [ "$id" = handy ]; then
     cp "$src/lynx/ram.h" "$OUT/licences/$id/ram.h"

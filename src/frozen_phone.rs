@@ -31,9 +31,15 @@ pub fn base(data: &Path, key: &str, name: &str) -> PathBuf {
     data.join("states").join(key).join(Path::new(name).file_stem().unwrap_or_default())
 }
 
-/// The chosen DS core keeps its own moments, beside the legacy namespace.
+/// The chosen DS core keeps its own moments, beside the legacy namespace; so does armGBA.
 pub fn base_for_core(data:&Path,key:&str,name:&str,core:&str)->PathBuf {
-    crate::ds::state_base(&base(data,key,name),core)
+    namespace(&base(data,key,name),core)
+}
+
+/// Where `core` keeps a game's moments, from the shared start of its files: DSperate's and armGBA's apart
+/// (`ds::state_base`, `armgba::state_base`), every other core's where they always were.
+pub fn namespace(legacy:&Path,core:&str)->PathBuf {
+    crate::armgba::state_base(&crate::ds::state_base(legacy,core),core)
 }
 
 /// The fallback copy of the document; direct sessions have only short-lived descriptor aliases.

@@ -160,6 +160,20 @@
       },
       "use_variants": ["saturn-bios", "pico8-official"]
     },
+    "AURKNIX RK3566": {
+      "base": "AURKNIX-RK3566-20261125",
+      "devices": ["miniloong"],
+      "payloads": ["rocknix-install", "rocknix-card", "rocknix-ota", "rocknix-update"],
+      "exe": "/storage/pocket-ui/pocket-ui",
+      "config_mirror": true,
+      "use": ["rocknix-2d", "rocknix-small-3d", "rocknix-more"],
+      "routes": {
+        "dreamcast": ["flycast", "flycast2022-sa", "base"],
+        "eka2l1": ["eka2l1", "eka2l1", "base"],
+        "nds": ["pocket-core", "dsperate", "payload"]
+      },
+      "use_variants": ["saturn-bios", "pico8-official"]
+    },
     "ROCKNIX RK3326": {
       "base": "RK3326-20261101",
       "devices": ["r36s"],
@@ -171,6 +185,28 @@
         "gba": ["pocket-core", "gpsp", "payload"],
         "nds": ["pocket-core", "dsperate", "payload"],
         "psp": ["ppsspp", "ppsspp-sa", "base"]
+      },
+      "use_variants": ["saturn-bios", "pico8-official"]
+    },
+    "ROCKNIX T618": {
+      "base": "T618-beta-20260818",
+      "devices": ["rgrotate"],
+      "payloads": ["rocknix-install", "rocknix-card", "rocknix-ota", "rocknix-update"],
+      "exe": "/storage/pocket-ui/pocket-ui",
+      "config_mirror": true,
+      "use": ["rocknix-2d", "rocknix-3d", "rocknix-standalone", "rocknix-more"],
+      "routes": {
+        "nds": ["pocket-core", "melondsds", "base"],
+        "ps2": ["aethersx2", "aethersx2-sa", "base"],
+        "arcade": ["retroarch", "mame2003_plus", "base"],
+        "mame": ["retroarch", "mame2003_plus", "base"],
+        "fbn": ["retroarch", "fbneo", "base"],
+        "neogeo": ["retroarch", "fbneo", "base"],
+        "cps1": ["retroarch", "fbneo", "base"],
+        "cps2": ["retroarch", "fbneo", "base"],
+        "cps3": ["retroarch", "fbneo", "base"],
+        "naomi": ["retroarch", "flycast2021", "base"],
+        "atomiswave": ["retroarch", "flycast2021", "base"]
       },
       "use_variants": ["saturn-bios", "pico8-official"]
     },

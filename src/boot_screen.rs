@@ -108,6 +108,8 @@ pub fn plan(core: &str, system: &str, rom: &Path, bios_dir: &Path) -> Boot {
     const GAMBATTE: &[Opt] = &[("gambatte_gb_bootloader", "enabled")];
     const MGBA: &[Opt] = &[("mgba_use_bios", "ON"), ("mgba_skip_bios", "OFF")];
     const GPSP: &[Opt] = &[("gpsp_bios", "official"), ("gpsp_boot_mode", "bios")];
+    const ARMGBA: &[Opt] = &[("armgba_bios", "nintendo"), ("armgba_skip_bios", "disabled")];
+    const ARMGB: &[Opt] = &[("armgba_gb_boot_rom", "enabled")];
     const PSX: &[Opt] = &[("pcsx_rearmed_show_bios_bootlogo", "enabled")];
     // Both spellings of Flycast's switch (newer: use the real BIOS; older: no replacement BIOS), and never its menu instead of the game.
     const FLYCAST: &[Opt] = &[("flycast_use_real_bios", "enabled"), ("flycast_hle_bios", "disabled"), ("reicast_hle_bios", "disabled"), ("flycast_boot_to_bios", "disabled")];
@@ -126,6 +128,9 @@ pub fn plan(core: &str, system: &str, rom: &Path, bios_dir: &Path) -> Boot {
         ("gambatte", _) => one(GAMBATTE, gb_bios(rom, system)),
         ("mgba", _) => one(MGBA, GBA_BIOS),
         ("gpsp", _) => one(GPSP, GBA_BIOS),
+        // armGBA plays both: the Game Boy's boot ROM for its games, the GBA's BIOS intro for the others.
+        ("armgba", "gb" | "gbc" | "gbh" | "gbch") => one(ARMGB, gb_bios(rom, system)),
+        ("armgba", _) => one(ARMGBA, GBA_BIOS),
         ("pcsx_rearmed", _) => {
             if crate::document_library::has_ps1_bios(bios_dir) { Boot::Screen(PSX) } else { Boot::Missing("scph5501.bin") }
         }

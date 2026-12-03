@@ -502,11 +502,11 @@ fn dotted(v: &[u32]) -> String {
     v.iter().map(u32::to_string).collect::<Vec<_>>().join(".")
 }
 
-/// Files of ROCKNIX's Steam package, which its H700, RK3566 and RK3326 images don't have and pocket-ui does without there
+/// Files of ROCKNIX's Steam package, which its H700, RK3566, RK3326 and T618 images don't have and pocket-ui does without there
 /// (docs/DEVICES.md).
 const H700_WITHOUT: &[&str] = &["usr/bin/steamos-polkit-helpers/steamos-set-timezone", "usr/sbin/quantum"];
 
-/// Whether the system is ROCKNIX's H700, RK3566 or RK3326 image (`HW_DEVICE` in its os-release): no Steam package.
+/// Whether the system is ROCKNIX's H700, RK3566, RK3326 or T618 image (`HW_DEVICE` in its os-release): no Steam package.
 fn is_h700_system(sys: &dyn System) -> bool {
     let text = resolve(sys, "etc/os-release").and_then(|p| sys.read(&p)).map(|b| String::from_utf8_lossy(&b).into_owned());
     let platform = text.and_then(|t| t.lines().find_map(|l| l.trim().strip_prefix("HW_DEVICE=").map(|v| v.trim_matches('"').to_string())));
@@ -522,6 +522,12 @@ fn is_h700_system(sys: &dyn System) -> bool {
             let model = resolve(sys, "sys/firmware/devicetree/base/model").and_then(|p| sys.read(&p)).unwrap_or_default();
             let compatible = resolve(sys, "sys/firmware/devicetree/base/compatible").and_then(|p| sys.read(&p)).unwrap_or_default();
             crate::device::identify(&String::from_utf8_lossy(&model), &compatible).model.is_some_and(|m| m.is_rk3326())
+        },
+        // The RG Rotate on beebono's ROCKNIX-T618 (`HW_DEVICE="T618"`, beta-20260818: no steam package in its SYSTEM).
+        Some("T618") => {
+            let model = resolve(sys, "sys/firmware/devicetree/base/model").and_then(|p| sys.read(&p)).unwrap_or_default();
+            let compatible = resolve(sys, "sys/firmware/devicetree/base/compatible").and_then(|p| sys.read(&p)).unwrap_or_default();
+            crate::device::identify(&String::from_utf8_lossy(&model), &compatible).model == Some(crate::device::Model::RgRotate)
         },
         _ => false,
     }
@@ -1163,6 +1169,15 @@ pub(crate) mod tests {
         r.file("sys/firmware/devicetree/base/compatible", b"gameconsole,r33s\0rockchip,rk3326\0");
         let rep = check(&sd, &needs("GLIBC_2.38", &[]));
         assert_eq!(rep.warnings().len(), 2, "an RK3326 handheld without a profile still warns");
+        // The RG Rotate on ROCKNIX-T618 (beebono's beta-20260818 os-release); another T618 board has no profile.
+        r.file("etc/os-release", b"OS_NAME=\"ROCKNIX\"\nHW_DEVICE=\"T618\"\nHW_ARCH=\"aarch64\"\n");
+        r.file("sys/firmware/devicetree/base/model", b"Anbernic RG Rotate\0");
+        r.file("sys/firmware/devicetree/base/compatible", b"sprd,ums512-1h10\0sprd,ums512\0");
+        let rep = check(&sd, &needs("GLIBC_2.38", &[]));
+        assert!(rep.warnings().is_empty() && rep.blocking().is_empty(), "{}", rep.text());
+        r.file("sys/firmware/devicetree/base/model", b"\0");
+        let rep = check(&sd, &needs("GLIBC_2.38", &[]));
+        assert_eq!(rep.warnings().len(), 2, "a T618 board without a profile still warns");
         std::fs::remove_file(r.0.join("sys/firmware/devicetree/base/compatible")).unwrap();
         r.file("etc/os-release", b"OS_NAME=\"ROCKNIX\"\nHW_DEVICE=\"H700\"\nHW_ARCH=\"aarch64\"\n");
         let rep = check(&sd, &needs("GLIBC_2.38", &[]));

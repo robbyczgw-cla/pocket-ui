@@ -22,7 +22,7 @@ Feature {
     enthusiast: Pick::On,
     preview: pv::night_light,            // fn(&mut Canvas, &mut Text) in feature_previews.rs
     todo: None,
-    try_it: None,                        // Some("Try Night light"): after an update the card starts on On and A says this
+    try_it: None,                        // Some("Try Night light"): after an update, A says this once On is chosen
 },
 ```
 
@@ -53,8 +53,10 @@ and not newer than the running version, at most three, newest first. A device se
 `seen_version` and counts as `features::BASELINE` (0.1.0, the version of the first entries), so an update never brings
 cards for what was already there. Dev builds report Cargo's version; to see the cards, build with `POCKETUI_VERSION` newer
 than an entry's `since`, use `--snapshot tour-new:<id>`, or (mock runs) `POCKETUI_NEW_IN`. A look worth trying has
-`try_it` (Retro, 0.3.0): in "New in this version" only, while it is off, its card starts on On and A says "Try Retro", so
-one press tries it and B leaves everything as it was.
+`try_it` (Retro, 0.3.0): in "New in this version" only, while it is off, A says "Try Retro" once the player chose On.
+Every card starts on what is set (`Cards::show`; the owner, 02.12.2026, after a player clicked through the 0.8 cards with A
+and found Home by series): pressing A through the cards never changes anything
+(`clicking_through_every_card_with_a_changes_nothing`).
 
 **Asked elsewhere, notes, builds** (0.8.0). A switch the first start asks on a step of its own (ScreenScraper under Box art,
 Order on the look step) is in `features::FIRST_START_ASKS`: "Choose for yourself" leaves it out, and the setup's copy of

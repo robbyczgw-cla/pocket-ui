@@ -244,6 +244,27 @@ fn current_mark(g: &Game) -> Option<Mark> {
         // Pre-metadata melonDS moments remain in their legacy namespace.
         if g.core=="melondsds" && g.mark.as_ref().is_some_and(|m|m.core=="dsperate") {return None;}
     }
+    // armGBA keeps its moments apart (`armgba::state_base`), and every pocket-core quit on these consoles writes the mark of
+    // its namespace (`pocket_core`'s exit save). When the last session wasn't this namespace's (the other core, or
+    // RetroArch on the same game: Sol P1 01.12.2026), the recent mark says nothing about this namespace's moment: its own
+    // mark goes; without one, a mark of the other pocket-core namespace counts as none (a moment from before the marks),
+    // any other the old way.
+    #[cfg(not(all(target_os="android",not(feature="handheld"))))]
+    if crate::armgba::is_system(&g.system) && g.emulator == "pocket-core" {
+        let stem = g.path.file_stem().and_then(|s| s.to_str()).unwrap_or_default();
+        let base = crate::slots::base_for_core(&g.system, stem, &g.core);
+        let pocket_elsewhere = |m: &Mark| m.emulator == "pocket-core" && crate::slots::base_for_core(&g.system, stem, &m.core) != base;
+        let this_namespace = g.mark.as_ref().is_some_and(|m| m.emulator == "pocket-core" && !pocket_elsewhere(m));
+        if !this_namespace {
+            if let Some(mut mark) = crate::frozen_phone::read_mark(&base) {
+                if mark.emulator == crate::frozen_phone::EMULATOR { mark.emulator = g.emulator.clone(); }
+                return Some(mark);
+            }
+            if g.mark.as_ref().is_some_and(pocket_elsewhere) {
+                return None;
+            }
+        }
+    }
     g.mark.clone()
 }
 

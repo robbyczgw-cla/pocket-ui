@@ -179,9 +179,15 @@ impl State {
 pub const USAGE_EVERY: Duration = EVERY;
 /// Earliest plausible wall-clock timestamp (2026-01-01T00:00:00Z): a dead-battery 1970 clock never fires or stamps `usage_at`.
 pub const USAGE_MIN_UNIX: u64 = 1_767_225_600;
-/// Where the per-model / Android (SoC class + RAM) release manifest assets live on GitHub Releases.
+/// Where the per-model / Android (SoC class + RAM) usage count files live on GitHub Releases.
 pub const USAGE_RELEASE_BASE: &str = "https://github.com/robbyczgw-cla/pocket-ui/releases/download";
-/// Every target slug that each release publishes as `update-check-<slug>.json` (kept in lockstep with
+/// The one separate, permanent counter release (a prerelease, never Latest) that holds every version's count files as
+/// `update-check-<version>-<slug>.json` (since 0.8.2; 0.8.1 builds keep counting on `v0.8.1`). GitHub allows 1000 assets
+/// per release, so one counter release holds 13 versions of 73 files; the release kit refuses to publish when the next
+/// version does not fit, and the fix is a new tag here (`usage-2`, ...): older builds keep their files on the old tag.
+/// Kept in lockstep with `COUNTER_TAG` in `scripts/usage-check-assets.py` (unit test).
+pub const USAGE_COUNTER_TAG: &str = "usage-1";
+/// Every target slug that each version publishes as `update-check-<version>-<slug>.json` (kept in lockstep with
 /// `scripts/usage-check-assets.py`, verified by unit tests). Chip and RAM follow from each handheld model; Android
 /// devices are bucketed into coarse `(soc_class, ram_bucket)` pairs.
 pub const USAGE_TARGETS: &[&str] = &[
@@ -246,8 +252,10 @@ pub fn built_unix() -> i64 {
     option_env!("POCKETUI_BUILD_UNIX").and_then(|s| s.parse().ok()).unwrap_or(0)
 }
 
-/// Extracts the public release tag's base version (`"0.8.1"` from `"0.8.1"`, `"0.8.1-android.1"` or `"0.8.1-brick.6"`).
-/// Hand-test, rollback and development labels (`-test.*`, `-back.*`, `-dev`, `-rc*`) return None so they never count.
+/// Extracts the public release tag's base version (`"0.8.1"` from `"0.8.1"`, `"0.8.1-android.1"`, `"0.8.1-brick.6"` or a
+/// device card's `"0.8.1-rg556.1"` / `"0.8.1-rgrotate.2"`). The suffix must be `android` or a counted device slug from
+/// `USAGE_TARGETS`, then `.` and digits; hand-test, rollback and development labels (`-test.*`, `-back.*`, `-dev`, `-rc*`)
+/// and any other word return None so they never count.
 pub fn usage_base_version(version: &str) -> Option<&str> {
     let (base, suffix) = match version.split_once('-') {
         Some((b, s)) => (b, Some(s)),
@@ -258,7 +266,10 @@ pub fn usage_base_version(version: &str) -> Option<&str> {
         return None;
     }
     if let Some(rest) = suffix {
-        let num = rest.strip_prefix("android.").or_else(|| rest.strip_prefix("brick."))?;
+        let (label, num) = rest.split_once('.')?;
+        if label != "android" && !USAGE_TARGETS.contains(&label) {
+            return None;
+        }
         if num.is_empty() || !num.bytes().all(|b| b.is_ascii_digit()) {
             return None;
         }
@@ -266,13 +277,14 @@ pub fn usage_base_version(version: &str) -> Option<&str> {
     Some(base)
 }
 
-/// The per-model / Android-bucket GitHub release asset URL for this release version and target slug.
+/// The per-model / Android-bucket count file on the counter release for this release version and target slug.
+/// A file that is not (yet) published is a silent 404: the ping ignores every failure.
 pub fn usage_url(version: &str, target: &str) -> Option<String> {
     if !USAGE_TARGETS.contains(&target) {
         return None;
     }
     let base = usage_base_version(version)?;
-    Some(format!("{USAGE_RELEASE_BASE}/v{base}/update-check-{target}.json"))
+    Some(format!("{USAGE_RELEASE_BASE}/{USAGE_COUNTER_TAG}/update-check-{base}-{target}.json"))
 }
 
 /// Whether an anonymous usage check is allowed right now (switch on, clock sane, and at least 24 h since the last one).
@@ -862,7 +874,7 @@ mod tests {
         let day1 = 1_796_040_000u64;
         let built = (day1 - 3600) as i64;
         let url = usage_request(CHANNEL_STABLE, CHANNEL_STABLE, false, true, false, "0.8.1", "rg35xx-plus", &state, day1, built);
-        assert_eq!(url.as_deref(), Some("https://github.com/robbyczgw-cla/pocket-ui/releases/download/v0.8.1/update-check-rg35xx-plus.json"));
+        assert_eq!(url, Some(format!("{USAGE_RELEASE_BASE}/{USAGE_COUNTER_TAG}/update-check-0.8.1-rg35xx-plus.json")));
         state.record_usage(day1);
         state.save(&dir);
         crate::fsutil::settle();
@@ -901,7 +913,7 @@ mod tests {
         let dir = TestDir::new("update-usage-race");
         let now = 1_796_040_000u64;
         let built = (now - 3600) as i64;
-        let url = "https://github.com/robbyczgw-cla/pocket-ui/releases/download/v0.8.1/update-check-android-sm8250-8gb.json";
+        let url = "https://github.com/robbyczgw-cla/pocket-ui/releases/download/usage-1/update-check-0.8.1-android-sm8250-8gb.json";
 
         // 1. User toggles Off while manifest was loading (atomic flipped): zero network call and no timestamp stamped.
         let allowed = Arc::new(AtomicBool::new(false));
@@ -970,9 +982,40 @@ mod tests {
         assert_eq!(usage_base_version("0.8.1-dev"), None);
         assert_eq!(usage_base_version("unknown"), None);
         assert_eq!(usage_base_version("0.8."), None);
-        assert_eq!(usage_url("0.8.1-android.1", "android-sm8250-8gb").as_deref(),
-            Some("https://github.com/robbyczgw-cla/pocket-ui/releases/download/v0.8.1/update-check-android-sm8250-8gb.json"));
+        // The counter release tag rotates (usage-1, usage-2, ...); the scheme around it does not.
+        assert!(USAGE_COUNTER_TAG.starts_with("usage-") && USAGE_COUNTER_TAG[6..].parse::<u32>().is_ok());
+        assert_eq!(usage_url("0.8.1-android.1", "android-sm8250-8gb"),
+            Some(format!("https://github.com/robbyczgw-cla/pocket-ui/releases/download/{USAGE_COUNTER_TAG}/update-check-0.8.1-android-sm8250-8gb.json")));
+        assert_eq!(usage_url("0.8.2-brick.3", "brick"),
+            Some(format!("https://github.com/robbyczgw-cla/pocket-ui/releases/download/{USAGE_COUNTER_TAG}/update-check-0.8.2-brick.json")));
         assert_eq!(usage_url("0.8.1", "bogus"), None);
+        assert_eq!(usage_url("0.8.2-test.1", "brick"), None, "hand-test builds never count");
+    }
+
+    #[test]
+    fn usage_base_version_counts_device_card_releases() {
+        // Device cards are released as <base>-<slug>.N (RG556 card, RG Rotate alpha card); they count under the base version.
+        assert_eq!(usage_base_version("0.8.1-rgrotate.2"), Some("0.8.1"));
+        assert_eq!(usage_base_version("0.8.1-rg556.1"), Some("0.8.1"));
+        assert_eq!(usage_base_version("0.8.1-rg556.12"), Some("0.8.1"));
+        assert_eq!(usage_url("0.8.1-rgrotate.2", "rgrotate"),
+            Some(format!("{USAGE_RELEASE_BASE}/{USAGE_COUNTER_TAG}/update-check-0.8.1-rgrotate.json")));
+        assert_eq!(usage_url("0.8.1-rg556.1", "rg556"),
+            Some(format!("{USAGE_RELEASE_BASE}/{USAGE_COUNTER_TAG}/update-check-0.8.1-rg556.json")));
+        // Every counted slug works as a card suffix, and the URL names the plain base version the asset script publishes.
+        for slug in USAGE_TARGETS {
+            let v = format!("0.8.2-{slug}.3");
+            assert_eq!(usage_base_version(&v), Some("0.8.2"), "{v}");
+            assert_eq!(usage_url(&v, slug),
+                Some(format!("{USAGE_RELEASE_BASE}/{USAGE_COUNTER_TAG}/update-check-0.8.2-{slug}.json")));
+        }
+        // Hand-test, rollback, development, release-candidate and unknown labels never count.
+        for v in ["0.8.1-test.1", "0.8.1-back.2", "0.8.1-dev", "0.8.1-rc1", "0.8.1-rc.1", "0.8.1-rgrotate",
+                  "0.8.1-rgrotate.", "0.8.1-rgrotate.x", "0.8.1-rgrotate.2.1", "0.8.1-rgrotate.2-test.1",
+                  "0.8.1-nosuchslug.1", "0.8.1-.1", "0.8.1-RG556.1", "0.8.1-rg556.+1"] {
+            assert_eq!(usage_base_version(v), None, "{v}");
+            assert_eq!(usage_url(v, "rgrotate"), None, "{v}");
+        }
     }
 
     #[test]
@@ -1065,5 +1108,25 @@ mod tests {
         let py_slugs: Vec<String> = String::from_utf8(out.stdout).unwrap().lines().map(String::from).collect();
         let rs_slugs: Vec<String> = USAGE_TARGETS.iter().map(|s| s.to_string()).collect();
         assert_eq!(rs_slugs, py_slugs, "USAGE_TARGETS in src/update_hint.rs must match scripts/usage-check-assets.py");
+
+        // The counter release tag and the file name scheme the kit uploads are the ones devices fetch.
+        let out = std::process::Command::new("python3")
+            .args(["-I", "scripts/usage-check-assets.py", "--tag"])
+            .current_dir(env!("CARGO_MANIFEST_DIR"))
+            .output()
+            .expect("run scripts/usage-check-assets.py --tag");
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(String::from_utf8(out.stdout).unwrap().trim(), USAGE_COUNTER_TAG, "COUNTER_TAG in scripts/usage-check-assets.py");
+        let out = std::process::Command::new("python3")
+            .args(["-I", "scripts/usage-check-assets.py", "--list", "0.8.2"])
+            .current_dir(env!("CARGO_MANIFEST_DIR"))
+            .output()
+            .expect("run scripts/usage-check-assets.py --list");
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        let py_names: Vec<String> = String::from_utf8(out.stdout).unwrap().lines().map(String::from).collect();
+        let rs_names: Vec<String> = USAGE_TARGETS.iter()
+            .map(|t| usage_url("0.8.2", t).unwrap().rsplit_once('/').unwrap().1.to_string())
+            .collect();
+        assert_eq!(rs_names, py_names, "the files the kit publishes must be the ones usage_url fetches");
     }
 }

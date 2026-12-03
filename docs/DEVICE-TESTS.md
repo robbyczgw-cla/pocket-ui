@@ -525,7 +525,7 @@ release check's verdict: a wrong route is a red release.
       darkos-zip=ZIP darkos-update=ZIP
 
 `scripts/release-routes.json` is the expected table: for each device family (ROCKNIX SM8250,
-SM8550, SM4450, H700, RK3566, RK3326, the TrimUI Brick and pocket-ui beta for dArkOS on RK3566
+SM8550, SM4450, H700, RK3566, RK3326, T618 (the RG Rotate), the TrimUI Brick and pocket-ui beta for dArkOS on RK3566
 and RK3326) and each system the emulator, the core and where its file must come from: `payload`
 where pocket-ui promises to ship it (hakuX, bsnes-hd for Mode 7 HD, gpSP, DSperate, every Brick
 core), `base` for ROCKNIX's or dArkOS's own cores and start scripts, `unsupported` where
@@ -547,7 +547,10 @@ seconds; only listings, small files and the pocket-ui programs leave the machine
 as their installers do (install.sh, the card's seed, the updater, the Brick card and update with
 every asset its list names). The ROCKNIX base comes from a listing of the pinned system
 (`release-routes.py base`, once per pin: 20261001 for SM8250, SM8550 and H700, 20261101 for
-RK3326, RK3566 and SM4450; default folder `~/pocket-review/route-bases`). dArkOS's base is its
+RK3326, RK3566 and SM4450, beebono's beta-20260818 for T618 (`T618-beta-20260818`, from its
+`ROCKNIX-T618.aarch64-20260818.img.gz`; PS2 is AetherSX2 there, ES's default; ARMSX2 is
+only its second choice); default folder
+`~/pocket-review/route-bases`). dArkOS's base is its
 root partition (btrfs), mounted read only from the image, with `roms.tar`, which dArkOS unpacks
 onto the card at its first start (the card's folders): `sudo release-routes.py base MOUNT
 dArkOS-RG353M-v08272026 DIR --source-file <image>.7z.001 --with-tar roms.tar`, the same for the

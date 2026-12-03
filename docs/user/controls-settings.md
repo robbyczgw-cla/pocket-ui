@@ -204,8 +204,8 @@ when you flip the slider back.
 
 ### The power menu
 
-Shows battery charge and time left at top right (matching Settings → System → [Battery](settings-system.md#battery))
-with a description under each row:
+Shows the battery charge in percent at top right ("Charging" under it on the charger; the time left is on Settings →
+System → [Battery](settings-system.md#battery)) with a description under each row:
 
 | Entry | What it does |
 |---|---|

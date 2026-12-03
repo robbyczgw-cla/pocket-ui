@@ -58,6 +58,28 @@ There is no switch for the open case. A game whose file, patch or emulator chang
 pocket-ui's own host the older moment no longer stands open (it stays under Load), and moments from sleep still do. Motion off: the game is simply out, and the spinner's dots
 stand still.
 
+## A game that got stuck
+
+Now and then a game hangs inside its emulator: the picture stands still and no button does anything, while the
+emulator itself still runs. Quitting such a game would save the hang as your moment, and every Continue after it would
+hang again. pocket-ui looks first:
+
+- **On pocket-ui's own host** a game counts as stuck when its picture hasn't changed for 30 seconds of play while you
+  pressed several buttons, Start among them, and nothing on the screen answered, and the picture isn't dark. Time in
+  the pause menu or asleep doesn't count; fast-forward, rewind, a Load and From the start begin the count again. Games
+  drawn by the graphics chip (N64, PSP, Dreamcast and the like) are not judged.
+- **On PlayStation 2** ARMSX2's own numbers decide: the console runs at full speed but draws nothing for a whole minute
+  (two of its reports in a row, since the last loaded moment), and the picture under the pause menu isn't dark.
+- GameCube, Wii and 3DS report nothing that tells, so they are never judged; Previous quit is their way back. Xbox
+  keeps no Previous quit yet.
+- A game that has no moment yet is saved as always: there is nothing to keep.
+
+Then Quit leaves Continue on your last good moment, saves nothing new, and the shelf says "The game seemed
+stuck, so your last Continue was kept." Your in-game saves are written as on every Quit.
+
+For a hang pocket-ui didn't catch, **Load → Previous quit** in the pause menu goes back to the moment before the last
+one ([Saving in the pause menu](pause-menu-saves.md#save-slots-where-i-quit-and-before-load)).
+
 ## Where was I?
 
 Back to a game after more than two weeks: while its moment loads, a quiet card at the bottom of its picture says when you

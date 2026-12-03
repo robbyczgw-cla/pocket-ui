@@ -2,6 +2,7 @@
 # Builds a pocket-ui release for the update channel and adds it to <out>/update.json (signed).
 #   release-app.sh <version> <out-dir> ["notes"]
 # Upload everything in <out-dir> to the channel afterwards (update.json, .sig, the tarball).
+# DS_CORE_DIR / ARMGBA_DIR: the pinned DSperate and armGBA builds, required when the program offers them.
 set -eu
 VERSION=$1
 OUT=$2
@@ -33,6 +34,13 @@ if LC_ALL=C grep -a -q dsperate "$STAGE/pocket-ui"; then
   python3 -I scripts/dsperate-files.py "$DS_CORE_DIR" "$STAGE/cores"
   python3 -I scripts/dsperate-files.py --check "$STAGE/cores"
   FILES="$FILES cores"
+fi
+# armGBA (src/armgba.rs BUNDLED): a pocket-ui that offers it carries the verified core, licences and source (Sol P1 01.12.2026).
+if LC_ALL=C grep -a -q 'cores/armgba_libretro.so' "$STAGE/pocket-ui"; then
+  [ -n "${ARMGBA_DIR:-}" ] || { echo 'release-app: ARMGBA_DIR must name the pinned armGBA build (scripts/build-armgba.sh)' >&2; exit 1; }
+  sh scripts/armgba-files.sh "$ARMGBA_DIR" "$STAGE/cores"
+  sh scripts/armgba-files.sh --check "$STAGE/cores"
+  case " $FILES " in *" cores "*) ;; *) FILES="$FILES cores" ;; esac
 fi
 TARBALL="$OUT/pocket-ui-$VERSION-aarch64.tar.gz"
 COPYFILE_DISABLE=1 tar -czf "$TARBALL" -C "$STAGE" $FILES

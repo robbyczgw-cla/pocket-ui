@@ -11,6 +11,8 @@
 #     --gba-core DIR pinned ARM64 gpSP build (cores, licence and corresponding source)
 #     --bsnes-hd DIR pinned ARM64 bsnes-hd build (scripts/build-bsnes-hd.sh: core, licences and corresponding source); needed when
 #                pocket-ui plays Mode 7 HD with its own bsnes-hd, which it then finds beside itself in cores/ (src/mode7_hd.rs)
+#     --armgba DIR pinned ARM64 armGBA build (scripts/build-armgba.sh: core, licences and corresponding source); needed when
+#                pocket-ui offers armGBA, which it then finds beside itself in cores/ (src/armgba.rs)
 #     --ds-core  DIR pinned portable DSperate build (scripts/build-dsperate.sh: binary, licences, full source and recipe);
 #                needed when pocket-ui uses DSperate, which it then finds beside itself in cores/ (src/ds.rs)
 #     --hakux    DIR from `scripts/build-hakux-core.sh` (hakux_libretro.so, BUILD-INFO, licenses/): the package then carries the
@@ -30,6 +32,7 @@ BIN_DIR=
 GBA_CORE_DIR=
 DS_CORE_DIR=
 BSNES_HD_DIR=
+ARMGBA_DIR=
 HAKUX_DIR=
 OUT=$ROOT/build/image
 while [ $# -gt 0 ]; do
@@ -40,8 +43,9 @@ while [ $# -gt 0 ]; do
     --gba-core) GBA_CORE_DIR=$2; shift ;;
     --ds-core) DS_CORE_DIR=$2; shift ;;
     --bsnes-hd) BSNES_HD_DIR=$2; shift ;;
+    --armgba) ARMGBA_DIR=$2; shift ;;
     --hakux) HAKUX_DIR=$2; shift ;;
-    -h | --help) sed -n '2,18p' "$0"; exit 0 ;;
+    -h | --help) sed -n '2,20p' "$0"; exit 0 ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
   shift
@@ -82,6 +86,7 @@ sh "$ROOT/scripts/shipped-fonts.sh" "$P/files"
 [ -z "$GBA_CORE_DIR" ] || sh "$ROOT/scripts/gba-core-files.sh" "$GBA_CORE_DIR" "$P/files/cores"
 [ -z "$DS_CORE_DIR" ] || python3 -I "$ROOT/scripts/dsperate-files.py" "$DS_CORE_DIR" "$P/files/cores"
 [ -z "$BSNES_HD_DIR" ] || sh "$ROOT/scripts/bsnes-hd-files.sh" "$BSNES_HD_DIR" "$P/files/cores"
+[ -z "$ARMGBA_DIR" ] || sh "$ROOT/scripts/armgba-files.sh" "$ARMGBA_DIR" "$P/files/cores"
 # A pocket-ui with DSperate carries its verified core, licences and source (as release-channel.sh and the images do)
 if LC_ALL=C grep -a -q dsperate "$P/files/pocket-ui"; then
   python3 -I "$ROOT/scripts/dsperate-files.py" --check "$P/files/cores" || die "DSperate core, source and notices required: pass --ds-core BUILD_DIR"
@@ -89,6 +94,10 @@ fi
 # A pocket-ui that finds bsnes-hd beside itself (src/mode7_hd.rs BUNDLED) carries the verified core, licences and source.
 if LC_ALL=C grep -a -q 'cores/bsnes_hd_beta_libretro.so' "$P/files/pocket-ui"; then
   sh "$ROOT/scripts/bsnes-hd-files.sh" --check "$P/files/cores" || die "bsnes-hd core, source and licences required: pass --bsnes-hd BUILD_DIR (scripts/build-bsnes-hd.sh)"
+fi
+# The same for armGBA (src/armgba.rs BUNDLED): a pocket-ui that offers it carries the verified core, licences and source.
+if LC_ALL=C grep -a -q 'cores/armgba_libretro.so' "$P/files/pocket-ui"; then
+  sh "$ROOT/scripts/armgba-files.sh" --check "$P/files/cores" || die "armGBA core, source and licences required: pass --armgba BUILD_DIR (scripts/build-armgba.sh)"
 fi
 printf '%s\n' "$VERSION" >"$P/files/VERSION"
 (cd "$P/files" && sha256sum pocket-ui pocket-core pocket-splash portmaster-setup.sh run-pocket-ui.sh 10-pocket-ui.conf pocket-splash.service VERSION >SHA256SUMS

@@ -118,7 +118,8 @@ impl App {
 
     /// The pause menu is Continue, Stop and More; More and its other pages (a card that refuses saves) are the normal ones.
     pub(crate) fn big_pause(&self) -> bool {
-        self.big_on() && !self.big.more_open && self.running.is_some() && self.menu.as_ref().is_some_and(|m| matches!(m.page, super::Page::Main))
+        // Cartridge mode's game: the normal menu, whose Shelf and "Save & power off" say what happens (Sol review 30.11.).
+        self.big_on() && !self.big.more_open && self.running.is_some() && self.menu.as_ref().is_some_and(|m| matches!(m.page, super::Page::Main) && !m.cartridge)
     }
 
     pub(crate) fn big_menu_opened(&mut self) {

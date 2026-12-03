@@ -156,6 +156,12 @@ impl App {
                 .and_then(|r|r.frozen.as_ref()).filter(|m|m.core=="melondsds") {
                 if let Ok(json)=serde_json::to_string(mark) {env.push((pocket_ui::ds::LEGACY_MARK_ENV,json));}
             }
+            // armGBA and the other Game Boy cores keep their moments apart: the start files the last session's mark with
+            // the moments it describes (`armgba::retain_mark`).
+            if let Some(mark)=self.recents.list.iter().find(|r|r.path==path&&pocket_ui::armgba::is_system(&r.system))
+                .and_then(|r|r.frozen.as_ref()).filter(|m|m.emulator=="pocket-core") {
+                if let Ok(json)=serde_json::to_string(mark) {env.push((pocket_ui::armgba::LAST_MARK_ENV,json));}
+            }
         }
         let (note, fresh) = match at {
             AtLaunch::Normal => {

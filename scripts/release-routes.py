@@ -479,6 +479,9 @@ def cmd_bundle(a):
         label = fam.get("base")
         if not label:
             continue
+        # Only the bases of families this run checks: a run for some payloads needs no base of a family it skips.
+        if not any(k in payloads for k in fam.get("payloads", [])):
+            continue
         src = os.path.join(a.bases, label + ".json.gz")
         if not os.path.isfile(src):
             die(f"no base {label} in {a.bases}: make it with `release-routes.py base <ROCKNIX image> {label} {a.bases}`")
@@ -722,8 +725,8 @@ def find_core(tree, fam, exe, emulator, core, system, env=None):
             cands.append(env.get("POCKETUI_GBA_CORE") or f"{exe_dir(tree, exe)}/cores/gpsp_libretro.so")
         cands.append(f"/storage/cores/{so}")
         cands += [f"{d}/{so}" for d in env.get("POCKETUI_CORES", "").split(":") if d]
-        if core == "dsperate":
-            cands.append(f"{exe_dir(tree, exe)}/cores/dsperate_libretro.so")
+        if core in ("dsperate", "armgba"):
+            cands.append(f"{exe_dir(tree, exe)}/cores/{so}")
         cands.append(f"/usr/lib/libretro/{so}")
         hit = next((c for c in cands if tree.is_file(c)), None)
         return [host, hit] if hit and tree.is_file(host) else None
@@ -745,6 +748,8 @@ def find_core(tree, fam, exe, emulator, core, system, env=None):
         return need if need and all(tree.is_file(p) for p in need) else None
     if emulator == "mednafen":
         script = "start_mednafen.sh"
+    elif emulator == "flycast" and core == "flycast2022-sa":
+        script = "start_flycast.sh"
     elif system in ("gamecube", "triforce"):
         script = "start_dolphin_gc.sh"
     elif system in ("wii", "wiiware"):
@@ -753,6 +758,8 @@ def find_core(tree, fam, exe, emulator, core, system, env=None):
         script = f"start_{core.rsplit('-', 1)[0] if '-' in core else core}.sh"
     exe_of = {"armsx2": "/usr/share/armsx2-sa/armsx2-qt", "azahar": "/usr/bin/azahar", "ppsspp": "/usr/bin/ppsspp",
               "xemu": "/usr/bin/xemu", "dolphin": "/usr/bin/dolphin-emu" if "-qt-" in core else "/usr/bin/dolphin-emu-nogui"}
+    if emulator == "flycast" and core == "flycast2022-sa":
+        exe_of["flycast"] = "/usr/bin/flycast2022"  # AURKNIX's start_flycast.sh runs /usr/bin/${core%-*}
     need = [f"/usr/bin/{script}"] + ([exe_of[emulator]] if emulator in exe_of else [])
     return need if all(tree.is_file(p) for p in need) else None
 
@@ -835,7 +842,10 @@ def prepare_darkos(tree, fam, problems, label):
         if path and re.match(r"^/roms2?/[^/]", path.group(1).strip()):
             tree.mkdir("/roms/" + path.group(1).strip().split("/", 2)[2])
     cores = home(d["cores"])
-    if tree.is_file(f"{app}/bin/cores/dsperate_libretro.so"):
+    own_dir = tree.host(f"{app}/bin/cores")
+    own = sorted(n for n in os.listdir(own_dir) if n.endswith("_libretro.so")) if os.path.isdir(own_dir) else []
+    if {"dsperate_libretro.so", "armgba_libretro.so"} & set(own):
+        # start.sh: the system's cores, then the port's own (DSperate, armGBA) over them.
         # relative links: they resolve the same for systems.py on the build host and for pocket-ui in the chroot
         rc = f"{run}/cores"
         tree.mkdir(rc)
@@ -843,7 +853,9 @@ def prepare_darkos(tree, fam, problems, label):
         for name in sorted(os.listdir(src_dir)) if os.path.isdir(src_dir) else []:
             if name.endswith(("_libretro.so", "_libretro.info")):
                 tree.link(f"{rc}/{name}", os.path.relpath(f"{cores}/{name}", rc))
-        tree.link(f"{rc}/dsperate_libretro.so", os.path.relpath(f"{app}/bin/cores/dsperate_libretro.so", rc))
+        for name in own:
+            if tree.is_file(f"{app}/bin/cores/{name}"):
+                tree.link(f"{rc}/{name}", os.path.relpath(f"{app}/bin/cores/{name}", rc))
         cores = rc
     shelf = f"{data}/storage/.config/emulationstation"
     tree.mkdir(shelf)
@@ -1079,7 +1091,9 @@ def cmd_run(a):
                                       for k, v in sorted(seen.items())],
                        "notes": notes, "payloads": {k: {"source": p["source"], "sha256": p["sha256"]} for k, p in payloads.items()},
                        "bases": {fam["base"]: load_json_gz(os.path.join(a.bundle, "bases", fam["base"] + ".json.gz"))["source_sha256"]
-                                 for fam in EXPECTED["families"].values() if fam.get("base")}}, f, indent=1)
+                                 for fam in EXPECTED["families"].values()
+                                 if fam.get("base") and os.path.isfile(os.path.join(a.bundle, "bases", fam["base"] + ".json.gz"))}},
+                      f, indent=1)
     # --zero: the verdict is in the receipt (tools/air-build.sh brings files back only from a run that exits 0)
     sys.exit(0 if verdict == "ok" or a.zero else 1)
 

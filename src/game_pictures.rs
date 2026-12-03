@@ -153,8 +153,10 @@ impl Catalog {
         current.as_mut().unwrap()
     }
 
-    pub(crate) fn lookup(&mut self, remote: &dyn Remote, stem: &str, identified: Option<&str>, dest: &Path) -> Lookup {
-        if let Some(name) = covers::pick(stem, identified, &self.names) {
+    /// `arcade`: the game is an arcade set, its title matched strictly (`covers::pick_arcade`).
+    pub(crate) fn lookup(&mut self, remote: &dyn Remote, stem: &str, identified: Option<&str>, arcade: bool, dest: &Path) -> Lookup {
+        let picked = if arcade { covers::pick_arcade(stem, identified, &self.names) } else { covers::pick(stem, identified, &self.names) };
+        if let Some(name) = picked {
             return match remote.download(&self.playlist, self.kind, name, dest) {
                 Fetched::Got => {
                     self.available = Some(true);
@@ -251,7 +253,7 @@ fn scrape_with_policy(
     // The listing of the playlist being worked through, per kind: games come system by system.
     let mut indexes: [Option<Catalog>; Kind::ALL.len()] = [None, None];
     // The proper names the games' checksums gave (`rom_id`).
-    let names = crate::rom_id::known(data_dir, games);
+    let names = crate::rom_id::known_for_pictures(data_dir, games);
     'games: for (sys, rom) in games {
         let Some(list) = covers::playlist(sys) else { continue };
         let stem = rom.file_stem().and_then(|s| s.to_str()).unwrap_or_default();
@@ -265,7 +267,7 @@ fn scrape_with_policy(
                 break 'games;
             }
             let catalog = Catalog::for_playlist(index, remote, list, kind);
-            match catalog.lookup(remote, stem, names.get(rom).map(String::as_str), &dest) {
+            match catalog.lookup(remote, stem, names.get(rom).map(String::as_str), crate::arcade_names::is_arcade(sys), &dest) {
                 Lookup::Got => {
                     found += 1;
                     failures = 0;

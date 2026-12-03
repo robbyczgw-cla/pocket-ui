@@ -289,8 +289,16 @@ impl Game {
             GameKind::PocketCore { auto_state } => {
                 // Only a new version of the state confirms it, not one written a moment before (SOL-12).
                 let before = crate::fsutil::stamp(auto_state);
-                control::pocket_core("autosave")
-                    && crate::fsutil::wait_new_version(auto_state, before, Duration::from_secs(10), Duration::from_millis(150), None)
+                if !control::pocket_core("autosave") {
+                    return false;
+                }
+                // Slot saves still on their way go first (`state_writer::PENDING_MARK`, Sol review 30.11.): a 10 s PSP
+                // save on a slow card must not use up the 10 s for the Auto state. Bounded: at most a minute for them.
+                let end = std::time::Instant::now() + Duration::from_secs(60);
+                while crate::state_writer::any_pending() && std::time::Instant::now() < end {
+                    std::thread::sleep(Duration::from_millis(150));
+                }
+                crate::fsutil::wait_new_version(auto_state, before, Duration::from_secs(10), Duration::from_millis(150), None)
             }
             GameKind::Standalone => {
                 // The emulator answers PINE and its hotkeys only while running; it is stopped again after.
@@ -658,6 +666,42 @@ impl System {
         }
     }
 
+}
+
+/// The screen alone, dark and lit again, for the charge screen (`charge_screen`, the binary's `app_charge`): the same
+/// backlight, brightness note and panel switch (sway's `output * power`, the RG556) as light sleep, with the same
+/// environment overrides.
+pub struct Screen(System);
+
+impl Screen {
+    pub fn from_env() -> Screen {
+        Screen(System::from_env())
+    }
+
+    /// Dark: the brightness is noted, so a pocket-ui that starts while it is dark lights it again (`System::recover`).
+    pub fn off(&self) {
+        self.0.screen_off();
+    }
+
+    /// Lit again at the noted brightness, on the caller's thread.
+    pub fn on(&self) {
+        self.0.screen_on_now(None);
+    }
+}
+
+/// logind's `handle-power-key` inhibitor for a screen of its own (the charge screen): while the value lives, logind
+/// leaves the power key alone. None when it can't be taken (no logind).
+pub struct PowerKeyHold(#[allow(dead_code)] Inhibitor);
+
+/// Like the App's (`take_soon`), it also switches ROCKNIX's fake standby off once the key is ours: otherwise
+/// `input_sense` grabs every input device on a Power press and the screen gets no key again (RG556 29.11.2026).
+pub fn hold_power_key() -> Option<PowerKeyHold> {
+    let mut i = Inhibitor::take()?;
+    if !i.held() {
+        return None;
+    }
+    crate::fn_keys::fake_suspend_off();
+    Some(PowerKeyHold(i))
 }
 
 /// Seconds the system has spent suspended since boot (CLOCK_BOOTTIME runs on in suspend, MONOTONIC doesn't).

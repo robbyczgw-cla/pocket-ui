@@ -14,7 +14,7 @@ stays dimmed behind the menu. Available rows depend on which emulator runs that 
 | pocket-ui's own host, for ScummVM, PICO-8 and TIC-80 (no save states) | Continue, Options, Quit |
 | PlayStation 2 (ARMSX2), GameCube and Wii (Dolphin), 3DS (Azahar) | Continue, Save, Load, Options, Save & quit |
 | Xbox (hakuX in RetroArch, experimental) | Continue, Options, Quit |
-| PSP (PPSSPP), PlayStation (DuckStation), N64 (Mupen64Plus, Gopher64), Dreamcast (Flycast), DS (melonDS, DSperate), Xbox (xemu) on their own | Continue, Options, Quit |
+| PSP (PPSSPP), PlayStation (DuckStation), N64 (Mupen64Plus, Gopher64), Dreamcast (Flycast), DS (melonDS, DSperate), Xbox (xemu), Model 3 (Supermodel) on their own | Continue, Options, Quit |
 | RetroArch | Continue, Save, Load, Options, Save & quit |
 | PortMaster ports | Continue, Options, Quit |
 | Other emulators | Continue, Options, Quit |
@@ -33,8 +33,8 @@ Navigation wraps around: **Up** from Continue jumps to Quit, and **Down** from Q
 from any row to open [quick settings](quick-settings.md) (brightness, volume, Wi-Fi, fan) right away. In pocket-ui for
 Android's player, START and SELECT do nothing in this menu.
 
-The right side of the header estimates remaining battery **for this exact game** (e.g. "About 3 h 20 min left in this
-game"). See [Battery in this game](#battery-in-this-game).
+The right side of the header shows the battery charge in percent (e.g. "83%"). See
+[Battery in this game](#battery-in-this-game).
 
 Extra rows appear automatically when relevant: **Pixel Path** (right above Quit when enabled in
 [Settings → Games → Curator](settings-playing.md#curator)), **Players** (after Options/Achievements when two or more
@@ -74,7 +74,10 @@ Save and Load only appear when supported. For systems that rely purely on in-gam
 - **START** opens [quick settings](quick-settings.md#quick-settings) right over your paused game so you can preview
   brightness changes live. Performance and Fan changes apply immediately unless overridden for this specific game in
   Options. Press B or HOME to return to the pause menu.
-- **Quit** (labelled **Save & quit** when auto-saving your spot) returns you to the shelf. In-game saves and memory
+- **Shelf** (only in the game [Cartridge mode](settings-system.md#cartridge-mode) started) quits to the shelf and keeps
+  the handheld on; **Quit** reads **Save & power off** there (**Power off** when Continue where I quit is off) and
+  switches the handheld off. In the Easy look that game gets this full menu.
+- Otherwise **Quit** (labelled **Save & quit** when auto-saving your spot) returns you to the shelf. In-game saves and memory
   cards always write on every exit. Whether Quit also saves a Continue moment is controlled by
   [Settings → Playing → **Continue where I quit**](settings-playing.md#continue-where-i-quit):
   - **On (default):** saves your exact moment ("Saving and quitting…") so next launch picks right back up.
@@ -111,23 +114,22 @@ puts in.
 
 ## Battery in this game
 
-The line at the right of the menu's title is the time the charge left lasts at the rate **this game** used the
-battery while you played it. pocket-ui measures every game while it runs on battery, once a minute, and keeps what
-it found (even across restarts). It only says what it measured:
+The line at the right of the menu's title is the battery charge in percent ("83%"), "Charging" on the charger, or
+"Full" when it is full on the charger. The time left is on [Settings → System → Battery](settings-system.md#battery),
+with what it is based on.
 
-| The line | Means |
+pocket-ui also measures every game while it runs on battery, once a minute, and keeps what it found (even across
+restarts). The game's [card](library.md#what-the-card-shows) shows what it uses:
+
+| The card's line | Means |
 |---|---|
-| "About 3 h 20 min left in this game" | This game has been measured for at least 20 minutes on battery, and the charge dropped by 3% or more in that time |
-| "About 4 h left (PS2 games)" | This game hasn't been measured enough yet: the other games of its console stand in |
-| "About 5 h left (all games)" | No game of this console has been measured enough either: all the games you played stand in |
-| "83%" (just the charge) | Not played long enough on battery yet to tell how long it lasts |
-| "Charging" | The Pocket is on the charger and charging |
-| "Full" | The Pocket is on the charger and the battery is full |
+| "About 18% an hour" | This game has been measured for at least 20 minutes on battery, and the charge dropped by 3% or more in that time |
+| "About 15% an hour (PS2 games)" | This game hasn't been measured enough yet: the other games of its console stand in |
+| "About 12% an hour (all games)" | No game of this console has been measured enough either: all the games you played stand in |
+| "Measuring this game…" | Not played long enough on battery yet |
 
 Time asleep, on the charger or starting and ending a game is never counted. The newest play counts most, so after a change
-(another [Performance](performance.md) setting, an older battery) the time follows within a few hours. The game's own time left
-also shows on its [card](library.md#what-the-card-shows), and the whole Pocket's in
-[Settings → System → Battery](settings-system.md#battery).
+(another [Performance](performance.md) setting, an older battery) the rate follows within a few hours.
 
 ## Players
 
@@ -305,7 +307,7 @@ PSP games on PPSSPP on its own have Continue, Options (resolution, frame skip, s
 applied at the next start, see [Options for PSP](options-big.md#psp-on-ppsspp)) and Quit. PPSSPP keeps its own saves:
 save in the game before you quit. PlayStation games on DuckStation, N64 games on Mupen64Plus and Dreamcast games on
 Flycast work the same way ([their Options](options-big.md#playstation-n64-and-dreamcast-on-their-own-emulators)), and
-so do melonDS, DSperate, Gopher64 and xemu ([theirs](options-big.md#ds-gopher64-and-xemu)).
+so do melonDS, DSperate, Gopher64, xemu and Supermodel ([theirs](options-big.md#ds-gopher64-and-xemu)).
 
 ## PortMaster ports
 

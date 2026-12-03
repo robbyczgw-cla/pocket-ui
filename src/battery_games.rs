@@ -1,6 +1,7 @@
 //! Battery per game: what each game has cost while it ran on battery, kept over restarts, and what that means for
-//! the game running now ("About 3 h 20 min left in this game" in the pause menu) and on its card ("About 3 h 20 min
-//! left, 18 % an hour", [`card_line`]).
+//! the game running now (the pause menu's header shows the charge alone, "28%": [`Left::line`]) and on its card (the
+//! rate it measured, "About 18% an hour", [`card_line`]). A time left is said only on the Battery page (Alex,
+//! 30.11.2026: a time seen in passing misled; the RG556 at 28 % in a PS2 game said over 5 h, it lasted about 1.5 h).
 //!
 //! * [`Ledger`] is the data: per game (system, file name, emulator) the seconds it ran on battery and the points of
 //!   charge it used meanwhile. It is fed by the battery sampler (`battery_history`), one pair of neighbouring
@@ -199,8 +200,8 @@ pub enum Left {
     /// Not enough play on battery anywhere yet; the charge now, whole percent: until an estimate exists the line is that
     /// number alone ("83%"), not a sentence about missing data (polish review 12.11.).
     Measuring(u8),
-    /// Seconds until empty at the rate of `basis`.
-    Time { secs: u64, basis: Basis },
+    /// Seconds until empty at the rate of `basis`, the charge now being `percent`.
+    Time { secs: u64, basis: Basis, percent: u8 },
 }
 
 /// How old the newest sample may be: the history samples once a minute; older means pocket-ui wasn't sampling.
@@ -227,18 +228,10 @@ pub fn left_with(rate: Option<Rate>, now: Option<&Sample>, t: u64, curve: Option
                 None => s.capacity as f64 / r.per_hour * 3600.0,
             } as u64,
             basis: r.basis,
+            percent: s.capacity,
         },
         _ => Left::Measuring(s.capacity),
     })
-}
-
-/// "About 3 h 20 min left", "More than a day left".
-fn time_left(secs: u64) -> String {
-    let about = crate::battery::about(secs);
-    match about.strip_prefix("about ") {
-        Some(rest) => format!("About {rest} left"),
-        None => format!("{} left", capitalise(&about)),
-    }
 }
 
 /// Whose measurement it is, when not this game's own: " (PS2 games)", " (all games)".
@@ -260,16 +253,13 @@ fn per_hour(rate: &Rate) -> String {
 }
 
 impl Left {
-    /// "About 3 h 20 min left in this game", "About 4 h left (PS2 games)", "About 5 h left (all games)", "Charging",
-    /// "83%" (nothing measured enough yet). `system` is what the player calls the system ("PS2").
-    pub fn line(&self, system: &str) -> String {
+    /// The pause menu's header: the charge alone ("83%"), "Charging", "Full". Never a time left: that is the Battery
+    /// page's, with what it is based on.
+    pub fn line(&self) -> String {
         match self {
             Left::Charging => "Charging".to_string(),
             Left::Full => "Full".to_string(),
-            Left::Measuring(percent) => format!("{percent}%"),
-            Left::Time { secs, basis: Basis::Game } => format!("{} in this game", time_left(*secs)),
-            // Not this game's own measurement: whose it is, in brackets.
-            Left::Time { secs, basis } => format!("{}{}", time_left(*secs), whose(*basis, system)),
+            Left::Measuring(percent) | Left::Time { percent, .. } => format!("{percent}%"),
         }
     }
 }
@@ -279,11 +269,10 @@ fn capitalise(s: &str) -> String {
     c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
 }
 
-/// The card's Battery line for a game on the shelf, from the same measurements as the pause menu (`rate` is
-/// [`Ledger::rate`] for the game, `now` the newest sample at `t`): "About 3 h 20 min left, 18 % an hour" (this
-/// game's own, at the charge now), "About 4 h left (PS2 games)", "About 5 h left (all games)", "Measuring this game…"
-/// (nothing measured enough yet); on the charger the rate alone ("About 18 % an hour", "About 15 % an hour (PS2
-/// games)"). None without a battery reading and without a rate (a device without a battery): nothing to say there.
+/// The card's Battery line for a game on the shelf (`rate` is [`Ledger::rate`] for the game, `now` the newest sample at
+/// `t`): what it costs, measured, never a time left: "About 18% an hour" (this game's own), "About 15% an hour (PS2
+/// games)", "About 12% an hour (all games)", "Measuring this game…" (nothing measured enough yet). None without a
+/// battery reading and without a rate (a device without a battery): nothing to say there.
 pub fn card_line(rate: Option<Rate>, now: Option<&Sample>, t: u64, system: &str) -> Option<String> {
     card_line_with(rate, now, t, system, None)
 }
@@ -292,14 +281,12 @@ pub fn card_line(rate: Option<Rate>, now: Option<&Sample>, t: u64, system: &str)
 pub fn card_line_with(rate: Option<Rate>, now: Option<&Sample>, t: u64, system: &str, curve: Option<&crate::battery_curve::Curve>) -> Option<String> {
     let measuring = || "Measuring this game\u{2026}".to_string();
     Some(match (left_with(rate, now, t, curve), rate) {
-        (Some(Left::Time { secs, basis: Basis::Game }), Some(r)) => format!("{}, {}", time_left(secs), per_hour(&r)),
-        (Some(Left::Time { secs, basis }), _) => format!("{}{}", time_left(secs), whose(basis, system)),
-        (Some(Left::Measuring(_)), _) | (Some(Left::Charging | Left::Full), None) => measuring(),
-        (Some(Left::Charging | Left::Full) | None, Some(r)) => {
+        (None, None) => return None,
+        (Some(Left::Measuring(_)), _) | (_, None) => measuring(),
+        (_, Some(r)) => {
             let rate = if r.per_hour < 1.0 { per_hour(&r) } else { format!("about {}", per_hour(&r)) };
             format!("{}{}", capitalise(&rate), whose(r.basis, system))
         }
-        (None, None) => return None,
     })
 }
 
@@ -377,9 +364,9 @@ mod tests {
         assert!((r.per_hour - 18.0).abs() < 1.5, "{r:?}");
         // At 60 % that is 3 h 20 min.
         let left = left(Some(r), Some(&s(end, 60, false)), end).unwrap();
-        let Left::Time { secs, basis: Basis::Game } = left else { panic!("{left:?}") };
+        let Left::Time { secs, basis: Basis::Game, percent: 60 } = left else { panic!("{left:?}") };
         assert!((secs as f64 / 3600.0 - 60.0 / 18.0).abs() < 0.3, "{secs}");
-        assert!(left.line("PS2").ends_with("left in this game"), "{}", left.line("PS2"));
+        assert_eq!(left.line(), "60%", "the pause menu shows the charge alone");
     }
 
     #[test]
@@ -417,13 +404,14 @@ mod tests {
         let r = l.rate(&new).unwrap();
         assert_eq!(r.basis, Basis::System);
         assert!((r.per_hour - 24.0).abs() < 2.5, "{r:?}");
-        let line = left(Some(r), Some(&now), now.t).unwrap().line("N64");
-        assert!(line.ends_with(" left (N64 games)"), "{line}");
+        assert!(matches!(left(Some(r), Some(&now), now.t), Some(Left::Time { basis: Basis::System, .. })));
+        let line = card_line(Some(r), Some(&now), now.t, "N64").unwrap();
+        assert!(line.starts_with("About 2") && line.ends_with("% an hour (N64 games)"), "{line}");
         // A GB game never played: every game played stands in.
         let gb = key("gb", "Tetris.gb", "pocket-core");
         let r = l.rate(&gb).unwrap();
         assert_eq!(r.basis, Basis::AllGames);
-        assert!(left(Some(r), Some(&now), now.t).unwrap().line("Game Boy").ends_with(" left (all games)"));
+        assert!(card_line(Some(r), Some(&now), now.t, "Game Boy").unwrap().ends_with(" an hour (all games)"));
         // Once the new game has its own 20 minutes and three points, it is its own.
         play(&mut l, &new, T0 + 3 * 3600, 30, steady(30.0, 80.0), |_| false);
         assert_eq!(l.rate(&new).unwrap().basis, Basis::Game);
@@ -476,7 +464,7 @@ mod tests {
         // On the charger now: the menu says so, whatever the rate.
         let plugged = s(T0, 50, true);
         assert_eq!(left(Some(r), Some(&plugged), T0), Some(Left::Charging));
-        assert_eq!(Left::Charging.line("SNES"), "Charging");
+        assert_eq!(Left::Charging.line(), "Charging");
         let full = Sample {
             charging: false,
             full: true,
@@ -485,7 +473,7 @@ mod tests {
         assert_eq!(left(None, Some(&full), T0), Some(Left::Charging), "full at 50 % is charging that stopped early");
         let topped = Sample { capacity: 100, ..full };
         assert_eq!(left(None, Some(&topped), T0), Some(Left::Full));
-        assert_eq!(Left::Full.line("SNES"), "Full");
+        assert_eq!(Left::Full.line(), "Full");
     }
 
     /// A ledger written before the discharge curve has no `used`: its points count as usable charge, and new play adds
@@ -558,12 +546,14 @@ mod tests {
 
     #[test]
     fn lines_read_as_sentences() {
-        let t = |secs, basis| Left::Time { secs, basis };
-        assert_eq!(t(3 * 3600 + 17 * 60, Basis::Game).line("PS2"), "About 3 h 20 min left in this game");
-        assert_eq!(t(4 * 3600, Basis::System).line("PS2"), "About 4 h left (PS2 games)");
-        assert_eq!(t(30 * 3600, Basis::AllGames).line("GBA"), "More than a day left (all games)");
-        assert_eq!(t(25 * 60, Basis::Game).line("GBA"), "About 25 min left in this game");
-        assert_eq!(Left::Measuring(83).line("GBA"), "83%");
+        // Alex, 30.11.2026 ("Schätzungen Shit, besser einfach %"): the pause menu's header is the charge alone, with
+        // whatever measurement there is.
+        let t = |secs, basis| Left::Time { secs, basis, percent: 28 };
+        for basis in [Basis::Game, Basis::System, Basis::AllGames] {
+            assert_eq!(t(5 * 3600 + 40 * 60, basis).line(), "28%");
+        }
+        assert_eq!(Left::Measuring(83).line(), "83%");
+        assert_eq!((Left::Charging.line(), Left::Full.line()), ("Charging".to_string(), "Full".to_string()));
         let r = Rate {
             per_hour: 12.2,
             used_per_hour: 12.2,
@@ -573,8 +563,8 @@ mod tests {
         let on_battery = s(T0, 60, false);
         let charging = s(T0, 60, true);
         let line = |r: Option<Rate>, now: Option<&Sample>| card_line(r, now, T0, "GBA");
-        // 60 % at 12.2 an hour: 4 h 55 min, said to the ten minutes.
-        assert_eq!(line(Some(r), Some(&on_battery)).as_deref(), Some("About 5 h left, 12% an hour"));
+        // On battery the card says what the game costs, never a time left.
+        assert_eq!(line(Some(r), Some(&on_battery)).as_deref(), Some("About 12% an hour"));
         assert_eq!(
             line(
                 Some(Rate {
@@ -585,7 +575,7 @@ mod tests {
                 Some(&on_battery)
             )
             .as_deref(),
-            Some("About 4 h left (GBA games)")
+            Some("About 15% an hour (GBA games)")
         );
         assert_eq!(
             line(
@@ -597,9 +587,9 @@ mod tests {
                 Some(&on_battery)
             )
             .as_deref(),
-            Some("About 4 h left (all games)")
+            Some("About 15% an hour (all games)")
         );
-        // On the charger the time left means nothing: the rate alone.
+        // On the charger the same.
         assert_eq!(line(Some(r), Some(&charging)).as_deref(), Some("About 12% an hour"));
         assert_eq!(line(Some(Rate { per_hour: 0.6, ..r }), Some(&charging)).as_deref(), Some("Under 1% an hour"));
         assert_eq!(

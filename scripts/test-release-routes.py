@@ -163,11 +163,22 @@ with tempfile.TemporaryDirectory(prefix="test-release-routes-") as tmp:
     check("find: gpSP beside the running program", R.find_core(t, fam, exe, "pocket-core", "gpsp", "gba")[1].endswith("releases/9.9.9/cores/gpsp_libretro.so"))
     check("find: a base core", R.find_core(t, fam, exe, "pocket-core", "mgba", "gba")[1] == "/usr/lib/libretro/mgba_libretro.so")
     check("find: a missing core is None", R.find_core(t, fam, exe, "pocket-core", "snes9x", "snes") is None)
+    check("find: armGBA only beside the running program is None before it is there",
+          R.find_core(t, fam, exe, "pocket-core", "armgba", "gba") is None)
+    t.write("/storage/pocket-ui/releases/9.9.9/cores/armgba_libretro.so", ELF)
+    check("find: armGBA beside the running program (store::core_path, as DSperate)",
+          (R.find_core(t, fam, exe, "pocket-core", "armgba", "gba") or [None, ""])[1].endswith("releases/9.9.9/cores/armgba_libretro.so"))
     check("find: Dolphin's GameCube script", R.find_core(t, fam, exe, "dolphin", "dolphin-sa-gc", "gamecube") is None,
           "dolphin-emu-nogui is missing, so it must not count")
     t.write("/usr/bin/dolphin-emu-nogui", ELF)
     check("find: Dolphin with its program", R.find_core(t, fam, exe, "dolphin", "dolphin-sa-gc", "gamecube") == ["/usr/bin/start_dolphin_gc.sh", "/usr/bin/dolphin-emu-nogui"])
     check("find: hakux needs core, .info and RetroArch", R.find_core(t, fam, exe, "hakux", "hakux", "xbox") is None)
+    # AURKNIX (MiniLoong Pocket 1): flycast2022-sa starts through start_flycast.sh, which runs /usr/bin/flycast2022 (Sol 01.12.)
+    t.write("/usr/bin/start_flycast.sh", b"#!/bin/sh")
+    check("find: flycast2022-sa without /usr/bin/flycast2022 is None", R.find_core(t, fam, exe, "flycast", "flycast2022-sa", "dreamcast") is None)
+    t.write("/usr/bin/flycast2022", ELF)
+    check("find: flycast2022-sa with start_flycast.sh and flycast2022",
+          R.find_core(t, fam, exe, "flycast", "flycast2022-sa", "dreamcast") == ["/usr/bin/start_flycast.sh", "/usr/bin/flycast2022"])
 
     # the verdict per route
     check("judge: same route, ready, right source", R.judge(["pocket-core", "gpsp", "payload"], ["pocket-core", "gpsp", "ready"], True, ["x", "y"], "payload") == [])
@@ -239,6 +250,7 @@ with tempfile.TemporaryDirectory(prefix="test-release-routes-") as tmp:
     with open(os.path.join(HERE, "..", "deploy", "darkos", "systems.py"), "rb") as f:
         dt.write(f"{app}/port-data/systems.py", f.read())
     dt.write(f"{app}/bin/cores/dsperate_libretro.so", A64)
+    dt.write(f"{app}/bin/cores/armgba_libretro.so", A64)
     dt.write(f"{app}/bin/pocket-core", ELF)
     dt.mkdir("/roms/ports/pocket-ui/storage")
     dt.link("/storage", "/roms/ports/pocket-ui/storage")
@@ -255,6 +267,8 @@ with tempfile.TemporaryDirectory(prefix="test-release-routes-") as tmp:
           dt.resolve(gba_core) == "/home/user/.config/retroarch/cores/gpsp_libretro.so", gba_core)
     check("darkos run: DSperate from the port in the same folder",
           dt.resolve(env["POCKETUI_CORES"] + "/dsperate_libretro.so") == f"{app}/bin/cores/dsperate_libretro.so" if env else False)
+    check("darkos run: armGBA from the port in the same folder (start.sh links every core of bin/cores)",
+          dt.resolve(env["POCKETUI_CORES"] + "/armgba_libretro.so") == f"{app}/bin/cores/armgba_libretro.so" if env else False)
     shelf_text = dt.read("/storage/.config/emulationstation/es_systems.cfg").decode() if env else ""
     check("darkos run: a 32-bit core is not offered to pocket-core (systems.py)", "<core>flycast</core>" not in shelf_text, shelf_text[-300:])
     check("darkos run: dArkOS's command as host-launch.py fills it",
@@ -338,4 +352,18 @@ check("table: the dArkOS port is checked (darkos-zip and darkos-update)",
       any({"darkos-zip", "darkos-update"} <= set(f["payloads"]) and f.get("darkos") for f in table["families"].values()))
 sat = [f"{n}/{v}" for n, f in table["families"].items() if n.startswith("ROCKNIX") for v in ["saturn-bios"] if v not in f.get("use_variants", [])]
 check("table: every ROCKNIX family also checks Saturn with a BIOS (pocket-core)", not sat, sat)
+# The RG Rotate on beebono's ROCKNIX-T618 beta-20260818 (ROCKNIX-T618.aarch64-20260818.img.gz): its es_systems.cfg makes
+# AetherSX2 the PS2 default (ARMSX2 is there too, as the second choice), and the arcade folders stay with RetroArch (hostsys.rs:
+# not verified in pocket-core).
+t618 = table["families"].get("ROCKNIX T618", {})
+t618_routes, _ = R.split_exceptions({**{k: v for g in t618.get("use", []) for k, v in table["groups"][g].items()}, **t618.get("routes", {})})
+check("table: the RG Rotate's T618 family, pinned to beebono's beta-20260818",
+      t618.get("base") == "T618-beta-20260818" and t618.get("devices") == ["rgrotate"], t618.get("base"))
+want = {"ps2": ["aethersx2", "aethersx2-sa", "base"], "nds": ["pocket-core", "melondsds", "base"],
+        "arcade": ["retroarch", "mame2003_plus", "base"], "mame": ["retroarch", "mame2003_plus", "base"],
+        **{s: ["retroarch", "fbneo", "base"] for s in ("fbn", "neogeo", "cps1", "cps2", "cps3")},
+        **{s: ["retroarch", "flycast2021", "base"] for s in ("naomi", "atomiswave")}}
+got = {s: t618_routes.get(s) for s in want}
+check("table: T618 runs PS2 on AetherSX2 (ES's default there), NDS on melonDS DS, the arcade folders on RetroArch", got == want,
+      {s: r for s, r in got.items() if r != want[s]})
 sys.exit(1 if fails else 0)

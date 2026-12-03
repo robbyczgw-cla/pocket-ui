@@ -87,9 +87,11 @@ in landscape.
 streamlined steps when using a controller (Language, Games, Look, Ready, with covers auto-fetching on unmetered Wi-Fi).
 Auto-scans common ROM folders (`ROMs`, `Emulation/roms`, `RetroArch/roms` across internal storage and SD cards), spots
 installed external emulator apps (linking to official pages for missing ones, never downloading apps itself), and flags
-missing BIOS files with their folders. Supports English, German, Spanish, Brazilian Portuguese, French, Italian, Korean, Simplified Chinese, Vietnamese and Japanese;
+missing BIOS files with their folders. An app you already chose for a system stays chosen, even when it isn't installed
+right now: the games page says so instead of switching to another app. Supports English, German, Spanish, Brazilian Portuguese, French, Italian, Korean, Simplified Chinese, Vietnamese and Japanese;
 choose Shelf, Easy, Split or Cabinet, Cozy or Quick animations, and Dark or Light mode. Re-run anytime via Settings →
-First start.
+First start. Run again, the emulator apps found are only taken when you switch that row on, and Your handheld opens on
+Next, so A doesn't bring up Android's Home app question.
 
 **Covers and pictures:** choosing "Download on Wi-Fi" loads box art, screenshots and Wikipedia descriptions on demand as
 you browse over unmetered Wi-Fi (never bulk-scraping your whole card in the background; cached art works offline).
@@ -297,6 +299,10 @@ core installed inside RetroArch); switch back to **pocket-ui** anytime to restor
 RetroArch from the Google Play Store opens games only through Android's file picker, not from your folders: when your
 RetroArch can't read them, the shelf says so instead of starting it. Allow it **All files access** in Android's settings,
 or install RetroArch from [retroarch.com](https://www.retroarch.com/?page=platforms).
+
+Two systems also offer a second built-in core here: Nintendo DS steps through melonDS and **DSperate**, and Game Boy,
+Game Boy Color and Game Boy Advance through their usual core and **armGBA** ([armGBA](systems.md#armgba)). Each keeps its
+own saved moments and the in-game save is shared; a game that has moments from the other core says so when it starts.
 
 ## Save backup
 

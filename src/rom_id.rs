@@ -299,6 +299,9 @@ pub fn fetch_dat(dat: &str) -> Option<String> {
     if crate::disc_serial::is_disc_dat(dat) {
         return crate::disc_serial::fetch_dat(dat);
     }
+    if dat == crate::arcade_names::DAT {
+        return crate::arcade_names::fetch_dat();
+    }
     crate::covers::fetch_text(&dat_url(dat))
 }
 
@@ -323,6 +326,15 @@ pub fn known(data_dir: &Path, games: &[(String, PathBuf)]) -> Names {
         let table = tables.entry(dat).or_insert_with(|| load_table(data_dir, dat)).as_ref()?;
         Some((rom.clone(), name_in(table, sums)?.clone()))
     }));
+    out
+}
+
+/// The names the pictures are looked up under: [`known`], and an arcade set's title by its set's name
+/// (`arcade_names`: "sf2ce.zip" is "Street Fighter II': Champion Edition (World 920513)"); the shelf shows that title
+/// without its tags (`arcade_names::shelf_title`, `library::load_with`).
+pub fn known_for_pictures(data_dir: &Path, games: &[(String, PathBuf)]) -> Names {
+    let mut out = known(data_dir, games);
+    out.extend(crate::arcade_names::known(data_dir, games));
     out
 }
 
@@ -352,6 +364,8 @@ pub struct Identified {
     pub lists_missing: bool,
     /// A game started before the run was through; the rest waits.
     pub stopped: bool,
+    /// The arcade list came in new or changed (`arcade_names::Fetched::stored`): the arcade shelves are named anew.
+    pub arcade_titles_new: bool,
 }
 
 /// Works out the checksums of `games` (system id, ROM path) that the cache doesn't have, gets the lists of their
@@ -452,6 +466,14 @@ pub fn run_until(data_dir: &Path, games: &[(String, PathBuf)], fetch: &dyn Fn(&s
                 unlist_everywhere(data_dir, sys, rom);
             }
         }
+    }
+    // Arcade sets: named by their set's name in the FBNeo list (`arcade_names`); only the pictures use it.
+    let arcade = crate::arcade_names::run_until(data_dir, games, fetch, stop);
+    out.lists_missing |= arcade.list_missing;
+    out.arcade_titles_new = arcade.stored;
+    if arcade.stopped {
+        out.stopped = true;
+        return out;
     }
     // PlayStation discs: their serial, read from the image and looked up in the Redump list (`disc_serial`).
     let discs = crate::disc_serial::run_until(data_dir, games, fetch, prune, stop);

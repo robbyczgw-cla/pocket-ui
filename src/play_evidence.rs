@@ -101,7 +101,8 @@ pub fn scan(systems: &[crate::library::System]) -> HashSet<PathBuf> {
     systems.iter().flat_map(|s| s.games.iter().map(move |g| (s.own_id(&g.path), &g.path)))
         .filter_map(|(system, rom)| {
             let base = crate::slots::base(system, rom.file_stem().and_then(|s| s.to_str()).unwrap_or_default());
-            (files.of(system, rom, &base) || (system == "nds" && files.of(system, rom, &crate::ds::state_base(&base, "dsperate")))).then(|| rom.clone())
+            (files.of(system, rom, &base) || (system == "nds" && files.of(system, rom, &crate::ds::state_base(&base, "dsperate")))
+                || (crate::armgba::is_system(system) && files.of(system, rom, &crate::armgba::state_base(&base, crate::armgba::CORE)))).then(|| rom.clone())
         }).collect()
 }
 

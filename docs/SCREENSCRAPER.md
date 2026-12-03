@@ -52,6 +52,11 @@ token), never logged or put on a command line. `forget_login` signs out; the pic
   for a loose file the CRC `rom_id` keeps in `identify/checksums.tsv` (worked out here the same way when it isn't there yet).
   A file `rom_id` has a second CRC for (an iNES, SNES copier, PC Engine or Lynx header left out; N64 bytes in big-endian
   order) is asked for a second time with that CRC and the size without the header, only when the first was not known.
+- **Arcade sets** (`arcade_names::is_arcade`: `arcade`, `fbneo`, `fbn`, `mame`, `cps1`-`cps3`, `neogeo`) are asked for by
+  `romnom` (the set's file name, `sf2ce.zip`), `systemeid` (75 arcade, 6/7/8 CPS-1/2/3, 142 Neo Geo) and `romtype=rom`
+  only (`Client::game_by_name`): a romset zip's CRC and size are the packer's, and a wrong one only makes a miss. Not asked:
+  a name that isn't a set's (`Street Fighter II (World).zip`), a BIOS (`neogeo.zip`), and once the FBNeo list is on the
+  card a set it doesn't have (`arcade_names::worth_asking`). Their index line has `crc` 0 and the file's size.
 - **Left out** (no request, counted as `no_checksum`): systems without a No-Intro list in `rom_id` (discs: PlayStation's
   serial is no checksum the API takes), rar, a zip of several games, files over `rom_id::MAX_HASH`, systems
   ScreenScraper has no id for (`system_id`, the same numbers as ROCKNIX's EmulationStation scraper).
@@ -117,7 +122,15 @@ The API makes quota handling the client's job.
     back. It is read directly, never through `background_io`, whose reads a game's start cancels.
   - **Signing in** is booked in the account's day like every request and is not sent when that day is over.
 - **A game it doesn't know** (404) is noted in the index and not asked for again until its file changes: unknown games
-  have their own, smaller daily quota.
+  have their own, smaller daily quota, and when it is used up nothing is looked up that day for any system. Arcade sets,
+  asked for by name, are kept from spending it (Discord 0.8.1, an FBNeo rompack): a folder stops after `ARCADE_MISSES`
+  (10) misses in a row in a run; once `ARCADE_HOLD` (20) of its files on the card were missed and none found, it is not
+  asked by name again until they change (lines of files that are gone or changed don't count, so a new pack starts
+  afresh); no arcade set or arcade picture is asked once half of the day's unknown games are used, checked after
+  `ssuserInfos` has brought the account's counts (`Client::misses_to_spare`; a failed read holds nothing back for the day); while no answer has said the day's limits (a guest's day) only the day's
+  first request may be an arcade guess, so the `PROBES` aren't spent on 404s that bring no limits. A missed arcade set
+  is not asked again even while the day's limit is still unknown. In a `fbneo`/`fbn` folder only sets the FBNeo list has
+  are asked; other arcade folders may hold MAME sets it lacks.
 
 | Status | Meaning (ScreenScraper) | What pocket-ui does |
 |---|---|---|

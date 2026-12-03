@@ -148,3 +148,15 @@ The card builder requires both `sky.cpt` and `scummmodern.zip`, and its tests ve
 
 No Brick was contacted. No A133P speed, physical controls, sound, saves or frame pacing were
 measured. In particular DS and Saturn are not presented as confirmed playable on the device.
+
+## armGBA (2026-12-01)
+
+armGBA v2.1.1 (`a70182a`, MagnominusGit, GPL-2.0-or-later with mGBA-derived MPL-2.0 and SameBoy-derived MIT parts) is an
+optional GBA, Game Boy and Game Boy Color core of pocket-ui's own player. `scripts/build-armgba.sh` builds it through
+`brick-build-cores.sh` (CMake target `armgba_libretro`, `-DARMGBA_JIT=ON -DARMGBA_SDL=OFF`, without the Armulators submodule)
+for glibc 2.17, so the one build serves ROCKNIX, this card and dArkOS; zlib 1.3.1 (pinned) is linked in statically, and its
+source sits in the core's source archive. The recompiler's `__builtin___clear_cache` goes to `brick-clear-cache.h`, as for
+PicoDrive and DSperate. Two builds in fresh work folders gave the same bytes (sha256 `b2e0d452…`, 1.45 MB, highest symbol
+GLIBC_2.17, needs only libc, libm and libpthread, 47 `retro_*` exports). `brick-make-card.sh` requires it in the core kit
+(`armgba-files.sh --verify`) when the card's pocket-ui offers it; its licences and source travel with the other cores'.
+Not yet started on a Brick.

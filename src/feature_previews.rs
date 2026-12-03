@@ -983,13 +983,13 @@ pub fn screenscraper(c: &mut Canvas, text: &mut Text) {
 }
 
 /// Shelves by series (0.8.0): Home ordered by series, a series' games from every console in release order, each with
-/// its console's stripe, and the games of no series under One of a kind.
+/// its console's stripe; the games of no series stay on their console's shelf (0.8.2).
 pub fn shelf_by_series(c: &mut Canvas, text: &mut Text) {
     c.clear(pal().void);
     page_top(c, text, "Home");
     let shelves: [(&str, &[(&str, &str, &str)]); 2] = [
         ("Sample series", &[("Sample game", "1987", "nes"), ("Sample game 2", "1991", "snes"), ("Sample game 3", "1998", "gbc"), ("Sample game 4", "2002", "gba")]),
-        ("One of a kind", &[("Sample game 5", "1990", "megadrive"), ("Sample game 6", "1996", "psx")]),
+        ("Sample console", &[("Sample game 5", "1990", "megadrive"), ("Sample game 6", "1993", "megadrive")]),
     ];
     let mut y = 150;
     for (k, (name, games)) in shelves.iter().enumerate() {

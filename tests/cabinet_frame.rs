@@ -20,14 +20,29 @@ fn compositor(root: &Path) -> Compositor {
 
 /// The painted geometry after `keys` (`cabinet_snapshot_outcome`): the line's fields by name.
 fn outcome(root: &Path, keys: &str, size: &str) -> std::collections::HashMap<String, String> {
-    let out = Command::new(env!("CARGO_BIN_EXE_pocket-ui"))
-        .args(["--snapshot", &format!("cabinet:{keys}")]).arg(root.join("shot.png"))
+    outcome_on(root, keys, "miniv2", Some(size), false)
+}
+
+/// `outcome` as `device` shows it, at its own screen's size where `size` is None; `open`: the recent games' cases stand
+/// open, their game out of their right side (`POCKETUI_SNAPSHOT_FROZEN=all`, the data folder `library` made for it).
+fn outcome_on(root: &Path, keys: &str, device: &str, size: Option<&str>, open: bool) -> std::collections::HashMap<String, String> {
+    let size = size.unwrap_or(device);
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_pocket-ui"));
+    cmd.args(["--snapshot", &format!("cabinet:{keys}")]).arg(root.join("shot.png"))
         .env("WAYLAND_DISPLAY", root.join("wayland"))
         .env("POCKETUI_MOCK", "1").env("POCKETUI_LANG", "en")
-        .env("POCKETUI_DEVICE", "miniv2").env("POCKETUI_TEXT_SIZE", "normal")
-        .env("POCKETUI_SNAPSHOT_SIZE", size).env("POCKETUI_DATA", root.join("data"))
-        .env("POCKETUI_ES_SYSTEMS", root.join("es_systems.cfg"))
-        .output().unwrap();
+        .env("POCKETUI_DEVICE", device).env("POCKETUI_TEXT_SIZE", "normal")
+        .env("POCKETUI_DATA", root.join(if open { "data-open" } else { "data" }))
+        .env("POCKETUI_ES_SYSTEMS", root.join("es_systems.cfg"));
+    if size != device {
+        cmd.env("POCKETUI_SNAPSHOT_SIZE", size);
+    } else {
+        cmd.env_remove("POCKETUI_SNAPSHOT_SIZE");
+    }
+    if open {
+        cmd.env("POCKETUI_SNAPSHOT_FROZEN", "all");
+    }
+    let out = cmd.output().unwrap();
     assert!(out.status.success(), "{size} {keys}: {}", String::from_utf8_lossy(&out.stderr));
     let stdout = String::from_utf8(out.stdout).unwrap();
     let line = stdout.lines().find(|l| l.starts_with("cabinet-outcome ")).unwrap_or_else(|| panic!("{size} {keys}: no geometry: {stdout}"));
@@ -66,6 +81,13 @@ fn the_top_board_and_the_tvs_place_are_the_same_on_every_shelf_and_handhelds_sho
             // The window on the wall (Cozy extras → Window) is taken off for 0.6 (`Extra::built`): none on any shelf.
             let frame = (f["board"].clone(), f["place"].clone(), f["window"].clone());
             assert_ne!(frame.1, "none", "{size}, shelf {k}: the TV (or handheld) is there");
+            // Dense 1080-line screens: the TV half a template pixel over the next whole one (chosen 01.12.2026: 4.5 on the
+            // RG556 and the Pocket 5; the Mini V2's 3.5, a step back so the console beside it leaves the case its room).
+            let want = match size { "1920x1080" => Some((365, 320)), "1240x1080" => Some((284, 249)), _ => None };
+            if let Some((tw, th)) = want {
+                let p: Vec<i32> = frame.1.split(',').map(|n| n.parse().unwrap()).collect();
+                assert_eq!((p[2], p[3]), (tw, th), "{size}, shelf {k}: the TV's size");
+            }
             // The page is cleared once a frame: the Cabinet clears and paints all of it itself, and Home's clear before it
             // cost the Brick a millisecond a frame for nothing (docs/TRIMUI-BRICK.md).
             let (cleared, page) = f["cleared"].split_once('/').unwrap();
@@ -99,6 +121,100 @@ fn the_top_board_and_the_tvs_place_are_the_same_on_every_shelf_and_handhelds_sho
     }
     let want = systems.iter().filter(|s| s.3).count();
     assert_eq!(handhelds.len(), want, "one handheld per handheld system: shelves {handhelds:?}");
+}
+
+/// A library of `games` games each of `systems` (id, full name, extension) under `root`, with the settings a test needs;
+/// and a second data folder (`data-open`) where each system's last game was played, for its case to stand open (its
+/// Continue shelf comes first).
+fn library(root: &Path, systems: &[(&str, &str, &str)], games: usize) {
+    let mut recents = Vec::new();
+    let mut xml = String::from("<systemList>");
+    for (id, full, ext) in systems {
+        let dir = root.join(id);
+        fs::create_dir_all(&dir).unwrap();
+        for g in 0..games {
+            fs::write(dir.join(format!("Fixture {id} {g:02}.{ext}")), "x").unwrap();
+        }
+        let last = dir.join(format!("Fixture {id} {:02}.{ext}", games - 1));
+        recents.push(format!(r#"{{"system":"{id}","name":"Fixture {id} {:02}","path":"{}","last_played":{},"play_secs":60}}"#,
+            games - 1, last.display(), 1_700_000_000 - recents.len() as u64));
+        xml += &format!("<system><name>{id}</name><fullname>{full}</fullname><path>{}</path><extension>.{ext}</extension></system>", dir.display());
+    }
+    fs::write(root.join("es_systems.cfg"), xml + "</systemList>").unwrap();
+    for data in ["data", "data-open"] {
+        fs::create_dir_all(root.join(data)).unwrap();
+        fs::write(root.join(data).join("curator.json"), r#"{"lens":false,"stickers":false,"history":false}"#).unwrap();
+        fs::write(root.join(data).join("settings.json"), r#"{"appearance":"light","onboarded":true}"#).unwrap();
+    }
+    fs::write(root.join("data-open/recents.json"), format!("[{}]", recents.join(","))).unwrap();
+}
+
+/// The RG Rotate's and the RG CubeXX's 720x720 square (laid out at 1440x1440; the owner on the Rotate, 01.12.2026:
+/// "Fernseher könnte größer sein", a TV of 180x158 of the panel beside the Mega Drive box with half the showcase empty).
+/// Where no console fits beside it (a SNES box in the library, the widest case), its TV stands 7 template pixels, 497 of
+/// the 1440 lines (it had 316, a quarter of the width), and a handheld game's handheld in its place 6, a box of 486x426
+/// (the owner's pick of 01.12.2026: the TV seven, the handhelds six); where the console fits beside the old TV, it stays, and the TV at least as big as before (316). The same place on every
+/// shelf, never up in the title block (a library of short boxes), and the case out of a full shelf, its rightmost game
+/// selected, keeps 64 px clear of the TV (28 elsewhere; open, its game out beside it, 60: the game's reach is an estimate)
+/// and 28 of the console (open 24).
+#[test]
+fn on_the_720_square_the_tv_is_bigger_and_the_rightmost_case_keeps_clear_of_it() {
+    let rect = |v: &str| -> Option<Vec<i32>> { (v != "none").then(|| v.split(',').map(|n| n.parse().unwrap()).collect()) };
+    const GAMES: usize = 40;
+    // A handheld, the Mega Drive's tall box, a disc case and the SNES box, its cartridge out beside it.
+    let wide = [("gba", "Game Boy Advance", "gba"), ("megadrive", "Mega Drive", "md"), ("psx", "PlayStation", "bin"), ("snes", "Super Nintendo", "sfc")];
+    // Without the SNES box the Mega Drive's console stands beside the TV.
+    let narrow = [("megadrive", "Mega Drive", "md"), ("psx", "PlayStation", "bin")];
+    // Short boxes only: the showcase is taller than the room under the title block (Sol 01.12.2026), the TV stays under it.
+    let short = [("n64", "Nintendo 64", "z64"), ("snes", "Super Nintendo", "sfc")];
+    for (lib, console, least) in [(&wide[..], Some(false), 497), (&narrow[..], Some(true), 316), (&short[..], None, 316)] {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().to_owned();
+        library(&root, lib, GAMES);
+        let _compositor = compositor(&root);
+        for device in ["rgrotate", "rgcubexx"] {
+            // Per data folder: the open one's Continue shelf makes the cabinet taller.
+            let mut first: [Option<Vec<i32>>; 2] = [None, None];
+            for k in 0..lib.len() {
+                // Open: past the Continue shelf to the system's own, its last game standing open.
+                let last = |d: usize| "d".repeat(d) + &"r".repeat(GAMES - 1);
+                for (keys, open) in [("d".repeat(k), false), (last(k), false), (last(k + 1), true)] {
+                    let f = outcome_on(&root, &keys, device, None, open);
+                    let what = format!("{device}, {}, keys {keys}, open {open}", lib[k].0);
+                    let place = rect(&f["place"]).unwrap_or_else(|| panic!("{what}: no TV"));
+                    assert!(place[3] >= least, "{what}: the TV {place:?} under {least} lines");
+                    match &first[open as usize] {
+                        None => first[open as usize] = Some(place.clone()),
+                        Some(p) => assert_eq!(&place, p, "{what}: the TV's place moved"),
+                    }
+                    let cn = rect(&f["console_place"]);
+                    if let Some(console) = console {
+                        assert_eq!(cn.is_some(), console, "{what}: the console's place {cn:?}");
+                    }
+                    // Under the title block and the shelf's position (the scene's top, 214 of 1440 lines).
+                    assert!(place[1] >= 214, "{what}: the TV {place:?} up in the title block");
+                    // The GBA's handheld in the TV's place, painted within it; the others' TV.
+                    assert_eq!(f["handheld"] == "true", lib[k].0 == "gba", "{what}: handheld={}", f["handheld"]);
+                    let drawn = rect(&f["drawn"]).unwrap_or_else(|| panic!("{what}: nothing painted in the TV's place"));
+                    assert!(drawn[0] >= place[0] && drawn[0] + drawn[2] <= place[0] + place[2], "{what}: painted {drawn:?} out of the place {place:?}");
+                    if f["handheld"] == "true" && least == 497 {
+                        // A template pixel smaller than the TV: the GBA, wider than tall, fills the box's width.
+                        assert!(drawn[2] <= 486 && drawn[3] <= 426 && drawn[2] >= 440, "{what}: the handheld {drawn:?} not in the 486x426 box");
+                    }
+                    let case = rect(&f["case"]).unwrap();
+                    assert_eq!(f["ajar"] != "none", open, "{what}: the case open? ajar={}", f["ajar"]);
+                    let right = rect(&f["ajar"]).map_or(case[0] + case[2], |a| (a[0] + a[2]).max(case[0] + case[2]));
+                    // An open case's game keeps clear by its estimated reach (`ajar_reach`), drawn a few pixels further.
+                    let clear = if open { 60 } else { 64 };
+                    assert!(place[0] - right >= clear, "{what}: the case {case:?} (ajar {}) {} px from the TV {place:?}", f["ajar"], place[0] - right);
+                    if let Some(cn) = cn {
+                        assert!(cn[0] - right >= clear - 36, "{what}: the case {case:?} {} px from the console {cn:?}", cn[0] - right);
+                    }
+                    assert!(place[1] > 0 && place[1] + place[3] <= f["board"].parse::<i32>().unwrap(), "{what}: the TV {place:?} over the board");
+                }
+            }
+        }
+    }
 }
 
 #[path = "../src/test_clock.rs"]

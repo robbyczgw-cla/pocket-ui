@@ -69,6 +69,7 @@ Settings → **System** covers updates, language, sleep/power, battery stats, cl
 | **Home app** | pocket-ui for Android only: **On** makes pocket-ui your handheld's Home app (Android asks once), so it starts on the shelf after switching on, and the Home button in a game brings you back to its pause menu. A on **On** opens Android's list of Home apps to choose another |
 | **Android extras** | pocket-ui for Android only, optional: more of Android with a one-time ADB grant, Shizuku or root (no pop-up notifications, no animations, screen on while charging, pocket-ui's pause menu over other emulator apps). Off until you set it up. See [Android extras](android-mvp.md#android-extras) |
 | **Sleep & power** | Screen-off timeout, sleep timer, auto-power-off after sleeping and Power button actions (shows current screen-off time, e.g. "2 min"). See [Sleep & power](#sleep--power) |
+| **Cartridge mode** | Handhelds with a second card slot: a games card holding exactly one game starts that game when you power on, and quitting it powers off, like a cartridge console (**Shelf** in the pause menu, or holding a button such as B or SELECT at power on, opens your shelf instead): **Off** (default) or **On**. Toggle with A or Left/Right. See [Cartridge mode](#cartridge-mode) |
 | **Battery** | Live charge, runtime estimate, 48-hour graph and per-console battery draw. See [Battery](#battery) |
 | **Time** | Time zone search, network time sync and manual clock setup. See [Time](#time) |
 | **Storage** | Space breakdown across games, saves, states, art and hidden games (shows free space, e.g. "41.2 GB free"). See [Storage](storage.md) |
@@ -105,14 +106,39 @@ button short press / hold. Full table and behaviour: [Sleep & power settings](qu
 On experimental Pocket 6 and Nova, Screen off replaces Sleep and ROCKNIX manages the fan; see
 [Other Retroid devices](other-handhelds.md#other-retroid-devices).
 
+### Cartridge mode
+
+Settings → System → **Cartridge mode** (handhelds with a second card slot: Anbernic H700 models, R36S and RK3566
+handhelds with TF2) turns a games card with a single game into a cartridge:
+
+- **Power on** and that game starts right away, from your last moment when it has one, otherwise from the beginning.
+  The games on your first card stay where they are.
+- **Quit** in the pause menu reads **Save & power off** (or **Power off**): it saves like Quit and switches the handheld
+  off. A game that ends by itself powers off too.
+- **Shelf** in the pause menu (right above it) quits to your shelf instead and keeps the handheld on.
+- **Hold any pad button** (B or SELECT, for example; Power and volume don't count) while the handheld starts to land
+  on the shelf without starting the game.
+
+It stays **Off** by default, so a card where you keep one game to try things out behaves as before. With more than one
+game on the card, or none, the handheld starts as usual. As with [On start](settings-playing.md#on-start), a game
+that ended with an error, a crash or a start after an update brings you to the shelf instead. Not in pocket-ui beta for
+dArkOS and not on Android.
+
 ### Battery
 
 Settings → System → **Battery** shows your current charge, estimated runtime, 48-hour chart and per-console power draw:
 
-- **Time left:** shows "About 3 h 20 min left" on battery, "Full in about 45 min" while charging, or "Plugged in" when
-  connected below 95% without charging, along with the recent drain rate ("At the current rate: 15% an hour, measured
-  over the last 40 min"). Weighted toward the most recent 20 to 90 minutes of awake battery use (needs 20 minutes after boot
-  or wake, ~6 minutes while charging; resets on sudden fuel-gauge jumps).
+- **Time left:** this page is the one place that shows it: "About 1 h 30 min left" on battery, "Full in about 45 min"
+  while charging, or "Plugged in" when connected below 95% without charging. Everywhere else (the power menu, the pause
+  menu, a game's card) shows the charge in percent or what a game uses an hour, never a guess at the time.
+  - Where the battery reports its current and its size (such as the RG556 and the Retroid Pocket Mini V2), the
+    time comes from the draw of the last few minutes ("At the current draw of 850 mA, averaged over the last 10 min"):
+    start a big game and the time follows within about three minutes. It counts down to the low-battery switch-off.
+  - Elsewhere it comes from how fast the percentage falls ("At the current rate: 15% an hour, measured over the last
+    40 min"), weighted toward the most recent 20 to 90 minutes of awake battery use (needs 20 minutes after boot or wake,
+    ~6 minutes while charging; resets on sudden fuel-gauge jumps). When the battery reports its current and the draw
+    changed a lot since (a game started after the menus), the page says "The draw just changed" until the rate has
+    caught up, rather than an old rate's hours.
 - **Graph:** opens on the last 24 hours; switch between 3, 6, 12, 24 and 48 hours with L1/R1. Charging shows in green;
   sleep or powered-off stretches appear hatched.
 - **Live stats & console draw:** voltage, current, wattage and battery temperature, plus per-system estimates once
@@ -174,7 +200,7 @@ Settings → **Help & tools** holds this manual, the Tour, setup profiles, ROCKN
 | **First-start setup** | Re-run the welcome wizard (language, Wi-Fi on Linux, games, layout) without touching games, saves or settings. See [Getting started](getting-started.md#3-first-start) |
 | **Tools** | Launch ROCKNIX utilities: emulator menus, RetroArch, gamepad test/calibration, file manager, terminal and installed tools. See [Tools](#tools) |
 | **Report a problem** | Jumps to About with Report a problem highlighted; press A to save a diagnostic bundle into `reports` on the games share ([Report a problem](troubleshooting.md#report-a-problem)). Also available from SELECT + START held |
-| **About** | Version, base OS (e.g. "pocket-ui OS 0.8.1 · built on ROCKNIX 20261001 (SM8250)" on SD images, or ROCKNIX version on add-on installs), game count, free space, IP, battery, log paths and open-source licences (`/storage/pocket-ui/licences`). Marks experimental Retroid models ([Other handhelds](other-handhelds.md#other-retroid-devices)). Includes **Report a problem** and **Open EmulationStation…** (with warning, [Safe mode](safe-mode.md#opening-rocknixs-own-menu); omitted on TrimUI Brick) |
+| **About** | Version, base OS (e.g. "pocket-ui OS 0.8.2 · built on ROCKNIX 20261001 (SM8250)" on SD images, or ROCKNIX version on add-on installs), game count, free space, IP, battery, log paths and open-source licences (`/storage/pocket-ui/licences`). Marks experimental Retroid models ([Other handhelds](other-handhelds.md#other-retroid-devices)). Includes **Report a problem** and **Open EmulationStation…** (with warning, [Safe mode](safe-mode.md#opening-rocknixs-own-menu); omitted on TrimUI Brick) |
 
 ### How you like to play
 

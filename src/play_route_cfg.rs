@@ -14,20 +14,26 @@ pub struct GameRef {
     pub key: String,
 }
 
+/// A core of our own player that is a choice of its own for `system` (DS's two, armGBA for the Game Boys): kept as
+/// `own:<core>` in launcher.json, as `<subject>.core=<core>` on the page (`play_route::named_own_core`).
+fn named(system: &str, core: &str) -> bool {
+    crate::play_route::named_own_core(system, &format!("own:{core}")).is_some()
+}
+
 /// The choices as system.cfg keys, the language of the "Runs on" page: `<system>.emulator=<package>` for a system's app,
 /// `<system>["<file>"].emulator=<package or pocket-core>` for a game's.
 pub fn cfg_from_prefs(prefs: &Prefs, systems: &[&str], games: &[GameRef]) -> Cfg {
     let mut text = String::new();
     for system in systems {
         if let Some(package) = prefs.plays_with.get(system_key(system)) {
-            if let Some(core)=package.strip_prefix("own:").filter(|c| crate::ds::CORES.contains(c)) {
+            if let Some(core)=package.strip_prefix("own:").filter(|c| named(system, c)) {
                 text.push_str(&format!("{system}.emulator={POCKET_CORE}\n{system}.core={core}\n"));
             } else {text.push_str(&format!("{system}.emulator={package}\n"));}
         }
     }
     for g in games {
         if let Some(chosen) = prefs.plays_with_game.get(&g.key) {
-            let core=chosen.strip_prefix("own:").filter(|c| crate::ds::CORES.contains(c));
+            let core=chosen.strip_prefix("own:").filter(|c| named(&g.system, c));
             let emulator = if chosen == OWN || core.is_some() { POCKET_CORE } else { chosen };
             let subject=crate::emu_choice::game_config_name(&g.system, &g.file);
             text.push_str(&format!("{subject}.emulator={emulator}\n"));
@@ -47,8 +53,9 @@ pub fn apply_edits(prefs: &mut Prefs, edits: &[(String, Option<String>)], games:
         }
         let value = value.as_deref().filter(|v| !v.is_empty());
         let core_key=format!("{subject}.core");
+        let system=subject.split("[\"").next().unwrap_or(subject);
         let own_value=edits.iter().find(|(k,_)|k==&core_key).and_then(|(_,v)|v.as_deref())
-            .filter(|c|crate::ds::CORES.contains(c)).map(|c|format!("own:{c}"));
+            .filter(|c|named(system,c)).map(|c|format!("own:{c}"));
         if subject.contains("[\"") {
             let Some(game) = games.iter().find(|g| crate::emu_choice::game_config_name(&g.system, &g.file) == subject) else { continue };
             match value {
@@ -96,7 +103,17 @@ pub fn es_systems(roots: &[std::path::PathBuf]) -> String {
         // "Which systems play where".
         let (full, note) = (line.split("<fullname>").nth(1).and_then(|s| s.split("</fullname>").next()).unwrap_or_default(), " (experimental)");
         let named = full.strip_suffix(note).unwrap_or(full).to_string();
-        let line = line.replace(&format!("<fullname>{full}</fullname>"), &format!("<fullname>{named}</fullname>"));
+        let mut line = line.replace(&format!("<fullname>{full}</fullname>"), &format!("<fullname>{named}</fullname>"));
+        // .7z where the system takes .zip and Android's folder list takes .7z (`document_library::takes`): the player unpacks
+        // either for these cores (the Brick's list takes it too since 01.12.2026; this keeps the two from parting). Without it
+        // a .7z in gba was left off the shelf and counted as "can't be read" (device check, Boktai EU). DS stays: DSperate opens archives
+        // itself (zip only) and a DS game is often larger than the player unpacks into memory.
+        let types = line.split("<extension>").nth(1).and_then(|s| s.split("</extension>").next()).unwrap_or_default().to_string();
+        let has = |t: &str| types.split_whitespace().any(|e| e.eq_ignore_ascii_case(t));
+        let more = if has(".zip") && !has(".7z") && crate::document_library::takes(name).contains(&"7z") { " .7z .7Z" } else { "" };
+        if !more.is_empty() {
+            line = line.replace(&format!("<extension>{types}</extension>"), &format!("<extension>{types}{more}</extension>"));
+        }
         for dir in dirs {
             out.push_str(&line.replace(template_path, &dir.to_string_lossy()));
             out.push('\n');
@@ -131,6 +148,33 @@ const EXTRA_SYSTEMS: &[(&str, &str, &str, &[&str])] = &[
 
 #[cfg(test)]
 mod tests {
+    /// Android device check 01.12.2026: Boktai (EU) as a .7z in ROMs/gba was not on the handheld view's shelf, and the
+    /// shelf said "Some game files can't be read": the view's systems come from the Brick's es_systems.cfg, where only N64
+    /// took .7z, so the GBA folder's .7z counted as N64's type in the wrong folder (`library::misfiled_count`). The player
+    /// unpacks archives for these cores. No test compared the Brick list with the archives the Android folder list takes
+    /// (`document_library::takes`); now every system that takes .zip takes .7z too (DS stays .nds: DSperate reads zips itself).
+    #[test]
+    fn a_7z_cartridge_is_on_the_android_shelf_and_never_counted_unreadable() {
+        let roms = crate::testutil::TestDir::new("android-7z-shelf");
+        std::fs::create_dir_all(roms.join("gba")).unwrap();
+        std::fs::write(roms.join("gba/Boktai - The Sun Is in Your Hand (Europe).7z"), b"7z").unwrap();
+        let cfg = roms.join("es_systems.cfg");
+        std::fs::write(&cfg, super::es_systems(&[roms.to_path_buf()])).unwrap();
+        let catalog = crate::library::all_systems(&cfg).unwrap();
+        assert_eq!(crate::library::misfiled_count(&catalog), 0, "a .7z in gba is no stray");
+        let shelf = crate::library::load(&cfg).unwrap();
+        let gba = shelf.iter().find(|s| s.name == "gba").expect("gba on the shelf");
+        assert!(gba.games.iter().any(|g| g.name.contains("Boktai")), "{:?}", gba.games);
+
+        // The whole class: every system that takes .zip on the handheld view takes .7z too where Android's folder list does.
+        for s in catalog.iter().filter(|s| s.extensions.iter().any(|e| e == "zip")) {
+            if crate::document_library::takes(&s.id).contains(&"7z") {
+                assert!(s.extensions.iter().any(|e| e == "7z"), "{}: the handheld view leaves its .7z games out ({:?})", s.id, s.extensions);
+            }
+        }
+        let nds = catalog.iter().find(|s| s.id == "nds").expect("nds");
+        assert!(!nds.extensions.iter().any(|e| e == "7z"), "DSperate opens archives itself and reads no .7z");
+    }
     #[test]
     fn ds_runs_on_keeps_the_system_choice_and_a_different_game_choice() {
         use super::*;
@@ -143,6 +187,55 @@ mod tests {
         let cfg=cfg_from_prefs(&prefs,&["nds"],&games);
         for (key,value) in &edits {assert_eq!(cfg.get(key),value.as_deref(),"{key}");}
     }
+    /// The Runs on page and the launch agree on armGBA for every Game Boy console: chosen for the console, for one game, or
+    /// for a game while the console has an app; the page writes back what it read (01.12.2026).
+    #[test]
+    fn armgba_runs_on_and_the_launch_never_decide_differently() {
+        use super::*;
+        use crate::emu_choice::{self, Ctx, EsEmulator, Runner};
+        use crate::play_route::{own_core, Phone, PhoneApp, Way};
+        for (system, file, profile) in [("gba", "A.gba", "retroarch:mgba"), ("gb", "A.gb", "retroarch:gambatte"), ("gbc", "A.gbc", "retroarch:gambatte")] {
+            for system_choice in [None, Some("own:armgba"), Some("x.one")] {
+                for game_choice in [None, Some(OWN), Some("own:armgba"), Some("x.one")] {
+                    let mut phone = Phone::default();
+                    phone.apps.insert(profile.to_string(), vec![PhoneApp { package: "x.one".into(), label: "One".into() }]);
+                    phone.cores.extend([own_core(system, false).unwrap().to_string(), "armgba".to_string()]);
+                    let key = "qa:primary:ROMs/x/A".to_string();
+                    let mut prefs = Prefs::default();
+                    if let Some(c) = system_choice {
+                        prefs.plays_with.insert(crate::play_route::system_key(system).to_string(), c.to_string());
+                    }
+                    if let Some(c) = game_choice {
+                        prefs.plays_with_game.insert(key.clone(), c.to_string());
+                    }
+                    let games = [GameRef { system: system.into(), file: file.into(), key: key.clone() }];
+                    let cfg = cfg_from_prefs(&prefs, &[system], &games);
+                    let emulators: Vec<EsEmulator> = phone.apps_for(system).iter().map(|a| EsEmulator { name: a.package.clone(), cores: vec![], default_core: None }).collect();
+                    let ctx = Ctx { system, emulators: &emulators, pocket_core: own_core(system, false), pocket_cores: crate::armgba::with_armgba(&[]), file_ok: true, fell_back: false, default_override: None, rocknix_first: false };
+                    let page = emu_choice::resolve(&ctx, &cfg, Some(file)).runner;
+                    let launch = match phone.way(system, game_choice, system_choice) {
+                        Way::Own { core } | Way::NeedsCore { core } => Runner::new(POCKET_CORE, &core),
+                        Way::App(a) => Runner::new(&a.package, ""),
+                        Way::NoApp { .. } => Runner::default(),
+                    };
+                    let case = format!("{system} system {system_choice:?} game {game_choice:?}");
+                    assert_eq!(page, launch, "{case}");
+                    // The page saves what it shows: the same choices come back.
+                    let edits: Vec<(String, Option<String>)> = cfg_keys(&cfg);
+                    let mut again = Prefs::default();
+                    apply_edits(&mut again, &edits, &games);
+                    assert_eq!(again.plays_with, prefs.plays_with, "{case}");
+                    assert_eq!(again.plays_with_game, prefs.plays_with_game, "{case}");
+                }
+            }
+        }
+    }
+
+    /// The emulator and core keys `cfg_from_prefs` wrote, as the page's edits.
+    fn cfg_keys(cfg: &crate::emu_choice::Cfg) -> Vec<(String, Option<String>)> {
+        cfg.choice_lines().iter().filter_map(|l| l.split_once('=')).map(|(k, v)| (k.to_string(), Some(v.to_string()))).collect()
+    }
+
     use super::*;
     use crate::play_route::Prefs;
 

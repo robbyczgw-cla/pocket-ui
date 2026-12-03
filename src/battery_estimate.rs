@@ -12,9 +12,17 @@
 //! relearns its charge) that no real drain produces within three minutes. The first sample after waking
 //! is therefore "not enough data yet", and a jump never ends up in a rate.
 //!
-//! `current_now` is not used for the time left: it is an instantaneous reading, and the Mini V2's gauge
-//! offers no remaining-charge counter to turn it into hours (see `battery`). It is averaged per system
-//! for the watts shown next to the rate.
+//! Where the gauge reports its current and the battery's size (`charge_full` or `charge_full_design`, read once by the
+//! sampler: `battery_history::full_mah`), the time left comes from the draw instead: the current of the newest samples,
+//! averaged with a time constant of three minutes ([`draw_now`]), against the charge left (the percentage of the battery's
+//! size, down to the low-battery switch-off). A game started three minutes ago shows in the time left, where the slope
+//! of the whole-number percentage takes most of an hour to follow (30.11.2026: the RG556 at 28 % in a PS2 game said
+//! "more than 5 h" left, it lasted about an hour and a half). The sign of `current_now` differs between gauges (the
+//! Mini V2's reads positive on battery, the RG556's negative): on battery any current is draw, so only its size counts.
+//!
+//! The slope stays the method where the gauge doesn't say both. When the samples carry a current, a slope is only shown
+//! while the draw of the last minutes agrees with the draw over the slope's samples ([`MAX_DRAW_CHANGE`]); a draw that
+//! changed a lot (a game started after an hour in the menus) says so instead of an old rate's hours.
 
 use crate::battery::Sample;
 use crate::battery_history::{History, GAP, KEEP, SLEEP_TAG};
@@ -40,18 +48,51 @@ const DRAW_MIN: u64 = 15 * 60;
 pub const SLEEP_MIN: u64 = 30 * 60;
 /// A sleep that ended longer ago than this is old news.
 pub const SLEEP_SHOWN: u64 = 24 * 3600;
+/// The draw's average: a sample this many seconds older counts 1/e as much (an exponential moving average).
+const DRAW_TAU: f64 = 3.0 * 60.0;
+/// Samples further back than this don't count for the draw now.
+const DRAW_LOOK: u64 = 15 * 60;
+/// The draw needs this much continuous time on battery and this many samples with a current.
+const DRAW_MIN_SPAN: u64 = 3 * 60;
+const DRAW_MIN_SAMPLES: usize = 3;
+/// A draw outside this (mA) is not a reading to build hours on (a gauge that reports 0 or garbage).
+const DRAW_MA: std::ops::RangeInclusive<f64> = 30.0..=8000.0;
+/// The newest reading with a current must be at most this old.
+const DRAW_FRESH: u64 = 3 * 60;
+/// The samples must have fallen this many points on battery with a current before the size per point is learned.
+const LEARN_DROP: i32 = 10;
+/// The learned size counts only within this factor of the reported one (the Pocket 5's 5,000 mAh for 3,850 is 1.3).
+const LEARN_FACTOR: std::ops::RangeInclusive<f64> = 0.8..=1.4;
+/// A battery size outside this (mAh) is not one.
+pub const FULL_MAH: std::ops::RangeInclusive<u32> = 500..=30_000;
+/// The slope is shown only while the draw now is within this factor of the draw over the slope's samples.
+pub const MAX_DRAW_CHANGE: f64 = 1.6;
+
+/// How a time left was worked out.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Basis {
+    /// The slope of the gauge's percentage.
+    Slope,
+    /// This Pocket's own discharge curve (`battery_curve`): the seconds don't follow the points an hour.
+    Curve,
+    /// The gauge's current, averaged over the last minutes, against the charge left: `ma` the average draw.
+    Draw { ma: u32 },
+}
 
 /// What can honestly be said about the time left.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Estimate {
-    /// On battery: the drain in points an hour over `over` seconds, and the seconds until empty at that rate. `curve`:
-    /// the seconds come from this Pocket's own discharge curve (`battery_curve`), so they don't follow `per_hour`.
+    /// On battery: the drain in points an hour over `over` seconds, and the seconds until the switch-off (or empty) at
+    /// that rate, worked out as `basis` says.
     Left {
         per_hour: f32,
         secs: u64,
         over: u64,
-        curve: bool,
+        basis: Basis,
     },
+    /// On battery with enough samples, but the draw changed a lot in the last minutes (a game started): the slope over
+    /// the samples before would say hours that no longer hold, so nothing until it has caught up.
+    Changed,
     /// Charging, with the time until full when the rise could be measured.
     Charging {
         full_in: Option<u64>,
@@ -121,6 +162,24 @@ pub fn estimate(samples: &[Sample], now: u64) -> Option<Estimate> {
 /// charge left at the rate it went over the same samples, down to the low-battery switch-off, instead of a straight
 /// line through the gauge's points. The checks that there is enough to say stay the gauge's.
 pub fn estimate_with(samples: &[Sample], now: u64, curve: Option<&crate::battery_curve::Curve>) -> Option<Estimate> {
+    estimate_full(samples, now, curve, Gauge::default())
+}
+
+/// What the gauge says beyond the samples, for [`estimate_full`].
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Gauge {
+    /// The battery's size in mAh as the gauge reports it (`battery::full_mah`), None when it doesn't.
+    pub full_mah: Option<u32>,
+    /// The history's tag number for samples taken asleep (`battery_history::History::sleep_tag`): their current is the
+    /// sleep's, not the play's, so the draw now starts after them.
+    pub sleep_tag: Option<u8>,
+}
+
+/// The estimate as the Battery page shows it. Where the samples carry a current and the battery's size is known (learned
+/// from the samples, [`mah_per_point`], or else the gauge's `gauge.full_mah`), the time left is the charge left at the
+/// draw of the last minutes ([`draw_now`]); otherwise [`estimate_with`]'s slope, shown only while it agrees with the
+/// draw where the samples carry one.
+pub fn estimate_full(samples: &[Sample], now: u64, curve: Option<&crate::battery_curve::Curve>, gauge: Gauge) -> Option<Estimate> {
     let last = samples.last()?;
     if now.saturating_sub(last.t) > GAP {
         return Some(Estimate::NotEnough { have: 0 });
@@ -143,8 +202,47 @@ pub fn estimate_with(samples: &[Sample], now: u64, curve: Option<&crate::battery
             per_hour: rate.max(0.0),
         });
     }
+    // The draw is the play's: what came before the newest sample taken asleep (light sleep: the screen off) is not.
+    let awake = match gauge.sleep_tag.filter(|t| *t != 0) {
+        Some(tag) => &run[run.iter().rposition(|s| s.tag == tag).map_or(0, |i| i + 1)..],
+        None => run,
+    };
+    // Only a gauge that reports the battery's size (a known capacity) gets the time from the draw. The size its points
+    // stand for is then learned from the samples where they allow (the gauge's own scale, which is what the switch-off
+    // goes by; the Pocket 5 and Flip 2 report a 3,850 mAh design for a 5,000 mAh cell), else the reported one.
+    let plausible = |f: &f64| (*FULL_MAH.start() as f64..=*FULL_MAH.end() as f64).contains(f);
+    let size = gauge
+        .full_mah
+        .map(f64::from)
+        .filter(plausible)
+        .map(|reported| {
+            // A learned size far from the reported one is a flat stretch of the gauge, not the battery (Sol 01.12.2026:
+            // 18 % to 8 % at 423 mA and 3 points an hour taught 14,100 mAh for a 5,000 mAh battery, 8 h instead of 2.8 h).
+            let near = reported * LEARN_FACTOR.start()..=reported * LEARN_FACTOR.end();
+            mah_per_point(samples).map(|p| p * 100.0).filter(|l| near.contains(l)).unwrap_or(reported)
+        });
+    if let Some(full) = size {
+        if let Some((ma, over)) = draw_now(awake) {
+            // Down to the low-battery switch-off: what is below it is not play time.
+            let left = last.capacity.saturating_sub(crate::low_battery::CRITICAL_AT) as f64 / 100.0 * full;
+            return Some(Estimate::Left {
+                per_hour: (ma / full * 100.0) as f32,
+                secs: (left / ma * 3600.0) as u64,
+                over,
+                basis: Basis::Draw { ma: ma.round() as u32 },
+            });
+        }
+    }
     if span < MIN_SPAN || -change < MIN_DROP || -rate < MIN_RATE {
         return Some(Estimate::NotEnough { have: span });
+    }
+    // A slope over samples whose draw differs a lot from the draw now (a game started after the menus) says hours that
+    // no longer hold.
+    if let (Some((now_ma, _)), Some(then_ma)) = (draw_now(awake), draw_over(run)) {
+        let ratio = now_ma / then_ma;
+        if !(1.0 / MAX_DRAW_CHANGE..=MAX_DRAW_CHANGE).contains(&ratio) {
+            return Some(Estimate::Changed);
+        }
     }
     // The usable charge left and the rate it went at, through the curve; nothing when the curve knows too little.
     let by_curve = curve.filter(|c| c.usable(last.capacity).is_some()).and_then(|c| {
@@ -156,8 +254,67 @@ pub fn estimate_with(samples: &[Sample], now: u64, curve: Option<&crate::battery
         per_hour: -rate,
         secs: by_curve.unwrap_or((last.capacity as f32 / -rate * 3600.0) as u64),
         over: span,
-        curve: by_curve.is_some(),
+        basis: if by_curve.is_some() { Basis::Curve } else { Basis::Slope },
     })
+}
+
+/// The draw now in mA over a run on battery: the size of the current of its samples from the last [`DRAW_LOOK`], each
+/// weighted by `exp(-age / DRAW_TAU)` (an exponential moving average over the minute samples, each itself the middle of
+/// three reads: `battery_history::read_steady`), and the seconds it covers. None when the run is shorter than
+/// [`DRAW_MIN_SPAN`], has fewer than [`DRAW_MIN_SAMPLES`] samples with a current, or the average is no plausible draw.
+pub fn draw_now(run: &[Sample]) -> Option<(f64, u64)> {
+    let last = run.last()?;
+    if last.plugged() || last.t - run[0].t < DRAW_MIN_SPAN {
+        return None;
+    }
+    // Each reading on its own must be a draw (one garbage reading of 99 A doesn't make a 4 A average), and the newest
+    // must be recent: older readings don't stand for a gauge that stopped reporting.
+    let recent: Vec<&Sample> = run.iter().filter(|s| s.t + DRAW_LOOK >= last.t && DRAW_MA.contains(&(s.ma.unsigned_abs() as f64))).collect();
+    if recent.len() < DRAW_MIN_SAMPLES || recent.last().is_some_and(|s| last.t - s.t > DRAW_FRESH) {
+        return None;
+    }
+    let (mut sw, mut sy) = (0.0, 0.0);
+    for s in &recent {
+        let w = (-((last.t - s.t) as f64) / DRAW_TAU).exp();
+        sw += w;
+        sy += w * s.ma.unsigned_abs() as f64;
+    }
+    let ma = sy / sw;
+    Some((ma, last.t - recent[0].t))
+}
+
+/// The draw over the slope's samples, weighted as the slope weighs them; None unless at least half of them carry a
+/// plausible current.
+fn draw_over(run: &[Sample]) -> Option<f64> {
+    let last = run.last()?.t as f64;
+    let ok = |s: &&Sample| DRAW_MA.contains(&(s.ma.unsigned_abs() as f64));
+    let with = run.iter().filter(ok).count();
+    if with < DRAW_MIN_SAMPLES || with * 2 < run.len() {
+        return None;
+    }
+    let (mut sw, mut sy) = (0.0, 0.0);
+    for s in run.iter().filter(ok) {
+        let w = 0.5f64.powf((last - s.t as f64) / HALF_LIFE);
+        sw += w;
+        sy += w * s.ma.unsigned_abs() as f64;
+    }
+    (sw > 0.0).then(|| sy / sw)
+}
+
+/// The charge one point of the gauge stood for, in mAh, over `samples`: the current drawn between neighbouring samples
+/// on battery (no gap, jump or charger between them, both with a plausible current) against the points they fell. None
+/// before the samples fell [`LEARN_DROP`] points that way: until then the gauge's own size stands in.
+pub fn mah_per_point(samples: &[Sample]) -> Option<f64> {
+    let ok = |s: &Sample| !s.plugged() && DRAW_MA.contains(&(s.ma.unsigned_abs() as f64));
+    let (mut mah, mut drop) = (0.0, 0i32);
+    for pair in samples.windows(2) {
+        let (a, b) = (&pair[0], &pair[1]);
+        if ok(a) && ok(b) && continuous(a, b) {
+            mah += (a.ma.unsigned_abs() + b.ma.unsigned_abs()) as f64 / 2.0 * (b.t - a.t) as f64 / 3600.0;
+            drop += a.capacity as i32 - b.capacity as i32;
+        }
+    }
+    (drop >= LEARN_DROP).then(|| mah / drop as f64)
 }
 
 /// What one system (or the menus) costs: points an hour while it ran on battery, the average draw in
@@ -366,6 +523,171 @@ mod tests {
         points.extend((0..100).map(|m| (-140 + m, (80 - m / 30) as u8, Some(SLEEP_TAG), false)));
         let tags: Vec<_> = draws(&naps(&points), NOW).into_iter().map(|d| d.tag).collect();
         assert_eq!(tags, vec![Some("gba".to_string())]);
+    }
+
+    /// A run of minute samples on battery: `(minutes, capacity at its start, points an hour, mA)` one after the other,
+    /// ending at `end`; `ma` as the gauge reports it (the RG556's is negative on battery, the Mini V2's positive).
+    fn draining(end: u64, parts: &[(u64, f32, f32, i32)]) -> Vec<Sample> {
+        let total: u64 = parts.iter().map(|p| p.0).sum();
+        let mut t = end - total * 60;
+        let mut v = Vec::new();
+        for &(minutes, start, per_hour, ma) in parts {
+            for m in 0..minutes {
+                let mut x = s(t, start - per_hour * m as f32 / 60.0, false);
+                x.ma = ma;
+                v.push(x);
+                t += 60;
+            }
+        }
+        let mut x = *v.last().unwrap();
+        x.t = end;
+        v.push(x);
+        v
+    }
+
+    fn g(full_mah: u32) -> Gauge {
+        Gauge { full_mah: Some(full_mah), sleep_tag: None }
+    }
+
+    fn hours(e: Option<Estimate>) -> f32 {
+        match e {
+            Some(Estimate::Left { secs, .. }) => secs as f32 / 3600.0,
+            other => panic!("expected Left, got {other:?}"),
+        }
+    }
+
+    /// Alex, 30.11.2026: the RG556 at 28 % in a PS2 game said "over 5 h" left; PS2 draws 800 to 900 mA from its
+    /// 5000 mAh, about an hour and a half. Two hours in the menus and asleep at a few points an hour, then ten minutes of
+    /// PS2: the slope of the percentage still saw the slow hours (the old code said 5 h 40 min). The draw of the last
+    /// minutes against the charge left says about 1 h 30 min; without the battery's size the slope is not shown at all
+    /// while the draw disagrees with it.
+    #[test]
+    fn the_rg556_in_a_ps2_game_at_28_percent_says_about_an_hour_and_a_half_never_5_h() {
+        let v = draining(NOW, &[(110, 36.0, 3.5, -322_000 / 1000), (10, 29.6, 17.0, -850)]);
+        assert_eq!(v.last().unwrap().capacity, 27, "{:?}", v.last());
+        let by_draw = hours(estimate_full(&v, NOW, None, g(5000)));
+        assert!((1.2..=1.8).contains(&by_draw), "{by_draw} h");
+        let Some(Estimate::Left { basis: Basis::Draw { ma }, .. }) = estimate_full(&v, NOW, None, g(5000)) else { unreachable!() };
+        assert!((800..=860).contains(&ma), "{ma} mA");
+        // The slope alone says the old hours; with the currents in the samples it is not shown.
+        let mut no_current = v.clone();
+        no_current.iter_mut().for_each(|x| x.ma = 0);
+        assert!(hours(estimate(&no_current, NOW)) > 4.0, "the slope's hours, the reason for the check");
+        assert_eq!(estimate(&v, NOW), Some(Estimate::Changed), "the draw tripled: no slope's hours");
+        assert_eq!(estimate_full(&v, NOW, None, Gauge::default()), Some(Estimate::Changed));
+    }
+
+    /// The draw follows a game within minutes: three minutes into it the time left has fallen most of the way.
+    #[test]
+    fn the_draw_follows_a_game_within_minutes() {
+        let menus = hours(estimate_full(&draining(NOW, &[(30, 60.0, 6.0, -320)]), NOW, None, g(5000)));
+        assert!((7.0..=10.0).contains(&menus), "{menus} h in the menus at 320 mA from 57 %");
+        let three = hours(estimate_full(&draining(NOW, &[(30, 60.0, 6.0, -320), (3, 57.0, 17.0, -850)]), NOW, None, g(5000)));
+        let ten = hours(estimate_full(&draining(NOW, &[(30, 60.0, 6.0, -320), (10, 57.0, 17.0, -850)]), NOW, None, g(5000)));
+        assert!(three < 4.5 && three < menus * 0.6, "{three} h three minutes into the game");
+        assert!((2.6..=3.6).contains(&ten), "{ten} h ten minutes into it (about 3.2 h at 850 mA)");
+    }
+
+    /// The Mini V2's gauge reads the current positive on battery: the same hours as the RG556's negative one.
+    #[test]
+    fn either_sign_of_current_is_draw_on_battery() {
+        let neg = hours(estimate_full(&draining(NOW, &[(20, 80.0, 20.0, -1200)]), NOW, None, g(3850)));
+        let pos = hours(estimate_full(&draining(NOW, &[(20, 80.0, 20.0, 1200)]), NOW, None, g(3850)));
+        assert_eq!(neg, pos);
+        // 74 % of 3850 mAh down to the switch-off at 2 %, at 1200 mA: about 2.3 h.
+        assert!((2.1..=2.5).contains(&pos), "{pos}");
+    }
+
+    /// A gauge without a usable current or size falls back to the slope; too little on battery says so.
+    #[test]
+    fn no_current_or_no_size_falls_back_to_the_slope() {
+        let steady = draining(NOW, &[(60, 80.0, 20.0, 0)]);
+        let slope = estimate(&steady, NOW);
+        assert!(matches!(slope, Some(Estimate::Left { basis: Basis::Slope, .. })), "{slope:?}");
+        assert_eq!(estimate_full(&steady, NOW, None, g(5000)), slope, "no current: the slope");
+        let garbage = draining(NOW, &[(60, 80.0, 20.0, 99_000)]);
+        assert!(matches!(estimate_full(&garbage, NOW, None, g(5000)), Some(Estimate::Left { basis: Basis::Slope, .. })), "99 A is no draw");
+        let tiny = draining(NOW, &[(60, 80.0, 20.0, 5)]);
+        assert!(matches!(estimate_full(&tiny, NOW, None, g(5000)), Some(Estimate::Left { basis: Basis::Slope, .. })), "5 mA is no draw");
+        let real = draining(NOW, &[(60, 80.0, 20.0, -700)]);
+        for size in [None, Some(0), Some(100), Some(1_000_000)] {
+            assert!(matches!(estimate_full(&real, NOW, None, Gauge { full_mah: size, sleep_tag: None }), Some(Estimate::Left { basis: Basis::Slope, .. })), "{size:?} mAh");
+        }
+        // Two minutes on battery: no draw yet, and no slope either.
+        let woke = draining(NOW, &[(2, 50.0, 20.0, -700)]);
+        assert_eq!(estimate_full(&woke, NOW, None, g(5000)), Some(Estimate::NotEnough { have: 120 }));
+        assert_eq!(estimate_full(&[], NOW, None, g(5000)), None);
+        // On the charger the current is no draw.
+        let charging = curve(NOW, 20, 40.0, 60.0, true);
+        assert!(matches!(estimate_full(&charging, NOW, None, g(5000)), Some(Estimate::Charging { .. })));
+    }
+
+    /// Sol review 01.12.2026: the Pocket 5 and Flip 2 report a 3,850 mAh design for a 5,000 mAh cell. Once the samples
+    /// fell ten points with a current, the size comes from them (the gauge's own scale), not from the design.
+    #[test]
+    fn the_size_a_point_stands_for_is_learned_from_the_samples() {
+        // Three hours at 850 mA falling 17 points an hour: 50 mAh a point, a 5,000 mAh battery.
+        let v = draining(NOW, &[(180, 90.0, 17.0, 850)]);
+        let per = mah_per_point(&v).expect("learned");
+        assert!((45.0..=56.0).contains(&per), "{per} mAh a point");
+        let learned = hours(estimate_full(&v, NOW, None, g(3850)));
+        let at = v.last().unwrap().capacity as f32;
+        assert!((learned - (at - 2.0) * 50.0 / 850.0).abs() < 0.3, "{learned} h at {at} %: the learned size, not the design's");
+        // A flat stretch of the gauge (Sol 01.12.2026: 10 points at 423 mA in over three hours, 141 mAh a point) teaches
+        // nothing: the reported size stands.
+        let flat = draining(NOW, &[(200, 18.0, 3.0, -423)]);
+        assert!(mah_per_point(&flat).unwrap() > 130.0);
+        let mut later = flat.clone();
+        later.extend(draining(NOW + 3600, &[(30, 50.0, 17.0, -850)]).into_iter().skip(1));
+        let h = hours(estimate_full(&later, NOW + 3600, None, g(5000)));
+        assert!(h < 3.0, "{h} h at 850 mA from about 46 %: the reported 5,000 mAh, not 14,100");
+        // Too few points yet: the gauge's size stands in.
+        assert_eq!(mah_per_point(&draining(NOW, &[(20, 60.0, 17.0, 850)])), None);
+    }
+
+    /// Sol review 01.12.2026: a quarter of an hour of light sleep at 60 mA, then one sample awake at 850 mA, said
+    /// "about 8 h" from a 285 mA average. The draw starts after the sleep: three minutes awake first.
+    #[test]
+    fn the_draw_now_leaves_out_the_sleep_before_it() {
+        const ASLEEP: u8 = 3;
+        let mut v = draining(NOW - 60, &[(15, 50.0, 1.0, -60)]);
+        v.iter_mut().for_each(|x| x.tag = ASLEEP);
+        let mut woke = s(NOW, 50.0, false);
+        woke.ma = -850;
+        v.push(woke);
+        let gauge = Gauge { full_mah: Some(5000), sleep_tag: Some(ASLEEP) };
+        assert!(!matches!(estimate_full(&v, NOW, None, gauge), Some(Estimate::Left { .. })), "{:?}", estimate_full(&v, NOW, None, gauge));
+        // Four minutes awake: the draw of those minutes alone.
+        for m in 1..=4 {
+            let mut x = s(NOW + m * 60, 50.0, false);
+            x.ma = -850;
+            v.push(x);
+        }
+        let Some(Estimate::Left { basis: Basis::Draw { ma }, .. }) = estimate_full(&v, NOW + 240, None, gauge) else { panic!() };
+        assert_eq!(ma, 850);
+    }
+
+    /// Sol review 01.12.2026: one garbage reading doesn't make the average, and a gauge that stopped reporting a current
+    /// isn't stood in for by its older readings.
+    #[test]
+    fn a_garbage_or_old_reading_is_no_draw_now() {
+        let mut v = draining(NOW, &[(15, 60.0, 6.0, -300)]);
+        let n = v.len();
+        v[n - 7].ma = -99_000;
+        let Some(Estimate::Left { basis: Basis::Draw { ma }, .. }) = estimate_full(&v, NOW, None, g(5000)) else { panic!() };
+        assert_eq!(ma, 300);
+        let v = draining(NOW, &[(30, 60.0, 6.0, -300), (10, 57.0, 6.0, 0)]);
+        assert!(!matches!(estimate_full(&v, NOW, None, g(5000)), Some(Estimate::Left { basis: Basis::Draw { .. }, .. })));
+    }
+
+    /// A steady drain whose current agrees with its slope keeps the slope (the check only stops a stale one).
+    #[test]
+    fn a_steady_slope_with_a_steady_current_is_shown() {
+        let v = draining(NOW, &[(60, 80.0, 20.0, -900)]);
+        assert!(matches!(estimate(&v, NOW), Some(Estimate::Left { basis: Basis::Slope, .. })), "{:?}", estimate(&v, NOW));
+        // A game that ended: the draw fell to a third, the slope's hours are too short now.
+        let v = draining(NOW, &[(60, 80.0, 20.0, -900), (8, 60.0, 6.0, -300)]);
+        assert_eq!(estimate(&v, NOW), Some(Estimate::Changed));
     }
 
     fn left(v: &[Sample]) -> (f32, u64, u64) {

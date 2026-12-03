@@ -706,6 +706,8 @@ This device doesn't report a battery.	Thiết bị này không báo thông tin p
 At the current rate: under 1% an hour, measured over the last {n} min.	Theo mức hiện tại: dưới 1% mỗi giờ, đo trong {n} phút qua.
 At the current rate: {n}% an hour, measured over the last {m} min.	Theo mức hiện tại: {n}% mỗi giờ, đo trong {m} phút qua.
 Based on how this battery drains, measured over the last {n} min.	Dựa trên mức tụt pin của máy, đo trong {n} phút qua.
+At the current draw of {n} mA, averaged over the last {m} min.	Theo dòng tiêu thụ hiện tại {n} mA, trung bình trong {m} phút qua.
+The draw just changed. The time left follows once it is steady.	Mức tiêu thụ vừa thay đổi. Thời gian còn lại sẽ hiện khi ổn định.
 Full in {t}	Đầy sau {t}
 On the charger, about {n}% an hour at the moment.	Đang cắm sạc, hiện khoảng {n}% mỗi giờ.
 Time until full needs a few more minutes on the charger.	Cần cắm sạc thêm vài phút để ước tính thời gian đầy.
@@ -755,17 +757,21 @@ Couldn't save slot {n}	Không lưu được ô {n}
 slot {n}	ô {n}
 the auto state	trạng thái tự động
 the state before the load	trạng thái trước khi tải
+the previous quit	lần thoát trước
 There is no {t}	Không có {t}
 There is no slot {n}	Không có ô {n}
 There is no auto state	Không có trạng thái tự động
 There is no state before the load	Không có trạng thái trước khi tải
+There is no previous quit	Không có lần thoát trước
 Slot {n} is empty	Ô {n} đang trống
 The auto state is empty	Trạng thái tự động đang trống
 The state before the load is empty	Trạng thái trước khi tải đang trống
+The previous quit is empty	Lần thoát trước đang trống
 The {t} is empty	{t} đang trống
 Loaded slot {n}	Đã tải ô {n}
 Loaded the auto state	Đã tải trạng thái tự động
 Loaded the state before the load	Đã tải trạng thái trước khi tải
+Loaded the previous quit	Đã tải lần thoát trước
 Loaded {t}	Đã tải {t}
 Couldn't load slot {n}: {s}	Không tải được ô {n}: {s}
 Couldn't load {t}: {s}	Không tải được {t}: {s}
@@ -1210,6 +1216,7 @@ can't write the heartbeat	không ghi được tín hiệu duy trì
 Sample game	Game mẫu
 Sample game {n}	Game mẫu {n}
 Sample series	Loạt game mẫu
+Sample console	Máy mẫu
 More like Sample game	Tương tự Game mẫu
 {s}, Short sessions	{s}, Phiên ngắn
 GBA · arcade racer, fast	GBA · đua xe arcade, tốc độ
@@ -2054,7 +2061,7 @@ PortMaster says	PortMaster thông báo
 # --- PortMaster
 Couldn't load the PortMaster catalogue. Check Wi-Fi.	Không tải được danh mục PortMaster. Hãy kiểm tra Wi-Fi.
 Couldn't prepare PortMaster.	Không thể chuẩn bị PortMaster.
-PortMaster reported an error	PortMaster báo lỗi
+PortMaster couldn't finish. Try again.	PortMaster không thể hoàn tất. Hãy thử lại.
 PortMaster finished, but the game is missing.	PortMaster đã chạy xong nhưng không thấy game.
 
 # --- Power menu
@@ -2230,6 +2237,7 @@ Scanning	Đang quét
 No networks found. Press X to scan again.	Không tìm thấy mạng nào. Bấm X để quét lại.
 Couldn't search for networks. Try again (X).	Không thể tìm mạng. Thử lại (X).
 Wi-Fi is off. Press A to turn it on.	Wi-Fi đang tắt. Bấm A để bật.
+Wi-Fi is off.	Wi-Fi đang tắt.
 Wi-Fi is off	Wi-Fi đang tắt
 Turn on	Bật
 Turning Wi-Fi on{s}	Đang bật Wi-Fi{s}
@@ -2411,6 +2419,9 @@ Where I quit · {t}	Chỗ vừa thoát · {t}
 Where I quit · none yet	Chỗ vừa thoát · chưa có
 Before load · {t}	Trước khi tải · {t}
 Before load · none	Trước khi tải · chưa có
+Previous quit	Lần thoát trước
+Previous quit · {t}	Lần thoát trước · {t}
+Previous quit · none	Lần thoát trước · chưa có
 Earlier	Lúc trước
 None yet	Chưa có
 Earlier · none yet · keeps a moment every 5 min of play	Lúc trước · chưa có · tự lưu một mốc sau mỗi 5 phút chơi
@@ -3144,6 +3155,8 @@ Measured the last time it ran: one thread at {n}% of a core while the rest of th
 under 1% an hour	dưới 1% mỗi giờ
 {n}% an hour	{n}% mỗi giờ
 About {n}% an hour	Khoảng {n}% mỗi giờ
+About {n}% an hour ({s} games)	Khoảng {n}% mỗi giờ (game {s})
+About {n}% an hour (all games)	Khoảng {n}% mỗi giờ (mọi game)
 Measuring this game…	Đang đo game này…
 {t} in this game	{t} trong game này
 
@@ -4690,6 +4703,13 @@ Settings › Look › Text size, Settings › Look › Motion	Cài đặt › Gi
 {s} held	Đang giữ {s}
 # --- Where was I? (the card over a moment continued after a long break)
 Console boot screen	Màn hình khởi động máy
+Cartridge mode	Chế độ băng game
+A games card with one game starts it at power on. Quit powers off.	Thẻ game chỉ có một game sẽ chạy game đó khi bật máy. Thoát là tắt máy.
+For the shelf, hold any button while it starts, or pick Shelf in the game's HOME menu.	Muốn về kệ game: giữ một nút bất kỳ khi máy khởi động, hoặc chọn Kệ game trong menu HOME của game.
+Save & power off	Lưu & tắt máy
+Quits to your shelf. Your handheld stays on.	Thoát về kệ game. Máy vẫn bật.
+Powers off. The next start continues from this moment.	Tắt máy. Lần khởi động sau sẽ tiếp tục từ chỗ này.
+Powers off. In-game saves are kept.	Tắt máy. Dữ liệu lưu trong game vẫn được giữ.
 A fresh start shows the console's own boot screen. Needs your BIOS file.	Khi khởi chạy từ đầu sẽ hiện màn hình khởi động gốc của hệ máy. Cần tệp BIOS của bạn.
 Plays classic console boot logos on GB, GBA, PS1, Dreamcast, Saturn, Mega-CD and PC Engine CD on fresh launches. Needs BIOS in roms/bios.	Hiện logo khởi động cổ điển trên GB, GBA, PS1, Dreamcast, Saturn, Mega-CD và PC Engine CD khi khởi chạy từ đầu. Cần tệp BIOS trong roms/bios.
 No boot screen: needs the original {s} in roms/bios	Không hiện màn hình khởi động: cần tệp {s} gốc trong roms/bios
@@ -4938,6 +4958,7 @@ Couldn't save this setting for next launch.	Không thể lưu cài đặt này c
 The emulator couldn't start this game.	Trình giả lập không thể khởi chạy game này.
 Nothing earlier yet: a moment is kept every 5 min of play.	Chưa có trạng thái lúc trước: cứ mỗi 5 phút chơi máy sẽ tự giữ lại một trạng thái.
 Couldn't move a save state back to the SD card. It's safe and will restore on next launch.	Không thể chuyển trạng thái lưu về lại thẻ SD. Dữ liệu vẫn an toàn và sẽ khôi phục ở lần chạy sau.
+The game seemed stuck, so your last Continue was kept.	Trò chơi có vẻ bị treo nên điểm Tiếp tục gần nhất được giữ lại.
 Load cancelled: couldn't back up current state. Game untouched.	Đã hủy tải: không thể sao lưu trạng thái hiện tại. Game không bị ảnh hưởng.
 RetroArch didn't confirm a new save. Check before quitting.	RetroArch chưa xác nhận bản lưu mới. Hãy kiểm tra trước khi thoát.
 Couldn't confirm that RetroArch received the load request and had a save to load.	Không thể xác nhận RetroArch đã nhận yêu cầu tải và có bản lưu để tải.
@@ -5454,6 +5475,7 @@ The turning, tilting floors of Super Mario Kart, F-Zero and Pilotwings. HD draws
 {n} systems on the SD card	{n} hệ máy trên thẻ SD
 1 system on the SD card	1 hệ máy trên thẻ SD
 Found on this device: {s}. They handle systems pocket-ui doesn't; changeable per system later.	Tìm thấy trên thiết bị này: {s}. Chúng chạy các hệ máy pocket-ui chưa hỗ trợ; có thể đổi theo từng hệ máy sau.
+{t} is set to {s}, which isn't installed. Change it on a game's Runs on page.	{t} đang đặt là {s}, nhưng ứng dụng này chưa được cài. Đổi trong trang "Chạy bằng" của một game.
 Saturn needs a BIOS: put saturn_bios.bin, sega_101.bin or mpr-17933.bin in ROMs/bios.	Saturn cần BIOS: đặt saturn_bios.bin, sega_101.bin hoặc mpr-17933.bin vào ROMs/bios.
 Saturn needs a BIOS: put saturn_bios.bin, sega_101.bin or mpr-17933.bin in a folder named bios beside your games.	Saturn cần BIOS: đặt saturn_bios.bin, sega_101.bin hoặc mpr-17933.bin vào thư mục tên bios cạnh game của bạn.
 Dreamcast plays without a BIOS. For better compatibility, put dc_boot.bin and dc_flash.bin in ROMs/bios.	Dreamcast chạy được mà không cần BIOS. Để tương thích tốt hơn, đặt dc_boot.bin và dc_flash.bin vào ROMs/bios.
@@ -5539,6 +5561,8 @@ From your RomM server	Từ máy chủ RomM của bạn
 Talking to RomM	Đang kết nối với RomM
 Talking to RomM{s}	Đang kết nối với RomM{s}
 How cozy should it be?	Bạn muốn ấm cúng cỡ nào?
+As now	Như hiện tại
+Every touch stays as you set it.	Mọi chi tiết giữ nguyên như bạn đã chỉnh.
 One choice for all the little touches. Each one stays in Settings › Look.	Một lựa chọn cho mọi chi tiết nhỏ. Từng mục vẫn chỉnh riêng được trong Cài đặt › Giao diện.
 Plain	Cơ bản
 Everything	Tất cả
@@ -6092,9 +6116,6 @@ By console	Theo máy
 By series	Theo dòng game
 A shelf for each console.	Mỗi máy một kệ.
 A shelf for each series, every console's games in release order.	Mỗi dòng game một kệ, game của mọi máy theo thứ tự phát hành.
-One of a kind	Game độc lập
-1 game that stands alone	1 game độc lập
-{n} games that stand alone	{n} game độc lập
 {t} · {s} · since {n}	{t} · {s} · từ {n}
 {s} · since {n}	{s} · từ {n}
 {n} games · {n2} to {n3}	{n} game · {n2} đến {n3}
@@ -6112,8 +6133,6 @@ Key games	Phần tiêu biểu
 On your Pocket	Có trên Pocket
 Your games of this series	Game của bạn trong dòng này
 Your games of this series, in release order.	Game của bạn trong dòng này, theo thứ tự phát hành.
-Games that are not part of a series, or the only one of theirs on your Pocket.	Game không thuộc dòng nào, hoặc là game duy nhất của dòng đó trên Pocket.
-No series found among your games yet. Games of one series join their own shelf once two of them are on your Pocket.	Chưa có dòng game nào trong số game của bạn. Game cùng dòng sẽ có kệ riêng khi Pocket có hai game trở lên.
 Facts: Wikipedia, written for pocket-ui	Thông tin: Wikipedia, viết cho pocket-ui
 
 # The series cards' stories (series_facts_data.rs, painted by series_page.rs)
@@ -6236,6 +6255,7 @@ Getting spines {n} of {m}	Đang tải gáy hộp {n}/{m}
 That's all for today. The rest comes tomorrow.	Hôm nay đến đây thôi. Phần còn lại sẽ tải vào ngày mai.
 ScreenScraper didn't hand out pictures just now. Try again later.	ScreenScraper hiện chưa cung cấp hình ảnh. Hãy thử lại sau.
 Spines: more tomorrow	Gáy hộp: mai tải tiếp
+ScreenScraper: sign-in failed	ScreenScraper: đăng nhập không thành công
 Hack	Hack
 More of the game at the sides, in 16:9. Patch: a fix made for the game, if it has one. Hack: every 3D game, but the sides can show gaps. Takes effect the next time the game starts.	Thêm phần hai bên của game, ở 16:9. Bản vá: bản sửa làm riêng cho game, nếu có. Hack: mọi game 3D, nhưng hai bên có thể có chỗ trống. Có hiệu lực từ lần chạy game tiếp theo.
 {s} didn't start: pocket-ui couldn't write to the device's storage. Make some room and try again.	{s} không thể khởi chạy: pocket-ui không ghi được vào bộ nhớ thiết bị. Hãy giải phóng dung lượng rồi thử lại.
@@ -6306,6 +6326,8 @@ Shape of the picture. Fullscreen fills the screen's width.	Hình dạng khung h�
 Frames per second on screen. With Rice some handhelds can't show it.	Số khung hình mỗi giây trên màn hình. Với Rice, một số máy cầm tay không hiển thị được.
 Software (default): most accurate, always at 1x. OpenGL: uses the GPU and allows higher resolutions.	Software (mặc định): chính xác nhất, luôn ở 1x. OpenGL: dùng GPU và cho phép độ phân giải cao hơn.
 OpenGL only: set Renderer above to OpenGL. Software always runs at 1x.	Chỉ với OpenGL: chọn OpenGL ở mục Trình kết xuất phía trên. Software luôn chạy ở 1x.
+Software only: OpenGL needs more memory than this device's 1 GB and can freeze it for minutes.	Chỉ Software: OpenGL cần nhiều bộ nhớ hơn 1 GB của máy này và có thể làm máy đứng hình vài phút.
+Software always runs at 1x. Higher resolutions need OpenGL, too heavy for 1 GB of memory.	Software luôn chạy ở 1x. Độ phân giải cao hơn cần OpenGL, quá nặng với 1 GB bộ nhớ.
 Rice (default): fastest and lightest. GLideN64: more accurate in most games and allows higher resolutions.	Rice (mặc định): nhanh và nhẹ nhất. GLideN64: chính xác hơn với hầu hết game và cho phép độ phân giải cao hơn.
 GLideN64 only (Video plugin above). Screen: matches this screen. 1x: the N64's own 240p; 2x and up are sharper.	Chỉ GLideN64 (Plugin video phía trên). Màn hình: theo màn hình này. 1x: 240p gốc của N64; từ 2x trở lên nét hơn.
 Flycast's widescreen hack: shows more on the sides in 3D games. On: 16:9. Super wide: fills the whole screen.	Mẹo màn hình rộng của Flycast: hiện thêm hai bên trong game 3D. Bật: 16:9. Siêu rộng: lấp đầy cả màn hình.
@@ -6342,3 +6364,22 @@ Anti-aliasing	Khử răng cưa
 Smooths the edges of 3D, as the DS does. Off costs less.	Làm mượt cạnh 3D như DS gốc. Tắt thì nhẹ hơn.
 When the game runs slow, DSperate skips drawing frames to keep its speed. Higher skips more.	Khi game chạy chậm, DSperate bỏ qua việc vẽ khung hình để giữ tốc độ. Cao hơn bỏ qua nhiều hơn.
 Sharp pixels, no uneven scaling. Letterbox: smaller, shows everything. Crop: larger, trims the edges.	Điểm ảnh sắc nét, không phóng không đều. Có viền: nhỏ hơn, thấy hết. Cắt: lớn hơn, cắt bớt mép.
+# The charge screen (src/app_charge.rs)
+Charged	Đã sạc đầy
+Not charging	Không sạc
+Battery level unknown	Không rõ mức pin
+Starting…	Đang khởi động…
+Hold Power to start	Giữ Nguồn để khởi động
+Legacy	Cổ điển
+With backgrounds	Cả hình nền
+Legacy (default): faster, fine for most games. New: more accurate 3D, harder to run.	Cổ điển (mặc định): nhanh hơn, ổn với hầu hết các game. Mới: 3D chính xác hơn, nặng hơn.
+Shows more of the 3D world at the sides on a wide screen. With backgrounds: the 2D backgrounds widen too. Menus and the HUD keep the arcade shape.	Trên màn hình rộng, hiện thêm thế giới 3D ở hai bên. Cả hình nền: hình nền 2D cũng rộng ra. Menu và chỉ số giữ tỉ lệ máy arcade.
+Fills the screen, stretching the picture. Off keeps the arcade's shape and lets Widescreen show more.	Lấp đầy màn hình, kéo giãn hình. Tắt giữ tỉ lệ máy arcade và để Màn hình rộng hiện nhiều hơn.
+The emulated arcade CPU. Auto: the speed ROCKNIX set for this game. Lower: runs faster on this handheld, some games then stutter. Higher: fewer slowdowns inside the game, needs more of this device's CPU.	CPU của máy arcade được giả lập. Tự động: tốc độ ROCKNIX đặt cho game này. Thấp hơn: chạy nhanh hơn trên máy cầm tay này, vài game sẽ giật. Cao hơn: game ít bị chậm hơn, cần nhiều CPU của máy hơn.
+
+# --- armGBA in Runs on: its own moments (src/armgba.rs), its line in the list (emu_choice::note)
+Your other saved moments of this game are for {s}: choose it in Runs on to load them. Your in-game save is shared.	Các khoảnh khắc đã lưu khác của game này dành cho {s}: chọn nó trong Chạy bằng để tải lại. Dữ liệu lưu trong game được dùng chung.
+Your other saved moments of this game are for another emulator: choose it in Runs on to load them. Your in-game save is shared.	Các khoảnh khắc đã lưu khác của game này dành cho một trình giả lập khác: chọn trình đó trong Chạy bằng để tải lại. Dữ liệu lưu trong game được dùng chung.
+pocket-ui's own host with armGBA: continues where you left off, eight save slots, Options and achievements. Saved moments stay with the emulator that made them; in-game saves are shared.	Trình chạy riêng của pocket-ui với armGBA: tiếp tục chỗ bạn dừng, tám ô lưu, Tùy chọn và thành tựu. Khoảnh khắc đã lưu gắn liền với trình giả lập đã tạo ra nó; dữ liệu lưu trong game được dùng chung.
+# --- armGBA on Android: Settings → Plays with (android/src/plays_with_page.rs)
+armGBA is an optional emulator for the Game Boys in pocket-ui's player. Saved moments stay with their emulator; in-game saves are shared.	armGBA là trình giả lập tùy chọn cho các máy Game Boy trong trình phát của pocket-ui. Khoảnh khắc đã lưu đi theo trình giả lập tương ứng; dữ liệu lưu trong game được dùng chung.

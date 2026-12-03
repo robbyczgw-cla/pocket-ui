@@ -199,7 +199,32 @@ pub fn pill_hints(c: &mut Canvas, text: &mut Text, hits: &mut HitMap, hints: &[(
     x0
 }
 
+thread_local! {
+    /// A notice is in front of the page being painted (`HintsHidden`): it owns A and B, so no bar promises them.
+    static HINTS_HIDDEN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// While it lives, every page's hint bar (`page_hints`, `pill_hints`, `footer`: all of them go through `paint_bar`)
+/// paints nothing and registers no key: a notice is in front and takes A and B (`App::paint`, docs/DESIGN.md
+/// "Messages"). The quick settings over it paint after it has gone.
+pub struct HintsHidden(bool);
+
+impl HintsHidden {
+    pub fn new(hidden: bool) -> HintsHidden {
+        HintsHidden(HINTS_HIDDEN.with(|h| h.replace(hidden)))
+    }
+}
+
+impl Drop for HintsHidden {
+    fn drop(&mut self) {
+        HINTS_HIDDEN.with(|h| h.set(self.0));
+    }
+}
+
 fn paint_bar(c: &mut Canvas, text: &mut Text, hints: &[(&str, &str)]) -> (i32, Vec<(Area, Button)>) {
+    if HINTS_HIDDEN.with(|h| h.get()) {
+        return (c.w - PAD, Vec::new());
+    }
     // One bar on every page: a wide page's factor (`type_scale::wide_page`, Settings at 1920x1080) doesn't grow it or its
     // letters, so it stands the same over the shelf and over Settings (it was 71 there and 62 on the shelf, 18.11.2026).
     let _one = type_scale::panel(1.0);

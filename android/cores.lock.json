@@ -501,6 +501,31 @@
           "sha256": "3048c0c92d82814bb837a597f3f95136737f8a7873eb072d812f5fc9e7fc75d4"
         }
       ]
+    },
+    {
+      "id": "armgba",
+      "systems": [
+        "gba",
+        "gb",
+        "gbc"
+      ],
+      "source": "https://github.com/MagnominusGit/armGBA",
+      "revision": "a70182ade0ff4e8eef3f0c987627739e0aa12401",
+      "licence": "GPL-2.0-or-later AND MPL-2.0 AND MIT",
+      "evidence": [
+        "LICENSE",
+        "LICENSES/MPL-2.0.txt",
+        "LICENSES/SameBoy.txt",
+        "libretro/megaduck/LICENSE"
+      ],
+      "builder": "cmake",
+      "target": "armgba_libretro",
+      "binary": "armgba_libretro_android.so",
+      "options": [
+        "ARMGBA_JIT=ON",
+        "ARMGBA_SDL=OFF"
+      ],
+      "submodules": []
     }
   ]
 }

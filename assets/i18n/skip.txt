@@ -105,6 +105,10 @@ page transition
 set show_fps {s}
 Nintendo GameCube
 
+# src/app_charge.rs: the shutdown log's reason and the window's title (never painted: fullscreen, no title bar)
+charge screen unplugged
+pocket-ui (charging)
+
 # src/app_rescue.rs
 systemctl poweroff
 rescue PowerOff
@@ -409,6 +413,7 @@ the system list can't be read
 player {s}: {s} (device {s})
 load {s}: {s}
 {s} could not load {s}
+{s} could not load {s}: the file is blank
 
 # src/logs.rs
 {s} up={s}s temp={s} gpu={s} {s} fan={s} bat={s}
@@ -459,6 +464,16 @@ buffer is {s}x{s}, the canvas {s}x{s}
 buffer without a pixel size
 misaligned buffer
 
+# src/cartridge.rs (log lines)
+cartridge mode is off
+pocket-ui was started before in this boot
+a button was held at the start
+no games card with exactly one game
+the game ended with an error last time
+the game was still running when pocket-ui ended
+cartridge mode: starting {s}
+cartridge mode: the shelf, {s}
+cartridge mode: the shelf, no game
 # src/on_start.rs
 On start is Home
 the first-start setup runs
@@ -1384,6 +1399,7 @@ zone: {s}
 zone: search
 retiring an older moment
 battery note
+previous quit
 Khartum
 Jartum
 Tunis
@@ -2413,3 +2429,45 @@ could not sync save history folder: {s}
 could not finalize restore journal: {s}
 iShowStatusFlags
 CPUSpeed
+; pocket-ui: each game's Options, rewritten before every start (change them in pocket-ui)
+; pocket-ui: end
+New3DEngine = {s}
+WideScreen = {s}
+WideBackground = {s}
+Stretch = {s}
+Global
+[ {s} ]
+[ Global ]
+PowerPCFrequency = {s}
+# src/ports.rs: words matched in harbourmaster's and curl's output to tell a timeout or a log line (never shown)
+Exit
+Interrupt
+Warning
+max retries exceeded
+connection refused
+connection reset
+connection aborted
+name or service not known
+temporary failure in name resolution
+network is unreachable
+could not resolve host
+failed to establish a new connection
+exit code
+exit status
+exited with
+runtime status
+runtime ensure
+runtime remove-runtime
+runtime space
+catalogue download (curl)
+harbourmaster {s}
+signal {s}
+exit unknown
+ports: {s} failed: {s}
+ports:   {s}| {s}
+Error
+Exception
+series {s}
+console {s}
+all off
+OPHFlagHack

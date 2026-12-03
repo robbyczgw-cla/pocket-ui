@@ -287,8 +287,10 @@ pub fn app_only_systems() -> impl Iterator<Item = &'static str> {
 }
 
 /// For each system with games (`found`, in its order) that only an app plays, the first installed app that takes it,
-/// unless a choice for that system is made (and its app still installed). A system without games is offered nothing: the
-/// first start talks about what is there (the Mini V2 offered RetroArch twice for systems it had no game of, 18.11.).
+/// unless a choice for that system is made: a choice is kept even while its app isn't installed (the owner, 02.12.2026:
+/// Continue on the first start, run again, never replaces what is set; `missing_choices` says so instead). A system
+/// without games is offered nothing: the first start talks about what is there (the Mini V2 offered RetroArch twice for
+/// systems it had no game of, 18.11.).
 pub fn app_offers(phone: &Phone, plays_with: &BTreeMap<String, String>, found: &[&str]) -> Vec<AppOffer> {
     found
         .iter()
@@ -296,8 +298,23 @@ pub fn app_offers(phone: &Phone, plays_with: &BTreeMap<String, String>, found: &
         .filter_map(|&system| {
             let system = crate::document_library::SYSTEM_IDS.into_iter().find(|id| *id == system)?;
             let apps = phone.apps_for(system);
-            let chosen = plays_with.get(system).is_some_and(|p| apps.iter().any(|a| &a.package == p));
+            let chosen = plays_with.contains_key(system);
             (!chosen).then(|| apps.first().map(|app| AppOffer { system, app: app.clone() })).flatten()
+        })
+        .collect()
+}
+
+/// The systems with games (`found`) whose chosen app (`plays_with`) isn't installed: (system, its line for "Your games").
+/// The choice stays as it is; its games start in another app meanwhile (`Phone::way`).
+pub fn missing_choices(phone: &Phone, plays_with: &BTreeMap<String, String>, found: &[&str]) -> Vec<(&'static str, String)> {
+    found
+        .iter()
+        .filter_map(|&system| {
+            let system = crate::document_library::SYSTEM_IDS.into_iter().find(|id| *id == system)?;
+            // A built-in core chosen (`own`, armGBA, the DS's two cores) is no app to install (Sol 02.12.2026).
+            let package = plays_with.get(system).filter(|p| !crate::play_route::own_choice(p))?;
+            let installed = phone.apps_for(system).iter().any(|a| &a.package == package);
+            (!installed).then(|| (system, format!("{} is set to {}, which isn't installed. Change it on a game's Runs on page.", crate::document_library::system_name(system), package)))
         })
         .collect()
 }
@@ -652,9 +669,23 @@ mod tests {
         assert_eq!(plays.get("gamecube").map(String::as_str), Some("org.dolphinemu.dolphinemu"));
         assert!(!take_offers(&mut plays, &offers));
         assert!(app_offers(&p, &plays, &["3ds", "ps2", "gamecube"]).is_empty());
-        // A choice whose app is gone from the device is no choice: the installed one is offered.
+        assert!(missing_choices(&p, &plays, &["3ds", "ps2", "gamecube"]).is_empty(), "every chosen app is installed");
+        // A choice whose app is gone from the device stays (the owner, 02.12.2026: Continue on the first start, run again,
+        // never replaces what is set): nothing is offered over it, and "Your games" names it as not installed.
         plays.insert("ps2".into(), "xyz.aethersx2.android".into());
-        assert_eq!(app_offers(&p, &plays, &["3ds", "ps2", "gamecube"]).iter().map(|o| o.system).collect::<Vec<_>>(), ["ps2"]);
+        assert!(app_offers(&p, &plays, &["3ds", "ps2", "gamecube"]).is_empty(), "the installed ARMSX2 is not offered over the choice");
+        assert_eq!(
+            missing_choices(&p, &plays, &["3ds", "ps2", "gamecube"]),
+            [("ps2", "PlayStation 2 is set to xyz.aethersx2.android, which isn't installed. Change it on a game's Runs on page.".to_string())]
+        );
+        assert!(missing_choices(&p, &plays, &["gamecube"]).is_empty(), "a system without games says nothing");
+        let mut own = Map::new();
+        own.insert("gba".to_string(), crate::armgba::OWN_CHOICE.to_string());
+        own.insert("nds".to_string(), "own:melondsds".to_string());
+        assert!(missing_choices(&p, &own, &["gba", "nds"]).is_empty(), "a built-in core chosen is no missing app");
+        let offers = app_offers(&p, &plays, &["ps2"]);
+        assert!(!take_offers(&mut plays, &offers), "Continue takes nothing over it");
+        assert_eq!(plays.get("ps2").map(String::as_str), Some("xyz.aethersx2.android"));
         // No apps at all: nothing to offer, nothing to name.
         assert!(app_offers(&Phone::default(), &Map::new(), &["ps2"]).is_empty());
         assert!(other_apps(&Phone::default()).is_empty());

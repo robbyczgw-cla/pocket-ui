@@ -12,7 +12,7 @@ are not yet feature-parity claims.
 
 `PlayerActivity` is in the same APK, in a private `:player` process with its own `pocket_core_android` library. It
 does not link the winit launcher; its dependency graph is audited independently for GPL-compatible cores. Android owns an EGL/GLES 3 `GLSurfaceView`; its GL thread owns the existing
-`libretro::Core`, core options, SRAM/RTC writer and save/resume logic. The pinned small bundle contains mGBA for GB/GBC/GBA, Nestopia for NES, bsnes for SNES, Gearsystem for SMS/GG, ClownMDEmu for Mega Drive cartridges, Beetle WonderSwan, Stella for Atari 2600, optional Gambatte for GB/GBC, Beetle PCE Fast, Beetle NGP, Handy and PCSX ReARMed for PlayStation ([PlayStation](#playstation)). The internal test bundle also includes PPSSPP, melonDS DS and Mupen64Plus-Next (see `android/CORE-LICENCES.md` for dependency licence choices and the public-release review).
+`libretro::Core`, core options, SRAM/RTC writer and save/resume logic. The pinned small bundle contains mGBA for GB/GBC/GBA, Nestopia for NES, bsnes for SNES, Gearsystem for SMS/GG, ClownMDEmu for Mega Drive cartridges, Beetle WonderSwan, Stella for Atari 2600, optional Gambatte for GB/GBC, Beetle PCE Fast, Beetle NGP, Handy and PCSX ReARMed for PlayStation ([PlayStation](#playstation)), and armGBA for GB/GBC/GBA as a choice beside mGBA and Gambatte (never the default; its own moments in `states/<key>/.cores/armgba/`, its options in `core-options/<system>-armgba.json`, the in-game save shared; Runs on or Settings → Plays with, `play_route::named_own_core`). The internal test bundle also includes PPSSPP, melonDS DS and Mupen64Plus-Next (see `android/CORE-LICENCES.md` for dependency licence choices and the public-release review).
 Other systems currently use external intents. The package list is `android/cores.lock.json`; it is also the launcher's internal routing table. No BIOS or game ROM is included. See
 [core package evidence](../android/CORE-LICENCES.md) for licences, immutable source and corresponding-source archives.
 The software core's native framebuffer is a small GLES texture; touch controls are a cached overlay. A bounded
@@ -529,6 +529,8 @@ release) can follow it. Nothing here publishes anything: the release itself need
    corresponding-source archive of every core, with `manifest.json`) and `pocket-ui-android-licences.txt`. The asset names do not change from
    release to release. versionName is `X.Y.Z-android.N`, versionCode `X*1000000 + Y*10000 + Z*100 + N`; a second build of the same version
    needs `--build N+1`. The manifest in the private tree is bumped to what was released in the commit after the release.
+   A prebuilt core cache (`ANDROID_CORE_CACHE`) must match `android/cores.lock.json`; at the end `scripts/package-complete.py android
+   --lock android/cores.lock.json` fails when a core the lock pins (Runs on offers it) is not in the APK.
 3. `scripts/android/release-check.sh DIR/pocket-ui-android.apk --sources <tree>/android/build/cores/corresponding-source --previous-code <last published versionCode>`
    from the private tree on the same host. It checks the signature (the signer's certificate must be the release key, fingerprint in
    `android/release-cert.sha256`), package and version, minSdk 26 and arm64-v8a only, the size (90 MB, a limit of our own: every core is in the APK since 0.5.x, about 60 MB in all; IzzyOnDroid's 30 MB line needs their size exception), that every core of `android/cores.lock.json` is packed and none offered as a download (`--lock`), the 16 KB

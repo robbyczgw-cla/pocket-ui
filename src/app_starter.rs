@@ -612,7 +612,40 @@ impl App {
         let top = pocket_ui::kit::header_bottom(c.h) + 12;
         let rows = self.starter.rows();
         let sel = self.starter.sel.min(rows.len().saturating_sub(1));
-        let visible = ((pocket_ui::kit::hint_bar_top(c.h) - top - 160) / row_h()).max(1) as usize;
+        // Under the list: progress, what the last job said, or what the selected game is. Worked out before the rows: a
+        // footer whose lines need more room than the design's (`starter_footer_layout`) takes it from the list.
+        let mut bar: Option<f32> = None;
+        let lines: Vec<(String, u32)> = if let Some(text) = self.starter.busy_text() {
+            let b = self.starter.busy.as_ref();
+            bar = Some(b.map_or(0.0, |b| if b.total > 0 { (b.done as f32 / b.total as f32).clamp(0.0, 1.0) } else { 0.0 }));
+            vec![(text, pal().chalk)]
+        } else if let Some((m, err)) = self.starter.message.clone() {
+            vec![(m, if err { pal().alert } else { pal().chalk })]
+        } else if pocket_ui::device::darkos_port() {
+            // The dArkOS port can't write into the games folders: the page says so at once, not after a write error.
+            vec![(starter::NOT_IN_DARKOS.to_string(), pal().chalk)]
+        } else if !self.starter.scanned {
+            vec![("Looking at your games folder…".to_string(), pal().dust)]
+        } else {
+            match rows.get(sel) {
+                _ if rows.len() == 1 => vec![("No matching systems on this Pocket for the starter pack.".to_string(), pal().chalk)],
+                Some(Row::Game(g)) => {
+                    vec![(g.description.clone(), pal().chalk), (format!("By {} · {}", g.author, g.license_short), pal().dust)]
+                }
+                // No Wi-Fi chip: A says `NEEDS_NETWORK` (`starter::Failure::Offline`), so the page says it first.
+                _ => vec![(pocket_ui::device::wifi_or(
+                    "Free homebrew shared by their creators. Downloads over Wi-Fi, only when you press A.",
+                    "Free homebrew shared by their creators. Needs a network; this handheld has no Wi-Fi.",
+                ).to_string(), pal().chalk)],
+            }
+        };
+        let (footer, step, footer_y) = self.starter_footer_layout(c, &lines);
+        // The rows end 160 over the hint bar; where the footer's lines stand further apart than the design's 40, they end
+        // above its first line too (the design's own layouts don't move).
+        let rows_end = pocket_ui::kit::hint_bar_top(c.h) - 160;
+        let rows_end = if step > 40 { rows_end.min(footer_y - pocket_ui::type_scale::px(NU_SMALL) as i32 - 8) } else { rows_end };
+        let visible = (rows_end - top) / row_h();
+        let visible = visible.max(1) as usize;
         let first = crate::window_start(sel, visible, rows.len());
         let missing = self.starter.missing();
         let (busy_id, busy_pct) = match &self.starter.busy {
@@ -643,35 +676,16 @@ impl App {
         }
         self.hits.list(sel, rows.len(), 0.0, row_h() as f32);
 
-        // Under the list: progress, what the last job said, or what the selected game is.
-        let lines: Vec<(String, u32)> = if let Some(text) = self.starter.busy_text() {
+        if let Some(frac) = bar {
             let (w, by) = (c.w - 2 * NU_PAD - 2 * NU_BTN_PAD, pocket_ui::kit::hint_bar_top(c.h) - 110);
-            let b = self.starter.busy.as_ref();
-            let frac = b.map_or(0.0, |b| if b.total > 0 { (b.done as f32 / b.total as f32).clamp(0.0, 1.0) } else { 0.0 });
             pocket_ui::retro::pill(c, NU_PAD + NU_BTN_PAD, by, w, 12, 6, pal().keycap);
             pocket_ui::retro::pill(c, NU_PAD + NU_BTN_PAD, by, ((w as f32 * frac) as i32).max(12), 12, 6, pal().label);
-            vec![(text, pal().chalk)]
-        } else if let Some((m, err)) = self.starter.message.clone() {
-            vec![(m, if err { pal().alert } else { pal().chalk })]
-        } else if pocket_ui::device::darkos_port() {
-            // The dArkOS port can't write into the games folders: the page says so at once, not after a write error.
-            vec![(starter::NOT_IN_DARKOS.to_string(), pal().chalk)]
-        } else if !self.starter.scanned {
-            vec![("Looking at your games folder…".to_string(), pal().dust)]
-        } else {
-            match rows.get(sel) {
-                _ if rows.len() == 1 => vec![("No matching systems on this Pocket for the starter pack.".to_string(), pal().chalk)],
-                Some(Row::Game(g)) => {
-                    vec![(g.description.clone(), pal().chalk), (format!("By {} · {}", g.author, g.license_short), pal().dust)]
-                }
-                // No Wi-Fi chip: A says `NEEDS_NETWORK` (`starter::Failure::Offline`), so the page says it first.
-                _ => vec![(pocket_ui::device::wifi_or(
-                    "Free homebrew shared by their creators. Downloads over Wi-Fi, only when you press A.",
-                    "Free homebrew shared by their creators. Needs a network; this handheld has no Wi-Fi.",
-                ).to_string(), pal().chalk)],
-            }
-        };
-        self.starter_footer(c, &lines);
+        }
+        let mut y = footer_y;
+        for (line, colour) in &footer {
+            self.text.draw(c, Face::Body, NU_SMALL, NU_PAD + NU_BTN_PAD, y, *colour, line);
+            y += step;
+        }
         // The dArkOS port adds no game (`starter::NOT_IN_DARKOS`): A offers nothing there.
         let hint: &[(&str, &str)] = if self.starter.busy.is_some() || pocket_ui::device::darkos_port() {
             &[("B", "Back")]
@@ -686,8 +700,10 @@ impl App {
         self.nu_hints(c, hint);
     }
 
-    /// Wrapped lines, left aligned with the rows' names like every page's explanation, ending just above the hint bar.
-    fn starter_footer(&mut self, c: &mut Canvas, lines: &[(String, u32)]) {
+    /// Wrapped lines, left aligned with the rows' names like every page's explanation, ending just above the hint bar:
+    /// the lines, their step and the first one's baseline. 40 apart, more where the lines' letters would meet
+    /// (`Text::line_step`: Vietnamese marks on the square's page at Large text).
+    fn starter_footer_layout(&mut self, c: &Canvas, lines: &[(String, u32)]) -> (Vec<(String, u32)>, i32, i32) {
         let max_w = c.w - 2 * NU_PAD - 2 * NU_BTN_PAD;
         let mut all: Vec<(String, u32)> = Vec::new();
         for (text, colour) in lines {
@@ -695,11 +711,10 @@ impl App {
                 all.push((l, *colour));
             }
         }
-        let mut y = pocket_ui::kit::hint_bar_top(c.h) - 30 - 40 * (all.len() as i32 - 1).max(0);
-        for (line, colour) in &all {
-            self.text.draw(c, Face::Body, NU_SMALL, NU_PAD + NU_BTN_PAD, y, *colour, line);
-            y += 40;
-        }
+        let shown: Vec<String> = all.iter().map(|(l, _)| self.text.translated(l).to_string()).collect();
+        let step = self.text.line_step(Face::Body, NU_SMALL, &shown, 40);
+        let y = pocket_ui::kit::hint_bar_top(c.h) - 30 - step * (all.len() as i32 - 1).max(0);
+        (all, step, y)
     }
 
     /// `pocket-ui --snapshot starter[:<row>[:<state>]]`: the page with the folders under `data_dir/starter-roms` (or the

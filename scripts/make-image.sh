@@ -9,6 +9,7 @@
 #     --bin-dir      take pocket-ui, pocket-core and pocket-splash from DIR instead of building them (must answer --version V)
 #     --ds-core      portable ARM64 DSperate build, including notices and corresponding source
 #     --gba-core     pinned ARM64 gpSP build folder, including licence and corresponding source
+#     --armgba       pinned ARM64 armGBA build (scripts/build-armgba.sh), with licences and corresponding source; needed when pocket-ui offers it
 #     --source       where the notes say pocket-ui's source is (default: "the pocket-ui repository, commit <HEAD>");
 #                    for a public image the public repository and its tag or commit
 #     --release-url  the release page of the source tarball, for the notes and SOURCE-OFFER.txt
@@ -41,6 +42,7 @@ SYSTEM_FILE=
 VERSION=
 BIN_DIR=
 GBA_CORE_DIR=
+ARMGBA_DIR=
 DS_CORE_DIR=
 SOURCE=
 RELEASE_URL=
@@ -54,13 +56,14 @@ while [ $# -gt 0 ]; do
     --version) VERSION=$2; shift ;;
     --bin-dir) BIN_DIR=$2; shift ;;
     --gba-core) GBA_CORE_DIR=$2; shift ;;
+    --armgba) ARMGBA_DIR=$2; shift ;;
     --ds-core) DS_CORE_DIR=$2; shift ;;
     --source) SOURCE=$2; shift ;;
     --release-url) RELEASE_URL=$2; shift ;;
     --out) OUT=$2; shift ;;
     --keep-work) KEEP=1 ;;
     --no-check) CHECK=0 ;;
-    -h | --help) sed -n '2,22p' "$0"; exit 0 ;;
+    -h | --help) sed -n '2,23p' "$0"; exit 0 ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
   shift
@@ -154,6 +157,11 @@ sh "$ROOT/scripts/check-binary-paths.sh" "$W/bin/pocket-ui" "$W/bin/pocket-core"
 [ -z "$DS_CORE_DIR" ] || python3 -I "$ROOT/scripts/dsperate-files.py" "$DS_CORE_DIR" "$W/bin/cores"
 if LC_ALL=C grep -a -q dsperate "$W/bin/pocket-ui"; then
   python3 -I "$ROOT/scripts/dsperate-files.py" --check "$W/bin/cores" || die "DSperate core, source and notices required: pass --ds-core BUILD_DIR"
+fi
+# armGBA (src/armgba.rs BUNDLED) beside the programs, as in the packages and the app update.
+[ -z "$ARMGBA_DIR" ] || sh "$ROOT/scripts/armgba-files.sh" "$ARMGBA_DIR" "$W/bin/cores"
+if LC_ALL=C grep -a -q 'cores/armgba_libretro.so' "$W/bin/pocket-ui"; then
+  sh "$ROOT/scripts/armgba-files.sh" --check "$W/bin/cores" || die "armGBA core, source and licences required: pass --armgba BUILD_DIR (scripts/build-armgba.sh)"
 fi
 
 say "notes and licences"

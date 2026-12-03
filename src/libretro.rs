@@ -831,8 +831,12 @@ pub struct Core {
     /// The core's own version string (`library_version`), for RetroAchievements' user agent.
     pub version: String,
     sram_path: PathBuf,
-    /// What is on disk, so unchanged saves aren't rewritten.
+    /// What is on disk, so unchanged saves aren't rewritten: the part the core's save covers (the whole file when it
+    /// is shorter than the core's save).
     sram_written: Vec<u8>,
+    /// The whole file as last read or handed to the card. A file longer than the core's save (another core's layout:
+    /// gpSP's 128 KB GBA saves beside mGBA's 32 KB) keeps everything past the core's size on every write (`on_disk`).
+    sram_file: Vec<u8>,
     /// When the battery save read at start was written (`resume` compares it with the state's time).
     sram_time: Option<SystemTime>,
     /// The battery save is on the card but couldn't be read (an input/output error): nothing is written over it
@@ -843,6 +847,7 @@ pub struct Core {
     /// The cartridge clock's file (`MEMORY_RTC`), and what is on disk: like `sram_path` and `sram_written`.
     rtc_path: PathBuf,
     rtc_written: Vec<u8>,
+    rtc_file: Vec<u8>,
     /// Writes the 10 s flushes off the game thread, and keeps what became of every write (`save_trouble`).
     saver: crate::save_writer::SaveWriter,
     /// Battery-save history (`save_history`): immutable pre-session SRAM+RTC snapshot and dedicated non-coalescing
@@ -1065,6 +1070,33 @@ impl Core {
                 size: game_data.len(),
                 meta: std::ptr::null(),
             };
+            // armGBA starts a blank file (zeros) and shows white forever; mGBA refuses it. Refuse it the same way
+            // (`armgba::is_blank`), from the bytes armGBA gets or the file it opens itself. An archive handed over as it
+            // is stays armGBA's to read.
+            if name == crate::armgba::LABEL && !no_game {
+                let whole_archive = archive.is_some() && !unpack && patches.is_empty();
+                let ends = if whole_archive || crate::archive::archive_type(&shown_path).is_some() && game_data.is_empty() {
+                    None
+                } else if !game_data.is_empty() {
+                    let n = game_data.len();
+                    Some((game_data[..n.min(crate::armgba::HEAD)].to_vec(), game_data[n.saturating_sub(crate::armgba::TAIL)..].to_vec()))
+                } else {
+                    use std::io::{Read, Seek, SeekFrom};
+                    let read = || -> std::io::Result<(Vec<u8>, Vec<u8>)> {
+                        let mut f = std::fs::File::open(&shown_path)?;
+                        let (mut head, mut tail) = (Vec::new(), Vec::new());
+                        (&mut f).take(crate::armgba::HEAD as u64).read_to_end(&mut head)?;
+                        let size = f.metadata()?.len();
+                        f.seek(SeekFrom::Start(size.saturating_sub(crate::armgba::TAIL as u64)))?;
+                        f.take(crate::armgba::TAIL as u64).read_to_end(&mut tail)?;
+                        Ok((head, tail))
+                    };
+                    Some(read().map_err(|e| e.to_string())?)
+                };
+                if ends.is_some_and(|(head, tail)| crate::armgba::is_blank(&head, &tail)) {
+                    return Err(format!("{name} could not load {}: the file is blank", rom.display()));
+                }
+            }
             let load_game: Symbol<unsafe extern "C" fn(*const GameInfo) -> bool> = lib.get(b"retro_load_game").map_err(|e| e.to_string())?;
             if !load_game(if no_game { std::ptr::null() } else { &game }) {
                 let why = SHARED.with_borrow(|s| s.last_error.clone());
@@ -1087,11 +1119,13 @@ impl Core {
                 version,
                 sram_path: save_dir.join(format!("{stem}.srm")),
                 sram_written: Vec::new(),
+                sram_file: Vec::new(),
                 sram_time: None,
                 sram_unreadable: false,
                 saves_blocked: false,
                 rtc_path: save_dir.join(format!("{stem}.rtc")),
                 rtc_written: Vec::new(),
+                rtc_file: Vec::new(),
                 saver: crate::save_writer::SaveWriter::new(),
                 history_root: if cfg!(target_os = "android") { None } else { Some(crate::save_history::default_root()) },
                 history_save_root: crate::save_history::default_save_root(),
@@ -1130,18 +1164,35 @@ impl Core {
 
     fn read_sram(&mut self) {
         self.sram_unreadable = false;
-        let Some(mem) = memory_of(&mut self.lib, MEMORY_SAVE_RAM) else { return };
+        let mem = memory_of(&mut self.lib, MEMORY_SAVE_RAM);
         match std::fs::read(&self.sram_path) {
+            // A core that shows its battery save only later (after the first frames): the file is still kept whole
+            // (`on_disk`) and in the older saves before the first write, and an unreadable one is not written over.
+            Ok(saved) if mem.is_none() => {
+                if !self.history_pre_captured && !saved.is_empty() {
+                    self.initial_sram = Some(saved.clone());
+                }
+                self.sram_file = saved;
+            }
             Ok(saved) => {
+                let mem = mem.expect("checked above");
                 let n = mem.len().min(saved.len());
                 mem[..n].copy_from_slice(&saved[..n]);
                 if !self.history_pre_captured && !saved.is_empty() {
                     self.initial_sram = Some(saved.clone());
                 }
-                self.sram_written = saved;
+                self.sram_written = saved[..n].to_vec();
+                self.sram_file = saved;
                 self.sram_time = std::fs::metadata(&self.sram_path).and_then(|m| m.modified()).ok();
             }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            // No file under this extension yet (`use_save_extension`): the save read before carries over and is
+            // written there, at the core's size, at the first flush, as when it was compared whole.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                if self.sram_file.len() > self.sram_written.len() {
+                    self.sram_written.clear();
+                    self.sram_file.clear();
+                }
+            }
             // The save is there and the card wouldn't hand it over (an input/output error: a failing card reads a worn sector
             // wrong and still writes a new one fine). The game runs without it, and nothing is written over it, or the next
             // flush would replace the player's save with the game's empty one (save-safety review 2026-11-06).
@@ -1161,16 +1212,18 @@ impl Core {
             if !self.history_pre_captured && !saved.is_empty() {
                 self.initial_rtc = Some(saved.clone());
             }
-            self.rtc_written = saved;
+            self.rtc_written = saved[..saved.len().min(mem.len())].to_vec();
+            self.rtc_file = saved;
         }
     }
 
-    /// Whether the game's battery save in memory differs from the one on disk: in the length both have, or by
-    /// anything but padding (0x00, 0xFF) in a file longer than the core's save (writing the memory would cut that off).
+    /// Whether the game's battery save in memory differs from the one on disk, in the length both have. A file longer
+    /// than the core's save keeps its tail on every write (`on_disk`), so the tail can't make them differ.
+    /// The whole file is compared, as far as the core's save reaches now (a core may show more of it after a load).
     fn sram_differs(&mut self) -> bool {
         memory_of(&mut self.lib, MEMORY_SAVE_RAM).is_some_and(|mem| {
-            let n = mem.len().min(self.sram_written.len());
-            mem[..n] != self.sram_written[..n] || self.sram_written[n..].iter().any(|b| *b != 0 && *b != 0xff)
+            let n = mem.len().min(self.sram_file.len());
+            mem[..n] != self.sram_file[..n]
         })
     }
 
@@ -1246,12 +1299,12 @@ impl Core {
             if self.history_last_periodic.is_some_and(|t| t.elapsed() < cooldown) {
                 return;
             }
-            if self.sram_written.is_empty() {
+            if self.sram_written.is_empty() || self.sram_file.is_empty() {
                 return;
             }
             self.history_last_periodic = Some(std::time::Instant::now());
-            let rtc = (!self.rtc_written.is_empty()).then(|| self.rtc_written.clone());
-            (crate::save_history::Reason::Periodic, self.sram_written.clone(), rtc)
+            let rtc = (!self.rtc_file.is_empty()).then(|| self.rtc_file.clone());
+            (crate::save_history::Reason::Periodic, self.sram_file.clone(), rtc)
         };
         let rtc_path = rtc_bytes.as_ref().map(|_| self.rtc_path.clone());
         let job = crate::save_history::CaptureJob {
@@ -1302,13 +1355,14 @@ impl Core {
                 continue;
             }
             let bytes = mem.to_vec();
+            let file = on_disk(&bytes, if id == MEMORY_RTC { &self.rtc_file } else { &self.sram_file });
             self.capture_history_before_write();
             let path_owned = if id == MEMORY_RTC { self.rtc_path.clone() } else { self.sram_path.clone() };
-            if self.saver.write_now(&path_owned, &bytes).is_ok() {
+            if self.saver.write_now(&path_owned, &file).is_ok() {
                 if id == MEMORY_RTC {
-                    self.rtc_written = bytes;
+                    (self.rtc_written, self.rtc_file) = (bytes, file);
                 } else {
-                    self.sram_written = bytes;
+                    (self.sram_written, self.sram_file) = (bytes, file);
                 }
             }
         }
@@ -1338,13 +1392,14 @@ impl Core {
                 continue;
             }
             let bytes = mem.to_vec();
+            let file = on_disk(&bytes, if id == MEMORY_RTC { &self.rtc_file } else { &self.sram_file });
             self.capture_history_before_write();
             let path = if id == MEMORY_RTC { self.rtc_path.clone() } else { self.sram_path.clone() };
-            self.saver.submit(path, bytes.clone());
+            self.saver.submit(path, file.clone());
             if id == MEMORY_RTC {
-                self.rtc_written = bytes;
+                (self.rtc_written, self.rtc_file) = (bytes, file);
             } else {
-                self.sram_written = bytes;
+                (self.sram_written, self.sram_file) = (bytes, file);
             }
             changed |= id == MEMORY_SAVE_RAM;
         }
@@ -1649,6 +1704,12 @@ impl Core {
     /// copies successful resumes; Android preserves rejected states from this exact path for Load.
     pub fn resumed_from(&self) -> Option<&Path> {
         self.taken.as_ref().map(|(_, p)| p.as_path())
+    }
+
+    /// [`Core::resumed_from`] only when the state did load and stay (`Resumed`, `ResumedAgain`): a moment worth going back
+    /// to (Continue's freeze guard, `slots::untake`).
+    pub fn resumed_ok(&self) -> Option<&Path> {
+        self.taken.as_ref().filter(|(r, _)| matches!(r, Resume::Resumed | Resume::ResumedAgain)).map(|(_, p)| p.as_path())
     }
 
     /// Quit without saving (the pause menu's "Quit" with Continue where I quit off; the battery save is written as on
@@ -2045,6 +2106,18 @@ impl Drop for Core {
     }
 }
 
+/// The file a battery save (or cartridge clock) write puts on the card: the core's bytes, then everything an existing
+/// longer file holds past them, byte for byte. Another core may have written a bigger save of the same game (gpSP's
+/// 128 KB GBA save, 32 KB of game data plus padding, beside mGBA's 32 KB); a write never makes a save file shorter, so
+/// switching cores can't cut off what the other one keeps there. A shorter file grows to the core's size.
+fn on_disk(core: &[u8], file: &[u8]) -> Vec<u8> {
+    let mut out = core.to_vec();
+    if file.len() > core.len() {
+        out.extend_from_slice(&file[core.len()..]);
+    }
+    out
+}
+
 /// RETRO_DEVICE_ID_JOYPAD_* bit numbers.
 pub mod joypad {
     pub const B: u16 = 0;
@@ -2194,7 +2267,11 @@ mod resume_tests {
 #include <stdio.h>
 struct info { const char *name, *version, *exts; bool need_fullpath, block_extract; };
 struct av { unsigned bw, bh, mw, mh; float aspect; double fps, rate; };
-static unsigned char sram[64];
+/* The battery save's size: 64 unless built with -DSRAM_SIZE=n (32768: mGBA's GBA flash save). */
+#ifndef SRAM_SIZE
+#define SRAM_SIZE 64
+#endif
+static unsigned char sram[SRAM_SIZE];
 static unsigned char pos[16];
 /* The cartridge clock: none unless built with -DRTC_SIZE=n; -DRTC_PTR with size 0 hands out a pointer of size 0 (as
    mGBA does for a GBA game). */
@@ -2212,6 +2289,9 @@ void retro_init(void) { memset(sram, 0, sizeof sram); memset(pos, 0, sizeof pos)
 void retro_deinit(void) {}
 void retro_get_system_info(struct info *i) {
     memset(i, 0, sizeof *i); i->name = "stub"; i->need_fullpath = true;
+#ifdef LIB_NAME
+    i->name = LIB_NAME;
+#endif
 #ifdef CONTENT_EXTENSIONS
     i->exts = CONTENT_EXTENSIONS;
     i->need_fullpath = CONTENT_NEED_PATH;
@@ -2349,6 +2429,39 @@ bool retro_unserialize(const void *d, size_t n) {
     }
 
 
+    /// Android device check 01.12.2026: a GBA file of zeros gave a white picture forever on armGBA and "couldn't start"
+    /// on mGBA. armGBA (the stub under its name, which starts anything) now refuses a blank file the same way, by path and
+    /// by bytes; anything with content loads, and another core still gets every file.
+    #[test]
+    fn armgba_refuses_a_file_that_is_no_game_as_mgba_does() {
+        let _g = globals();
+        let mut gba = vec![0u8; 0x400];
+        gba[3] = 0xEA;
+        let mut gb = vec![0u8; 0x400];
+        gb[0x104..0x108].copy_from_slice(&[0xCE, 0xED, 0x66, 0x66]);
+        for (id, need_path) in [("armgba_path", 1), ("armgba_bytes", 0)] {
+            let flags = ["-DLIB_NAME=\"armGBA\"".to_string(), "-DCONTENT_EXTENSIONS=\"gba|gb|gbc|gba2|gb2|duck\"".to_string(),
+                format!("-DCONTENT_NEED_PATH={need_path}"), "-DCONTENT_BLOCK_EXTRACT=0".to_string()];
+            let g = Game::built(id, "srm", &flags.each_ref().map(String::as_str));
+            for (file, bytes, starts) in [("Zeros.gba", vec![0u8; 0x8000], false), ("Empty.gba", Vec::new(), false),
+                                          ("ZEROS.GB", vec![0u8; 0x8000], false), ("Erased.gbc", vec![0xFFu8; 0x8000], false),
+                                          ("Link.gba2", b"Game A.gba\nGame B.gba\n".to_vec(), true), ("Cart.duck", vec![1u8; 0x8000], true),
+                                          ("Game.gba", gba.clone(), true), ("Game.gb", gb.clone(), true), ("Xploder.gb", vec![7u8; 0x8000], true)] {
+                let rom = g.dir.join(file);
+                std::fs::write(&rom, &bytes).unwrap();
+                match Core::load(&g.core, &rom, &g.dir, &g.dir, &[]) {
+                    Ok(core) => { assert!(starts, "{id}: armGBA must not start {file}"); assert_eq!(core.name, "armGBA"); }
+                    Err(e) => { assert!(!starts, "{id}: {file} is a game: {e}"); assert!(e.contains("armGBA could not load"), "{e}"); }
+                }
+            }
+        }
+        // Not armGBA: the check is its own, every other core decides for itself.
+        let g = Game::built("other_core", "srm", &["-DCONTENT_EXTENSIONS=\"gba\"", "-DCONTENT_NEED_PATH=0", "-DCONTENT_BLOCK_EXTRACT=0"]);
+        let rom = g.dir.join("Zeros.gba");
+        std::fs::write(&rom, vec![0u8; 0x8000]).unwrap();
+        assert!(Core::load(&g.core, &rom, &g.dir, &g.dir, &[]).is_ok());
+    }
+
     #[test]
     fn archive_delivery_follows_the_core_system_info() {
         use ArchiveDelivery::*;
@@ -2363,6 +2476,7 @@ bool retro_unserialize(const void *d, size_t n) {
         let _lock = globals();
         let profiles = [
             // The system list and alternate cores, with the system info from the shipped libraries.
+            ("armgba", "gba", "gba|bin|gb|gbc|gb2|gba2|duck|md0|md1|md2|md20s|md25s", 0, 0, RomBytes),
             ("beetle_ngp", "ngp", "ngp|ngc|ngpc|npc", 1, 0, Staged),
             ("beetle_pce_fast", "pce", "pce|cue|ccd|chd|toc|m3u", 1, 0, Staged),
             ("beetle_supergrafx", "sgx", "pce|sgx|cue|ccd|chd|toc|m3u", 1, 0, Staged),
@@ -2720,9 +2834,10 @@ with zipfile.ZipFile(sys.argv[1], 'w', zipfile.ZIP_DEFLATED) as z:
     }
 
     #[test]
-    fn a_longer_battery_save_is_compared_to_its_end() {
-        // Muse B1 rest: only the common length was compared, so a save that differed only past the core's length
-        // counted as the same.
+    fn a_longer_battery_save_differs_only_in_what_the_core_sees() {
+        // Muse B1 rest asked for SaveIsNewer when a save differed only past the core's length, because the next write
+        // cut that part off. Writes keep it now (`on_disk`), and the core never sees it: the state resumes, and the
+        // data past the core's length is still on the card after the exit.
         let _l = globals();
         let g = Game::new("longer", "srm");
         first_session(&g);
@@ -2731,6 +2846,17 @@ with zipfile.ZipFile(sys.argv[1], 'w', zipfile.ZIP_DEFLATED) as z:
         bytes.extend_from_slice(b"MORE SAVE DATA");
         std::fs::write(g.battery_save(), &bytes).unwrap();
         age(&g.battery_save(), 10);
+        let (mut core, r) = g.start();
+        assert_eq!(r, Resume::Resumed);
+        set_sram(&mut core, b"SAVE-B");
+        g.quit(core);
+        let disk = std::fs::read(g.battery_save()).unwrap();
+        assert_eq!((&disk[..6], &disk[64..]), (&b"SAVE-B"[..], &b"MORE SAVE DATA"[..]));
+        // Past the core's length differs, inside it too: the save on disk wins.
+        let mut bytes = b"SAVE-X".to_vec();
+        bytes.resize(64, 0);
+        bytes.extend_from_slice(b"OTHER DATA");
+        std::fs::write(g.battery_save(), &bytes).unwrap();
         let (_core, r) = g.start();
         assert_eq!(r, Resume::SaveIsNewer);
         // Padding past the end (0x00 or 0xFF) is no difference.
@@ -3544,6 +3670,132 @@ with zipfile.ZipFile(sys.argv[1], 'w', zipfile.ZIP_DEFLATED) as z:
             core.write_sram().unwrap();
             assert_eq!(g.saved(), on_card, "cut at {step}: the start never puts an older battery save back");
         }
+    }
+
+    /// A battery save file bigger than the core's: gpSP's 128 KB GBA save (Mario Golf: 32 KB of game data, then
+    /// padding) read by mGBA/armGBA with 32 KB. The first flush cut the file to 32 KB (device check 01.12.); with real
+    /// data in the tail (another core's layout or save type) switching cores lost it.
+    fn other_cores_save(len: usize) -> Vec<u8> {
+        (0..len).map(|i| (i * 7 + i / 251) as u8).collect()
+    }
+
+    #[test]
+    fn a_save_file_longer_than_the_cores_keeps_its_tail_byte_for_byte() {
+        let _l = globals();
+        let g = Game::built("keep-tail", "srm", &["-DSRAM_SIZE=32768"]);
+        let hist = g.dir.join("backup/pocket-ui-history");
+        let limits = crate::save_history::Limits { min_free_bytes: 0, periodic_cooldown_secs: 0, ..Default::default() };
+        let old = other_cores_save(128 << 10);
+        std::fs::write(g.battery_save(), &old).unwrap();
+        let (mut core, _) = g.start();
+        core.set_history_roots(hist.clone(), g.dir.to_path_buf(), limits);
+        assert_eq!(core.memory(MEMORY_SAVE_RAM).unwrap(), &old[..32 << 10], "the core reads the first 32 KB");
+        // Unchanged: nothing is written, the file stays as it is.
+        core.write_sram().unwrap();
+        assert_eq!(std::fs::read(g.battery_save()).unwrap(), old);
+        // The game saves: the background flush and the exit's write both keep the tail.
+        set_sram(&mut core, b"SAVE-B");
+        assert!(core.write_sram_in_background());
+        core.write_sram().unwrap();
+        core.wait_history();
+        let disk = std::fs::read(g.battery_save()).unwrap();
+        assert_eq!(disk.len(), 128 << 10, "the file never gets shorter");
+        assert_eq!(&disk[..6], b"SAVE-B");
+        assert_eq!(&disk[6..32 << 10], &old[6..32 << 10]);
+        assert_eq!(&disk[32 << 10..], &old[32 << 10..], "everything past the core's save is untouched");
+        set_sram(&mut core, b"SAVE-C");
+        g.quit(core);
+        let disk = std::fs::read(g.battery_save()).unwrap();
+        assert_eq!((&disk[..6], &disk[32 << 10..]), (&b"SAVE-C"[..], &old[32 << 10..]), "the exit's write too");
+        // The older saves keep the whole file from before the first write.
+        let entries = crate::save_history::list_entries(&hist, &g.dir, &g.battery_save());
+        let first = entries.iter().find(|e| e.reason == crate::save_history::Reason::BeforeOverwrite).expect("a copy before the first write");
+        let copy = std::fs::read(crate::save_history::game_dir(&hist, &g.dir, &g.battery_save()).join(&first.stored)).unwrap();
+        assert_eq!(copy, old, "the copy is the other core's whole file");
+        // The next start resumes (the tail is no difference) and reads the newer save.
+        let (mut core, r) = g.start();
+        assert_eq!(r, Resume::Resumed);
+        assert_eq!(sram(&mut core), "SAVE-C");
+        drop(core);
+        assert_eq!(std::fs::read(g.battery_save()).unwrap().len(), 128 << 10);
+    }
+
+    #[test]
+    fn a_save_file_as_long_or_shorter_than_the_cores_is_written_at_the_cores_size() {
+        let _l = globals();
+        for (name, len) in [("same-size", 32 << 10), ("shorter", 8 << 10)] {
+            let g = Game::built(name, "srm", &["-DSRAM_SIZE=32768"]);
+            let old = other_cores_save(len);
+            std::fs::write(g.battery_save(), &old).unwrap();
+            let (mut core, _) = g.start();
+            assert_eq!(&core.memory(MEMORY_SAVE_RAM).unwrap()[..len], &old[..], "{name}");
+            set_sram(&mut core, b"SAVE-B");
+            core.write_sram().unwrap();
+            let disk = std::fs::read(g.battery_save()).unwrap();
+            assert_eq!(disk.len(), 32 << 10, "{name}: the core's size");
+            assert_eq!(&disk[..6], b"SAVE-B", "{name}");
+            assert_eq!(&disk[6..len], &old[6..], "{name}: the rest of the old save stays");
+        }
+    }
+
+    #[test]
+    fn the_tail_survives_a_failed_background_write() {
+        // A full card fails the first flush; the retry (same bytes) still puts the tail back.
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let _l = globals();
+        let g = Game::new("keep-tail-after-failure", "srm");
+        let old = other_cores_save(256);
+        std::fs::write(g.battery_save(), &old).unwrap();
+        let (mut core, _) = g.start();
+        let full = std::sync::Arc::new(AtomicBool::new(true));
+        let f = full.clone();
+        core.saver = crate::save_writer::SaveWriter::with(move |p, b| {
+            if f.swap(false, Ordering::SeqCst) { Err(std::io::Error::other("card full")) } else { crate::fsutil::write_atomic(p, b) }
+        });
+        set_sram(&mut core, b"SAVE-B");
+        assert!(core.write_sram_in_background());
+        core.saver.wait();
+        assert_eq!(std::fs::read(g.battery_save()).unwrap(), old, "the failed write left the file as it was");
+        assert!(core.write_sram_in_background(), "tried again at the next flush");
+        core.saver.wait();
+        let disk = std::fs::read(g.battery_save()).unwrap();
+        assert_eq!((&disk[..6], &disk[64..]), (&b"SAVE-B"[..], &old[64..]));
+    }
+
+    #[test]
+    fn a_save_carried_over_to_a_new_extension_is_written_there_at_the_cores_size() {
+        // A `.srm` longer than the core's save and no `.sav` yet: the `.sav` appears at the first flush, as before.
+        let _l = globals();
+        let g = Game::new("carry-over", "sav");
+        let old = other_cores_save(256);
+        std::fs::write(g.dir.join("Game.srm"), &old).unwrap();
+        let (core, _) = g.start();
+        drop(core);
+        let sav = std::fs::read(g.battery_save()).unwrap();
+        assert_eq!(sav, &old[..64]);
+        assert_eq!(std::fs::read(g.dir.join("Game.srm")).unwrap(), old, "the .srm stays untouched");
+    }
+
+    #[test]
+    fn periodic_older_saves_keep_the_whole_file() {
+        let _l = globals();
+        let g = Game::new("periodic-whole", "srm");
+        let hist = g.dir.join("backup/pocket-ui-history");
+        let limits = crate::save_history::Limits { min_free_bytes: 0, periodic_cooldown_secs: 0, ..Default::default() };
+        let old = other_cores_save(256);
+        std::fs::write(g.battery_save(), &old).unwrap();
+        let (mut core, _) = g.start();
+        core.set_history_roots(hist.clone(), g.dir.to_path_buf(), limits);
+        set_sram(&mut core, b"SAVE-B");
+        core.write_sram().unwrap();
+        set_sram(&mut core, b"SAVE-C");
+        core.write_sram().unwrap();
+        core.wait_history();
+        let dir = crate::save_history::game_dir(&hist, &g.dir, &g.battery_save());
+        let entries = crate::save_history::list_entries(&hist, &g.dir, &g.battery_save());
+        let periodic = entries.iter().find(|e| e.reason == crate::save_history::Reason::Periodic).expect("a periodic copy");
+        let copy = std::fs::read(dir.join(&periodic.stored)).unwrap();
+        assert_eq!((copy.len(), &copy[..6], &copy[64..]), (256, &b"SAVE-B"[..], &old[64..]));
     }
 
     #[test]

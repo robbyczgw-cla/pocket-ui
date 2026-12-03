@@ -700,6 +700,8 @@ This device doesn't report a battery.	Cet appareil n'indique pas de batterie.
 At the current rate: under 1% an hour, measured over the last {n} min.	Au rythme actuel : moins de 1 % par heure, mesuré sur {n} min.
 At the current rate: {n}% an hour, measured over the last {m} min.	Au rythme actuel : {n} % par heure, mesuré sur {m} min.
 Based on how this battery drains, measured over the last {n} min.	D'après la décharge passée de cette batterie, mesuré sur {n} min.
+At the current draw of {n} mA, averaged over the last {m} min.	Avec la consommation actuelle de {n} mA, moyenne sur {m} min.
+The draw just changed. The time left follows once it is steady.	La consommation vient de changer. Le temps restant s’affichera dès qu’elle sera stable.
 Full in {t}	Pleine dans {t}
 On the charger, about {n}% an hour at the moment.	Sur le chargeur, environ {n} % par heure en ce moment.
 Time until full needs a few more minutes on the charger.	Le temps avant charge complète demande encore quelques minutes sur le chargeur.
@@ -749,17 +751,21 @@ Couldn't save slot {n}	Impossible de sauver dans le slot {n}
 slot {n}	slot {n}
 the auto state	save state auto
 the state before the load	save state avant chargement
+the previous quit	la fois d'avant
 There is no {t}	Pas de {t}
 There is no slot {n}	Pas de slot {n}
 There is no auto state	Pas de save state auto
 There is no state before the load	Pas de save state avant chargement
+There is no previous quit	Pas de fois d'avant
 Slot {n} is empty	Slot {n} vide
 The auto state is empty	Save state auto vide
 The state before the load is empty	Save state avant chargement vide
+The previous quit is empty	La fois d'avant est vide
 The {t} is empty	{t} : vide
 Loaded slot {n}	Slot {n} chargé
 Loaded the auto state	Save state auto chargée
 Loaded the state before the load	Save state avant chargement chargée
+Loaded the previous quit	Fois d'avant chargée
 Loaded {t}	Chargé : {t}
 Couldn't load slot {n}: {s}	Impossible de charger le slot {n} : {s}
 Couldn't load {t}: {s}	Chargement impossible ({t}) : {s}
@@ -1210,6 +1216,7 @@ can't write the heartbeat	impossible d'écrire le heartbeat
 Sample game	Jeu d'exemple
 Sample game {n}	Jeu d'exemple {n}
 Sample series	Série d'exemple
+Sample console	Console d'exemple
 More like Sample game	Proches de Jeu d'exemple
 {s}, Short sessions	{s}, Sessions courtes
 GBA · arcade racer, fast	GBA · course arcade, rapide
@@ -2049,7 +2056,7 @@ PortMaster says	PortMaster dit
 # --- PortMaster
 Couldn't load the PortMaster catalogue. Check Wi-Fi.	Impossible de charger le catalogue PortMaster. Vérifie le Wi-Fi.
 Couldn't prepare PortMaster.	Impossible de préparer PortMaster.
-PortMaster reported an error	PortMaster a signalé une erreur
+PortMaster couldn't finish. Try again.	PortMaster n'a pas pu terminer. Réessaie.
 PortMaster finished, but the game is missing.	PortMaster a terminé, mais le jeu manque.
 
 # --- Power menu
@@ -2225,6 +2232,7 @@ Scanning	Analyse
 No networks found. Press X to scan again.	Aucun réseau trouvé. Appuie sur X pour réanalyser.
 Couldn't search for networks. Try again (X).	Impossible de chercher des réseaux. Réessaie (X).
 Wi-Fi is off. Press A to turn it on.	Le Wi-Fi est désactivé. Appuie sur A pour l'activer.
+Wi-Fi is off.	Le Wi-Fi est désactivé.
 Wi-Fi is off	Le Wi-Fi est désactivé
 Turn on	Activer
 Turning Wi-Fi on{s}	Activation du Wi-Fi{s}
@@ -2406,6 +2414,9 @@ Where I quit · {t}	Où j'ai arrêté · {t}
 Where I quit · none yet	Où j'ai arrêté · pas encore
 Before load · {t}	Avant · {t}
 Before load · none	Avant · aucun
+Previous quit	La fois d'avant
+Previous quit · {t}	La fois d'avant · {t}
+Previous quit · none	La fois d'avant · aucune
 Earlier	Précédent
 None yet	Pas encore
 Earlier · none yet · keeps a moment every 5 min of play	Précédent · pas encore · garde un moment toutes les 5 min de jeu
@@ -3135,6 +3146,8 @@ Measured the last time it ran: one thread at {n}% of a core while the rest of th
 under 1% an hour	moins de 1 % par heure
 {n}% an hour	{n} % par heure
 About {n}% an hour	Environ {n} % par heure
+About {n}% an hour ({s} games)	Environ {n} % par heure ({s} jeux)
+About {n}% an hour (all games)	Environ {n} % par heure (tous les jeux)
 Measuring this game…	Mesure de ce jeu…
 {t} in this game	{t} dans ce jeu
 
@@ -4638,6 +4651,13 @@ Settings › Look › Text size, Settings › Look › Motion	Paramètres › Vi
 
 # --- Where was I? (the card over a moment continued after a long break)
 Console boot screen	Écran de démarrage de la console
+Cartridge mode	Mode cartouche
+A games card with one game starts it at power on. Quit powers off.	Une carte de jeux avec un seul jeu le lance à l'allumage. Quitter éteint.
+For the shelf, hold any button while it starts, or pick Shelf in the game's HOME menu.	Pour l'étagère, maintiens un bouton au démarrage ou choisis Étagère dans le menu HOME du jeu.
+Save & power off	Sauver, éteindre
+Quits to your shelf. Your handheld stays on.	Quitte vers ton étagère. Ta console reste allumée.
+Powers off. The next start continues from this moment.	Éteint. Le prochain démarrage reprend à cet instant.
+Powers off. In-game saves are kept.	Éteint. Les sauvegardes du jeu sont gardées.
 A fresh start shows the console's own boot screen. Needs your BIOS file.	Un démarrage à neuf montre l'écran de démarrage de la console. Il faut ton fichier BIOS.
 Plays classic console boot logos on GB, GBA, PS1, Dreamcast, Saturn, Mega-CD and PC Engine CD on fresh launches. Needs BIOS in roms/bios.	Les jeux Game Boy, Game Boy Advance, PlayStation, Dreamcast, Saturn, Mega-CD et PC Engine CD démarrent avec leur écran de démarrage quand rien n'est repris. Il faut ton fichier BIOS dans roms/bios.
 No boot screen: needs the original {s} in roms/bios	Pas d'écran de démarrage : il faut le fichier {s} d'origine dans roms/bios
@@ -4867,6 +4887,7 @@ Couldn't save this setting for next launch.	Impossible de garder ce réglage pou
 The emulator couldn't start this game.	L'émulateur n'a pas pu lancer ce jeu.
 Nothing earlier yet: a moment is kept every 5 min of play.	Rien de précédent pour l'instant : un instant est gardé toutes les 5 min de jeu.
 Couldn't move a save state back to the SD card. It's safe and will restore on next launch.	Une save state n'a pas pu être remise à sa place sur la carte SD. Elle est gardée et y retourne au prochain démarrage de ce jeu.
+The game seemed stuck, so your last Continue was kept.	Le jeu semblait bloqué, ton dernier instant Reprendre est conservé.
 Load cancelled: couldn't back up current state. Game untouched.	Chargement impossible : Avant n'a pas pu être sauvé. Ton jeu n'a pas changé.
 RetroArch didn't confirm a new save. Check before quitting.	RetroArch n'a pas confirmé de nouvelle sauvegarde. Vérifie-la avant de quitter.
 Couldn't confirm that RetroArch received the load request and had a save to load.	Chargement non confirmé. Vérifie que ce jeu a bien une sauvegarde.
@@ -5390,6 +5411,7 @@ The turning, tilting floors of Super Mario Kart, F-Zero and Pilotwings. HD draws
 {n} systems on the SD card	{n} systèmes sur la carte SD
 1 system on the SD card	1 système sur la carte SD
 Found on this device: {s}. They handle systems pocket-ui doesn't; changeable per system later.	Trouvées sur cet appareil : {s}. Elles lancent ce que pocket-ui ne lance pas ; tu peux le changer par système plus tard.
+{t} is set to {s}, which isn't installed. Change it on a game's Runs on page.	{t} est réglé sur {s}, qui n'est pas installé. Change-le sur la page « Tourne sur » d'un jeu.
 Saturn needs a BIOS: put saturn_bios.bin, sega_101.bin or mpr-17933.bin in ROMs/bios.	Saturn a besoin d'un BIOS : mets saturn_bios.bin, sega_101.bin ou mpr-17933.bin dans ROMs/bios.
 Saturn needs a BIOS: put saturn_bios.bin, sega_101.bin or mpr-17933.bin in a folder named bios beside your games.	Saturn a besoin d'un BIOS : mets saturn_bios.bin, sega_101.bin ou mpr-17933.bin dans un dossier nommé bios à côté de tes jeux.
 Dreamcast plays without a BIOS. For better compatibility, put dc_boot.bin and dc_flash.bin in ROMs/bios.	La Dreamcast tourne sans BIOS. Pour une meilleure compatibilité, mets dc_boot.bin et dc_flash.bin dans ROMs/bios.
@@ -5476,6 +5498,8 @@ From your RomM server	Depuis ton serveur RomM
 Talking to RomM	Échange avec RomM
 Talking to RomM{s}	Échange avec RomM{s}
 How cozy should it be?	Cosy à quel point ?
+As now	Comme maintenant
+Every touch stays as you set it.	Chaque détail reste comme tu l'as réglé.
 One choice for all the little touches. Each one stays in Settings › Look.	Un seul choix pour toutes les petites touches. Chacune reste dans Paramètres › Visuel.
 Plain	Sobre
 Everything	Tout
@@ -6029,9 +6053,6 @@ By console	Par console
 By series	Par série
 A shelf for each console.	Une étagère par console.
 A shelf for each series, every console's games in release order.	Une étagère par série, les jeux de toutes les consoles par ordre de sortie.
-One of a kind	Pièces uniques
-1 game that stands alone	1 jeu à part
-{n} games that stand alone	{n} jeux à part
 {t} · {s} · since {n}	{t} · {s} · depuis {n}
 {s} · since {n}	{s} · depuis {n}
 {n} games · {n2} to {n3}	{n} jeux · {n2} à {n3}
@@ -6049,8 +6070,6 @@ Key games	Jeux clés
 On your Pocket	Sur ton Pocket
 Your games of this series	Tes jeux de cette série
 Your games of this series, in release order.	Tes jeux de cette série, par ordre de sortie.
-Games that are not part of a series, or the only one of theirs on your Pocket.	Des jeux qui ne font partie d'aucune série, ou les seuls de leur série sur ton Pocket.
-No series found among your games yet. Games of one series join their own shelf once two of them are on your Pocket.	Aucune série parmi tes jeux pour l'instant. Les jeux d'une série ont leur propre étagère dès que deux d'entre eux sont sur ton Pocket.
 Facts: Wikipedia, written for pocket-ui	Faits : Wikipédia, écrit pour pocket-ui
 
 # The series cards' stories (series_facts_data.rs, painted by series_page.rs)
@@ -6145,6 +6164,7 @@ ScreenScraper didn't hand out pictures just now. Try again later.	ScreenScraper 
 Run in background	Fonctionner en arrière-plan
 On: Android lets pocket-ui keep working in the background, like a download with the screen off.	Activé : Android laisse pocket-ui continuer en arrière-plan, comme un téléchargement écran éteint.
 Spines: more tomorrow	Tranches : la suite demain
+ScreenScraper: sign-in failed	ScreenScraper : échec de la connexion
 Real box pictures (ScreenScraper)	Vraies photos de boîtes (ScreenScraper)
 Real spines, labels, box backs and manuals. A shows each with a real example to pick from. No account needed.	Vraies tranches, étiquettes, dos de boîte et notices. A montre chacun avec un vrai exemple pour choisir. Sans compte.
 Game manual	Notice du jeu
@@ -6242,6 +6262,8 @@ Shape of the picture. Fullscreen fills the screen's width.	Forme de l'image. Ple
 Frames per second on screen. With Rice some handhelds can't show it.	Images par seconde à l'écran. Avec Rice, certaines consoles ne peuvent pas l'afficher.
 Software (default): most accurate, always at 1x. OpenGL: uses the GPU and allows higher resolutions.	Software (par défaut) : le plus fidèle, toujours en 1x. OpenGL : utilise le GPU et permet des résolutions plus élevées.
 OpenGL only: set Renderer above to OpenGL. Software always runs at 1x.	OpenGL seulement : choisis OpenGL plus haut dans Rendu. Software reste toujours en 1x.
+Software only: OpenGL needs more memory than this device's 1 GB and can freeze it for minutes.	Software seulement : OpenGL demande plus de mémoire que le 1 Go de cet appareil et peut le figer pendant des minutes.
+Software always runs at 1x. Higher resolutions need OpenGL, too heavy for 1 GB of memory.	Software reste toujours en 1x. Les résolutions plus élevées demandent OpenGL, trop lourd pour 1 Go de mémoire.
 Rice (default): fastest and lightest. GLideN64: more accurate in most games and allows higher resolutions.	Rice (par défaut) : le plus rapide et le plus léger. GLideN64 : plus fidèle dans la plupart des jeux et permet des résolutions plus élevées.
 GLideN64 only (Video plugin above). Screen: matches this screen. 1x: the N64's own 240p; 2x and up are sharper.	GLideN64 seulement (Plugin vidéo plus haut). Écran : selon cet écran. 1x : celle de la N64 (240p) ; à partir de 2x c'est plus net.
 Flycast's widescreen hack: shows more on the sides in 3D games. On: 16:9. Super wide: fills the whole screen.	L'astuce écran large de Flycast : montre plus sur les côtés dans les jeux 3D. Activé : 16:9. Super large : remplit tout l'écran.
@@ -6278,3 +6300,22 @@ Anti-aliasing	Anticrénelage
 Smooths the edges of 3D, as the DS does. Off costs less.	Lisse les bords de la 3D, comme la DS. Désactivé coûte moins.
 When the game runs slow, DSperate skips drawing frames to keep its speed. Higher skips more.	Quand le jeu rame, DSperate saute l'affichage d'images pour garder sa vitesse. Plus haut en saute plus.
 Sharp pixels, no uneven scaling. Letterbox: smaller, shows everything. Crop: larger, trims the edges.	Pixels nets, sans mise à l'échelle inégale. Avec bords : plus petit, tout est visible. Rogné : plus grand, coupe les bords.
+# The charge screen (src/app_charge.rs)
+Charged	Chargée
+Not charging	Pas en charge
+Battery level unknown	Niveau de batterie inconnu
+Starting…	Démarrage…
+Hold Power to start	Maintenez Alimentation pour démarrer
+Legacy	Classique
+With backgrounds	Avec les fonds
+Legacy (default): faster, fine for most games. New: more accurate 3D, harder to run.	Classique (par défaut) : plus rapide, convient à la plupart des jeux. Nouvelle : 3D plus fidèle, plus exigeante.
+Shows more of the 3D world at the sides on a wide screen. With backgrounds: the 2D backgrounds widen too. Menus and the HUD keep the arcade shape.	Montre plus du monde 3D sur les côtés sur un écran large. Avec les fonds : les fonds 2D s'élargissent aussi. Les menus et l'affichage du jeu gardent la forme de la borne.
+Fills the screen, stretching the picture. Off keeps the arcade's shape and lets Widescreen show more.	Remplit l'écran en étirant l'image. Désactivé garde la forme de la borne et laisse Écran large en montrer plus.
+The emulated arcade CPU. Auto: the speed ROCKNIX set for this game. Lower: runs faster on this handheld, some games then stutter. Higher: fewer slowdowns inside the game, needs more of this device's CPU.	Le processeur émulé de la borne. Auto : la vitesse que ROCKNIX a réglée pour ce jeu. Plus bas : tourne plus vite sur cette console, certains jeux saccadent alors. Plus haut : moins de ralentissements dans le jeu, demande plus de processeur à cet appareil.
+
+# --- armGBA in Runs on: its own moments (src/armgba.rs), its line in the list (emu_choice::note)
+Your other saved moments of this game are for {s}: choose it in Runs on to load them. Your in-game save is shared.	Tes autres moments sauvegardés de ce jeu sont pour {s} : choisis-le dans Tourne sur pour les charger. Ta sauvegarde en jeu est partagée.
+Your other saved moments of this game are for another emulator: choose it in Runs on to load them. Your in-game save is shared.	Tes autres moments sauvegardés de ce jeu sont pour un autre émulateur : choisis-le dans Tourne sur pour les charger. Ta sauvegarde en jeu est partagée.
+pocket-ui's own host with armGBA: continues where you left off, eight save slots, Options and achievements. Saved moments stay with the emulator that made them; in-game saves are shared.	L'hôte de pocket-ui avec armGBA : reprend là où tu t'es arrêté, huit slots de sauvegarde, Options et succès. Les moments sauvegardés restent liés à leur émulateur ; les sauvegardes dans le jeu sont partagées.
+# --- armGBA on Android: Settings → Plays with (android/src/plays_with_page.rs)
+armGBA is an optional emulator for the Game Boys in pocket-ui's player. Saved moments stay with their emulator; in-game saves are shared.	armGBA est un émulateur optionnel pour les Game Boy dans le lecteur de pocket-ui. Les moments sauvegardés restent liés à leur émulateur ; les sauvegardes dans le jeu sont partagées.

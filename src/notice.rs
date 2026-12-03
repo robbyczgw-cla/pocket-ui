@@ -19,6 +19,12 @@ const CORNER: i32 = 300;
 /// Under a game's error: where the report is (SELECT + START held opens the question that has "Report a problem").
 pub const REPORT_HINT: &str = "To report it, hold SELECT + START and choose Report a problem.";
 
+/// pocket-core's reason is a BIOS file it doesn't find (`hostsys::missing_bios`, the Brick's `brick_profile::missing_bios`:
+/// "<System> needs a BIOS file in roms/bios: …").
+fn names_a_missing_bios(text: &str) -> bool {
+    text.to_ascii_lowercase().contains(" needs a bios file in roms/bios")
+}
+
 pub struct Notice {
     text: String,
     /// A game that didn't start: the card says how to report it.
@@ -43,7 +49,8 @@ impl Notice {
         let text = text.trim();
         (!text.is_empty()).then(|| Notice {
             text: text.to_string(),
-            report: true,
+            // A missing BIOS is the player's to add, no fault to report (the Brick's device check 02.12.2026).
+            report: !names_a_missing_bios(text),
             updates: false,
             cancels: false,
             card: false,
@@ -51,16 +58,20 @@ impl Notice {
     }
 
     /// After a pocket-core game: its reason for not starting, else that its last save didn't reach the card
-    /// (`save_trouble`, the note pocket-core leaves while saves fail). Each shows once.
+    /// (`save_trouble`, the note pocket-core leaves while saves fail), else that a stuck game's Continue was kept
+    /// (`freeze_guard::KEPT`). Each shows once.
     pub fn take_after_game() -> Option<Notice> {
         let trouble = crate::save_trouble::take();
-        Notice::take().or_else(|| trouble.map(|t| Notice::new(t.after_quit())))
+        // A Quit that kept the Continue of a stuck game (`freeze_guard`): read (and gone) whatever else is said.
+        let kept = crate::freeze_guard::take_kept(std::path::Path::new(crate::freeze_guard::KEPT_FILE));
+        Notice::take().or_else(|| trouble.map(|t| Notice::new(t.after_quit()))).or_else(|| kept.map(Notice::new))
     }
 
     /// After a standalone emulator's game: a save state pocket-ui parked for a save or load that couldn't go back
-    /// (`save_trouble::STATE_NOT_BACK`). Shows once.
+    /// (`save_trouble::STATE_NOT_BACK`), else that a stuck game's Continue was kept (`freeze_guard::KEPT`). Shows once.
     pub fn take_after_standalone() -> Option<Notice> {
-        crate::save_trouble::take_state_not_back().map(Notice::new)
+        let kept = crate::freeze_guard::take_kept_standalone();
+        crate::save_trouble::take_state_not_back().or(kept).map(Notice::new)
     }
 
     /// A message of pocket-ui's own.
@@ -204,5 +215,29 @@ mod tests {
         let reworded = Notice::take_from(&file).unwrap().reworded(crate::fallback::no_gpu_notice("Mario Kart 64"));
         assert!(reworded.report, "reworded hosted notice retains the report hint");
         assert!(reworded.text().contains("graphics driver"), "{}", reworded.text());
+    }
+
+    /// Brick device check 02.12.2026: the missing-BIOS notice said "To report it, hold SELECT + START…" as if pocket-ui
+    /// had failed. The report line belongs to unexpected failures only. Missed before: the file test above only checked
+    /// that the hint is kept. Every BIOS message pocket-core writes (`hostsys`'s and the Brick's) goes without it.
+    #[test]
+    fn a_missing_bios_notice_has_no_report_line() {
+        let d = crate::testutil::TestDir::new("notice-bios-report");
+        let file = d.join("core.error");
+        let dir = d.join("bios");
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut messages: Vec<String> = ["segacd", "psx", "neogeo", "pcenginecd", "saturn"]
+            .iter()
+            .filter_map(|s| crate::hostsys::find(s).and_then(|h| h.missing_bios(&dir)))
+            .collect();
+        messages.push("PC Engine CD needs a BIOS file in Roms/bios: syscard3.pce".into());
+        assert!(messages.len() >= 3, "{messages:?}");
+        for m in &messages {
+            std::fs::write(&file, m).unwrap();
+            let n = Notice::take_from(&file).unwrap();
+            assert!(!n.report, "no report line under: {m}");
+        }
+        std::fs::write(&file, "The core could not load the game.").unwrap();
+        assert!(Notice::take_from(&file).unwrap().report, "an unexpected failure keeps it");
     }
 }

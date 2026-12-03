@@ -38,8 +38,11 @@ fn the_cozy_page_fits_every_screen_language_and_text_size() {
     for size in sizes {
         for lang in ["en", "de", "es", "pt", "fr", "it"] {
             for large in [false, true] {
-                // Each level selected: the page opens on Cozy, Up is Plain, Down Everything.
-                for (keys, level) in [("", "Cozy"), ("u", "Plain"), ("d", "Everything")] {
+                // Each level selected: the page opens on Cozy, Up is Plain, Down Everything. A mix of the player's own
+                // (the lived-in shelf on, no level has it) adds "As now" and opens there; Up is Everything, Plain is three
+                // rows up (the owner, 02.12.2026).
+                for (keys, level) in [("", "Cozy"), ("u", "Plain"), ("d", "Everything"), ("", "As now"), ("u", "mix Everything"), ("uuu", "mix Plain")] {
+                    let mix = level == "As now" || level.starts_with("mix");
                     i += 1;
                     let data = tmp.join(format!("data-{i}"));
                     std::fs::create_dir_all(&data).unwrap();
@@ -48,7 +51,8 @@ fn the_cozy_page_fits_every_screen_language_and_text_size() {
                             std::fs::copy(e.path(), data.join(e.file_name())).unwrap();
                         }
                     }
-                    std::fs::write(data.join("settings.json"), r#"{"theme": "shelf", "onboarded": false, "motion": "off"}"#).unwrap();
+                    let settings = if mix { r#"{"theme": "shelf", "onboarded": false, "motion": "off", "lived_in": true}"# } else { r#"{"theme": "shelf", "onboarded": false, "motion": "off"}"# };
+                    std::fs::write(data.join("settings.json"), settings).unwrap();
                     let (png, boxes, seen) = (tmp.join(format!("{i}.png")), tmp.join(format!("{i}.boxes")), tmp.join(format!("{i}.txt")));
                     let probe = tmp.join(format!("{i}.probe"));
                     let state = if keys.is_empty() { "setup:first-cozy".to_string() } else { format!("setup:first-cozy:{keys}") };
@@ -95,7 +99,11 @@ fn the_cozy_page_fits_every_screen_language_and_text_size() {
                     }
                     rows_hold_their_text(&strings, &name, &mut failed);
                     if lang == "en" {
-                        for w in ["How cozy should it be?", "Plain", "Cozy", "Everything"] {
+                        let words: &[&str] = if mix { &["How cozy should it be?", "Plain", "Cozy", "Everything", "As now"] } else { &["How cozy should it be?", "Plain", "Cozy", "Everything"] };
+                        if !mix && said.contains("As now") {
+                            failed.push(format!("{name}: As now on a page with no mix of one's own"));
+                        }
+                        for &w in words {
                             if !said.lines().any(|l| l.contains(w)) {
                                 failed.push(format!("{name}: {w:?} not on the page: {said}"));
                             }

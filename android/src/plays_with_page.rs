@@ -1,6 +1,6 @@
 //! Settings → Plays with in the phone layout. Every system that has pocket-ui's own player and an emulator app on the
 //! phone that pocket-ui knows (`EmulatorIntents.java`) gets a row: A steps through the own player and the installed
-//! apps. DS also offers the two bundled cores. A game of a system set to an app starts there like the systems that have no
+//! apps. DS also offers the two bundled cores, the Game Boys armGBA beside their usual core (never the default). A game of a system set to an app starts there like the systems that have no
 //! player of ours (play time, shelf, start picture and the way back as ever); Continue and the pause menu are the
 //! app's then, and the page says so in words above the rows.
 //!
@@ -13,6 +13,8 @@ use super::*;
 pub const ABOUT: &str = "Another app starts the game and brings you back here. Continue and the pause menu are then that app's own.";
 /// What stands there when there is nothing to choose.
 pub const NONE: &str = "Nothing to choose yet: none of your systems has another emulator app on this phone (RetroArch, PPSSPP and DuckStation work). Until then pocket-ui's own player starts every game.";
+/// What stands there for the Game Boys, which offer armGBA beside their usual core.
+pub const ARMGBA: &str = "armGBA is an optional emulator for the Game Boys in pocket-ui's player. Saved moments stay with their emulator; in-game saves are shared.";
 /// The own player's name in a row; the apps keep the name the phone gives them.
 const OWN: &str = "pocket-ui";
 
@@ -73,7 +75,7 @@ impl Ui {
             .iter()
             .filter_map(|(id, name, profile)| {
                 let apps = self.plays.installed.get(profile).cloned().unwrap_or_default();
-                if apps.is_empty() && id!="nds" {return None;}
+                if apps.is_empty() && pocket_ui::play_route::named_choices(id).is_empty() {return None;}
                 Some(Offer { system_id: id.clone(), system: name.clone(), apps })
             })
             .collect();
@@ -114,6 +116,7 @@ impl Ui {
                 let value = match self.plays_in_app_of(&o.system_id) {
                     Some(app) => app.label.clone(),
                     None if o.system_id=="nds"=>pocket_ui::ds::label(pocket_ui::play_route::selected_own_core("nds",false,None,self.prefs.plays_with.get("nds").map(String::as_str)).unwrap_or("melondsds")).to_string(),
+                    None if self.prefs.plays_with.get(&o.system_id).map(String::as_str)==Some(pocket_ui::armgba::OWN_CHOICE) => pocket_ui::armgba::LABEL.to_string(),
                     None => OWN.to_string(),
                 };
                 MenuRow { label: o.system.clone(), value, check: None, stepper: false }
@@ -130,6 +133,10 @@ impl Ui {
         if self.plays.offers.iter().any(|o| o.system_id == "nds") {
             if !about.is_empty() { about.push('\n'); }
             about.push_str(&tr("DSperate and melonDS use pocket-ui's pause menu. Saved moments stay with their core; in-game saves are shared."));
+        }
+        if self.plays.offers.iter().any(|o| pocket_ui::armgba::is_system(&o.system_id) && pocket_ui::play_route::in_lock(pocket_ui::armgba::CORE)) {
+            if !about.is_empty() { about.push('\n'); }
+            about.push_str(&tr(ARMGBA));
         }
         // The word about our own player, quietly, for the listed systems it is still being tested on (a row is too
         // narrow for it beside a system's name on a phone).
@@ -151,7 +158,7 @@ impl Ui {
                     return Command::None;
                 };
                 let mut choices=vec![None];
-                if offer.system_id=="nds" {choices.push(Some("own:dsperate".to_string()));}
+                choices.extend(pocket_ui::play_route::named_choices(&offer.system_id).into_iter().map(Some));
                 choices.extend(offer.apps.iter().map(|a|Some(a.package.clone())));
                 let current=self.prefs.plays_with.get(&offer.system_id);
                 let at=choices.iter().position(|v|v.as_ref()==current).unwrap_or(0);

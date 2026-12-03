@@ -11,7 +11,7 @@
 
 use crate::bezel::{bands, classic, noise, sd_round_rect, smoothstep, Bezel, BrickColour, ClamFinish, SlimFinish, Style, SwanFinish, WatchFinish};
 use crate::frame_led::{Model, Spot};
-use crate::frames::{add, grow, hole, lambert, mix, normal, scale, specular, vnoise, Box4, Canvas, Rgb, LIGHT};
+use crate::frames::{add, glass_bands, grow, hole, lambert, mix, normal, scale, specular, vnoise, Box4, Canvas, Rgb, LIGHT};
 use crate::video::Rect;
 
 // --- Geometry ---------------------------------------------------------------------------------------
@@ -321,6 +321,23 @@ fn led_if(spot: Spot, body: &dyn Fn(f32, f32) -> f32, pic: Box4) -> Option<Spot>
     (body(spot.x, spot.y) < -spot.r * 2.2 && to_pic(spot.x, spot.y, pic) > spot.r * 1.6).then_some(spot)
 }
 
+/// The light of a frame without glass (`glass_bands`), whose light otherwise sat on the glass: on the body in the middle
+/// of the band above the picture at `x`, or, with no band above (the picture as high as the screen), in the middle of
+/// the band on that side (left of the picture when `x` is in its left half) a quarter down. None while there is glass:
+/// those keep their own places.
+pub(crate) fn led_on_body(gb: [f32; 4], x: f32, plate: Box4, pic: Box4, px: f32, body: &dyn Fn(f32, f32) -> f32) -> Option<Spot> {
+    let r = led_radius(px);
+    if gb != [0.0; 4] {
+        return None;
+    }
+    if pic.1 - plate.1 >= r * 4.5 {
+        return led_if(Spot { x, y: (plate.1 + pic.1) / 2.0, r }, body, pic);
+    }
+    let left = x < (pic.0 + pic.2) / 2.0;
+    let (edge, band) = if left { (plate.0, pic.0 - plate.0) } else { (plate.2, plate.2 - pic.2) };
+    (band >= r * 4.5).then(|| led_if(Spot { x: (edge + if left { pic.0 } else { pic.2 }) / 2.0, y: pic.1 + (pic.3 - pic.1) * 0.25, r }, body, pic)).flatten()
+}
+
 fn finish(canvas: Canvas, game: Rect, led: Option<Spot>, model: Model) -> Bezel {
     let b = canvas.done(game);
     match led {
@@ -339,7 +356,7 @@ pub(crate) fn brick(colour: BrickColour, view_w: u32, view_h: u32, game: Rect, p
     let pic = hole(game);
     let plate = grow(pic, b);
     let h = game.h as f32;
-    let gb = [b[0] * 0.52, b[1] * 0.52, b[2] * 0.6, b[3] * 0.46];
+    let gb = glass_bands(b, [b[0] * 0.52, b[1] * 0.52, b[2] * 0.6, b[3] * 0.46]);
     let glass = grow(pic, gb);
     let small = h * 0.016;
     let big = (h * 0.15).min(corner_max(gb[1], gb[3], (gb[1].min(gb[3]) * 0.3).max(2.0)));
@@ -406,7 +423,8 @@ pub(crate) fn brick(colour: BrickColour, view_w: u32, view_h: u32, game: Rect, p
             pic,
         )
         .filter(|_| gb[2] >= r * 4.5)
-    });
+    })
+    .or_else(|| led_on_body(gb, pic.0 + game.w as f32 * 0.035, plate, pic, px, &body));
     hh.paint(&mut canvas, game, |x, y, c, on| {
         let Some((y_purple, y_navy, x0, x1)) = lines else { return c };
         if on != On::Glass {
@@ -431,7 +449,7 @@ pub(crate) fn pocket(finish_: SlimFinish, view_w: u32, view_h: u32, game: Rect, 
     let pic = hole(game);
     let plate = grow(pic, b);
     let h = game.h as f32;
-    let gb = [b[0] * 0.42, b[1] * 0.42, b[2] * 0.46, b[3] * 0.40];
+    let gb = glass_bands(b, [b[0] * 0.42, b[1] * 0.42, b[2] * 0.46, b[3] * 0.40]);
     let glass = grow(pic, gb);
     let glass_r = fit([h * 0.022; 4], glass, pic, [0.0; 4], 1.5);
     let body_r = fit([h * 0.05; 4], plate, glass, glass_r, 1.5);
@@ -485,7 +503,8 @@ pub(crate) fn pocket(finish_: SlimFinish, view_w: u32, view_h: u32, game: Rect, 
             pic,
         )
         .filter(|_| gb[0] >= r * 3.2)
-    });
+    })
+    .or_else(|| led_on_body(gb, pic.0 + game.w as f32 * 0.05, plate, pic, px, &body));
     hh.paint(&mut canvas, game, |_, _, c, _| c);
     finish(canvas, game, led, Model::RedDims)
 }
@@ -498,7 +517,7 @@ pub(crate) fn swan(finish_: SwanFinish, view_w: u32, view_h: u32, game: Rect, px
     let pic = hole(game);
     let plate = grow(pic, b);
     let h = game.h as f32;
-    let gb = [b[0] * 0.5, b[1] * 0.5, b[2] * 0.5, b[3] * 0.42];
+    let gb = glass_bands(b, [b[0] * 0.5, b[1] * 0.5, b[2] * 0.5, b[3] * 0.42]);
     let glass = grow(pic, gb);
     let glass_r = fit([h * 0.012; 4], glass, pic, [0.0; 4], 1.5);
     let body_r = fit([h * 0.07; 4], plate, glass, glass_r, 1.5);
@@ -552,7 +571,8 @@ pub(crate) fn swan(finish_: SwanFinish, view_w: u32, view_h: u32, game: Rect, px
             pic,
         )
         .filter(|_| gb[1] >= r * 3.2)
-    });
+    })
+    .or_else(|| led_on_body(gb, pic.2 - game.w as f32 * 0.04, plate, pic, px, &body));
     hh.paint(&mut canvas, game, |_, _, c, _| c);
     finish(canvas, game, led, Model::GreenToRed)
 }
@@ -570,7 +590,7 @@ pub(crate) fn clamshell(finish_: ClamFinish, view_w: u32, view_h: u32, game: Rec
     let gap = if hinge_h > 0.0 { 2.0 } else { 0.0 };
     let lid = (plate.0, plate.1, plate.2, plate.3 - hinge_h - gap);
     let lb = [b[0], b[1], b[2], b[3] - hinge_h - gap];
-    let gb = [lb[0] * 0.5, lb[1] * 0.5, lb[2] * 0.5, lb[3] * 0.55];
+    let gb = glass_bands(lb, [lb[0] * 0.5, lb[1] * 0.5, lb[2] * 0.5, lb[3] * 0.55]);
     let glass = grow(pic, gb);
     let glass_r = fit([h * 0.02; 4], glass, pic, [0.0; 4], 1.5);
     let lid_r = fit([h * 0.055, h * 0.055, h * 0.012, h * 0.012], lid, glass, glass_r, 1.5);
@@ -621,7 +641,8 @@ pub(crate) fn clamshell(finish_: ClamFinish, view_w: u32, view_h: u32, game: Rec
             pic,
         )
         .filter(|_| gb[0] >= led_radius(px) * 3.2)
-    });
+    })
+    .or_else(|| led_on_body(gb, pic.0 + game.w as f32 * 0.035, lid, pic, px, &lid_sd));
     if hinge_h > 0.0 {
         let hinge_base = scale(mat.base, 0.78);
         canvas.paint((plate.0, hy0 - 1.0, plate.2, hy1), game, |x, y| {
@@ -668,7 +689,7 @@ pub(crate) fn wide(view_w: u32, view_h: u32, game: Rect, px: f32, b: [f32; 4]) -
         0.0
     };
     let main = (plate.0 + bump_h, plate.1 + bump_h, plate.2 - bump_h, plate.3);
-    let gb = [b[0] * 0.42, b[1] * 0.42, (b[2] - bump_h) * 0.38, b[3] * 0.40];
+    let gb = glass_bands(b, [b[0] * 0.42, b[1] * 0.42, (b[2] - bump_h) * 0.38, b[3] * 0.40]);
     let glass = grow(pic, gb);
     let glass_r = fit([h * 0.03; 4], glass, pic, [0.0; 4], 1.5);
     // The outline: |x/a|^p + |y/b|^q = 1, flat on top and below (q high), the wings as round as the
@@ -839,7 +860,7 @@ pub(crate) fn twin(view_w: u32, view_h: u32, game: Rect, px: f32, b: [f32; 4]) -
     let bottom = (plate.0, hy1 + 1.0, plate.2, plate.3);
     let top_pic = (pic.0, pic.1, pic.2, pic.1 + screen);
     let bottom_pic = (pic.0, pic.3 - screen, pic.2, pic.3);
-    let g = [b[0] * 0.24, b[1] * 0.24, b[2] * 0.4, b[3] * 0.4];
+    let g = glass_bands(b, [b[0] * 0.24, b[1] * 0.24, b[2] * 0.4, b[3] * 0.4]);
     // Each glass reaches a little past its screen into the gap, or to the hinge.
     let into_gap = |room: f32| if gap >= 1.0 { (room * 0.55).min(g[0]).max(0.0) } else { room.max(0.0) };
     let glass_top = (pic.0 - g[0], pic.1 - g[2], pic.2 + g[1], top_pic.3 + into_gap(top.3 - 2.0 - top_pic.3));
@@ -956,7 +977,7 @@ pub(crate) fn gloss(view_w: u32, view_h: u32, game: Rect, px: f32, b: [f32; 4]) 
     let pic = hole(game);
     let plate = grow(pic, b);
     let h = game.h as f32;
-    let gb = b.map(|v| (v * 0.2).max(v.min(2.0)));
+    let gb = glass_bands(b, b.map(|v| (v * 0.2).max(v.min(2.0))));
     let glass = grow(pic, gb);
     let glass_r = fit([h * 0.012; 4], glass, pic, [0.0; 4], 1.0);
     let half = (plate.3 - plate.1) / 2.0;

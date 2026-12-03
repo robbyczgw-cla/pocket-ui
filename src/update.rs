@@ -3320,7 +3320,7 @@ mod usage_ping_tests {
             std::fs::set_permissions(&ok_curl, std::fs::Permissions::from_mode(0o755)).unwrap();
             std::fs::set_permissions(&fail_curl, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
-        let target = "https://github.com/robbyczgw-cla/pocket-ui/releases/download/v0.8.1/update-check-h700.json";
+        let target = "https://github.com/robbyczgw-cla/pocket-ui/releases/download/usage-1/update-check-0.8.1-h700.json";
         let tools_ok = Tools { curl: ok_curl.to_str().unwrap(), ..TOOLS };
         assert!(send_usage_ping_with(&tools_ok, target, "=https", "=https"));
         let args = std::fs::read_to_string(&log).unwrap();

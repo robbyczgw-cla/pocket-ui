@@ -76,9 +76,16 @@ Defaults for all games of a console are the same keys without a game in ROCKNIX'
 `dreamcast.` followed by `graphics_backend`, `internal_resolution`, `aspect_ratio`, `video_plugin`, `game_aspect_ratio`,
 `auto_frame_skipping`, `show_fps`). A game with its own settings in the emulator's menu keeps those instead.
 
+On a handheld with 1 GB of memory (the RG35XX family, R36S, Brick and the like) the PlayStation page keeps **Renderer**
+on Software and **Resolution** on 1x: OpenGL there builds its shaders at a game's first start with almost no memory left
+and can freeze the handheld for minutes. A game already set to OpenGL shows it; one press switches it back.
+pocket-ui also tells DuckStation that its welcome wizard is done, so a game starts straight away the first time.
+**Show FPS** shows Off for any value the emulator doesn't turn on (an older 0 or 1, say), just as the game plays it.
+
 ## DS, Gopher64 and xemu
 
-The same goes for melonDS and DSperate on its own (DS), Gopher64 (N64) and xemu (Xbox, when chosen instead of hakuX):
+The same goes for melonDS and DSperate on its own (DS), Gopher64 (N64), xemu (Xbox, when chosen instead of hakuX) and
+Supermodel (Sega Model 3):
 
 | Emulator | Options (first value: ROCKNIX's default) |
 |---|---|
@@ -86,6 +93,11 @@ The same goes for melonDS and DSperate on its own (DS), Gopher64 (N64) and xemu 
 | DSperate | Frame skip (Off, 1 to 3), Integer scaling (Off, Letterbox, Crop), Smooth scaling, Anti-aliasing |
 | Gopher64 | Resolution 1x to 4x, Integer scaling, Widescreen (stretched to 16:9), CRT filter, N64 overclock |
 | xemu | Resolution 1x to 4x, Aspect ratio (Native, 4:3, 16:9), Screen fit (Integer, Scale, Stretch, Center), Show FPS |
+| Supermodel | Renderer (Legacy, New), Widescreen (Off, On, With backgrounds), Stretch, CPU clock (Auto: ROCKNIX's speed for the game, 33 to 166 MHz) |
+
+Supermodel's Options go into its own settings file (`Config/Supermodel.ini`), under the game's ROM set name: they work for
+zips named like the set (`scud.zip`, `daytona2.zip`), starting from the very first launch (pocket-ui sets up Supermodel's
+folder before it starts).
 
 On 3DS, **Top only** hides the bottom screen; games that need touch controls require one of the two-screen layouts.
 

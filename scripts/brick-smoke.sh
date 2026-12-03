@@ -1,19 +1,22 @@
 #!/bin/bash
 # Smoke test of an installed pocket-ui card on the real TrimUI Brick, from the dev machine over ssh (docs/TRIMUI-BRICK-SMOKE.md). It finds what host tests
 # cannot: the lights lit in the dark, picture options without effect, a lost route, a clock too low in a game.
-#   scripts/brick-smoke.sh [--owner-ok] [--host root@<brick>] [--expect-version V] [--rom FILE | --device-rom PATH-ON-THE-CARD] [--system gb] [--log-dir DIR]
+#   scripts/brick-smoke.sh [--owner-ok [--allow-suspend]] [--host root@<brick>] [--expect-version V] [--rom FILE | --device-rom PATH-ON-THE-CARD] [--system gb] [--log-dir DIR]
 # Without --owner-ok only the checks that leave the screen alone run (1 version, 2 services + route, 3 clock in the menu, 4 lights, 7 owner's files).
 # With --owner-ok (the owner is NOT using the Brick) it also goes dark and wakes (5) and plays a free test game for ~3 minutes (6).
-# Holds /tmp/brick-device.lock for the whole run (10 minutes at most). Sound is not touched. No reboot, no suspend, no pkill.
+# Holds /tmp/brick-device.lock for the whole run (10 minutes at most). Sound is not touched. No reboot, no pkill. No suspend: when
+# short Power = Sleep on the card (the default), 5 darkens over pocket-ui's FIFO 'dark' and SKIPs the key; --allow-suspend (a hand
+# on Power ready) presses it and passes on a suspend + wake. The device half ends with the ssh session (and after 540 s wall time).
 # Exit 0 only when no check failed (SKIP does not fail). Output: a table and a log file in --log-dir (default ~/brick-smoke-logs).
 # --local-root DIR runs the device half against a fake tree (scripts/test-brick-smoke.sh).
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
-HOST=${BRICK_HOST:-$(cat "$HOME/.config/pocket-ui/brick-host" 2>/dev/null)}; OWNER=; EXPECT=; SYSTEM=gb; LOGDIR=$HOME/brick-smoke-logs; LOCALROOT=
+HOST=${BRICK_HOST:-$(cat "$HOME/.config/pocket-ui/brick-host" 2>/dev/null)}; OWNER=; SUSPEND=; EXPECT=; SYSTEM=gb; LOGDIR=$HOME/brick-smoke-logs; LOCALROOT=
 ROM=${BRICK_SMOKE_ROM:-$HOME/.config/pocket-ui/brick-smoke.gb}   # a free homebrew (e.g. Libbet and the Magic Floor, zlib), not one of the owner's games
 while [ $# -gt 0 ]; do
   case $1 in
     --owner-ok) OWNER=1 ;;
+    --allow-suspend) SUSPEND=1 ;;
     --host) HOST=$2; shift ;;
     --expect-version) EXPECT=$2; shift ;;
     --rom) ROM=$2; shift ;;
@@ -53,13 +56,19 @@ if [ -z "$LOCALROOT" ]; then
   elif [ -n "$OWNER" ] && [ -f "$ROM" ]; then
     timeout 60 "${SSH[@]}" "cat >$WORK/rom/$ROMNAME" <"$ROM" || say "rom upload failed"
   fi
-  args=(); [ -z "$OWNER" ] || args+=(--owner-ok --rom "$WORK/rom/$ROMNAME" --system "$SYSTEM"); [ -z "$EXPECT" ] || args+=(--expect-version "$EXPECT")
-  timeout 560 "${SSH[@]}" "sh /tmp/smoke-device.sh ${args[*]}" </dev/null >"$OUT" 2>"$W/device.err"
+  # --max-seconds below the ssh timeout: the device half ends (its game, its mute watcher) before this side gives up on it
+  args=(--max-seconds 540); [ -z "$OWNER" ] || args+=(--owner-ok --rom "$WORK/rom/$ROMNAME" --system "$SYSTEM"); [ -z "$EXPECT" ] || args+=(--expect-version "$EXPECT")
+  [ -z "$SUSPEND" ] || args+=(--allow-suspend)
+  # a heartbeat line every 5 s on the device half's stdin (--heartbeat): it ends when they stop, also on a half-open connection.
+  # A suspend run keeps the connection through the suspend: 16 keepalives (4 min) instead of ssh's 3.
+  [ -z "$SUSPEND" ] || SSH=(ssh -o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=15 -o ServerAliveCountMax=16 "$HOST")
+  { while echo hb 2>/dev/null; do sleep 5; done; } | timeout 560 "${SSH[@]}" "sh /tmp/smoke-device.sh --heartbeat ${args[*]}" >"$OUT" 2>"$W/device.err"
   rc=$?
 else
   mkdir -p "$LOCALROOT/mnt/SDCARD/.pocket-ui-test/smoke/rom"
   args=(); [ -z "$OWNER" ] || { cp "$ROM" "$LOCALROOT/mnt/SDCARD/.pocket-ui-test/smoke/rom/$ROMNAME" 2>/dev/null; args+=(--owner-ok --rom "$LOCALROOT/mnt/SDCARD/.pocket-ui-test/smoke/rom/$ROMNAME" --system "$SYSTEM"); }
   [ -z "$EXPECT" ] || args+=(--expect-version "$EXPECT")
+  [ -z "$SUSPEND" ] || args+=(--allow-suspend)
   R=$LOCALROOT SMOKE_STEP=${SMOKE_STEP:-0} SMOKE_WINDOW=${SMOKE_WINDOW:-1} ${SMOKE_SH:-sh} "$DEVICE_SH" "${args[@]}" </dev/null >"$OUT" 2>"$W/device.err"
   rc=$?
 fi

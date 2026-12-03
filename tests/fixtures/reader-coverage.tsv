@@ -54,6 +54,7 @@ src/app_cabinet_tv.rs	4	UNASSIGNED
 src/app_card.rs	3	UNASSIGNED
 src/app_card_update.rs	1	bin-unit:file_source_rule_card_update_seen
 src/app_case_knows.rs	2	UNASSIGNED
+src/app_charge.rs	2	UNASSIGNED
 src/app_cover_pick.rs	1	UNASSIGNED
 src/app_disc.rs	1	UNASSIGNED
 src/app_earlier.rs	1	UNASSIGNED
@@ -82,6 +83,7 @@ src/app_sync.rs	2	UNASSIGNED
 src/app_sync_conflicts.rs	1	bin-unit:file_source_rule_sync_conflicts_seen
 src/app_tailscale.rs	1	bin-unit:file_source_rule_tailscale_switch
 src/app_zoom.rs	1	UNASSIGNED
+src/arcade_names.rs	2	UNASSIGNED
 src/archive.rs	15	archive,runtime-archive
 src/audio.rs	18	UNASSIGNED
 src/audio_pw_stats.rs	1	UNASSIGNED
@@ -90,7 +92,7 @@ src/auto_off.rs	4	auto-off
 src/background_io.rs	12	unit:file_source_rule_background_reads_have_the_same_bytes_and_errors,unit:r36s_readers_a_cancelled_job_cannot_read_seek_walk_or_stat
 src/backup.rs	11	backup
 src/backup_saves.rs	19	backup-saves
-src/battery.rs	6	UNASSIGNED
+src/battery.rs	7	UNASSIGNED
 src/battery_curve.rs	1	battery-curve
 src/battery_games.rs	1	battery-games
 src/battery_history.rs	9	battery-history
@@ -100,7 +102,7 @@ src/bin/hello_pad.rs	1	UNASSIGNED
 src/bin/pocket_core.rs	10	UNASSIGNED
 src/bin/pocket_core/core_contract.rs	10	UNASSIGNED
 src/bin/pocket_core/quit_regression.rs	2	UNASSIGNED
-src/bin/pocket_core/save_safety.rs	3	UNASSIGNED
+src/bin/pocket_core/save_safety.rs	12	UNASSIGNED
 src/bin/pocket_fb.rs	9	UNASSIGNED
 src/bin/pocket_splash.rs	3	UNASSIGNED
 src/bin/store_tool.rs	11	UNASSIGNED
@@ -112,9 +114,11 @@ src/brick_hw.rs	4	brick-fkeys,brick-lights,brick-slider
 src/brick_profile.rs	6	unit:file_source_rule_brick_profile
 src/cabinet_tv.rs	1	UNASSIGNED
 src/card_health.rs	6	UNASSIGNED
+src/cartridge.rs	1	UNASSIGNED
 src/case_knows.rs	2	case-knows,unit:file_source_rule_starts_with_a_recognised_save_of_every_layout
 src/case_knows_art.rs	10	case-art-gba-rom,unit:file_source_rule_case_rom_art
 src/case_knows_read.rs	7	case-cache,art-cache,case-knows,unit:file_source_rule_starts_with_a_recognised_save_of_every_layout
+src/charge_screen.rs	11	UNASSIGNED
 src/cheat_data.rs	4	unit:file_source_rule_cheat_download_status
 src/cheat_download.rs	8	cheat-pack
 src/cheat_pack.rs	7	cheat-pack
@@ -141,7 +145,7 @@ src/dsv.rs	1	dsv
 src/eject.rs	1	eject-note
 src/emu_choice.rs	6	emu-choice
 src/emu_menu.rs	1	UNASSIGNED
-src/emu_settings.rs	28	emu-dolphin-gfx,emu-dolphin-main,emu-dolphin-game,emu-gc-custom,emu-gc-stock,emu-wii-custom,emu-wii-stock,emu-azahar,emu-pcsx2,emu-pcsx2-game,emu-system
+src/emu_settings.rs	32	emu-dolphin-gfx,emu-dolphin-main,emu-dolphin-game,emu-gc-custom,emu-gc-stock,emu-wii-custom,emu-wii-stock,emu-azahar,emu-pcsx2,emu-pcsx2-game,emu-system
 src/fan_curve.rs	4	fan-recovery-note,fan-beat
 src/fast_switch.rs	3	UNASSIGNED
 src/favorites.rs	1	favorites
@@ -150,6 +154,7 @@ src/fps_line.rs	1	UNASSIGNED
 src/frame_cache.rs	6	frame-cache
 src/frame_dump.rs	1	UNASSIGNED
 src/frame_led.rs	1	UNASSIGNED
+src/freeze_guard.rs	4	UNASSIGNED
 src/frozen.rs	8	cue,gdi
 src/frozen_phone.rs	3	frozen-mark
 src/fsutil.rs	19	json-backup
@@ -184,7 +189,7 @@ src/library.rs	16	systems,playlist
 src/library_cache.rs	4	library-cache
 src/library_sync.rs	6	library-sync-own,library-sync-foreign,library-history-own,library-history-foreign
 src/library_systems.rs	2	systems
-src/libretro.rs	5	sram-file,sram-oversize,rtc-file,core-resume-raw,core-resume-compressed
+src/libretro.rs	10	sram-file,sram-oversize,rtc-file,core-resume-raw,core-resume-compressed
 src/logs.rs	16	boot-state,kernel-log,sensors-log
 src/low_battery.rs	3	unit:reads_the_level_and_the_charger_from_sysfs,unit:r36s_does_not_switch_off_when_critical_percent_disagrees_with_voltage
 src/main.rs	18	UNASSIGNED
@@ -198,9 +203,9 @@ src/net_log.rs	2	UNASSIGNED
 src/night_light.rs	3	night-light
 src/notice.rs	1	unit:file_source_rule_notice_files
 src/on_start.rs	2	last-game,started-boot
-src/os_compat.rs	12	elf-executable
+src/os_compat.rs	14	elf-executable
 src/osd_sensors.rs	3	UNASSIGNED
-src/pad.rs	6	UNASSIGNED
+src/pad.rs	10	UNASSIGNED
 src/pad_bindings.rs	3	controllers
 src/pad_bridge.rs	1	UNASSIGNED
 src/pad_linux_decode.rs	1	UNASSIGNED
@@ -224,7 +229,7 @@ src/port_perf.rs	14	port-perf-game,port-perf-console,port-perf-notes
 src/portal.rs	1	UNASSIGNED
 src/ports.rs	16	port-catalog,port-installed
 src/ports_card.rs	6	unit:file_source_rule_card_ports
-src/power.rs	22	power-restore
+src/power.rs	24	power-restore
 src/preview.rs	3	preview
 src/proc.rs	1	UNASSIGNED
 src/quick.rs	1	kids-normal-volume
@@ -235,6 +240,7 @@ src/real_label.rs	1	UNASSIGNED
 src/recents.rs	1	recents
 src/report.rs	30	report-settings,report-log,report-network-profile,report-core-info,report-bluetooth-profile,report-portal,report-previous-portal,report-store,report-share-password,report-remote-password,report-hostname,report-system-cfg,report-core-error,report-live-log,report-previous-log
 src/rescue.rs	7	crash-log,launcher-log,rescue-es-note
+src/rg556_tuning.rs	11	UNASSIGNED
 src/rocknix_quiet.rs	3	UNASSIGNED
 src/rom_id.rs	7	checksums
 src/romm.rs	9	unit:file_source_rule_romm_account_token_catalog_device_id_and_parts
@@ -268,10 +274,11 @@ src/soft_screen.rs	2	UNASSIGNED
 src/softpatch.rs	5	ips,bps,ups
 src/splash.rs	3	unit:file_source_rule_splash_settings
 src/stale_controls.rs	10	unit:file_source_rule_stale_controls
-src/standalone.rs	32	unit:file_source_rule_standalone_game_headers,unit:file_source_rule_standalone_configuration
+src/standalone.rs	33	unit:file_source_rule_standalone_game_headers,unit:file_source_rule_standalone_configuration
 src/starter.rs	3	starter-zip
 src/startup.rs	3	unit:n64_wait_samples_survive_missing_and_damaged_proc_fields
 src/state_file.rs	7	moments,core-resume-raw,core-resume-compressed
+src/state_writer.rs	1	UNASSIGNED
 src/states.rs	2	UNASSIGNED
 src/status_corner.rs	2	UNASSIGNED
 src/storage.rs	9	storage-warning,unit:clearing_downloaded_pictures_keeps_custom_covers_and_backups
@@ -280,7 +287,7 @@ src/switcher.rs	6	UNASSIGNED
 src/sync.rs	22	sync-prefs,sync-config
 src/sync_conflicts.rs	6	sync-conflict
 src/system_cfg.rs	12	system-cfg
-src/system_ctl.rs	20	unit:file_source_rule_real_hardware_preferences
+src/system_ctl.rs	23	unit:file_source_rule_real_hardware_preferences
 src/systems_grid.rs	1	UNASSIGNED
 src/tailscale.rs	6	tailscale-prefs
 src/text.rs	1	installed-title-font,installed-body-font
@@ -288,7 +295,7 @@ src/text_fallback.rs	4	fallback-font
 src/timeline.rs	8	timeline
 src/timezone.rs	3	timezone-file,timezone-list
 src/tools.rs	4	gamelist
-src/touch.rs	4	UNASSIGNED
+src/touch.rs	7	UNASSIGNED
 src/trace.rs	1	UNASSIGNED
 src/ui_sound.rs	4	sounds-config
 src/untar.rs	3	seed-archive

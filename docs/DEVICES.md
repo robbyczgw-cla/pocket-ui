@@ -15,7 +15,7 @@ runs in [STATUS.md](STATUS.md) and [BIG-EMULATORS.md](BIG-EMULATORS.md), in orde
 
 Add games shows one sentence under a system's Files and BIOS lines where the chip runs it, but not every game smoothly
 (`src/system_notes.rs`, the sources are named there): Snapdragon 865: PS2, GameCube, Wii, 3DS, Xbox. Snapdragon 8 Gen 2:
-PS2, GameCube, Xbox, PS3, Wii U, PS Vita. H700 and RK3326 (R36S): Nintendo 64, PSP, Dreamcast, Nintendo DS, Saturn. RK3568 (RG DS Plus) and RK3566: Nintendo 64, PSP, Dreamcast, Saturn. Unknown handhelds
+PS2, GameCube, Xbox, PS3, Wii U, PS Vita. H700 and RK3326 (R36S): Nintendo 64, PSP, Dreamcast, Nintendo DS, Saturn. RK3568 (RG DS Plus) and RK3566: Nintendo 64, PSP, Dreamcast, Saturn. Unisoc T618 (RG Rotate, from public lists until measured): Saturn, PS2, GameCube, Wii. Unknown handhelds
 show none. It changes nothing about which emulator plays a system.
 
 ### Snapdragon 865: ROCKNIX SM8250 image
@@ -217,6 +217,24 @@ the native display driver (a backlight device). Until then, the Linux build leav
 **Not checked or not yet ported:** native GPU/display driver (backlight brightness, hardware 3D rendering), touch driver,
 deep suspend, and measured T820 performance tiers (`render_scale::Class::T820`).
 
+### Unisoc T618: Anbernic RG Rotate (experimental, no card yet)
+
+Profile `Model::RgRotate` (`POCKETUI_DEVICE=rgrotate`, model "Anbernic RG Rotate"): a 720 × 720 touch screen on a swivel
+(the swivel turns the picture, it is no lid: [SLEEP.md](SLEEP.md#lid-the-flip-2), touch above), no sticks, no fan. The
+planned base is beebono's ROCKNIX-T618 (`HW_DEVICE="T618"`). Everything below is from that image and public sources
+(notes of 01.12.2026), until measured on the device:
+- **Chip class** `render_scale::Class::T618` (2× Cortex-A75 + 6× Cortex-A55, Mali-G52 MC2 on Panfrost): no Resolution or
+  Mode 7 HD rows yet. The "not every game runs smoothly" note on Saturn, PS2, GameCube and Wii (`system_notes`).
+- **Sound:** games' native audio at the long 1024-frame cycle and 64 ms ring (`Model::large_audio_quantum`), as on the
+  RG556, whose Unisoc AGDSP path the T618 shares; the quantum is not fixed.
+- **No Steam package** in the image: a missing `steamos-set-timezone` and `quantum` are only logged (`os_compat`).
+- **Big cores for the light emulators:** at start, where nobody chose (no `<system>.cores`, and no `system.cores`, bare
+  `cores` or `global.cores` for every system), `n64`, `saturn`, `dreamcast`, `psx` and `nds` get `<system>.cores=big`, which the image's start scripts turn into `taskset -c 6-7` (the two A75); PSP, GameCube, Wii and PS2
+  keep all eight cores (`emu_settings::RGROTATE_START_DEFAULTS`). pocket-core places its own threads.
+- **Square screen:** GBA starts at exactly 3× (720 × 480), the DS's stacked screens at 480 × 720 (each 480 × 360).
+- **Sleep: screen off only** (`Device::screen_off_only`, as on the RG556): the power button and idle turn only the screen off (as on
+  the RG556 and the SM8550 handhelds); no system suspend until suspend and resume on beebono's 7.1 kernel are proven (alpha gate B6).
+
 ## USB Wi-Fi on ROCKNIX
 
 On a board without built-in Wi-Fi, plug a compatible adapter into the USB data port before starting the handheld
@@ -361,6 +379,19 @@ pocket-ui only turns: by `/sys/class/graphics/fbcon/rotate`, which the kernel se
 `touch::tests::the_pocket_5_flip_2_and_mini_v1_panels_map_to_their_screens`. Whether a finger lands where it should
 on a Pocket 5 is for a device to show.
 
+The Anbernic RG Rotate (experimental, `rgrotate`, no card yet) turns its picture while pocket-ui runs: its swivel's
+`SW_LID` makes the T618 card's `lid-rotate` service set sway's `transform 90` (turned) or `0` (open). Its 720x720 Goodix
+panel gets no turn of its own (`Deg0`); while the swivel's level is known (`touch::SWIVEL`, published by the newest lid
+reader, or read by the touch reader itself before any did) each report gets the turn of the transform `lid-rotate` sets for
+it: `system.lid.transform_open` / `transform_closed` from system.cfg (defaults 0 and 90), each as the fbcon turn with the
+same number (`touch::SwivelTurns`; transform 90 is `Deg270`, measured on the Mini V2). Read when the touch reader starts.
+Sway's mirrored transforms (`flipped`, `flipped-90`, …) are not followed: the touch turn can't mirror, so that position
+keeps the default turn and the reader logs the value once. `POCKETUI_TOUCH_ROTATE` wins over the swivel, as everywhere.
+Our turn changes when the pad thread reads the swivel's event, sway's when `lid-rotate` has run `swaymsg` (tens of ms,
+while the screen is moving): a tap inside that window is mapped for the coming picture. Tests: `touch::tests` (every tap,
+a retiring reader's late level, the seed, the transforms) and `pad::lid_tests::the_lid_readers_levels_reach_the_touch_mapping`;
+whether the corners land right is for a device to show ([SLEEP.md](SLEEP.md#lid-the-flip-2)).
+
 ## Safety on untested hardware
 
 - **Fan.** The same `pwm-fan` with the same `cooling-levels = <0 51 77 102 128 153 179 204 255>`, mapped into the same
@@ -375,9 +406,11 @@ on a Pocket 5 is for a device to show.
 - **LEDs.** Same HTR3212 driver and sysfs names (`multi-ledl1..4`, `multi-ledr1..4`, `rgb:l1`…); each device tree
   maps the physical LEDs to the same names. pocket-ui looks for `multi-ledl1` first and says "No lights around the
   sticks found" without it.
-- **Battery.** The Pocket 5 and Flip 2 report the common device tree's 3,850 mAh design for a 5,000 mAh cell.
-  pocket-ui never uses the design capacity: the estimate is the slope of `capacity` in percent over time
-  ([battery_estimate.rs](../src/battery_estimate.rs)), so it is not thrown off.
+- **Battery.** The Pocket 5 and Flip 2 report the common device tree's 3,850 mAh design for a 5,000 mAh cell. The
+  Battery page's time left comes from the draw (`current_now`) against the charge left, and the size one point of the
+  gauge stands for is learned from the samples once they fell ten points with a current
+  ([battery_estimate.rs](../src/battery_estimate.rs) `mah_per_point`); only before that does the design size stand in,
+  which makes the first time left up to a quarter too short, never too long.
 - **Performance.** The CPU policies and the GPU's frequencies are read from cpufreq and devfreq; the GPU cap uses
   ROCKNIX's SM8250 platform script, the same on all four. Nothing is device-hardcoded.
 

@@ -455,10 +455,16 @@ impl App {
         if p.entries.is_empty() {
             let line = if p.message.is_some() { "Nothing else is waiting for a choice." } else { "Nothing is waiting for a choice." };
             self.text.draw(c, Face::Body, 28, left, y + 28 + pocket_ui::type_scale::grow(28), pal().dust, line);
-            y += 64 + pocket_ui::type_scale::grow(28);
-            for line in self.text.wrap_prose(Face::Body, 26, "When a save changes on two devices before syncing, both show up here.", right - left) {
+            let lines = self.text.wrap_prose(Face::Body, 26, "When a save changes on two devices before syncing, both show up here.", right - left);
+            // Lower, and its lines apart, by what the letters need where they would meet (Vietnamese marks on the
+            // square's page at Large text; `Text::lower_under`, `Text::line_step`, 0 and the design's step elsewhere).
+            let shown = self.text.translated(line).to_string();
+            let lower = lines.first().map_or(0, |l| self.text.lower_under((Face::Body, 28, &shown), (Face::Body, 26, l), 36));
+            let step = self.text.line_step(Face::Body, 26, &lines, pocket_ui::type_scale::line(26, 8));
+            y += 64 + pocket_ui::type_scale::grow(28) + lower;
+            for line in lines {
                 self.text.draw(c, Face::Body, 26, left, y, pal().dust, &line);
-                y += pocket_ui::type_scale::line(26, 8);
+                y += step;
             }
             return;
         }
