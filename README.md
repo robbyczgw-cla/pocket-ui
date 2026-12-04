@@ -84,7 +84,7 @@ All the details: [CHANGELOG.md](CHANGELOG.md) and the [Releases page](../../rele
     boot straight to your shelf like a dedicated console. Your stock system stays untouched; swap cards to switch back.
     For the TrimUI Brick and Smart Pro, just unzip the TrimUI package onto an empty card. Already on dArkOS? Launch
     <b>pocket-ui beta for dArkOS</b> right from the Ports menu.<br><br>
-    <b><a href="https://pocketui.xyz/install">Get the image</a></b> · <a href="../../releases/latest">Releases</a></td>
+    <b><a href="https://pocketui.xyz/install">Get the image for your handheld</a></b></td>
     <td valign="top">Got an Android handheld with built-in controls, like a Retroid Pocket or AYN Odin 2? Run pocket-ui as
     a frontend app: same shelf, same real boxes, same instant Continue, classic consoles built right in, and your own
     emulator apps for PS2, GameCube and more. No flashing needed. Includes an optional pause menu over emulator apps
@@ -146,7 +146,7 @@ OpenABL replaces the bootloader (`abl_a` and `abl_b`), while your Android apps a
 your computer. Running it again after flashing overwrites the original backup on the handheld. Follow the
 [install guide](docs/INSTALL-DUAL-BOOT.md#installing-openabl-once) for the steps and the way back.
 
-[All downloads](../../releases/latest)
+**Download:** pick your handheld at [pocketui.xyz/install](https://pocketui.xyz/install) and get the right file in one click. Looking for every file and the checksums? They are on the [Releases page](../../releases/latest).
 
 ## Quick answers
 
