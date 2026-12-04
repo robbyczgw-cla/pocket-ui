@@ -28,6 +28,9 @@ body:
         - AYN Odin 2 / Odin 2 Mini / Odin 2 Portal
         - Retroid Pocket 5 / Flip 2 / 6 / Nova (ROCKNIX)
         - RK3566 handheld (experimental)
+        - Game Console R36S / R36XX (pocket-ui OS beta card)
+        - Anbernic RG556 (pocket-ui OS pre-alpha)
+        - Anbernic RG Rotate (pocket-ui OS pre-alpha)
         - Another ROCKNIX handheld
         - TrimUI Brick / Brick Hammer
         - TrimUI Smart Pro (experimental)
@@ -35,6 +38,7 @@ body:
         - dArkOS handheld (R36S or other 640×480)
         - Android handheld (Retroid, AYN, Anbernic, …)
         - Android phone or tablet
+        - Android TV / Google TV
         - Another device (not supported, but tell us)
         - Virtual device (scripts/vdev.sh)
     validations:
@@ -50,7 +54,7 @@ body:
     id: version
     attributes:
       label: pocket-ui version
-      description: "Settings → Help & tools → About (the report file has it too; on Android Mobile view: Settings → About). For a build of your own: the commit."
+      description: "Settings → Help & tools → About (the report file has it too; on Android Mobile view: Settings → Updates). For a build of your own: the commit."
     validations:
       required: true
   - type: dropdown
@@ -61,7 +65,7 @@ body:
         - SD card image (pocket-ui OS)
         - TrimUI card (pocket-ui-trimui-card-*.zip unpacked onto an SD card)
         - Android APK (pocket-ui-android.apk)
-        - dArkOS beta (pocket-ui-darkos-*.zip in ports)
+        - pocket-ui beta for dArkOS (pocket-ui-darkos-*.zip in ports)
         - Update over Wi-Fi (Settings → System → Updates)
         - Offline update zip on SD card
         - Ports installer on ROCKNIX
@@ -92,7 +96,7 @@ body:
     id: report
     attributes:
       label: Report file
-      description: "On your handheld: Settings → Help & tools → Report a problem (press A once). It saves `report-<date>-<time>.zip` in `roms/reports` (`Roms/reports` on TrimUI Brick; the Report page tells you where), with Wi-Fi names, addresses, accounts and game names left out. You can also download a diagnosis zip from the Web companion (link Diagnosis at the bottom → Download diagnosis ZIP). Drag the zip into this box."
+      description: "On your handheld: Settings → Help & tools → Report a problem (press A once). It saves `report-<date>-<time>.zip` in `roms/reports` (`Roms/reports` on TrimUI Brick; the Report page tells you where), with Wi-Fi names, addresses, accounts and game names left out. You can also download a diagnosis zip from the Web companion (link Diagnosis at the bottom → Download diagnosis ZIP). Drag the zip into this box. On Android, Report a problem (Settings → Help & tools in the Handheld view, Settings in the Mobile view) copies or shares the report text instead: paste it here."
       placeholder: Drop report-2026-11-21-140507.zip here
   - type: textarea
     id: log

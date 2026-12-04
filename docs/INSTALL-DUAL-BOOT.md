@@ -101,7 +101,7 @@ sentence and nothing is written.
 ### MiniLoong Pocket 1 on AURKNIX
 
 The install package and the Ports installer also take the MiniLoong Pocket 1 on a card flashed with AURKNIX's RK3566 Specific
-image (a ROCKNIX fork with the Pocket 1's tree; [DEVICES.md](DEVICES.md#rockchip-rk3566-rocknix-rk3566-image-one-screen-beta-no-card-offered-yet)), experimental and not run on a
+image (a ROCKNIX fork with the Pocket 1's tree; [DEVICES.md](DEVICES.md#rockchip-rk3566-rocknix-rk3566-image-one-screen-experimental-generic-card)), experimental and not run on a
 device yet. AURKNIX's Specific image starts the Powkiddy X55's tree until its tree picker has chosen the Pocket 1's
 (`dtbselect` on the card's boot partition, or `DtbselectWin64.exe` on a PC: the entry "MiniLoong", tree `rk3566-miniloong`);
 start the handheld on that tree once before installing: on the X55's tree the installers refuse the card (the X55 has no

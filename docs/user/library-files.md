@@ -45,14 +45,17 @@ your card.
 - Your own names win: custom titles from your [gamelist](#your-gamelists) stay as you set them.
 - Unknown serials fall back to the filename, stripping a leading serial when a title follows it (`SLES_556.73.Something`
   becomes `Something`, while `SLUS_209.46` stays as-is).
-- Supported formats: `.iso`, `.bin`, and `.cue`/`.m3u` sheets pointing to them (including PlayStation's MODE2/2352
-  sectors). Compressed `.chd`, `.cso` and `.pbp` images aren't unpacked for serial lookup and keep their filename.
+- Supported formats: `.iso`, `.bin`, `.chd`, `.cso`, `.pbp`, and `.cue`/`.m3u` sheets pointing to them (including
+  PlayStation's MODE2/2352 sectors). Only a few kilobytes of the image are read, nothing is unpacked. Images whose header
+  can't be read that way (`.cdi`, `.zso`, CHDs packed with zstd or FLAC) keep their filename.
 - Multi-disc games keep "(Disc 2)" after the title so discs stay distinct.
 - Scanning takes just milliseconds per disc in the background at lowest priority (never while a game runs), and only
   reruns if a file changes.
 
-Serial matching feeds both the game card and Curator for PlayStation (PS1) and PlayStation 2. Other disc consoles
-(Saturn, Dreamcast, PSP, GameCube, …) continue matching by filename.
+Serial matching for titles feeds both the game card and Curator for PlayStation (PS1) and PlayStation 2. With
+[ScreenScraper](extras.md#screenscraper) on, pocket-ui also reads the serial off PSP, Saturn, Sega CD, Dreamcast,
+GameCube and Wii discs (also from `.gdi`, `.rvz`, `.wia`, `.wbfs`, `.ciso` and `.gcz`) to find their spines, box backs,
+labels and descriptions.
 
 ## Matching your files
 

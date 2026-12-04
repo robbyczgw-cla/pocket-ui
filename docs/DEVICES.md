@@ -2,13 +2,13 @@
 
 ## Which handhelds pocket-ui runs on
 
-pocket-ui runs on ROCKNIX, on the three ROCKNIX images it ships for: **SM8250**, **SM8550** and **H700**, plus the private experimental **SM4450** Classic Rev Q beta. Each device
+pocket-ui runs on ROCKNIX, on the three ROCKNIX images it ships for: **SM8250**, **SM8550** and **H700**, plus an experimental **SM4450** image for the Retroid Pocket Classic Rev Q (not offered yet). Each device
 below has a ROCKNIX device tree on that image (its path is given under the table) and a pocket-ui profile that knows its
 screen, sticks, fan, Wi-Fi and lid. The installers accept exactly these devices. 🎮 means the project has played on it;
 ✅ means the same chip, the same ROCKNIX image and a pocket-ui profile. ⏸ means parked: a profile from a
-prototype, not offered and not supported (the RG DS Plus on the RK3566 image); "beta" means a profile and a test card, not offered yet (the RK3566 one-screen handhelds, the R36S on the RK3326 image). 🧪 means experimental on the same card as a played-on
-sibling: a profile from public sources on a chip the project plays on, the device itself never held (the TrimUI Smart Pro). Reports are welcome (Settings › System ›
-About › Report a problem). How far each feature is proven: [STATUS.md](STATUS.md).
+prototype, not offered and not supported (the RG DS Plus on the RK3566 image); "beta" means a profile and a card offered for testing (the R36S on the RK3326 image; the RK3566 one-screen handhelds share one generic card, offered as experimental). 🧪 means experimental on the same card as a played-on
+sibling: a profile from public sources on a chip the project plays on, the device itself never held (the TrimUI Smart Pro). Reports are welcome (Settings › Help & tools ›
+Report a problem). How far each feature is proven: [STATUS.md](STATUS.md).
 
 The "Plays" line of each chip comes from what pocket-ui starts there (`hostsys`, `standalone.rs`, `hakux.rs`) and from the
 runs in [STATUS.md](STATUS.md) and [BIG-EMULATORS.md](BIG-EMULATORS.md), in order of the consoles' years.
@@ -66,16 +66,17 @@ ROCKNIX: `projects/ROCKNIX/devices/H700/linux/dts/allwinner/sun50i-h700-anbernic
 (square 720 × 720, laid out on 1440 × 1440 and halved like the others). Devices on these images that are
 not listed here have no pocket-ui profile, and the installers refuse them.
 
-### TrimUI Brick: on top of NextUI, not ROCKNIX
+### TrimUI Brick: its own card, not ROCKNIX
 
-The Brick (TrimUI tg5040) keeps its own system: pocket-ui runs on top of NextUI as a pak, no flashing
-([TRIMUI-BRICK.md](TRIMUI-BRICK.md)). It has no sticks, no fan and no touch, and the Brick builds' Settings leave out what it
+The Brick (TrimUI tg5040) keeps its own system: pocket-ui comes as its own card, unzipped onto a FAT32 microSD card, nothing
+flashed ([TRIMUI-BRICK.md](TRIMUI-BRICK.md)). The same card starts the Smart Pro and the Brick Pro. It has no sticks, no fan and no touch, and the Brick builds' Settings leave out what it
 has no page for.
 
 | | Device | Screen | Sticks | Notes |
 |---|---|---|---|---|
 | 🎮 | **TrimUI Brick** | 1024 × 768 | no | Played on a real Brick, 2026-11-06 |
 | 🧪 | TrimUI Smart Pro | 1280 × 720 | 2 | The Brick's card and chip (A133P); experimental, feedback welcome ([TRIMUI-SMART-PRO.md](TRIMUI-SMART-PRO.md)) |
+| 🧪 | TrimUI Brick Pro | 1024 × 768 | 2 | The Brick's card and chip (A133P); experimental, feedback welcome ([TRIMUI-BRICK-PRO.md](TRIMUI-BRICK-PRO.md)) |
 
 The Smart Pro S (TG5050, an Allwinner A523 with a Mali GPU) is not supported: the same card says so there and changes nothing.
 
@@ -93,9 +94,9 @@ two-screen code stay in the source for later.
 ROCKNIX: `projects/ROCKNIX/devices/RK3566/linux/dts/rockchip/rk3568-anbernic-rg-ds-plus.dts` (the "Specific" RK3566 build).
 The first RG DS and the other handhelds of that image not listed below have no pocket-ui profile, and the installers refuse them.
 
-### Rockchip RK3566: ROCKNIX RK3566 image, one screen (beta, no card offered yet)
+### Rockchip RK3566: ROCKNIX RK3566 image, one screen (experimental generic card)
 
-Profiles since 2026-11-15 (`Model::Rk3566`, one row per model in `device::RK3566_BOARDS`, like the H700's). A test card is
+Profiles since 2026-11-15 (`Model::Rk3566`, one row per model in `device::RK3566_BOARDS`, like the H700's). The generic card is
 built from ROCKNIX's **Generic** RK3566 image (`scripts/make-image-family.sh --family RK3566 --models rk3566`): its U-Boot
 tells these handhelds apart by an ADC value and picks the tree itself. Not started on any of them yet.
 
@@ -153,12 +154,12 @@ there either (AURKNIX also has a tool that copies its card to the eMMC: not part
 **Not checked on a device:** the buttons (above, read from ROCKNIX's files), sleep, sound, the RG503's speed with the
 reduced canvas, the RK2023 without Wi-Fi chip; on the MiniLoong Pocket 1 everything (the turn, F, the stick, sound, shutdown).
 
-### Rockchip RK3326: ROCKNIX RK3326 image, the R36S (beta, no card offered yet)
+### Rockchip RK3326: ROCKNIX RK3326 image, the R36S (beta card)
 
-Profile since 2026-11-15 (`Model::Rk3326`, one row in `device::RK3326_BOARDS`). A test card is built from ROCKNIX's RK3326
+Profile since 2026-11-15 (`Model::Rk3326`, one row in `device::RK3326_BOARDS`). The beta card is built from ROCKNIX's RK3326
 image **a** (the one for the genuine R36S; image b is for the EE clones) with the R36S's own tree set in
 `extlinux/extlinux.conf`: ROCKNIX's U-Boot script picks a tree by an ADC value and has no R36S branch, so without that line
-an R36S would very likely start on the R33S tree (no sticks). Not started on an R36S yet.
+an R36S would very likely start on the R33S tree (no sticks).
 
 | | Device | Screen | Sticks | Wi-Fi | HOME |
 |---|---|---|---|---|---|
@@ -183,12 +184,12 @@ screen size stays 640 × 480, so the profile is the same (docs/SD-IMAGE-RK3326.m
 **Not checked on a device:** everything above (read from ROCKNIX's files), sleep, sound (ROCKNIX swaps the speaker and
 headphone paths on this board), speed.
 
-### Unisoc T820: pocket-ui OS for RG556 (experimental, private test image)
+### Unisoc T820: pocket-ui OS for RG556 (pre-alpha, at your own risk)
 
 Profile since 2026-11-26 (`Model::Rg556`, `POCKETUI_DEVICE=rg556`). Not a ROCKNIX image: Anbernic's stock bootloader starts
 our Linux 6.18 kernel from the boot slot Android isn't on (`boot_b`), its ramdisk finds the SD card and hands over to ROCKNIX's
-own init, and the card is ROCKNIX's 20261101 RK3566 userland with pocket-ui on STORAGE (private study repo
-pocketui-linux-platforms, `platforms/unisoc/ums9620/image/RG556-TEST-IMAGE.md`). Android stays in slot a.
+own init, and the card is ROCKNIX's 20261101 RK3566 userland with pocket-ui on STORAGE. Android stays in slot a. The pre-alpha test build
+is for tinkerers: use it at your own risk, with no warranty ([install page](https://pocketui.xyz/install#rg556)).
 
 | | Device | Screen | Sticks | Wi-Fi | HOME |
 |---|---|---|---|---|---|
@@ -217,7 +218,7 @@ the native display driver (a backlight device). Until then, the Linux build leav
 **Not checked or not yet ported:** native GPU/display driver (backlight brightness, hardware 3D rendering), touch driver,
 deep suspend, and measured T820 performance tiers (`render_scale::Class::T820`).
 
-### Unisoc T618: Anbernic RG Rotate (experimental, no card yet)
+### Unisoc T618: Anbernic RG Rotate (pre-alpha, at your own risk)
 
 Profile `Model::RgRotate` (`POCKETUI_DEVICE=rgrotate`, model "Anbernic RG Rotate"): a 720 × 720 touch screen on a swivel
 (the swivel turns the picture, it is no lid: [SLEEP.md](SLEEP.md#lid-the-flip-2), touch above), no sticks, no fan. The
@@ -299,8 +300,8 @@ What differs:
 
 | | Mini V2 | Mini V1 | Pocket 5 | Flip 2 |
 |---|---|---|---|---|
-| First start | as before | one line: "pocket-ui hasn't been tested on a Retroid Pocket Mini V1 yet. Most things should work; if something doesn't, Settings › System › About › Report a problem." | the same line | the same line |
-| Settings › System › About | as before | a Device row: "Retroid Pocket Mini V1 (experimental)" | "Retroid Pocket 5 (experimental)" | "Retroid Pocket Flip 2 (experimental)" |
+| First start | as before | one line: "pocket-ui hasn't been tested on a Retroid Pocket Mini V1 yet. Most things should work; if something doesn't, Settings › Help & tools › Report a problem." | the same line | the same line |
+| Settings › Help & tools › About | as before | a Device row: "Retroid Pocket Mini V1 (experimental)" | "Retroid Pocket 5 (experimental)" | "Retroid Pocket Flip 2 (experimental)" |
 | Layouts | as before (pixel for pixel) | the 960-line fixes below | the wide-screen column below | as Pocket 5 |
 | Smooth fan's lowest running speed | 40 (measured) | 51 | 51 | 51 |
 | Lid | - | - | - | closing it is the power button's short press ([SLEEP.md](SLEEP.md#lid-the-flip-2)) |
@@ -379,7 +380,7 @@ pocket-ui only turns: by `/sys/class/graphics/fbcon/rotate`, which the kernel se
 `touch::tests::the_pocket_5_flip_2_and_mini_v1_panels_map_to_their_screens`. Whether a finger lands where it should
 on a Pocket 5 is for a device to show.
 
-The Anbernic RG Rotate (experimental, `rgrotate`, no card yet) turns its picture while pocket-ui runs: its swivel's
+The Anbernic RG Rotate (pre-alpha, `rgrotate`) turns its picture while pocket-ui runs: its swivel's
 `SW_LID` makes the T618 card's `lid-rotate` service set sway's `transform 90` (turned) or `0` (open). Its 720x720 Goodix
 panel gets no turn of its own (`Deg0`); while the swivel's level is known (`touch::SWIVEL`, published by the newest lid
 reader, or read by the touch reader itself before any did) each report gets the turn of the transform `lid-rotate` sets for

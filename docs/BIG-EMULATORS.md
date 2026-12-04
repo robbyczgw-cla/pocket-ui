@@ -366,7 +366,7 @@ InputPlumber North/West/South there).
 (asynchronous, skip drawing) plus the performance governors below: "much better, not perfect". pocket-ui sets
 `gamecube.shader_mode=3` and `wii.shader_mode=3` at start where they have no value (`START_DEFAULTS`, together
 with the layout); a set value, per platform or per game, is never replaced. On the RG Rotate the same start also sets
-`<system>.cores=big` for the one- and two-thread emulators ([DEVICES.md](DEVICES.md#unisoc-t618-anbernic-rg-rotate-experimental-no-card-yet)).
+`<system>.cores=big` for the one- and two-thread emulators ([DEVICES.md](DEVICES.md#unisoc-t618-anbernic-rg-rotate-pre-alpha-at-your-own-risk)).
 
 ### Performance (CPU and GPU) for the big systems (2026-10-22)
 Measured on the device by the coordinator during the same test: under ROCKNIX's `ondemand` the prime core sat at

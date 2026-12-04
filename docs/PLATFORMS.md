@@ -18,7 +18,7 @@ Android is supported by its own launcher and player.
 | Memory card (pause menu) | yes | yes (emulator) |
 | Game connections | yes | yes (emulator) |
 | Pause menu | yes | yes, touch and controller looks |
-| Achievements | yes | no |
+| Achievements | yes | yes, RetroAchievements in pocket-ui's own player |
 | Screen frames | yes, all built-in frames | only the small Console and CRT TV surrounds |
 | Spanish | yes | in the code, not seen |
 | Second card with games | H700 handhelds (their second slot), from ROCKNIX's automount and device trees | no |

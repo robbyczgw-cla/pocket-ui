@@ -39,7 +39,7 @@ its known physical profile explicitly, while production checks stock identity on
 
 ## Feedback and host checks
 
-Settings → System → About → Report a problem adds input-device names and the last 60 lines of `logs/boot.log`, as on the
+Settings → Help & tools → Report a problem adds input-device names and the last 60 lines of `logs/boot.log`, as on the
 Smart Pro. The log records the selected board, framebuffer size and chip/model evidence. If the screen stays black, send the
 card's `pocket-ui/logs` folder instead. Unknowns: first visible framebuffer/GPU output, input ranges and calibration, switch
 semantics, which zone each light really is (the Lights row treats them all alike), motor feel, battery/mixer behaviour, real suspend/resume and the separate intermittent boot failure.

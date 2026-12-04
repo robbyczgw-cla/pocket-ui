@@ -1,8 +1,7 @@
 # pocket-ui on Android TV and Google TV (TV mode)
 
-Status (2026-12-03, branch `android-tv-mode`): **v1, tested in the Android TV 14 emulator at 1920x1080** (Air, AVD
-`PocketTV1080`, `system-images;android-34;android-tv;arm64-v8a`). No real TV box yet. The spec this follows is the design review's
-(`notes/android-idea2-tv-mode-neon.md` in the review folder); what v1 leaves for later is at the end.
+Status (2026-12-03): **v1, tested in the Android TV 14 emulator at 1920x1080** (AVD
+`PocketTV1080`, `system-images;android-34;android-tv;arm64-v8a`). No real TV box yet. What v1 leaves for later is at the end.
 
 The APK is the same one: a TV lists it, opens it in the Handheld view, and the view runs in **TV mode** while Android says
 it is on a television. Nothing changes on a handheld or a phone.
@@ -17,7 +16,7 @@ it is on a television. Nothing changes on a handheld or a phone.
 | Safe area | `tv_mode::safe_size`, `main.rs` `page_size`, `native_surface.rs`, `rgbx::canvas_to_rgbx_at` | Every page is laid out on the inner 90 % (5 % margin on each edge, Android TV's design guide): 1728x972 on a 1080p TV, still 16:9 and still a wide page (`type_scale::WIDE_FROM`). The surface's buffers stay the window's size; the canvas goes in the middle and its edge pixels are drawn out to the screen's edge, so a page's background reaches the edge and a TV that cuts its picture's edge (overscan) cuts nothing of a page. No page changed for it. `POCKETUI_TV_SAFE=0` (0 to 10) for a TV that shows its whole picture |
 | Larger small type | `type_scale::sized_px` | The Brick's floor (`brick_base`) on a TV too: a note's 18 to 21 px are 4 px larger, 22 to 28 3 px, 29 to 31 up to 32. Android TV's own smallest size is 12 sp (24 px at 1080p); from three metres the 18 px notes were under it. Every page was already fitted to this floor on the Brick |
 | Remote keys | `app_android.rs` `android_window_event`, `tv_mode::remote_button` | D-pad as before; OK (`DPAD_CENTER` 23, Enter 66) is A; Back is B (the Activity's `nativeBack`); Menu and Info are X; Play/Pause is START; channel and track keys are L1/R1; Guide is HOME. A pad's buttons stay a pad's |
-| Held OK | `tv_mode::Hold`, `app_tv.rs` | OK held (Android's long press: its first key repeat, or a release after 500 ms) opens **More actions**, a sheet of every key the hint bar on screen names that a remote lacks (X Details, START Settings, Y, the shoulders …) plus Quick settings; Up/Down choose, OK presses that button for the page under it, Back closes. A short OK is A on release; OK always confirms, whatever Settings → Buttons → Button layout makes of a pad's A |
+| Held OK | `tv_mode::Hold`, `app_tv.rs` | OK held (Android's long press: its first key repeat, or a release after 500 ms) opens **More actions**, a sheet of every key the hint bar on screen names that a remote lacks (X Details, START Settings, Y, the shoulders …) plus Quick settings; Up/Down choose, OK presses that button for the page under it, Back closes. A short OK is A on release; OK always confirms, whatever Settings → Controls → Buttons → Button layout makes of a pad's A |
 | Hint bar | `kit::paint_bar`, `tv_mode::bar_for_remote` | Every bar is noted for the sheet (`note_bar`, TV mode only). While a remote is in use (its last key was OK, Enter or a media key, not a pad button 96 to 110) a bar that names a key the remote lacks shows **Hold OK More** in HOME's place (or first), ranked like HOME; what it pushes out is in the sheet |
 | What a TV doesn't need | `tv_mode::TV_HIDES`, `system_ctl::brightness_available`, `main.rs` `home_app_row` | No Brightness (quick settings, Screen & sound), no Settings → System → Home app (Google TV keeps its own Home screen), no Run in background and no View (the Mobile view is for touch); the first start skips "Your handheld" |
 | Volume | `app_android.rs` `attach` | Vol± stay Android TV's (the TV or sound bar over HDMI-CEC) instead of the app's level bar |

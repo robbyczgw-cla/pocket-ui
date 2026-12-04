@@ -5,6 +5,8 @@
   </picture>
 </h1>
 
+<p align="center"><sub>Free &amp; open source · v0.8 alpha · Handhelds &amp; Android</sub></p>
+
 <p align="center"><b>pocket-ui puts every game in its real box on your handheld:</b><br>
 pull it off the shelf, click it in, and pick up right where you left off.</p>
 
@@ -36,8 +38,10 @@ pull it off the shelf, click it in, and pick up right where you left off.</p>
 ## Real boxes from ScreenScraper
 
 Since 0.8, switch on **ScreenScraper** (Settings › Games › Box art & downloads) and your shelf fills with the real
-thing: every spine just as it was printed on the box, real cartridge labels, real box backs and the original game
-manuals. No account needed; a free screenscraper.fr account gives you a higher daily limit.
+thing: every spine just as it was printed on the box, real cartridge and disc labels, real box backs and the original
+game manuals. Disc games (PS1, PS2, PSP, GameCube, Wii, Dreamcast, Saturn and Sega CD) get real spines, labels and
+backs too, read straight from the disc serial. No account needed; a free screenscraper.fr account gives you a higher
+daily limit.
 
 <table align="center">
   <tr>
@@ -83,7 +87,9 @@ All the details: [CHANGELOG.md](CHANGELOG.md) and the [Releases page](../../rele
     <b><a href="https://pocketui.xyz/install">Get the image</a></b> · <a href="../../releases/latest">Releases</a></td>
     <td valign="top">Got an Android handheld with built-in controls, like a Retroid Pocket or AYN Odin 2? Run pocket-ui as
     a frontend app: same shelf, same real boxes, same instant Continue, classic consoles built right in, and your own
-    emulator apps for PS2, GameCube and more. No flashing needed. Preview build for Android 8 or newer.<br><br>
+    emulator apps for PS2, GameCube and more. No flashing needed. Includes an optional pause menu over emulator apps
+    (HOME or SELECT + START), a Continue widget on your Android launcher, and Android TV / Google TV support. Preview
+    build for Android 8 or newer.<br><br>
     <b><a href="https://pocketui.xyz/install#android">Get the app (APK)</a></b></td>
   </tr>
 </table>
@@ -127,6 +133,7 @@ Add games from your phone or computer over Wi-Fi via Settings → Games → Add 
 | **TrimUI** | Brick (incl. Brick Hammer); Smart Pro and Brick Pro experimental | [Unzip the TrimUI package onto an empty FAT32 card](https://pocketui.xyz/install#brick); nothing is flashed. |
 | **Retroid, beta** | Pocket 5, Flip 2, Pocket 6, Pocket Nova | [Beta images](https://pocketui.xyz/install#rp5-uefi), see notes below. Some need OpenABL once (it replaces the bootloader; Android apps and data stay). |
 | **R36S, beta** | Genuine R36S and the R36XX (other clones aren't covered yet) | [Own card](https://pocketui.xyz/install#r36s) in TF1; your original card stays in TF2 with your games. No Wi-Fi needed, updates come as a zip, and the first start takes up to 10 minutes. |
+| **Anbernic, pre-alpha** | RG556 (pocket-ui OS beside Android), RG Rotate (on a microSD card, Android stays) | Pre-alpha test builds, at your own risk, no warranty: [RG556](https://pocketui.xyz/install#rg556), [RG Rotate](https://pocketui.xyz/install#rgrotate). Back up first. The RG Rotate needs a modified bootloader (SPL) first, see the install page. |
 | **RK3566, experimental** | One generic card for RK3566 handhelds, not tested on a real handheld yet | [Card and notes](https://pocketui.xyz/install#rk3566); read the notes before flashing. |
 | **Already on dArkOS** | 640×480 dArkOS handhelds, including the R36S | [pocket-ui beta for dArkOS](https://pocketui.xyz/install#darkos): unzip into `ports`; nothing is flashed. |
 | **Already on ROCKNIX** | any of the above | [Install on top in five minutes, remove any time](https://pocketui.xyz/install#way-1) |
@@ -167,7 +174,7 @@ More answers in the [FAQ](https://pocketui.xyz/faq).
 - [Status](docs/STATUS.md): every feature and where it's been tested
 - Discord: https://discord.gg/sDqUV4M49g (help, ideas and device testers)
 
-Run into a bug? Use **Settings → Help & tools → Report a problem** to pack your logs into one zip (on Android: the Mobile view's Report a problem copies or shares the report), then
+Run into a bug? Use **Settings → Help & tools → Report a problem** to pack your logs into one zip (on Android it copies or shares the report, in the Handheld view and under Settings → Report a problem in the Mobile view), then
 [open an issue](../../issues) or email robby@robbyczesany.com. Real-hardware reports help a ton.
 
 ## How it's made
