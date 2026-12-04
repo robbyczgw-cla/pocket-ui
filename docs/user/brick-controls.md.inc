@@ -17,9 +17,6 @@ Does nothing ignores the slider and releases its mute; the remembered volume sta
 **Used to an Xbox controller?** Settings → Controls → Buttons → [**Button layout**](settings-sound.md#button-layout) set to **Xbox**
 puts A at the bottom and B on the right in every menu of pocket-ui; games keep their own ([Button layout](#button-layout)).
 
-<!-- TODO: confirm on the device that X is the top face button and Y the left one (Nintendo
-     layout; the code uses BTN_NORTH for X and BTN_WEST for Y). -->
-
 ## On the shelf
 
 | Button | What it does |

@@ -1,7 +1,7 @@
 //! The pause menu on the 720x720 square (the RG Rotate, the RG CubeXX; `pause_page::square_main`). The landscape
 //! arrangement stood there as it was: the rows at the top left, the paused game in a window half the screen wide in the
-//! middle of the height, its line under it and an empty band down to the hints (the owner on the RG Rotate, 01.12.2026:
-//! "Platzausnutzung weird?"). On the square the window stands beside the rows, square as the picture is (the whole
+//! middle of the height, its line under it and an empty band down to the hints (a hand test on the RG Rotate, 01.12.2026:
+//! the room was badly used). On the square the window stands beside the rows, square as the picture is (the whole
 //! screen), about half the width, and the same on every row that shows it; the rows' type is much larger than the
 //! room's 1.3 (the owner's choice B on the 0.8.2 video, 02.12.2026: the picture huge, the rows almost too small;
 //! `pause_page::square_split`). Rendered with the real

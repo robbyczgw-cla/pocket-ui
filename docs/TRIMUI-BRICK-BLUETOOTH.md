@@ -111,7 +111,7 @@ Bluetooth service lifecycle has NOT been exercised on the real device.
 ## Licensing
 
 All scripts in this series are original project code under the project's license.
-No firmware binary, init script, firmware blob or NextUI/MinUI asset is bundled. BlueZ
+No firmware binary, init script, firmware blob or asset of a community launcher card is bundled. BlueZ
 (`/usr/bin/bluetoothd`, `/usr/bin/bluetoothctl`, upstream BlueZ) and BlueALSA
 (`/usr/bin/bluealsa`, upstream arkq/bluez-alsa) are device-supplied runtime dependencies;
 the exact firmware build sources/licenses have not been verified for redistribution. The card

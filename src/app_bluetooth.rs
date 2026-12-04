@@ -346,7 +346,7 @@ impl App {
                 at(&mut page, "8BitDo Ultimate 2C Wireless");
                 page.press(Button::East, Button::East, Button::South);
                 page.event(Event::Progress {
-                    address: "E4:17:D8:0B:1D:0E".into(),
+                    address: "00:00:5E:00:53:01".into(),
                     step: Step::Trusting,
                 });
             }
@@ -354,7 +354,7 @@ impl App {
                 at(&mut page, "8BitDo Ultimate 2C Wireless");
                 page.press(Button::East, Button::East, Button::South);
                 page.event(Event::Paired {
-                    address: "E4:17:D8:0B:1D:0E".into(),
+                    address: "00:00:5E:00:53:01".into(),
                     result: Ok(()),
                 });
             }

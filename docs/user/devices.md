@@ -16,6 +16,7 @@ every handheld, so back up your saves first.
 | AYN Odin 2, Odin 2 Mini, Odin 2 Portal | SD card, or the Android app | Experimental | [AYN Odin 2 family](device-odin-2.md) |
 | Anbernic RG35XX, RG40XX, RG34XX, RG CubeXX, RG28XX, RG-SP | SD card, one per model | RG35XX Plus and SP: Played on | [Anbernic H700](device-anbernic-h700.md) |
 | R36S, R36XX | Its own SD card, or the pocket-ui beta for dArkOS | Beta | [R36S and R36XX](device-r36s.md) |
+| Anbernic RG556, RG Rotate | RG556: pocket-ui OS beside Android; RG Rotate: SD card, Android stays | Pre-alpha test build, at your own risk, no warranty | [RG556](https://pocketui.xyz/install#rg556), [RG Rotate](https://pocketui.xyz/install#rgrotate) |
 | RK3566 handhelds | One generic SD card | Experimental | [RK3566 generic card](device-rk3566.md) |
 | TrimUI Brick, Brick Hammer | Its own card, nothing flashed | | [pocket-ui on the TrimUI Brick](brick-index.md.inc) |
 | TrimUI Smart Pro, Brick Pro | The Brick's card | Experimental | [TrimUI Brick Pro and Smart Pro](other-handhelds.md#trimui-brick-pro-experimental) |

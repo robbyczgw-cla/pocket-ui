@@ -64,9 +64,6 @@ When set to **Auto**, pocket-ui picks the frame for each system automatically:
 
 Any frame you choose manually stays put; only **Auto** follows this table.
 
-<!-- TODO: frame packs (/storage/.config/pocket-ui/frames/, docs/FRAMES.md) are meant for the
-     store. Describe them for players once there is a way to install them. -->
-
 ## Screen orientation
 
 Some games were built for vertical screens: TATE shmups, many WonderSwan titles, and book-style Game Boy or DS games.

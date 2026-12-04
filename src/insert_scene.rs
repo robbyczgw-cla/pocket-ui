@@ -2574,7 +2574,7 @@ mod tests {
         b
     }
 
-    /// 12.11. (Alex: "SNES Mist", "GBA shit", "Cart kommt von unten rein"): on the Odin 2 Mini the console of a start
+    /// 12.11. (a hand test on the Odin 2 Mini: the SNES and GBA starts looked wrong, the cartridge came in from below): the console of a start
     /// was half as large again as on the handhelds, stood in the screen's middle over the shelf's case and was cut off at
     /// the bottom; its medium came up out of it. A phone's start is now the handhelds' own (Linux, `app_cabinet`: 2 screen
     /// pixels per art pixel, `HANDHELD_FLOOR_GAP` over the bottom) at the screen's size: on a screen as high as the

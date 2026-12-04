@@ -271,7 +271,7 @@ mod tests {
         assert!(NO_BOOT_MENU_HINT.contains("Power off") && NO_BOOT_MENU_HINT.contains("Vol Down + Power") && NO_BOOT_MENU_HINT.contains("Switch boot mode"));
     }
 
-    /// Alex, 30.11.2026 ("Schätzungen Shit, besser einfach %"): the menu shows the level alone, never a time left;
+    /// 30.11.2026: estimates of the time left were unreliable, so the menu shows the level alone, never a time left;
     /// without a battery it says so in words.
     #[test]
     fn the_battery_line_is_the_percentage_alone_and_says_something_without_a_battery() {

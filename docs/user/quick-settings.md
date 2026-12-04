@@ -82,7 +82,9 @@ Sleep works in two stages, both configurable under Settings → System → **Sle
   sound following a beat later. Menus ignore presses for ~0.5 s after wake to prevent pocket triggers, while running
   games accept input instantly.
 - **Power off** (power menu) saves and cleanly closes your running game first, then automatically reopens it next time
-  you power on.
+  you power on. If the game hasn't closed after about 25 seconds (longer while it is still writing its save), the handheld
+  stays on and the game keeps running, with the note "The game didn't quit. Save it, then switch off again." Restart and
+  Restart pocket-ui do the same. An empty battery or **Switch off after sleeping** still switches off.
 - **Switch off after sleeping:** off by default so your Pocket stays in standby like other handhelds. Because deep sleep
   still sips a few percent per hour, a full battery can drain after a day or two in a bag. Turn on a timer (1 h, 3 h or
   8 h) under Settings → System → **Sleep & power** and your Pocket will save your game and shut down cleanly in the dark

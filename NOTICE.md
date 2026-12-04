@@ -331,7 +331,7 @@ that means shipping `assets/fonts/OFL.txt` with it.
 
 - **UI sounds:** short sample files (`assets/ui-sounds/`, the menu sounds and the sounds of the cases and of a disc
   going in) generated with ElevenLabs sound effects under a paid plan, which allows commercial use and
-  redistribution; edited by us. Details in `docs/LICENCES.md`.
+  redistribution; edited by us. Sources: [assets/ui-sounds/SOURCES.md](assets/ui-sounds/SOURCES.md).
 - **Hardware sounds** (`assets/ui-sounds/`, the cartridges, cards, lids, CRT TV and power switches of the insert and the
   way back): real recordings from Freesound, all CC0 1.0 (public domain dedication), cut, filtered and levelled by us:
   `cart-in.wav` from "Cartridge" by CrimsonGalaxies ([Freesound 723363](https://freesound.org/s/723363/));

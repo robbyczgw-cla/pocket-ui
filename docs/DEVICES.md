@@ -366,7 +366,7 @@ Normalised touch positions map directly into the logical canvas, including quick
 The canvas and filter weights are reused; the scaler adds no timers or idle redraws. Existing animation and redraw
 rules still apply. Device speed, real-panel readability, rotation and suspend still need hardware checks.
 
-See [H700-SCALED-LAYOUT.md](H700-SCALED-LAYOUT.md) for snapshot findings, CPU measurements and their limits.
+See H700-SCALED-LAYOUT.md for snapshot findings, CPU measurements and their limits.
 
 `scripts/size-sweep.sh` is the tool for the next change: `SIZES="1920x1080 1280x960" scripts/size-sweep.sh` writes one
 `.problems` and one `.md5` file per size, look, text size and language; `KEEP=1` keeps the pictures.

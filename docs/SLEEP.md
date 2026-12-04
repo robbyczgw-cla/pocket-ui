@@ -1,6 +1,6 @@
 # Sleep design (research 2026-10-21)
 
-> **Status** (the ledger is [STATUS.md](STATUS.md)): the first half is research on NextUI and ROCKNIX. "What pocket-ui
+> **Status** (the ledger is [STATUS.md](STATUS.md)): the first half is research on ROCKNIX. "What pocket-ui
 > does now" describes what is built (`src/sleep.rs`, `src/battery.rs`). The **deep sleep and its wake are measured on
 > a Mini V2** (RTC-alarm wakes, 2026-10-24, see "Waking timeline" and [LATENCY.md](LATENCY.md#waking)); the drain
 > of a long deep sleep once (2026-10-25: 27 % in 5.63 h, 4.8 %/h, with a PS1 game open). **Not measured:** an
@@ -10,13 +10,7 @@
 > (the game running behind a dark screen) and Hold: Sleep, and the power menu's Restart pocket-ui. The device test
 > plan at the end covers those.
 
-[V] = verified in source/PR, [I] = inference. NX = research/NextUI, RX = research/distribution/projects/ROCKNIX.
-
-## Why NextUI feels good on the TrimUI Brick
-- Power **tap** = sleep; holding for ≥1 s = power off. The press used to wake is discarded. [V] NX/workspace/all/common/api.c:4171ff
-- The emulator does not need to be paused: minarch calls `PWR_update()` inside the libretro input poll, so sleep simply blocks `retro_run`. [V] ma_input.c:21
-- Before sleeping: SRAM/RTC flush, an auto save state (slot 9), and `auto_resume.txt`. If the device dies asleep, the next boot resumes the game. [V] ma_menu.c:224-229, nextui.c:1185ff
-- Two stages: fake sleep (brightness 0, mute, SIGSTOP on helper daemons, `sync`), then **real `mem` suspend after 30 s** (Allwinner BSP kernel, which just works); power off if suspend fails. [V] api.c:4342, 4407, skeleton/SYSTEM/tg5040/bin/suspend
+[V] = verified in source/PR, [I] = inference. RX = research/distribution/projects/ROCKNIX.
 
 ## ROCKNIX on SM8250 today
 - The default is real suspend: no SM8250 `030-suspend_mode` quirk → `suspendmode mem`, logind `HandlePowerKey=suspend`. [V] (SM8550/SM8650 set `off`: "Sleep is currently broken")
@@ -112,8 +106,7 @@ then does what ROCKNIX's wake hook did). Deep sleep and its wake were then measu
   ends of it (`battery_history::set_game`; same rules: no gap, no jump, not plugged in; minutes in light sleep,
   `set_asleep` from `sleep.rs`, and the stretch to the sample after a wake count for no game; every change into or out
   of light or deep sleep, and a suspend nobody asked for (`sleep_boundary`), starts a new generation, and two samples
-  of different generations are never a pair, so a short light sleep between two samples isn't counted as play either,
-  review SOL 2026-10-24 #11) in `<data>/battery-games.json`
+  of different generations are never a pair, so a short light sleep between two samples isn't counted as play either) in `<data>/battery-games.json`
   (per system, file and emulator: seconds and points, scaled down beyond 4 hours of play so new play moves the rate).
   The pause menu shows the time left at that rate at the right of its title, from the closest measurement that has
   20 minutes and 3 points: this game on this emulator, this game, the other games of its system, every game; else
@@ -121,14 +114,14 @@ then does what ROCKNIX's wake hook did). Deep sleep and its wake were then measu
   game on any emulator first) and the game's own rate (`battery_games::card_line`). The ledger is
   read on the sampler's thread at the start (`battery_history::start` now opens the history there too) with no lock
   held and put in place whole, and the menu and the card ask it in memory: until it is there the card's Battery says
-  "Loading…" and Settings → Battery says "Loading…" under its graph (review SOL 2026-10-24 #6), never a file read on
+  "Loading…" and Settings → Battery says "Loading…" under its graph, never a file read on
   the UI thread.
 - Before pocket-ui exits, `battery_history::stop` waits for the write in progress (up to 2 s) and lets no new one
   start, so an orderly exit leaves no `battery-history.bin.<pid>-<n>.tmp`. Those of killed processes (and every other
   temporary file of `fsutil`'s atomic writer in the data folder, five folders down) go a minute after the next start
   (`fsutil::reap_temp_files_soon`): only names of exactly that shape, only when their process doesn't hold them open
   and is gone or the file is older than 15 minutes; the log says `fsutil: removed N temporary file(s) of interrupted
-  writes (...)` (review SOL 2026-10-24 #12).
+  writes (...)`.
 
 ### Waking timeline (instant on, 2026-10-24)
 The goal: the power key on a Pocket in deep sleep, and the game is back (picture moving, input, sound) in under a
@@ -178,7 +171,7 @@ Deep sleep costs 4.8 %/h on the Mini V2 (s2idle with a PS1 game open: 27 % in 5.
 wakes, main `7963069`): a full battery is empty after about 20 hours asleep, a weekend in a bag. So after a while in
 deep sleep the Pocket saves and powers off, and the next start goes straight back into the game. The choices are Off,
 1 h, 3 h and 8 h (Settings → System → Sleep & power, `sleep.json` `off_after`). **Off is the default since 2026-10-26**
-(owner's decision: he picked up a Pocket he expected asleep and found it hard off; ROCKNIX and NextUI just sleep). With
+(a Pocket expected asleep was found switched off; ROCKNIX and the community Brick launcher just sleep). With
 Off no plan exists and no wake alarm is ever armed; a `sleep.json` that says 3 h keeps saying it. That includes every file written since the Sleep & power page (or any settings save) existed: it holds `off_after: 3` even when only another row was changed, so those Pockets go on switching off after 3 h until the row is set to Off. The other way round, a very old file with only `light_after` (no `off_after`) changes from 3 h to Off. Code cannot tell a chosen 3 h from an incidental one; a one-time migration would be needed for that and was not built. Of the choices 3 h was the default before: about 14 % of the battery,
 where 1 h would cost a boot every time a Pocket is put down for an evening and 8 h would let a night take 40 %.
 
@@ -236,7 +229,7 @@ per boot (the file and its `.old` together), at most 384 KB for the three boots.
 (`pocket-ui.log`, `kernel.log`, `sensors.log`, three boots, 5 MB per file) were already kept on the card by the logger
 and are unchanged.
 
-### Failed suspends and the low-battery guard (2026-10-23, review B12 / SOL-05, `src/low_battery.rs`)
+### Failed suspends and the low-battery guard (2026-10-23, `src/low_battery.rs`)
 - A suspend that did not happen (`slept` false) used to be tried once more and after the second failure idle stayed in
   light sleep for good: dark screen, CPU and radios on until the cell was empty. Now each failure doubles the wait
   before the next try (2, 4, 8, 16, then every 30 min, `Timers::deep_wait`); a new dark period starts at 2 min again.
@@ -331,7 +324,7 @@ amixer -c 0 -M set "${DEVICE_AUDIO_MIXER}" ${DEVICE_VOLUME}%
   `Sys::power_key`. The press that opened the menu stays its opener (`LongEnd` at the release: nothing runs). Only
   where the key is ours (`Sleep::power_key_ours`: ROCKNIX with the logind inhibitor, dArkOS's evdev grab, the
   Brick's own card via `POCKETUI_POWER_KEY`); there the hint bar shows `POWER Next, hold: OK`
-  (`Sys::power_key_steps`). Where it is not (NextUI's Brick, logind without the inhibitor) the press still reaches
+  (`Sys::power_key_steps`). Where it is not (the Brick under the community launcher card, logind without the inhibitor) the press still reaches
   the menu and closes it, as before; Android's power key is Android's and its handheld view has no power menu.
   Guards (review 29.11.): `MenuKey::Run` runs only while the menu is armed (a pad move or a new menu takes it
   back); a release that comes before `MenuHeld` could be told is `MenuRunLate` and runs what is selected; a closed
@@ -367,7 +360,7 @@ amixer -c 0 -M set "${DEVICE_AUDIO_MIXER}" ${DEVICE_VOLUME}%
   `send powermenu` opens the menu directly. `POCKETUI_NO_BOOT_MENU=1` shows the menu of a device without the entry.
 
 ## Sleep & power settings (2026-10-26)
-`src/sleep_settings.rs` (the choices, `sleep.json`, the page's keys), `src/app_sleep_power.rs` (painting). One page, Settings → System → Sleep & power, in the manner of NextUI's System settings (Screen timeout, Suspend
+`src/sleep_settings.rs` (the choices, `sleep.json`, the page's keys), `src/app_sleep_power.rs` (painting). One page, Settings → System → Sleep & power, in the manner of the community launcher's System settings (Screen timeout, Suspend
 timeout): **Screen off after** (Never, 30 s, 1, 2, 5 min), **Sleep after** (Never, 1, 2, 5, 15 min), **Switch off
 after sleeping** (Off, 1, 3, 8 h; moved from Settings → System → Battery, which keeps the graph and the estimates),
 and under the heading Power button **Short press** (Sleep, Screen off) and **Hold** (Power menu, Sleep). Kept in
@@ -377,10 +370,10 @@ and Cozy extras: the selected row is always fully visible above the help and hin
 Names reserve the value's measured width and can use the next smaller body size; the power-button group heading stays
 with its visible rows. `tests/nav_explorer.rs` walks every row in Spanish at that corner and checks the painted text.
 
-- **Defaults.** Screen off after 2 min: NextUI turns its screen off after 60 s and a phone after 30 s to a minute, but
+- **Defaults.** Screen off after 2 min: the community launcher turns its screen off after 60 s and a phone after 30 s to a minute, but
   in pocket-ui the game pauses when the screen goes off, and a long cutscene, a text or a replay can go a minute
   without a button; 2 min keeps those and saves a minute against the 3 min of before. Sleep after 2 min, as it was
-  fixed before (NextUI: 30 s). Switch off after sleeping Off (3 h until 2026-10-26: see [L3](#l3-switch-off-after-sleeping-2026-10-25)). Short press Sleep, Hold Power menu.
+  fixed before (the community launcher: 30 s). Switch off after sleeping Off (3 h until 2026-10-26: see [L3](#l3-switch-off-after-sleeping-2026-10-25)). Short press Sleep, Hold Power menu.
 - **Before the page.** `sleep.json` had `light_after` in minutes (Off, 1, 3, 5) and `off_after`. A file without
   `screen_off_secs` takes `light_after` as it was (3 min stays 3 min and shows "3 min" until changed; Left and Right go
   to 2 and 5 min); no file at all takes the new defaults. `light_after` is still written, rounded up to minutes, so an
@@ -395,10 +388,10 @@ with its visible rows. `tests/nav_explorer.rs` walks every row in Spanish at tha
 |---|---|---|---|---|
 | pocket-ui (defaults) | sleep (game saved) | power menu at 800 ms (Sleep, Restart, Power off, Restart pocket-ui) | PMIC reset, untouched | screen off 2 min, sleep 2 min later |
 | Android on the Retroid Pocket Mini [I] | screen off and sleep | power menu (Power off, Restart, …) | forced reset by the PMIC | screen timeout, Android's own setting |
-| NextUI (`api.c` `PWR_update`, `config.h`) [V] | sleep | power off at 1 s, no menu | - | screen timeout 60 s, then suspend 30 s later |
+| Community Brick launcher [V] | sleep | power off at 1 s, no menu | - | screen timeout 60 s, then suspend 30 s later |
 | ROCKNIX (logind) [V] | `HandlePowerKey=suspend` | `HandlePowerKeyLongPress=ignore` | PMIC reset | EmulationStation's screensaver |
 
-The only difference to Android is that pocket-ui's power menu also offers Restart pocket-ui; NextUI powers off on a
+The only difference to Android is that pocket-ui's power menu also offers Restart pocket-ui; the community launcher powers off on a
 hold where pocket-ui and Android ask first. A short press never opens a menu, and the press that wakes the device
 does nothing else (`WAKE_GUARD`, `WAKE_QUIET`).
 

@@ -15,7 +15,7 @@ The output is in `target/aarch64-unknown-linux-gnu/release/`.
 
 Release uses full LTO with one codegen unit, opt-level 3, stripped symbols and aborting panics. The gate overrides
 LTO and codegen units for build speed. Size attribution, the alternatives considered, and the measured runtime
-comparison are in [BINARY-SIZE.md](../BINARY-SIZE.md); do not optimise the shared core/audio code for size alone.
+comparison are in BINARY-SIZE.md; do not optimise the shared core/audio code for size alone.
 
 The scripts that build release binaries (`dev.sh deploy`, `vdev.sh deploy`, `release-app.sh`, `make-image.sh`,
 `make-install-zip.sh`, `syscheck.sh`, the build check of `export-public.sh`) first source `scripts/release-rustflags.sh`.

@@ -60,6 +60,6 @@ For large game lists, `--snapshot bench-shelf:<look>:<system> ignored.png` measu
 `scripts/perf-library.py OUT 5000` creates a disposable generated library and covers; set `POCKETUI_ES_SYSTEMS`
 and `POCKETUI_DATA` to its printed paths. Use `scripts/latency.sh -- --nav-system gbc` for live cold-cover scrolling;
 the snapshot bench intentionally warms images first. See [LATENCY.md](../LATENCY.md). It excludes
-startup, PNG compression and compositor presentation. See [H700-SCALED-LAYOUT.md](../H700-SCALED-LAYOUT.md).
+startup, PNG compression and compositor presentation. See H700-SCALED-LAYOUT.md.
 `tests/vdev_profiles.rs` evaluates only the H700 profile-selection fragment of `docker/vdev/entrypoint.sh` under
 `sh` and checks its screen, model, compatible, SoC, lid and absent touch against Rust device profiles; no Docker boot.

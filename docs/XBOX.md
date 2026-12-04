@@ -15,8 +15,7 @@ The spike that preceded this (the port of hakuX PR #9 booted Jade Empire in Retr
   the Mini V2). It writes its own dashboard into the console disk (`hdd/Partition2`) and may rewrite `hdd/eeprom.bin`.
   `scripts/build-hakux-core.sh` fetches that asset, checks it by sha256 and renames the core.
 - **Attribution**: *Xbox: hakuX-lr 0.38.0 by portare-ch (PortareOS), based on hakuX by rfandango (GPL-3.0), release
-  linux-v0.38.0 at dbc8b16.* In `NOTICE.md` (on the device in `/storage/pocket-ui/licences`, Settings → Help & tools → About), `docs/LICENCES.md`
-  section 5.2, and the manual. The core is GPL-3.0-or-later and loaded by RetroArch, a separate GPL-3.0-or-later program;
+  linux-v0.38.0 at dbc8b16.* In `NOTICE.md` (on the device in `/storage/pocket-ui/licences`, Settings → Help & tools → About) and the manual. The core is GPL-3.0-or-later and loaded by RetroArch, a separate GPL-3.0-or-later program;
   pocket-ui never loads it. Whoever ships the core ships `SOURCE.txt` (commit, link, checksums) and `licenses/`.
 
 ## How it starts

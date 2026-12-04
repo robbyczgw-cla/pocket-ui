@@ -558,7 +558,7 @@ mod tests {
         let mut nameless = room()[1].clone();
         nameless.name = None;
         let q = page_with(snap(true, vec![nameless]));
-        assert_eq!(names(&q), ["E4:17:D8:0B:1D:0E"]);
+        assert_eq!(names(&q), ["00:00:5E:00:53:01"]);
     }
 
     /// 0.5.1: the switch took only A. Right switches it on, Left off, each only when it is the other way (a held key
@@ -663,19 +663,19 @@ mod tests {
         let scan = p.scan_stop.clone();
         go_to(&mut p, "8BitDo Ultimate 2C Wireless");
         assert_eq!(p.a_hint(), "Pair");
-        assert_eq!(press(&mut p, CONFIRM), Action::Pair("E4:17:D8:0B:1D:0E".into()));
+        assert_eq!(press(&mut p, CONFIRM), Action::Pair("00:00:5E:00:53:01".into()));
         assert!(scan.load(Ordering::Relaxed) && p.searching.is_none(), "discovery gets in the way of pairing");
         assert_eq!(p.value(p.row()), "Pairing");
         assert_eq!(press(&mut p, CONFIRM), Action::Nothing, "one thing at a time");
         for (step, word) in [(Step::Trusting, "Pairing"), (Step::Connecting, "Connecting")] {
             p.event(Event::Progress {
-                address: "E4:17:D8:0B:1D:0E".into(),
+                address: "00:00:5E:00:53:01".into(),
                 step,
             });
             assert_eq!(p.value(p.row()), word);
         }
         p.event(Event::Paired {
-            address: "E4:17:D8:0B:1D:0E".into(),
+            address: "00:00:5E:00:53:01".into(),
             result: Ok(()),
         });
         assert_eq!(p.busy, None);

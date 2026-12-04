@@ -288,7 +288,7 @@ until you switch again. [V] on the author's device.
 - **Retroid's u-boot** (`rp-v1.0.1`, 2024.10) starts with `bootcmd=… bootefi bootmgr` and looks for
   `/EFI/BOOT/BOOTAA64.EFI`. [V] strings from the binary.
 - **The GRUB device tree disables UFS.** The memory test of 2026-10-21
-  ([FASTBOOT-TEST.md](FASTBOOT-TEST.md)) used the same UFS setting and showed no `sd*` devices. [V]
+  (FASTBOOT-TEST.md) used the same UFS setting and showed no `sd*` devices. [V]
 - Retroid's README also names **Power + Vol Up** to start the loader once. On Android firmware
   `RPMiniV2_V1.0.0.275_20260407` that did not work: Android started both times. [V] Use the boot mode instead.
 

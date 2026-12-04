@@ -154,4 +154,4 @@ in [the development guide](../../docs/DEVELOPING.md). Both output paths and the 
 codec readbacks at 5% intervals and restores the full ALSA state and amp mute exactly. It never starts a PCM stream.
 The device-side watcher restores on physical input even without a network; every helper ends with the bounded session.
 Run `brick-volume.py OUT/readbacks.json --csv OUT/levels.csv` to report relative gain from the inverted vendor control,
-not acoustic SPL. [Measured levels and limits](../../docs/TRIMUI-BRICK-04.md#volume-real-codec-readbacks-silent).
+not acoustic SPL. Measured levels and limits.

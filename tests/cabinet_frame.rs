@@ -150,7 +150,7 @@ fn library(root: &Path, systems: &[(&str, &str, &str)], games: usize) {
 }
 
 /// The RG Rotate's and the RG CubeXX's 720x720 square (laid out at 1440x1440; the owner on the Rotate, 01.12.2026:
-/// "Fernseher könnte größer sein", a TV of 180x158 of the panel beside the Mega Drive box with half the showcase empty).
+/// the TV could be larger: a TV of 180x158 of the panel beside the Mega Drive box with half the showcase empty).
 /// Where no console fits beside it (a SNES box in the library, the widest case), its TV stands 7 template pixels, 497 of
 /// the 1440 lines (it had 316, a quarter of the width), and a handheld game's handheld in its place 6, a box of 486x426
 /// (the owner's pick of 01.12.2026: the TV seven, the handhelds six); where the console fits beside the old TV, it stays, and the TV at least as big as before (316). The same place on every

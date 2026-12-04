@@ -61,7 +61,7 @@ impl Kind {
 /// One device BlueZ knows: paired ones, and the ones a search has seen lately.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Device {
-    /// "E4:17:D8:0B:1D:0E", upper case.
+    /// "00:00:5E:00:53:01", upper case.
     pub address: String,
     /// The name it gives itself; `None` when it has none (BlueZ then shows the address with dashes).
     pub name: Option<String>,
@@ -141,7 +141,7 @@ pub fn strip_ansi(s: &str) -> String {
     out
 }
 
-/// "e4:17:d8:0b:1d:0e" or "E4:17:D8:0B:1D:0E": six pairs of hex digits. Upper case, or `None`.
+/// "00:00:5e:00:53:01" or "00:00:5E:00:53:01": six pairs of hex digits. Upper case, or `None`.
 pub fn address(s: &str) -> Option<String> {
     let parts: Vec<&str> = s.split(':').collect();
     (parts.len() == 6 && parts.iter().all(|p| p.len() == 2 && p.bytes().all(|b| b.is_ascii_hexdigit()))).then(|| s.to_ascii_uppercase())
@@ -653,7 +653,7 @@ pub fn demo_devices() -> Vec<MockDevice> {
             pairing_mode: true,
         },
         found(dev(
-            "E4:17:D8:0B:1D:0E",
+            "00:00:5E:00:53:01",
             Some("8BitDo Ultimate 2C Wireless"),
             Some("input-gaming"),
             Some(0x002508),
@@ -771,7 +771,7 @@ mod tests {
     fn the_device_list_gives_addresses_and_names_and_no_made_up_names() {
         let d = parse_devices(DEVICES);
         assert_eq!(d.len(), 7);
-        assert_eq!(d[0], ("E4:17:D8:0B:1D:0E".into(), Some("8BitDo Ultimate 2C Wireless".into())));
+        assert_eq!(d[0], ("00:00:5E:00:53:01".into(), Some("8BitDo Ultimate 2C Wireless".into())));
         assert_eq!(d[3], ("7A:41:0F:0A:0B:0C".into(), None), "the address with dashes is no name");
         assert_eq!(parse_devices(PAIRED).len(), 2);
         assert!(parse_devices("").is_empty());
@@ -789,14 +789,14 @@ mod tests {
 
     #[test]
     fn junk_lines_and_broken_addresses_are_left_out() {
-        let out = "Device ZZ:17:D8:0B:1D:0E Fake\nDevice E4:17:D8 Short\nAgent registered\n[bluetooth]# Device\nDevice e4:17:d8:0b:1d:0e lower case\n\u{1b}[0;94m[CHG]\u{1b}[0m Device E4:17:D8:0B:1D:0E Connected: yes\n";
-        assert_eq!(parse_devices(out), [("E4:17:D8:0B:1D:0E".to_string(), Some("lower case".to_string()))]);
+        let out = "Device ZZ:00:5E:00:53:01 Fake\nDevice 00:00:5E Short\nAgent registered\n[bluetooth]# Device\nDevice 00:00:5e:00:53:01 lower case\n\u{1b}[0;94m[CHG]\u{1b}[0m Device 00:00:5E:00:53:01 Connected: yes\n";
+        assert_eq!(parse_devices(out), [("00:00:5E:00:53:01".to_string(), Some("lower case".to_string()))]);
     }
 
     #[test]
     fn info_of_a_paired_classic_controller() {
         let d = parse_info(INFO_8BITDO).unwrap();
-        assert_eq!(d.address, "E4:17:D8:0B:1D:0E");
+        assert_eq!(d.address, "00:00:5E:00:53:01");
         assert_eq!(d.name.as_deref(), Some("8BitDo Ultimate 2C Wireless"));
         assert_eq!(d.class, Some(0x2508));
         assert_eq!(d.icon.as_deref(), Some("input-gaming"));
@@ -878,7 +878,7 @@ mod tests {
         assert!(pair("Failed to pair: org.bluez.Error.ConnectionAttemptFailed").contains("pairing mode first"));
         assert!(pair("Failed to pair: org.bluez.Error.AuthenticationTimeout").contains("did not answer"));
         assert!(pair("bluetoothctl pair X: timed out").contains("did not answer"));
-        assert!(pair("Device E4:17:D8:0B:1D:0E not available").contains("search again"));
+        assert!(pair("Device 00:00:5E:00:53:01 not available").contains("search again"));
         assert!(pair("Failed to pair: org.bluez.Error.InProgress").contains("busy"));
         assert!(pair("No default controller available").contains("not ready"));
         assert!(pair("something new").contains("pairing mode first"), "unknown errors still say what to do");
@@ -919,12 +919,12 @@ mod tests {
     fn pairing_pairs_trusts_and_connects_in_that_order() {
         let m = searched();
         let mut steps = Vec::new();
-        pair_trust_connect(&m, "E4:17:D8:0B:1D:0E", quick(), &mut |s| steps.push(s)).unwrap();
+        pair_trust_connect(&m, "00:00:5E:00:53:01", quick(), &mut |s| steps.push(s)).unwrap();
         assert_eq!(steps, [Step::Pairing, Step::Trusting, Step::Connecting]);
-        let d = m.info("E4:17:D8:0B:1D:0E").unwrap();
+        let d = m.info("00:00:5E:00:53:01").unwrap();
         assert!(d.paired && d.trusted && d.connected, "trusted, so it reconnects by itself after sleep");
         let calls = m.calls.lock().unwrap().clone();
-        assert_eq!(calls[1..], ["pair E4:17:D8:0B:1D:0E", "trust E4:17:D8:0B:1D:0E", "connect E4:17:D8:0B:1D:0E"]);
+        assert_eq!(calls[1..], ["pair 00:00:5E:00:53:01", "trust 00:00:5E:00:53:01", "connect 00:00:5E:00:53:01"]);
     }
 
     #[test]
@@ -947,7 +947,7 @@ mod tests {
     fn a_device_bluez_forgot_since_the_search_is_looked_for_once_more() {
         let m = mock(); // not searched: BlueZ does not know the 8BitDo (any more)
         let mut steps = Vec::new();
-        pair_trust_connect(&m, "E4:17:D8:0B:1D:0E", quick(), &mut |s| steps.push(s)).unwrap();
+        pair_trust_connect(&m, "00:00:5E:00:53:01", quick(), &mut |s| steps.push(s)).unwrap();
         assert_eq!(steps, [Step::Pairing, Step::Looking, Step::Pairing, Step::Trusting, Step::Connecting]);
         let gone = pair_trust_connect(&m, "00:11:22:33:44:55", quick(), &mut |_| {}).unwrap_err();
         assert!(gone.contains("search again"), "{gone}");
@@ -1011,14 +1011,14 @@ mod tests {
     #[test]
     fn connecting_is_tried_again_and_a_controller_that_connected_itself_counts() {
         let s = stubborn(2, false);
-        connect_with_retries(&s, "E4:17:D8:0B:1D:0E", quick()).unwrap();
+        connect_with_retries(&s, "00:00:5E:00:53:01", quick()).unwrap();
         assert_eq!(*s.tries.lock().unwrap(), 3);
         let s = stubborn(5, false);
-        let err = connect_with_retries(&s, "E4:17:D8:0B:1D:0E", quick()).unwrap_err();
+        let err = connect_with_retries(&s, "00:00:5E:00:53:01", quick()).unwrap_err();
         assert_eq!(*s.tries.lock().unwrap(), CONNECT_TRIES);
         assert!(err.contains("busy"), "{err}");
         let s = stubborn(5, true);
-        connect_with_retries(&s, "E4:17:D8:0B:1D:0E", quick()).unwrap();
+        connect_with_retries(&s, "00:00:5E:00:53:01", quick()).unwrap();
         assert_eq!(*s.tries.lock().unwrap(), 1, "it said no, but it is connected: fine");
     }
 
@@ -1051,8 +1051,8 @@ mod tests {
     const FAKE: &str = r#"case "$*" in
   "devices") cat $F/bluetoothctl-devices.txt ;;
   "devices Paired"|"devices Trusted") cat $F/bluetoothctl-devices-paired.txt ;;
-  "devices Connected") echo "Device E4:17:D8:0B:1D:0E 8BitDo Ultimate 2C Wireless" ;;
-  "info E4:17:D8:0B:1D:0E") cat $F/bluetoothctl-info-8bitdo.txt ;;
+  "devices Connected") echo "Device 00:00:5E:00:53:01 8BitDo Ultimate 2C Wireless" ;;
+  "info 00:00:5E:00:53:01") cat $F/bluetoothctl-info-8bitdo.txt ;;
   "info 4C:B9:9B:0A:1B:2C") cat $F/bluetoothctl-info-xbox.txt ;;
   "info 3C:4D:BE:01:02:03") cat $F/bluetoothctl-info-dualsense.txt ;;
   "info A0:5A:5D:11:22:33") cat $F/bluetoothctl-info-speaker.txt ;;
@@ -1075,7 +1075,7 @@ esac"#;
         let devices = bt.devices().unwrap();
         assert_eq!(devices.len(), 7);
         let by = |a: &str| devices.iter().find(|d| d.address == a).unwrap().clone();
-        let eight = by("E4:17:D8:0B:1D:0E");
+        let eight = by("00:00:5E:00:53:01");
         assert!(eight.paired && eight.trusted && eight.connected && eight.is_gamepad());
         let xbox = by("4C:B9:9B:0A:1B:2C");
         assert!(xbox.paired && !xbox.connected && xbox.is_gamepad());
@@ -1103,7 +1103,7 @@ esac"#;
         let (_dir, prog, _) = fake_bluetoothctl("old-bluez", &script);
         let bt = Bluetoothctl::with(&prog, None);
         let devices = bt.devices().unwrap();
-        let eight = devices.iter().find(|d| d.address == "E4:17:D8:0B:1D:0E").unwrap();
+        let eight = devices.iter().find(|d| d.address == "00:00:5E:00:53:01").unwrap();
         assert!(eight.paired && eight.trusted && eight.connected);
     }
 

@@ -50,7 +50,7 @@ undo through the quick slot).
   `step` (30 s still picture of play, 3 presses on 2 buttons with Start, lit; software frames only; rewind, fast-forward,
   Load and restart reset it). Stuck: no save at all, a Quit renames pocket-core's taken Continue back (`slots::untake`),
   the shelf's notice `freeze_guard::KEPT`. Dolphin, Azahar and hakuX are never judged.
-- **One action at a time, for one game** (review N4 / SOL-03 / SOL-12, 2026-10-23): Save, Load, Quit, the resume load
+- **One action at a time, for one game** (2026-10-23): Save, Load, Quit, the resume load
   after a start, the save before sleep and power-off, the save of an options restart and the setting hotkeys / "Advanced…"
   chord each take a turn (`standalone::turn`, one mutex) and wait for the action before to finish, so Dolphin's slot steps
   of two actions never interleave and the `.s00`/quick-slot transit is never parked twice. A turn is bound to the launch
@@ -60,7 +60,7 @@ undo through the quick slot).
   open (`/proc/<pid>/fd`; `fsutil::wait_new_version`); a file written a moment before the request no longer passes.
   The same check confirms pocket-core's `autosave` before a suspend. A Quit right after a Save can therefore take the
   Save's time longer (still inside `QUIT_GRACE` in the normal case).
-- **A parked slot is always put back** (review SOL-04): a start of Dolphin, like one of Azahar, first restores a
+- **A parked slot is always put back**: a start of Dolphin, like one of Azahar, first restores a
   `.s00.pocket-ui` left by a Save or Load that pocket-ui didn't see through (`standalone::transit_of`,
   `azahar::recover`: a state written meanwhile becomes Auto, a link of Auto or Before load just goes), and `park`
   refuses while such a backup exists instead of renaming the next state over the player's own `.s00`.

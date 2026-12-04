@@ -1,6 +1,6 @@
 # Play history
 
-Status: reference. Describes `feat/play-history` as built (2026-10-23), with the fixes of review SOL-2026-10-24
+Status: reference. Describes `feat/play-history` as built (2026-10-23), with later fixes
 (sleep left out, session numbers, the migration and the file's identity made safe, the flush at exit). The player's guide is
 [user/curator.md](user/curator.md#play-history); the buttons are in [user/controls.md](user/controls.md#in-history).
 

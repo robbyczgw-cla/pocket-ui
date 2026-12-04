@@ -1182,7 +1182,7 @@ mod tests {
         assert_eq!(title("snes", "2020.sfc"), "2020");
         assert_eq!(title("snes", "12345 Longer.sfc"), "12345 Longer");
         assert_eq!(title("snes", "123 Abbreviated.sfc"), "123 Abbreviated");
-        // Alex's SNES set glues the number on ("1572-Super Metroid"), and a 0 in front is no title anywhere
+        // Some sets glue the number on ("1572-Some Game"), and a 0 in front is no title anywhere
         // (`library_names::strip_release_number`, 25.11.2026).
         assert_eq!(title("snes", "0239-Other.sfc"), "Other");
         assert_eq!(title("nes", "0239 Another Game.sfc"), "Another Game");
@@ -1702,9 +1702,9 @@ mod tests {
         assert_eq!(paths, [dir.join("pc/Doom")], "the folder once, started by DOSBox Pure, not also its zip");
     }
 
-    /// Alex 25.11.2026: "saubere Namen, keine random Nummern". The scene sets' release numbers on his Retroid (GBA, NDS,
+    /// 25.11.2026: clean names, no stray numbers. Numbered collections' release numbers in front of the name (GBA, NDS,
     /// SNES), versions without a v and underscores leave the name; the file keeps its name (saves hang on it). No test
-    /// had a numbered scene name: the old tests only knew No-Intro names and the SNES set's "0239 Title".
+    /// had a numbered name: the old tests only knew No-Intro names and "0239 Title".
     #[test]
     fn scene_release_numbers_versions_and_underscores_leave_the_shown_name() {
         for (file, shown) in [

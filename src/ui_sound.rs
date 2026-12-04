@@ -391,7 +391,7 @@ pub fn rate() -> u32 {
 const RATE: u32 = WAV_RATE;
 
 /// The sample files, mono 16-bit 48 kHz WAV (`assets/ui-sounds/`, made with ElevenLabs sound effects or recorded from real
-/// hardware, `SOURCES.md` there and docs/LICENCES.md).
+/// hardware, `SOURCES.md` there and NOTICE.md).
 /// The menu ones are trimmed, faded in and out, and normalised to a peak of -1.5 dBFS (the nav tick -3 dBFS); the media
 /// sounds are levelled to the same loudness (`prep_media_sounds.py`: -24.5 to -29 LUFS at their loudest, true peak at
 /// most -1.5 dBTP). So the

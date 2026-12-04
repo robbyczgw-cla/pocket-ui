@@ -1,21 +1,23 @@
-# TrimUI Brick under NextUI (design and reference; the Brick's first version)
+# TrimUI Brick under the community launcher card (design and reference; the Brick's first version)
 
 TrimUI Brick support is pocket-ui on a card of its own, see [TRIMUI-BRICK-STANDALONE.md](TRIMUI-BRICK-STANDALONE.md):
 your own microSD card, the Brick's stock firmware untouched, updates over Wi-Fi. This page is the design it grew from, the pak that runs on
-top of NextUI, and the reference for the framebuffer bridge and the test kit.
+top of the community launcher card, and the reference for the framebuffer bridge and the test kit. "The launcher card" below
+means that card: a community firmware for TrimUI handhelds that replaces the stock launcher and was on the owner's Brick
+(its process is `nextui.elf`).
 
 Behind the `brick` Cargo feature. No ROCKNIX handheld builds any of this. A default build must retain the standard ROCKNIX code and embedded assets.
-The current compile-time isolation and its verification status are in [BRICK-CFG.md](BRICK-CFG.md).
+The current compile-time isolation and its verification status are in BRICK-CFG.md.
 
-**Target (2026-11-02):** the Brick runs NextUI (tg5040, TinaLinux, kernel 4.9.191, **glibc 2.33**, ALSA card `audiocodec`, no
+**Target (2026-11-02):** the Brick runs the launcher card (tg5040, TinaLinux, kernel 4.9.191, **glibc 2.33**, ALSA card `audiocodec`, no
 PipeWire, no libwayland). pocket-ui runs on top of it as a **pak** (`Tools/tg5040/pocket-ui.pak`), without changing the card's
-system. Knulli was the first target and is dropped: the owner's Brick runs NextUI, and a second system image means flashing.
+system. Knulli was the first target and is dropped: the owner's Brick runs the launcher card, and a second system image means flashing.
 
 ## Licence rule (binding)
 NextUI changed from GPL 3.0 to PolyForm Noncommercial 1.0.0 on 2026-08-15, which our GPL cannot take in; MinUI has no licence at
 all. **Never copy code, scripts or assets from NextUI or MinUI** into the repo, the pak or the kit, not even short snippets.
 Reading them to learn how the launcher loop and the pak format work is fine; `launch.sh`, `start.sh` and the kit are written from
-scratch. The pak holds only our own code and libraries whose licences we list; **no NextUI files and none of NextUI's cores**.
+scratch. The pak holds only our own code and libraries whose licences we list; **no NextUI files and none of its cores**.
 At run time it uses the cores already on the card by path (`.system/tg5040/cores`, read only).
 
 | Part | What |
@@ -33,7 +35,7 @@ At run time it uses the cores already on the card by path (`.system/tg5040/cores
 | `tests/brick_fb.rs` | `pocket-fb` on the host with a file as the framebuffer |
 
 ## How it starts
-NextUI's loop starts a pak once `nextui.elf` has ended and starts `nextui.elf` again when the pak ends, so the screen is ours
+The launcher card's loop starts a pak once `nextui.elf` has ended and starts `nextui.elf` again when the pak ends, so the screen is ours
 while we run and the way back needs no code of ours. `start.sh` checks battery (`POCKET_MIN_BATTERY`), `/dev/fb0`, its binaries and
 libraries (a missing one is painted by `pocket-fb --message` and written to `logs/start.log`), builds a **view** in `/tmp`
 (this system has no `/storage` and its root stays untouched: `mount --bind` of the system folders plus our own `/storage`, then
@@ -45,12 +47,12 @@ All our files live in one folder (`/mnt/SDCARD/.pocket-ui`, the test kit's copy 
 
 ## The shelf, the games and the way out
 `start.sh` writes `storage/.config/emulationstation/es_systems.cfg` and `storage/.config/system/configs/system.cfg` in our folder at every
-start (gb, gbc, gba, nes, snes, psx, megadrive, mastersystem, gamegear on pocket-core; gambatte, gambatte, gpsp, fceumm, snes9x, pcsx_rearmed, picodrive three times: the cores NextUI's card has) and `env.sh` points
-`POCKETUI_CORES` at NextUI's core folder (read only, by path) and `POCKETUI_HOST_BIN` at our own pocket-core. Games are in our own
+start (gb, gbc, gba, nes, snes, psx, megadrive, mastersystem, gamegear on pocket-core; gambatte, gambatte, gpsp, fceumm, snes9x, pcsx_rearmed, picodrive three times: the cores the launcher card has) and `env.sh` points
+`POCKETUI_CORES` at the launcher card's core folder (read only, by path) and `POCKETUI_HOST_BIN` at our own pocket-core. Games are in our own
 `storage/roms/<system>` (the kit's `rom` stage copies two official test games there); pocket-core keeps saves next to the game and states
-in `storage/roms/savestates`, so **nothing writes to `Roms` or `Saves`**. **Hold SELECT + START** in pocket-ui for the dialog "Back to
-NextUI?": it ends pocket-ui with exit 0, `start.sh` unmounts the view, and NextUI's loop starts NextUI again. On the Brick's own card
-(no NextUI, `POCKETUI_BRICK_STANDALONE`) the same dialog is "Restart pocket-ui?" with Cancel and Restart pocket-ui: `start.sh` starts
+in `storage/roms/savestates`, so **nothing writes to `Roms` or `Saves`**. **Hold SELECT + START** in pocket-ui for the dialog that leads
+back to the launcher card (its title, in `src/rescue.rs`, names that launcher): it ends pocket-ui with exit 0, `start.sh` unmounts the view, and the
+launcher card's loop starts its launcher again. On the Brick's own card (no launcher card, `POCKETUI_BRICK_STANDALONE`) the same dialog is "Restart pocket-ui?" with Cancel and Restart pocket-ui: `start.sh` starts
 it again (`rescue::BRICK_CARD_LEAVE`). On the Brick, lines that call the handheld "the Pocket" say "the Brick" in every language
 (`i18n::brick_words`, after the translation, beside HOME → MENU); About has no Open EmulationStation…, the power menu no Android line,
 Updates no System line (nothing on the card updates TrimUI's firmware), and the first start does not call the Brick untested. The defaults chosen after the settings walk (06.11.): About says "TrimUI Brick" without "(experimental)" (`Model::experimental`);
@@ -64,10 +66,10 @@ the pause menu (save, load, quit) through pocket-ui and pocket-core as on every 
 PicoDrive plays all three Sega systems (`brick_profile::core_for` turns the Mega Drive and Master System/Game Gear cores of the other devices into
 `picodrive`, also for the verified systems that `hostsys::route` picks). Games go in `storage/roms/megadrive` (`.md .gen .smd .bin`), `mastersystem`
 (`.sms`) and `gamegear` (`.gg`). Not routed: Sega CD and 32X (unverified in `hostsys.rs`; PicoDrive can play them, but a BIOS and a real check are missing).
-Licence: PicoDrive's `COPYING` is non-commercial (free to pass on, not to sell or use commercially), like snes9x; the card uses NextUI's copy by path, nothing is shipped.
+Licence: PicoDrive's `COPYING` is non-commercial (free to pass on, not to sell or use commercially), like snes9x; the card uses the launcher card's copy by path, nothing is shipped.
 
 ## A slow first start of a game
-A PlayStation disc (`.cue` + `.bin`, NextUI's `pcsx_rearmed`) took 111 s from the start of `pocket-core` to its first frame on 2026-11-02, with the
+A PlayStation disc (`.cue` + `.bin`, the launcher card's `pcsx_rearmed`) took 111 s from the start of `pocket-core` to its first frame on 2026-11-02, with the
 main thread in disk wait. The code was read (pocket-core's file interface is plain `open`/`read`/`lseek`; `pcsx_rearmed` reads a few sectors of the
 disc at load, its read-ahead is 12 sectors, no whole-disc option is set anywhere), and none of it reads the disc in bulk, so **the cause is not proven**.
 `pocket-core` now prints `load: N s so far, X MB asked of the files, Y MB from the card, main thread S` every five seconds from the third second of a
@@ -106,7 +108,7 @@ So the copy is about a fifth of a refresh and the paint of an animation frame tw
 **Why the GPU only behind `pocket-fb`:** pocket-ui's painter is CPU pixels (`Canvas`, 277 `paint` functions in 100 files, some reaching into the buffer directly): painting with GLES would be a new UI renderer, a redesign. pocket-fb is one place, keeps Wayland, the pause menu's focus changes and the fallback as they are, and clients change nothing. The `gltest` stage measures what the texture upload costs against the copy.
 
 **Stages** (`scripts/brick-run.sh <stage>`, with the owner next to the device):
-- `gltest`, 20 s, ends by itself. On the panel: **red square top left, green top right, blue bottom left, white bottom right**, on dark blue; **a white bar sweeps from left to right every 2 s; an orange triangle turns in the middle; a yellow bar along the bottom fills up until the end.** For the last 4 s the background is **moving violet stripes** (uploaded from the CPU each frame, what the UI would do). Then NextUI comes back. In the log: frame times with and without upload, upload and swap ms, glReadPixels ms, the fb0 pages seen and the number of page changes, four read-backs of the corners; `readback-gltest.raw` and `.raw.late` on the card.
+- `gltest`, 20 s, ends by itself. On the panel: **red square top left, green top right, blue bottom left, white bottom right**, on dark blue; **a white bar sweeps from left to right every 2 s; an orange triangle turns in the middle; a yellow bar along the bottom fills up until the end.** For the last 4 s the background is **moving violet stripes** (uploaded from the CPU each frame, what the UI would do). Then the launcher card comes back. In the log: frame times with and without upload, upload and swap ms, glReadPixels ms, the fb0 pages seen and the number of page changes, four read-backs of the corners; `readback-gltest.raw` and `.raw.late` on the card.
 - `glui`, about 140 s. The same presses (shelf, a shelf opened and left, Settings) with mock hardware and no sound on the copy, then on GL, with the `while moving:` numbers for both. The UI moves by itself for about 50 s. Then 90 s of the real pocket-ui through the GPU to press around in; SELECT + START held ends it earlier.
 
 **Transitions on the GPU (built 2026-11-03).** With `pocket-fb --gl` pocket-ui asks the bridge once (`pocket_gpu` over the sway IPC) and then

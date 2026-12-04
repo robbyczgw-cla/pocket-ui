@@ -8,14 +8,14 @@
 source modules by path, so it never compiles or launches the ROCKNIX app/services. `src/text_size.rs` contains the
 platform-independent TextSize value (re-exported by settings); Android supplies its locale over JNI, not system.cfg.
 Build, emulator setup, scope and controls: [android/README.md](../../android/README.md),
-[user guide](../user/android-spike.md).
+user guide.
 This is a feasibility experiment, not a supported release target.
 
 ## Public native preview text
 
 The feature-preview help is linked into the handheld Android library too. The public export rewrites its sample
 Tailscale address and DNS name to documentation values; source-only demo allowances do not apply to native libraries.
-`scripts/test-export-public.sh` scrubs the actual preview and scans its NUL-separated native text without allowances.
+The export's own test scrubs the actual preview and scans its NUL-separated native text without allowances.
 
 ## Platform adapters
 
@@ -53,7 +53,7 @@ Android portable rendering: `src/cabinet_tv_art.rs` holds the shared TV body/gla
 The private Brick build keeps its extractor and card installer in `src/untar/brick.rs` and
 `src/update/brick.rs`, compiled only with `--features brick`. Standard embedded assets remain
 in their original locations; Brick translations and manual variants are separate. See
-[BRICK-CFG.md](../BRICK-CFG.md) for the reference comparison and outstanding verification.
+BRICK-CFG.md for the reference comparison and outstanding verification.
 
 ### Android 0.1.14 refresh modules
 
@@ -68,10 +68,10 @@ Curator user history before the shared choice policy and launches through `Comma
 cannot collide with those controls. See [ANDROID-MVP.md](../ANDROID-MVP.md#android-refresh-for-0114-branch-build)
 for supported behavior and the remaining picture/player differences.
 
-`scripts/android/release-apk.sh` refuses a private tree (the `scripts/check-leaks.sh` marker) before building,
+`scripts/android/release-apk.sh` refuses a private tree (a marker file of the private tree) before building,
 creating output or accessing signing material. Build public APKs from the exported public tree, then run
-`scripts/android/release-check.sh` from the private tools tree so its strict APK-member scan and reviewed
-licence/contact rules are available. Embedded demo data must be scrubbed by the export too.
+the maintainers' APK release check, whose strict APK-member scan and reviewed licence/contact rules live with the
+private tools. Embedded demo data must be scrubbed by the export too.
 
 ClownMDEmu's pinned adapter restores CRAM on `retro_unserialize` but originally left its separate output-format
 palette at the fresh process's black colours. `android/patches/clownmdemu-restore-palette.patch` rebuilds all 64 normal,

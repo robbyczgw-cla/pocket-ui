@@ -104,7 +104,7 @@ Release tooling must use a rebuilt `store-tool` that supports `prefer`.
 
 ## The Brick card
 
-The TrimUI Brick's own card ([TRIMUI-BRICK-REMOTE.md](TRIMUI-BRICK-REMOTE.md)) has a channel of its own, laid out the same way:
+The TrimUI Brick's own card (TRIMUI-BRICK-REMOTE.md) has a channel of its own, laid out the same way:
 the signed list at `https://pocketui.xyz/updates/brick/update.json` (`update::BRICK_DEFAULT_URL`, asked by a card that has no
 `app/update-url`, which is every card from the public zip), the files on the same GitHub release as the ROCKNIX ones. `app` is
 `pocket-ui-brick-<version>.tar.gz`, the card's whole program folder (the device installs it with `update::install_brick`);
@@ -114,16 +114,15 @@ the card zip. No Tailscale and no account are involved; a private beta card asks
 
     BRICK_PARTS=PARTS BRICK_SOURCES_APART=1 BRICK_POCKETUI_SOURCE=pocket-ui-<v>.tar.gz \
       scripts/brick-make-card.sh OUT BINS LIBS CORES <v>                 # no BRICK_UPDATE_URL: the card asks the public channel
-    scripts/brick-publish.sh OUT/card --public OWNER/pocket-ui --out brick-public --zip OUT/pocket-ui-trimui-card-<v>.zip --notes "…"
+    # the maintainers' publisher (not in this repository) signs the app archive and the list into brick-public/
     gh release upload v<v> brick-public/release/* OUT/pocket-ui-trimui-sources-<v>.zip --repo OWNER/pocket-ui
     scripts/release-channel.sh --check brick-public/updates/brick/update.json
     # then brick-public/updates/brick/ into the website's updates/brick/, deployed with it
 
-`brick-publish.sh --public` refuses a build with an `app/update-url`, a beta version (`X.Y.Z-brick.N`) and a key pocket-ui does not
-trust, and publishes nothing itself (tests: `scripts/test-brick-card.sh`, "public:").
+The publisher refuses a build with an `app/update-url`, a beta version (`X.Y.Z-brick.N`) and a key pocket-ui does not
+trust, and publishes nothing itself.
 Public Brick releases may also use `X.Y.Z.W` for a Brick-only hotfix. If it becomes GitHub Latest,
 its notes must direct other handhelds to their unchanged ROCKNIX release; the stable channel stays unchanged.
-`scripts/test-brick-hotfix-version.py` checks the real publishers' channel and version validation without signing.
 
 ## The dArkOS port
 
@@ -141,11 +140,8 @@ No OS update or Linux tarball is installed by the Android client.
 
 After building a release, from the private tree with a rebuilt `store-tool`:
 
-```sh
-export STORE_TOOL=/path/to/store-tool
-scripts/android/release-check.sh release/pocket-ui-android.apk --sources SOURCES --previous-code 40001 \
-  --channel-out prepared --channel-url https://example.org/releases/v0.4.0-android.2/pocket-ui-android.apk
-```
+The maintainers' APK release check (not in this repository) prepares the channel from the APK, its corresponding
+sources, the previous versionCode and the immutable release URL.
 
 All existing APK/certificate, corresponding-source and privacy checks must pass before signing.
 `--channel-key FILE` overrides the usual store signing key. This is distinct from the Android
@@ -156,12 +152,7 @@ The prepared tree contains `updates/android/update.json`, its signature, and an 
 copy `updates/android/<versionName>/pocket-ui-android.apk`. A different APK cannot overwrite an
 already prepared version; increment its build number. The manifest's URL is the explicitly supplied
 immutable HTTPS release URL. Existing version copies stay available for clients holding an older offer.
-Check again offline with:
-
-```sh
-scripts/android/release-check.sh release/pocket-ui-android.apk --sources SOURCES --previous-code 40001 \
-  --channel prepared/updates/android/update.json
-```
+The same check verifies a prepared channel again offline.
 
 `scripts/android/release-channel.py --help` also supports standalone preparation and offline
 `--check` against an APK. `file://` URLs are accepted by that tool for offline fixtures; the release
@@ -465,7 +456,7 @@ releases retain old GitHub parts tags for unchanged bytes. Existing 0.3.1 app ar
 package source order and hashes; changing the outer app URL does not repack that archive.
 
 
-The first public card must be rebuilt with `update/brick_assets.rs`. `brick-publish.sh --public`
+The first public card must be rebuilt with `update/brick_assets.rs`. The publisher
 refuses a UI binary without the updater's work-file names `.asset-moves` and `.restore-assets` (the manifest's own name is not
 kept as text by an optimized build); existing pre-release
 candidate archives must never be distributed against the small-update channel. Old beta cards

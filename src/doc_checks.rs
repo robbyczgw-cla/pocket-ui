@@ -697,13 +697,15 @@ fn the_first_page_lists_the_manual_pages_in_their_order() {
 #[test]
 #[ignore = "release check: bookkeeping (scripts/bookkeeping.sh)"]
 fn the_documentation_index_lists_every_document() {
+    // The public index, and the private one (docs/INTERNAL.md, not exported) for the documents that stay private.
     let index = read("docs/README.md");
-    let linked: BTreeSet<String> = links(&index).into_iter().map(|(_, t)| t).collect();
+    let internal = std::fs::read_to_string(root().join("docs/INTERNAL.md")).unwrap_or_default();
+    let linked: BTreeSet<String> = links(&index).into_iter().chain(links(&internal)).map(|(_, t)| t).collect();
     let mut missing = Vec::new();
     for dir in ["docs", "docs/user", "docs/dev"] {
         for e in std::fs::read_dir(root().join(dir)).unwrap().flatten() {
             let name = e.file_name().to_string_lossy().to_string();
-            if !name.ends_with(".md") || (dir == "docs" && name == "README.md") {
+            if !name.ends_with(".md") || (dir == "docs" && (name == "README.md" || name == "INTERNAL.md")) {
                 continue;
             }
             let rel = if dir == "docs" { name } else { format!("{}/{name}", &dir[5..]) };
@@ -713,7 +715,7 @@ fn the_documentation_index_lists_every_document() {
         }
     }
     missing.sort();
-    assert!(missing.is_empty(), "docs/README.md links every document; missing: {missing:?}");
+    assert!(missing.is_empty(), "docs/README.md or docs/INTERNAL.md links every document; missing: {missing:?}");
 }
 
 // Bookkeeping, not a guard (Fable 5.2 friction audit, 14.11.): a warning in the nightly run and the release check.
@@ -1861,15 +1863,18 @@ fn lines_with_disallowed_dashes(text: &str) -> Vec<(usize, String)> {
     bad
 }
 
-/// Paths excluded from the public export (`scripts/public-exclude.txt`), when that file is present (private repo).
+/// Paths excluded from the public export, when the lists are present (private repo): `scripts/public-exclude.txt` and
+/// the `private` lines of the documentation allow list `scripts/public-allow-docs.txt`.
 fn public_exclude_rules() -> Vec<String> {
-    let Ok(text) = std::fs::read_to_string(root().join("scripts/public-exclude.txt")) else {
-        return Vec::new();
+    let rules = |file: &str| -> Vec<String> {
+        let Ok(text) = std::fs::read_to_string(root().join(file)) else {
+            return Vec::new();
+        };
+        text.lines().map(|l| l.split('#').next().unwrap_or("").trim().to_string()).filter(|l| !l.is_empty()).collect()
     };
-    text.lines()
-        .map(|l| l.split('#').next().unwrap_or("").trim().to_string())
-        .filter(|l| !l.is_empty())
-        .collect()
+    let mut out = rules("scripts/public-exclude.txt");
+    out.extend(rules("scripts/public-allow-docs.txt").into_iter().filter_map(|l| l.strip_prefix("private ").map(|p| p.trim().to_string())));
+    out
 }
 
 fn is_public_excluded(rel: &str, rules: &[String]) -> bool {

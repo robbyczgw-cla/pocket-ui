@@ -2,8 +2,8 @@
 
 ## What libretro is
 A libretro *core* (e.g. `gambatte_libretro.so`) is an emulator without a user interface; a *frontend*
-loads it and handles picture, sound and input. RetroArch is the big official frontend, NextUI's
-`minarch` a small one, pocket-core ours. All use the same cores.
+loads it and handles picture, sound and input. RetroArch is the big official frontend, `minarch` of a
+community Brick launcher a small one, pocket-core ours. All use the same cores.
 
 ## Scope
 - Software-rendered systems first. On pocket-core from the shelf: GB/GBC (gambatte), GBA (mgba), NES (nestopia),
@@ -101,7 +101,7 @@ and `bench` / `ra` next to it (see the header of `scripts/syscheck.sh`), then se
   - Queue/PCM targets are 24/10 ms at quantum 256 and 48/32 ms for a larger cycle or Bluetooth. H700 uses
     quantum 1024 with a 64 ms PCM ring and 48 ms queue, reducing graph wakeups and allowing more scheduling margin.
   - Downsampling uses a prepared polyphase table with rate-control headroom; ARM64 uses NEON. Late frames consume
-    all available stereo samples and pad only the missing tail. See [Audio path](AUDIO-PATH.md) for measurements.
+    all available stereo samples and pad only the missing tail. See Audio path for measurements.
 - **Input**: evdev (InputPlumber's virtual pad), Nintendo layout. The Mini V2's buttons are numbered like the
   RetroPad, so by default every button presses the console button of the same name. The pause menu's Controls
   page remaps them per console or game (`ctl.<button>` = a console button or `none`), showing the console's own
@@ -533,7 +533,7 @@ can't be written"). One that can't be read gives way to the next one in that ord
 for melonDS) differs from the one inside the state, the game starts fresh from that save instead ("In-game save is
 newer: not resumed"): most cores keep the battery save in their states, so resuming would put the older save back
 and the 10 s flush would write it over the newer one (a crash after an in-game save, or the game played in RetroArch,
-standalone melonDS or on another device in between). Since review SOL-02 the contents decide, not the file times
+standalone melonDS or on another device in between). Since a review the contents decide, not the file times
 (a copy that kept its time, a clock set back), and the whole file counts (a longer save differing past the core's
 length, padding aside). The file times only decide whether a snapshot of the starting game is taken before the load
 (it costs a serialize); without one the game goes back with a reset and the battery save it started with. A core that
@@ -586,7 +586,7 @@ game shows (below): the FPS line, or Pixel Path's strip beside the picture (`src
 - *Rewind*: every frame's `retro_serialize` state is kept as a reverse delta of the next one (XOR, unchanged 8-byte
   words left out), at most 48 MB and 60 s. Holding HOME + L2 loads one state back per refresh (real-time reverse, sound
   muted); at the oldest state the picture holds. Loading a state clears the history, and so does the instant resume
-  at start (a hardware core resumes some 30 frames in, after rewind has recorded its boot; review SOL-11).
+  at start (a hardware core resumes some 30 frames in, after rewind has recorded its boot).
 - *Over the game* (`src/over_game.rs`, 2026-10-25; until then Show FPS with On / Sensors / Pixel Path, the Pixel Path
   shortcut and Curator's "Pixel Path over every game"): one level, **Off**, **FPS**, **FPS + sensors** or **Pixel
   Path**, of which pocket-core draws one piece at a time (`Level::counter`, `sensors`, `strip`). The Options key is
@@ -828,7 +828,7 @@ The originals are kept in `/tmp/pocket-core.restore` while anything is changed. 
 runs `pocket-core --restore-system` when the game process ends (and at its own start) and puts them back; that
 does nothing while another pocket-core is running (or anyone holds the CPU's lease, below).
 
-**The note first, and kept until everything is back** (`power.rs`, review SOL 2026-10-24 #2). Every user of
+**The note first, and kept until everything is back** (`power.rs`). Every user of
 `power::Power` (pocket-core, a port's session, PS2/GameCube/Wii/3DS, Fan outside games) writes the whole restore plan
 atomically (`fsutil::write_atomic`) before the first sysfs write: for a port or a big game every file it will write
 (each cluster's limit and governor, the GPU's governor) with what was there. When the note can't be written
@@ -839,7 +839,7 @@ otherwise). A note that can't be read is never just deleted: `recover` renames i
 cluster on `schedutil` with `scaling_max_freq` = `cpuinfo_max_freq`, with one line `power: <note> can't be read (…);
 kept as <note>.bad; the CPU goes back to schedutil at full speed`.
 
-**One owner of the CPU at a time** (`power::Lease`, review SOL 2026-10-24 #1). Whoever changes the CPU for a game holds
+**One owner of the CPU at a time** (`power::Lease`). Whoever changes the CPU for a game holds
 an exclusive `flock` on `/tmp/pocket-perf.lock` from before it notes the originals until it has put them back:
 pocket-core from just before `Power::system().recover()` at its start until `power.restore()` at its end (dropped
 before the hand-over line, so a fast switch's next game starts without waiting for the old process's teardown), a
@@ -930,7 +930,7 @@ before the note): pocket-ui's start (`port_perf::recover`, once the group is gon
 `pocket-core --restore-system` (the launcher's clean-up, after `stop_game`) undo a crash. With Smooth fan off a port
 keeps the system's cooling (runemu.sh's fancontrol restart at its end would race a trip profile of ours).
 
-**The session's order** (review SOL 2026-10-24 #1, #10). A port's session is one thread: it finds the port's own
+**The session's order**. A port's session is one thread: it finds the port's own
 process, takes the lease (waiting for the game before to put the CPU back), checks only then that the port hasn't
 ended (an ended session writes nothing, not even the group file), writes the group file and the note, applies,
 measures, and when the session ends or runemu.sh's group is gone puts everything back and lets go of the lease.
@@ -940,7 +940,7 @@ performance battery not applied`, `ports: <launcher> ended before its own proces
 still another game's; performance … not applied`. A port found after its launcher's `exec` logs `ports: <launcher>
 runs (pid N, its launcher's exec, …)`.
 
-**Before the settings are read** (review SOL 2026-10-24 #6). `port_perf::spawn_load` reads the files with no lock held
+**Before the settings are read**. `port_perf::spawn_load` reads the files with no lock held
 and puts the finished store in place; `port_perf::with` only looks at memory and says None until then, never reads or
 waits. In those first moments the card's Speed says "Loading…", START on the card shows "Still reading the ports'
 settings…", and a port started then (On start → Continue) gets Settings' Games: fan and decides its performance on
@@ -2142,7 +2142,7 @@ log says `audio: Cycle buffer (32 ms)` on headphones.
   Gambatte changed the expected RAM through the actual pause-menu toggles, retained it across Continue and a
   frontend save/load, and cleared the enabled list on Off. The native probe on these games also verified that
   Off stops writes after loading an earlier on-state; Advance Wars passed with mGBA as well. See
-  [BRICK-CHEAT-PROBE.md](BRICK-CHEAT-PROBE.md) for addresses, limits and core behavior.
+  BRICK-CHEAT-PROBE.md for addresses, limits and core behavior.
 
 ## Rumble and menu haptics (`src/rumble.rs`)
 - **Motor**: the Mini V2's device tree (`retroidpocket,rpminiv2`, read from the KERNEL of the image) has a Qualcomm
@@ -2182,7 +2182,7 @@ log says `audio: Cycle buffer (32 ms)` on headphones.
 
 ## Players (couch co-op, `src/players.rs`)
 
-**Several devices, one pad (review SOL-09).** Every input device is read on its own thread (`pad::linux::supervise`),
+**Several devices, one pad.** Every input device is read on its own thread (`pad::linux::supervise`),
 and the Pocket alone is already several: InputPlumber's virtual DualSense, its keyboard (BACK arrives as F1), the
 gpio and power keys. Before, every device wrote into one shared state, so a second pad letting go of a button, or
 being switched off, released a button the first one still held, and a centred stick overwrote a pushed one.
@@ -2242,7 +2242,7 @@ Settings → Input, changes it). Dolphin, ARMSX2, Azahar and the other standalon
 from ROCKNIX. pocket-ui only reads their input for its own menus and the HOME tap, which the merging leaves as it was
 for one controller.
 
-**Checked here** (unit tests and the virtual device; no real Bluetooth pad): the SOL-09 sequences on `PadState` and
+**Checked here** (unit tests and the virtual device; no real Bluetooth pad): those sequences on `PadState` and
 `Mux`, per-player buttons, sticks, disconnects, hotplug, toasts and reordering on `Inputs`, the libretro ports and
 controller plugging against a C stub core, the seat rules, the page's presses. **To check on the Mini V2** with a real
 pad: the key a DualSense or Xbox pad gets (`pad: source N is bt:… (…)` in the log, and that InputPlumber's DualSense
@@ -2296,7 +2296,7 @@ the Pocket's motor at the same time, and the Players page (A on each controller)
   refused, and a tick on Vol+/Vol-. 90 to 450 ms each, 48 kHz mono, played on both channels. And the media sounds
   (below): a case opening on X, and the launch's.
 - **Where they come from**: sample files in `assets/ui-sounds/` (mono 16-bit 48 kHz WAV, 140 KB in all), generated
-  with ElevenLabs sound effects (paid Creator plan, commercial use; `docs/LICENCES.md`), prompts for "warm, tactile retro
+  with ElevenLabs sound effects (paid Creator plan, commercial use; NOTICE.md), prompts for "warm, tactile retro
   hardware": a soft wooden tick (Nav), a cartridge click (Confirm), a low wooden knock (Back), a drawer sliding open
   with a click (Menu), cartridges flipping past (Switcher), a muted button that does not engage (Error), a knob detent
   (Volume), an old shutter (Shutter). Each file is trimmed, faded in over 2 ms and out over up to 30 ms, and normalised to a
@@ -2657,6 +2657,6 @@ No new response, handshake or required command was added.
 `core_status::Snapshot` derives `Play::{Playing, Held, MenuPaused, Asleep, DarkPlaying, Exiting}`
 from the host's existing flags and publishes `/tmp/pocket-core.status` through the shared v1 status
 writer. It is optional diagnostic output; neither the UI nor the core relies on it to control a game
-or confirm a save. See [Where the core is](DEVICE-TESTS.md#where-the-core-is) for the field contract,
+or confirm a save. See Where the core is for the field contract,
 precedence, stale-process rule and compatibility guarantees. The audio and frame scheduling paths
 keep their existing behavior.

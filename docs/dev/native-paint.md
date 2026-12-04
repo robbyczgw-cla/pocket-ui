@@ -1,8 +1,7 @@
 # Painting small panels natively
 
 Read when you touch `src/gfx.rs`, `src/scaled_layout.rs`, text drawing, or code that reads or writes a canvas's
-pixels itself. The plan behind it: `fable52/NATIVE-PAINT.md` in the review folder (packages 0 to 6); this is package 1,
-the core.
+pixels itself.
 
 ## What it does
 

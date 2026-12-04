@@ -673,7 +673,7 @@ MacBook Air M4, aarch64 virtual device, four virtual CPUs, Docker MemTotal 5.77 
 only the owned `vdev-perfn` container was used. No physical device was contacted. Before: `e5a7d29` plus the
 benchmark's game-list selector. After: measured `11e3ef4` (the same change rebased as `0674b21` onto `4dbc0ad`).
 Exact binaries, every pass, configurations, sampled memory and warm-bench output:
-[raw A/B results](latency/perf-night-2026-10-29.json).
+raw A/B results.
 
 Generated libraries contain exactly 2,000 or 5,000 GBC games and 1200×1700 RGB PNG covers, from
 `scripts/perf-library.py`; uCity is the real homebrew used for launch tests. Split and Cabinet each ran three passes:
@@ -739,7 +739,7 @@ is therefore not a before/after performance comparison. PNG encoding and composi
 
 Five sampled profiles on x86 (`perf`, gate optimization with symbols/frame pointers), locating startup, cold list
 covers, Cabinet, the first box and pause/quick background work:
-[profile summaries and caveat](latency/perf-night-2026-10-29-profiles.txt). Reproduce with `scripts/perf-profile.py`
+profile summaries and caveat. Reproduce with `scripts/perf-profile.py`
 and the generated fixture. Cover decode/box filtering were on the UI thread; Cabinet decode was already on
 `cabinet-art`. Warm raster time was dominated by clear, text and blit, with no player-visible problem to fix there.
 
@@ -895,7 +895,7 @@ The numbers above come from pocket-ui's own trace, which EmulationStation and Re
 comparison with what a Mini V2 runs without pocket-ui, `scripts/rocknix-compare.sh` measures both from outside, the
 same way: presses written into the Pocket's pad device (the path through InputPlumber a finger's press takes), the
 screen recorded from sway with each frame's commit time. Method, scenarios, the plan of presses per UI and how to run
-it: [COMPARE-ROCKNIX.md](COMPARE-ROCKNIX.md).
+it: COMPARE-ROCKNIX.md.
 
 **Method in short.** Same games and cores on both (uCity on gambatte, F-Zero: Maximum Velocity on mgba, Super Mario
 All-Stars on snes9x: ROCKNIX's defaults and pocket-core's), RetroArch with ROCKNIX's defaults (resume states on,
@@ -957,7 +957,7 @@ CPU in % of one core (the whole system: 800 % would be all eight cores). How to 
 
 Runs: `compare-results/full-20261026` (everything but CPU and play, 95 min), `cpu-20261026` (CPU and play again,
 42 min, after the CPU fix), merged in `numbers-20261026`. The side-by-side video of the same steps, with these numbers:
-`demo/out/pocket-ui-vs-rocknix-speed.mp4` ([COMPARE-ROCKNIX.md](COMPARE-ROCKNIX.md#the-video)).
+`demo/out/pocket-ui-vs-rocknix-speed.mp4` (COMPARE-ROCKNIX.md).
 
 ## In CI
 
@@ -1004,7 +1004,7 @@ makes the tables. Notes that matter when reading the numbers:
 - `scripts/test-latency.sh`: tests of the above
 - `scripts/verify-device.sh`, `scripts/test-verify-device.sh`: the check that a device is back in its normal state, and its test
 - `docs/latency/vdev.json`, `docs/latency/device.json`: the baselines
-- `scripts/rocknix-compare.sh`, `scripts/rocknix-compare-device.sh`, `scripts/rocknix-compare.py`, `scripts/rocknix-compare-plan.json`, `scripts/rocknix-compare-video.py`, `scripts/test-rocknix-compare.sh`: pocket-ui against ROCKNIX, from outside ([COMPARE-ROCKNIX.md](COMPARE-ROCKNIX.md))
+- `scripts/rocknix-compare.sh`, `scripts/rocknix-compare-device.sh`, `scripts/rocknix-compare.py`, `scripts/rocknix-compare-plan.json`, `scripts/rocknix-compare-video.py`, `scripts/test-rocknix-compare.sh`: pocket-ui against ROCKNIX, from outside (COMPARE-ROCKNIX.md)
 
 ### Box turn on the Brick (2026-11-15)
 

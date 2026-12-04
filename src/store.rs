@@ -1,5 +1,4 @@
-//! pocket-store: optional extras (cores, frames, themes, tools) installed on demand, in the
-//! spirit of NextUI's Pak Store, with two additions it lacks:
+//! pocket-store: optional extras (cores, frames, themes, tools) installed on demand, with two safeguards:
 //! - the catalog is signed (Ed25519), so only packages we published are offered;
 //! - every download is checked against the SHA-256 in the catalog before anything is unpacked.
 //!

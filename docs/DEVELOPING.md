@@ -12,12 +12,12 @@ reference is split by topic in [`docs/dev/`](dev/) and is read only when you wor
 | [Real device and virtual device](dev/device-loop.md) | you deploy to or test on a handheld, or use the virtual device (vdev) |
 | [Start time](dev/start-time.md) | you touch start-up, instant start or anything that could slow the first frame |
 | [Tests and documentation checks](dev/tests.md) | you write or run tests, or change docs/user (the "Documentation checks" table is here) |
-| [Merge gate](dev/merge-gate.md) | you queue a change, read a gate log or change gate.sh / the train |
+| Merge gate | you queue a change, read a gate log or change gate.sh / the train |
 | [Feature tour](dev/tour.md) | you add a feature that needs a tour card |
 | [PortMaster ports](dev/portmaster.md) | you work on PortMaster ports |
 | [Environment variables](dev/environment.md) | you add or read a POCKET* variable (doc_checks holds this list) |
 | [Repository layout](dev/layout.md) | you add or move a module or file in src/ (doc_checks holds this list), or look for where code lives |
-| [Releasing](dev/release.md) | you cut a release or build release assets |
+| Releasing | you cut a release or build release assets |
 | [Consoles and game data](dev/consoles.md) | you edit console fact sheets, credits, gamedb or Curator data |
 | [Translations](dev/translations.md) | you add or change UI text, German/Spanish/Portuguese/French/Italian lines or the i18n snapshots |
 | [Painting small panels natively](dev/native-paint.md) | you touch `gfx.rs`, `scaled_layout.rs`, text drawing or code that reads or writes a canvas's pixels |
@@ -100,7 +100,7 @@ The scripts were written on macOS. `scripts/devlock.sh` uses BSD `stat`, and `sc
 
 `deploy/brick/hwroot/usr/bin/brick-suspend` owns the Brick's suspend transition (Power button: Sleep);
 `scripts/test-brick-suspend.py` checks it through the real dispatcher, `scripts/brick/journey.py --phase sleep`
-on the device ([TRIMUI-BRICK-SLEEP.md](TRIMUI-BRICK-SLEEP.md)).
+on the device (TRIMUI-BRICK-SLEEP.md).
 
 Brick checks: `examples/brick_keys.rs` replays save/load/screenshot actions against the real pad descriptor without writing
 an event to it. `scripts/brick/owner-watch.c` is a private session helper, built with

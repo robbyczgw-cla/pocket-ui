@@ -47,8 +47,8 @@ pub fn retro_list_w(w: i32, need: i32) -> i32 {
 
 /// The main page is arranged for the 720x720 square (`type_scale::square_panel`: the RG Rotate, the RG CubeXX). The
 /// landscape arrangement (the rows at the left, a window half the screen wide in the middle of the height) left the
-/// square's lower third empty and the paused game small (the owner on the RG Rotate, 01.12.2026: "Platzausnutzung
-/// weird?"). The picture is the whole screen, square there: the rows stay at the top left, the window beside them is a
+/// square's lower third empty and the paused game small (a hand test on the RG Rotate, 01.12.2026: the room was badly
+/// used). The picture is the whole screen, square there: the rows stay at the top left, the window beside them is a
 /// square, its top on the first row's, the line under it (the owner's choice of two, 01.12.2026). The split between
 /// them is `square_split`'s (the owner's choice B, 02.12.2026). Every other canvas keeps the landscape arrangement.
 pub fn square_main(w: i32, h: i32) -> bool {

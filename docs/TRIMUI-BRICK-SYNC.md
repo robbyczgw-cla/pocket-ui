@@ -29,7 +29,7 @@ not provide the Rust Pacer's per-block disk-rate guarantee for native copies or 
 - `scripts/test-brick-card.sh` "Sync": a stand-in `syncthing` proves no start without a password, serve flags (RAM home, card database,
   no browser), password on stdin only, the `sed` result (all addresses, TLS, reports off, a device's own `<address>` untouched), the
   copy to the card, the keys coming back after a restart, no double start.
-- Unit test in `app_settings_groups.rs`: the standalone card keeps the Sync row, NextUI's card does not.
+- Unit test in `app_settings_groups.rs`: the standalone card keeps the Sync row, the community launcher card does not.
 
 ## Only a real Brick can answer
 

@@ -1,14 +1,15 @@
 # TrimUI Brick: pocket-ui on its own card
 
-An empty FAT card with one folder copied onto it, power on, straight into pocket-ui. No NextUI, no MinUI (their licences are
-not ours; nothing of them is read into the card or the repository). Take the card out, put the normal card back, and the Brick
-is what it was. Based on the first version under NextUI ([TRIMUI-BRICK.md](TRIMUI-BRICK.md)).
+An empty FAT card with one folder copied onto it, power on, straight into pocket-ui. No community launcher card and nothing
+of the launcher it was forked from (their licences are not ours, see the licence rule in [TRIMUI-BRICK.md](TRIMUI-BRICK.md);
+nothing of them is read into the card or the repository). Take the card out, put the normal card back, and the Brick
+is what it was. Based on the first version under the community launcher card ([TRIMUI-BRICK.md](TRIMUI-BRICK.md)).
 
 **Supported since 0.4.** it runs from a microSD card of your own, the Brick's stock firmware is not touched, and
 new versions arrive over Wi-Fi as a signed update of the card's program folder. It has been tested on one Brick so far, so expect rough edges.
 
-**Boots on a real Brick since 2026-11-03** (card 1, then development updates 2 to 7 over Wi-Fi), on a Brick that had run NextUI before;
-a Brick that never ran NextUI is still to be seen (the TrimUI entry below). Where a statement below says "read", it comes from a
+**Boots on a real Brick since 2026-11-03** (card 1, then development updates 2 to 7 over Wi-Fi), on a Brick that had run the launcher card before;
+a Brick that never ran it is still to be seen (the TrimUI entry below). Where a statement below says "read", it comes from a
 file of the running firmware; the rest of the page notes what only the device showed.
 
 The Brick (read on 2026-11-02, nothing changed): TinaLinux, kernel 4.9.191 aarch64 (sun50iw10), glibc 2.33, ALSA card
@@ -18,18 +19,18 @@ input `TRIMUI Player1` (made by the firmware's `trimui_inputd`), `wpa_supplicant
 ## How the Brick finds the card: two firmware states, one start script
 
 Both entries are three-line files that call `pocket-ui/start.sh` (the one script of ours). We wrote them from reading the two start
-scripts on the Brick (2026-11-02, read only); none of NextUI's or MinUI's code is used.
+scripts on the Brick (2026-11-02, read only); none of the launcher card's code (or its parent's) is used.
 
 | Firmware state | Read from | What it does with the card | Our entry |
 |---|---|---|---|
-| **TrimUI's own firmware** (`/usr/trimui/bin/runtrimui-original.sh`, 15.12.2024) | the file on the Brick that runs NextUI (it is kept next to NextUI's replacement). **Not seen booting** | Runs `/mnt/SDCARD/System/starts/*.sh`, then `syslogd`, `bluetoothd`, the LED effect, the USB mode script, and stops `wpa_supplicant` and `udhcpc` and puts `wlan0` down when its Wi-Fi setting is off. Then, if `/mnt/SDCARD/trimui` exists, it looks in `trimui/app` for `keymon`, `trimui_inputd`, `trimui_scened`, `trimui_btmanager`, `hardwareservice` (starts the ones it finds), runs `premainui.sh`, `MainUI`, `preload.sh`, and decides from `preload.sh`'s exit code whether a card UI ran; if not it starts its own `MainUI` from `/usr/trimui` | `System/starts/pocket-ui-splash.sh` (only the start picture, at once: `app/start.sh picture`, taken over by the real start; docs/BOOT-SPLASH.md "On the TrimUI card"), `trimui/app/MainUI` (calls `start.sh`), `premainui.sh` (exit 0), `preload.sh` (exit 1: when pocket-ui is gone, TrimUI's own menu comes up, not a dead screen) |
-| **NextUI's start script** (`/usr/trimui/bin/runtrimui.sh`, 20.10.2026) | the file on the Brick that runs NextUI now. **Not seen booting from our card** | Waits for the card, then runs `/mnt/SDCARD/.tmp_update/updater` if it exists, else the original script above | `.tmp_update/updater` (calls `start.sh`) |
+| **TrimUI's own firmware** (`/usr/trimui/bin/runtrimui-original.sh`, 15.12.2024) | the file on the Brick that ran before the launcher card (it is kept next to the launcher card's replacement). **Not seen booting** | Runs `/mnt/SDCARD/System/starts/*.sh`, then `syslogd`, `bluetoothd`, the LED effect, the USB mode script, and stops `wpa_supplicant` and `udhcpc` and puts `wlan0` down when its Wi-Fi setting is off. Then, if `/mnt/SDCARD/trimui` exists, it looks in `trimui/app` for `keymon`, `trimui_inputd`, `trimui_scened`, `trimui_btmanager`, `hardwareservice` (starts the ones it finds), runs `premainui.sh`, `MainUI`, `preload.sh`, and decides from `preload.sh`'s exit code whether a card UI ran; if not it starts its own `MainUI` from `/usr/trimui` | `System/starts/pocket-ui-splash.sh` (only the start picture, at once: `app/start.sh picture`, taken over by the real start; docs/BOOT-SPLASH.md "On the TrimUI card"), `trimui/app/MainUI` (calls `start.sh`), `premainui.sh` (exit 0), `preload.sh` (exit 1: when pocket-ui is gone, TrimUI's own menu comes up, not a dead screen) |
+| **The launcher card's start script** (`/usr/trimui/bin/runtrimui.sh`, 20.10.2026) | the file on the Brick that runs the launcher card now. **Not seen booting from our card** | Waits for the card, then runs `/mnt/SDCARD/.tmp_update/updater` if it exists, else the original script above | `.tmp_update/updater` (calls `start.sh`) |
 
-Both entries stand on the card; whichever script the Brick has uses its own. A Brick that was never touched by NextUI has the first,
+Both entries stand on the card; whichever script the Brick has uses its own. A Brick that was never touched by the launcher card has the first,
 and a card with only the `.tmp_update` entry would not have started there: that was the first version's mistake.
 
 What differs for `start.sh`: after TrimUI's script the 5 V rail and rumble pin are set, `syslogd`, Bluetooth and the USB mode ran,
-and **Wi-Fi may have been stopped**; after NextUI's hook none of that ran and `wpa_supplicant` is still up (the firmware's rc script
+and **Wi-Fi may have been stopped**; after the launcher card's hook none of that ran and `wpa_supplicant` is still up (the firmware's rc script
 starts it at boot). So `start.sh` repeats the pin set-up (harmless twice), starts `trimui_inputd` from `/usr/trimui` itself in both
 cases (neither firmware does it for a card without its own helpers), and starts Wi-Fi again unless pocket-ui's own switch put it off.
 Not done by either path for us: `keymon` (volume, brightness, power key: pocket-ui reads those keys itself; the 6 s hold is `brick-hw power-watch`), `hardwareservice`,
@@ -50,19 +51,19 @@ checks: [TRIMUI-PORTMASTER.md](TRIMUI-PORTMASTER.md). The card never runs a firm
 | Check the cores | `scripts/brick-core-check.sh OUT/cores SYSROOT ROMS` (zig and an aarch64 Docker) | each core loaded and run 120 frames by `brick-core-check.c` with the Brick's own `ld-2.33.so` and libraries |
 | Stack check | `scripts/brick-docker-check.sh CARD SYSROOT ROMS` | the card's real programs under the Brick's loader and libraries (aarch64 Docker): the updater runs 25 s, then one game per core |
 | Programs | `cargo zigbuild --release --features brick --target aarch64-unknown-linux-gnu.2.33 --bin pocket-ui --bin pocket-core --bin pocket-fb`, and `zig cc -target aarch64-linux-gnu.2.33 -O2 -s -ffile-prefix-map=$PWD=/pocket-ui deploy/brick/brick-hw.c -o brick-hw` (both without build paths: set `CARGO_TARGET_DIR`, then `. scripts/release-rustflags.sh`; the card refuses programs with one) | the 2.33 target links only against symbols the Brick's libc has |
-| Network parts | `scripts/brick-remote-parts.sh PARTS` | Tailscale, curl (pinned upstream builds) and dropbear (built with our patch), licences, sources ([TRIMUI-BRICK-REMOTE.md](TRIMUI-BRICK-REMOTE.md)) |
+| Network parts | `scripts/brick-remote-parts.sh PARTS` | Tailscale, curl (pinned upstream builds) and dropbear (built with our patch), licences, sources (TRIMUI-BRICK-REMOTE.md) |
 | Cheat data | `python3 -I scripts/brick-cheats-data.py APP --optional OUT/optional [--archive UPSTREAM.tar.gz]` (also run by the card builder) | pinned, unchanged `.cht` subset for the 26 Brick systems with upstream entries, built as an optional pack outside the card; app contains the pinned download description, inventory and CC BY-SA 4.0 notices |
 | Card | `BRICK_PARTS=PARTS [BRICK_UPDATE_URL=…] scripts/brick-make-card.sh OUT BINS LIBS CORES VERSION` | `OUT/card/` (the folder) and `pocket-ui-trimui-card-<version>.zip`; fails when anything the updater looks for is missing |
-| Update channel | `scripts/brick-publish.sh OUT/card --channel beta` | the program folder as a signed update in the private channel ([TRIMUI-BRICK-REMOTE.md](TRIMUI-BRICK-REMOTE.md)) |
+| Update channel | the maintainers' publisher (not in this repository) | the program folder as a signed update in the beta channel |
 | Messages | `PYTHONPATH=<Pillow> python3 scripts/brick-messages.py deploy/brick/msg` | the three pictures (starting, files missing, does not start), each as 1024x768 (Brick) and `-wide` 1280x720 (Smart Pro; start.sh picks by the screen, pocket-fb does not scale); committed, rerun only when a text changes (the card test redraws them and compares) |
 | Tests | `scripts/test-brick-card.sh`, `cargo test --features brick --test brick_hwroot` | see "What is proven" |
 
 Card folder (copy the contents to the root of an empty FAT32 card):
 
-    .tmp_update/updater            entry for NextUI's start script (3 lines)
+    .tmp_update/updater            entry for the launcher card's start script (3 lines)
     trimui/app/MainUI, premainui.sh, preload.sh   entry for TrimUI's own firmware (3 small files)
     pocket-ui/start.sh             the fixed part (deploy/brick/boot.sh): runs app/start.sh, takes a failed update back
-    pocket-ui/app/                 the program, replaced as a whole by an update ([TRIMUI-BRICK-REMOTE.md](TRIMUI-BRICK-REMOTE.md));
+    pocket-ui/app/                 the program, replaced as a whole by an update (TRIMUI-BRICK-REMOTE.md);
                                    the folders below marked app/ are in it: start.sh (deploy/brick/start.sh), RELEASE, update-url
     pocket-ui/storage/, logs/, authorized_keys    the player's (made at the first start; not in the zip)
     pocket-ui/app/bin/             pocket-ui, pocket-core, pocket-fb, brick-hw; tailscale, tailscaled, curl, dropbearmulti
@@ -127,12 +128,12 @@ root, then runs `pocket-fb` and `pocket-ui` and starts them again when they end.
 start" for 10 minutes (the reason is in `pocket-ui/logs/boot.log`), then the Brick switches itself off. `BRICK_*` variables move
 every path so the whole script runs on a computer (`scripts/test-brick-card.sh`, under dash and BusyBox ash).
 
-## What NextUI's helpers do today, and what replaces each
+## What the launcher card's helpers do today, and what replaces each
 
 Read on the running Brick (processes, open files, the firmware's own `keymon`, `hardwareservice` and start scripts; nothing of
-NextUI's was copied). Everything that is a sysfs file or an ioctl of the firmware is plain Linux and ours to use.
+the launcher card was copied). Everything that is a sysfs file or an ioctl of the firmware is plain Linux and ours to use.
 
-| NextUI part | What it does on the Brick | Replacement |
+| Launcher card part | What it does on the Brick | Replacement |
 |---|---|---|
 | `trimui_inputd` (the firmware's; TrimUI's script would start it only from the card's `trimui/app`, where we have none) | `/dev/uinput` device `TRIMUI Player1` from the pad's keys (A=305, B=304, X=308, Y=307, L/R 310/311, L2/R2 312/313, Select/Start 314/315, Menu 316, D-pad as a hat) | **kept**: `start.sh` starts the firmware's own binary from `/usr/trimui/bin` with its library path, as the firmware's start script does |
 | `keymon.elf`: volume keys | event0 `sunxi-keyboard` (KEY_VOLUMEUP/DOWN 115/114): steps the volume, stores it | pocket-ui opens every event node with such keys (`pad.rs`: `Button::VolUp/VolDown`) and sets the volume through the `volume` stand-in |
@@ -141,11 +142,11 @@ NextUI's was copied). Everything that is a sysfs file or an ioctl of the firmwar
 | `keymon.elf`: rumble, DIP switch | motor on gpio227 / `/sys/class/motor/voltage`; DIP switch gpio243 | pocket-core's rumble is not wired (nothing on the host can show it); the updater only switches the motor off |
 | `audiomon.elf` | applies the volume to ALSA (`digital volume` 0..63; `HpSpeaker Switch`, `Headphone Switch` on), keeps `.asoundrc`, jack changes | `volume N`, `restore`, `mute` and `unmute` share a lock and the volume profile (gentler steps below 50%; unchanged above). The exact target is in `brick-volume-curve3`; curve 2 remains a rollback value; `brick-volume` is its OTA-predecessor compatibility value. `pactl get-sink-volume/-mute` reports the saved target when it matches the chip and the slider marker; `RealHw` and the menu sounds' mute check read these state files directly (`system_ctl::brick_sink`; the check ran the stand-in twice per menu sound until 15.11.2026, about 90 processes per 20 moves). The separate speaker-amp override does not freeze jack/Bluetooth volume. See [the curve and rollback limits](TRIMUI-BRICK-HW.md#volume-curve-and-mute). **The jack is not followed** |
 | `batmon.elf` | reads `power_supply/axp2202-battery/capacity` and `axp2202-usb/online`, low-battery LED, charging stop | pocket-ui reads the battery itself (`POCKETUI_BATTERY`, the fake root links `battery` to `axp2202-battery`); its low-battery guard saves and powers off at 2 %, unless the battery still reads at least 3.70 V (then only the note, and none for a 0 % reading). **The low-battery LED is not done** |
-| `suspend` script | saves the mixer, stops `bluetoothd` and `wpa_supplicant`, `echo mem > /sys/power/state` up to 3 times, starts them again | `systemctl suspend` runs `brick-suspend` when Short press is Sleep: our Bluetooth service and the Wi-Fi client stopped (never an rfkill), one `mem`, everything back in the background ([TRIMUI-BRICK-SLEEP.md](TRIMUI-BRICK-SLEEP.md)) |
+| `suspend` script | saves the mixer, stops `bluetoothd` and `wpa_supplicant`, `echo mem > /sys/power/state` up to 3 times, starts them again | `systemctl suspend` runs `brick-suspend` when Short press is Sleep: our Bluetooth service and the Wi-Fi client stopped (never an rfkill), one `mem`, everything back in the background (TRIMUI-BRICK-SLEEP.md) |
 | `poweroff_next`, `reboot_next` | sync, firmware poweroff / reboot | `systemctl poweroff|reboot`: `sync`, then BusyBox `poweroff` / `reboot` |
-| `rfkill.elf`, `syncsettings.elf`, `nextval.elf`, `show2.elf` | Wi-Fi/Bluetooth switches, NextUI's own settings and boot picture | `wifictl enable|disable` (rfkill `soft` of the `wlan` entry and `ifconfig wlan0 up|down`); the rest is NextUI's own and has no use here |
+| `rfkill.elf`, `syncsettings.elf`, `nextval.elf`, `show2.elf` | Wi-Fi/Bluetooth switches, the launcher card's own settings and boot picture | `wifictl enable|disable` (rfkill `soft` of the `wlan` entry and `ifconfig wlan0 up|down`); the rest belongs to the launcher card and has no use here |
 | `governor.sh` | CPU governor and frequency range per game | **not done** (the kernel's default governor stays; TrimUI's `preload.sh` sets `ondemand`, 408 MHz to 2 GHz, after its UI) |
-| Wi-Fi | NextUI keeps `wpa_supplicant` running; TrimUI's own start script stops it (and `udhcpc`, `wlan0`) when its own setting is off (the Brick read has `"wifi":0` while NextUI runs Wi-Fi anyway) | `start.sh` starts it again unless pocket-ui's switch is off (`wifictl enable|disable`, state in `pocket-ui/storage/.config/pocket-ui/wifi-off`); **the networks saved in the Brick's flash work as they are**. Joining, forgetting, scanning and the radio switch go through an `nmcli` stand-in over `wpa_cli` (output checked against pocket-ui's own parsers with a fake `wpa_cli`; never run against the real supplicant) |
+| Wi-Fi | The launcher card keeps `wpa_supplicant` running; TrimUI's own start script stops it (and `udhcpc`, `wlan0`) when its own setting is off (the Brick read has `"wifi":0` while the launcher card runs Wi-Fi anyway) | `start.sh` starts it again unless pocket-ui's switch is off (`wifictl enable|disable`, state in `pocket-ui/storage/.config/pocket-ui/wifi-off`); **the networks saved in the Brick's flash work as they are**. Joining, forgetting, scanning and the radio switch go through an `nmcli` stand-in over `wpa_cli` (output checked against pocket-ui's own parsers with a fake `wpa_cli`; never run against the real supplicant) |
 | Bluetooth, USB mode, LEDs | the firmware's start script: `bluetoothd`, `usb_device.sh`, LED effects | Bluetooth controller service prepared (not device-verified), see [Bluetooth](TRIMUI-BRICK-BLUETOOTH.md); no Bluetooth audio or USB mass storage mode yet |
 
 pocket-ui reaches the stand-ins through its existing hardware seam: `RealHw::with_root` (what its own tests use), switched on by
@@ -186,7 +187,7 @@ in use; no disc conversion, RAM copy, mount change or longer stall timeout is ne
   its aarch64 dynarec (`CPU_ARCH=arm64 HAVE_DYNAREC=1`). **zig's `__clear_cache` does nothing useful on aarch64-linux** (zig 0.17): a two-instruction JIT test died with SIGILL on its first call, and gpSP's
   first generated block did too (stale instruction cache). The build therefore gives gpSP, and only gpSP, `scripts/brick-clear-cache.h` (`-D__clear_cache=brick_clear_cache -include`), the usual
   `dc cvau` / `ic ivau` / `isb` sequence by CTR_EL0; with it the same JIT test ran 20000 times without a wrong result and gpSP runs 120 frames of a test GBA
-  program on the Brick's own libraries (Docker, aarch64). pcsx_rearmed's ari64 has its own sync and needs nothing. The 59.98 fps and 1.35 ms per frame were measured on the real Brick with NextUI's own gpSP, not
+  program on the Brick's own libraries (Docker, aarch64). pcsx_rearmed's ari64 has its own sync and needs nothing. The 59.98 fps and 1.35 ms per frame were measured on the real Brick with the launcher card's own gpSP, not
   with this build; mGBA is on the card as the other choice.
 - **Governor.** The fix from the first version is in: `standalone.rs` settles to `performance` on the Brick instead of `ondemand`
   after a game. This card never sets `ondemand` itself.
@@ -196,31 +197,31 @@ in use; no disc conversion, RAM copy, mount change or longer stall timeout is ne
   to the kernel's quickest, `min_sampling_rate` (40 ms), at its start and after every game, once the game's profile is back
   (`power::quick_ondemand`, `ui_took_over`; only where it differs, only when a cluster is on `ondemand`). The clock still drops to
   408 MHz when nothing moves. Numbers: [LATENCY.md](LATENCY.md#box-turn-on-the-brick-2026-11-15).
-- **Not taken from the NextUI library work:** that work was for NextUI's card (its `Roms/<Name> (<TAG>)` folders as systems, `Saves/<TAG>`
+- **Not taken from the launcher card library work:** that work was for the launcher card (its `Roms/<Name> (<TAG>)` folders as systems, `Saves/<TAG>`
   copied in at the first start, `hostsys::route`, "cannot run" notices). None of that fits a card of our own, so it is not merged; the covers
   idea is done above with two lines of `start.sh`.
 
 ## Settings pages the card keeps
 
-With NextUI's card all of these stay hidden (NextUI owns them); `POCKETUI_BRICK_STANDALONE=1` brings them back. Host tests
+With the launcher card all of these stay hidden (the launcher owns them); `POCKETUI_BRICK_STANDALONE=1` brings them back. Host tests
 (`tests/brick_hwroot.rs`, `scripts/test-brick-card.sh`, unit tests in `app_settings_groups.rs`, `soft_screen.rs`, `device.rs`).
 
 | Page | How it works on the card | Only the device can show |
 |---|---|---|
 | **Clock and time zone** | The card carries the IANA zone data (`pocket-ui/zoneinfo`, public domain). The choice is the zone's *name* in `storage/.config/pocket-ui/timezone` (a FAT card takes no symlink); `start.sh` rebuilds `etc/localtime` and `usr/share/zoneinfo` in the stand-in root from it and exports `TZ` for every program it starts; a name the card has no file for falls back to the firmware's zone, then UTC. Setting the clock by hand writes the system clock and `/dev/rtc0`. Network time: one try in the background at start (`systemctl restart systemd-timesyncd` stand-in = one shot of the firmware's `ntpd -q`), and the page can ask again; `timedatectl show` stand-in reports it. A wrong clock makes every TLS download fail, so this comes first | whether the firmware has `ntpd`; the RTC write |
 | **Night light** | The Soft backend (no compositor gamma on `pocket-fb`): pocket-ui tints its own frames; in the CPU copy (`POCKET_CORE_SOFTWARE`) `soft_screen` passes each pixel through the look's three 256-entry tables (nothing is paid while the look is neutral); the GL path keeps the multiply layer pocket-core already draws. The fade, the schedule and the zone work as on every device | how the warm tint looks on this panel; CPU cost of the tables at 1024x768 |
-| **Sleep & power** | Short Power defaults to **Sleep**: save, close the sound stream and suspend; wake returns to the pause menu. Settings can choose Screen off. Idle only turns off the screen. See [sleep ordering and evidence](TRIMUI-BRICK-SLEEP.md) | Power-button wake was recorded with IRQ 379; the current integration also has RTC wake evidence |
+| **Sleep & power** | Short Power defaults to **Sleep**: save, close the sound stream and suspend; wake returns to the pause menu. Settings can choose Screen off. Idle only turns off the screen. See sleep ordering and evidence | Power-button wake was recorded with IRQ 379; the current integration also has RTC wake evidence |
 | **Starter pack** | Free games into `Roms/<system>` (nine games for gb, gbc, gba, nes, snes, megadrive: all folders of the card's shelf, tested). Work files in `storage/.config/pocket-ui/starter` on the card, SHA-256 checked before anything is placed, one atomic write. Needs a network (`ip` stand-in), the clock and `curl` with a CA bundle: the card's `curl` is the one from `feat/trimui-brick-remote` (`pocket-ui/bin/curl`, first on `PATH`). **Without that curl the page says "no network"/"didn't finish", nothing is damaged** | a download over the Brick's Wi-Fi |
 | **RetroAchievements** | pocket-core's own rcheevos (`pocket_rcheevos`), sign-in on the gamepad keyboard, unlock cards, offline cache in the data dir on the card (survives power-off; synced at the next game start with a network). Network through the same `curl` and clock | sign-in and an unlock over the Brick's Wi-Fi; a core that exposes memory on the aarch64 builds |
 
 ## Not done, on purpose or for lack of time
 
-- Settings still hides Store and Tools on this card (NextUI's list). The pages that are back are in "Settings pages the card keeps" above, plus Wi-Fi (checked on the empty shelf: "Needs Wi-Fi. Connect in Settings"), Remote access, Tailscale and Updates ([TRIMUI-BRICK-REMOTE.md](TRIMUI-BRICK-REMOTE.md)); `POCKETUI_BRICK_STANDALONE=1`, set by `start.sh`.
+- Settings still hides Store and Tools on this card (the launcher card's list). The pages that are back are in "Settings pages the card keeps" above, plus Wi-Fi (checked on the empty shelf: "Needs Wi-Fi. Connect in Settings"), Remote access, Tailscale and Updates (TRIMUI-BRICK-REMOTE.md); `POCKETUI_BRICK_STANDALONE=1`, set by `start.sh`.
 - Sound: `pocket-ui/asoundrc` (dmix, 21 ms) plays without dropouts in long runs (development build 7: a 22-minute SNES run at 60.01 fps, 0 underruns);
   the latency from a button to the sound is not measured.
 - The headphone jack is not followed (plugging in or out during a game), no low-battery LED, no USB storage mode.
-- The public card's source: `BRICK_SOURCES_APART=1` puts the cores' source and pocket-ui's own (`scripts/source-archive.sh`, from the
-  exported tree) into `pocket-ui-trimui-sources-<version>.zip`, published next to the card zip ([UPDATE-CHANNEL.md](UPDATE-CHANNEL.md#the-brick-card)).
+- The public card's source: `BRICK_SOURCES_APART=1` puts the cores' source and pocket-ui's own (the cleaned, scanned
+  source tree) into `pocket-ui-trimui-sources-<version>.zip`, published next to the card zip ([UPDATE-CHANNEL.md](UPDATE-CHANNEL.md#the-brick-card)).
 
 ## Cores and licences
 
@@ -237,13 +238,13 @@ with `dlclose` when a game ends, and the three C++ cores (zig's libc++ is inside
 | gpsp | GBA (the default on the card) | `5819380` (upstream master, 2026-11-03; not on ROCKNIX's list) | GPL-2.0-or-later (files say "or later", COPYING is GPLv2) | fine |
 | fceumm | NES (on the card to choose; Nestopia stays the default) | `e0f3086` (same) | GPL-2.0-or-later | fine |
 | picodrive | Mega Drive, Master System, Game Gear, Sega CD and 32X | `733c711` (the ROCKNIX commit) | **non-commercial** (`COPYING`: "Redistributions may not be sold, nor may they be used in a commercial product or activity"; modified versions must come with their complete source) | **free redistribution is allowed**, selling is not: the same class as snes9x. The card's source archive holds the submodules' files (libchdr, zstd, lzma, emu2413, dr_libs), and its licence folder PicoDrive's `COPYING` and `AUTHORS`. Built with the AArch64 SH2 recompiler and explicit instruction-cache synchronization (the same helper as gpSP) |
-| snes9x | SNES | `890b5d4` | **non-commercial** ("freeware for PERSONAL USE only") | **free redistribution is allowed** ("Permission to use, copy, modify and/or distribute Snes9x … for non-commercial purposes, is hereby granted without fee", with its licence text), selling is not. Shipped, like ROCKNIX, NextUI, MinUI (snes9x2005), Knulli and Batocera do: see "The non-commercial cores" below |
+| snes9x | SNES | `890b5d4` | **non-commercial** ("freeware for PERSONAL USE only") | **free redistribution is allowed** ("Permission to use, copy, modify and/or distribute Snes9x … for non-commercial purposes, is hereby granted without fee", with its licence text), selling is not. Shipped, like ROCKNIX, the community launcher cards (one as snes9x2005), Knulli and Batocera do: see "The non-commercial cores" below |
 
 ### The non-commercial cores (decision of 2026-11-05)
 
 snes9x (SNES), PicoDrive (Mega Drive, Master System, Game Gear, Sega CD, 32X) and FBNeo (arcade) are under licences that allow free
-redistribution but forbid selling. They stay on the card, the way every comparable project ships them: the Brick's own NextUI card
-(snes9x, PicoDrive, FBNeo), MinUI on the same device (snes9x2005, PicoDrive), ROCKNIX, Knulli, muOS and Batocera. They are separate
+redistribution but forbid selling. They stay on the card, the way every comparable project ships them: the community launcher card on the Brick
+(snes9x, PicoDrive, FBNeo), the launcher it was forked from on the same device (snes9x2005, PicoDrive), ROCKNIX, Knulli, muOS and Batocera. They are separate
 programs loaded at run time, not part of pocket-ui's GPL work, and the card says so (`licences/README.txt`, `CORES-LICENCES.txt`).
 What their terms ask, and how the card does it:
 
@@ -255,7 +256,7 @@ What their terms ask, and how the card does it:
   asks for none today (no donation, sponsor or tip links in the repository or on the website). As long as FBNeo is on the card, it stays that way;
   adding a donation link means taking FBNeo off the Brick card first.
 
-A GPL SNES core instead (Mednafen's Supafaust, which NextUI and MinUI also carry for this chip) would need its own speed
+A GPL SNES core instead (Mednafen's Supafaust, which both community launcher cards also carry for this chip) would need its own speed
 measurement on the Brick; not needed for the licence, so not done.
 
 ## What is proven, and what only a real boot can answer
@@ -268,7 +269,7 @@ environment; the stand-ins answer pocket-ui's own hardware seam (volume, mute, b
 `brick-hw` builds without warnings; `bl-get` read the real panel (16 of 255) through the ioctl.
 
 Only a real boot on a spare card answers: whether the firmware starts the updater from an otherwise empty card and what is on
-screen first; whether pocket-fb draws to the page that is shown (`fb0/pan` was `0,768` under NextUI); the colours; whether
+screen first; whether pocket-fb draws to the page that is shown (`fb0/pan` was `0,768` under the launcher card); the colours; whether
 `/storage` can be made and bound at that point of the boot; whether `trimui_inputd` works without the firmware's other helpers and
 X/Y come out right; whether the volume and brightness keys, `brick-hw`'s write ioctl and the speaker work; suspend and wake;
 Wi-Fi coming up by itself; speed of the CPU copy and sound; and the stand-in power-off. The card's first boot is the first

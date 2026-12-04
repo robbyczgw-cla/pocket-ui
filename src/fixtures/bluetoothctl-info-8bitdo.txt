@@ -1,4 +1,4 @@
-Device E4:17:D8:0B:1D:0E (public)
+Device 00:00:5E:00:53:01 (public)
 	Name: 8BitDo Ultimate 2C Wireless
 	Alias: 8BitDo Ultimate 2C Wireless
 	Class: 0x00002508 (9480)

@@ -118,7 +118,7 @@ is the next tag (`usage-2`) in both `src/update_hint.rs` and the script: older b
 deleted or overwritten (re-uploading would reset a count).
 
 `src/app_update_status.rs` appends update fields to the UI's single `/tmp/pocket-ui.status` projection
-([schema](DEVICE-TESTS.md#where-the-ui-is-tmppocket-uistatus)): job identity, typed phase, current-file byte scope,
+(schema): job identity, typed phase, current-file byte scope,
 cancellation boundary and request, notice suppression, and pending/confirmed/stable evidence. It reads cached
 observations only. `src/update/observation.rs` inspects existing markers on a worker every five seconds and after a job
 finishes, waking the loop only when evidence changes. It never writes, confirms, restores, or repairs a marker.

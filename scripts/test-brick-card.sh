@@ -18,7 +18,9 @@ for suite in runtime launch exec lifecycle archive; do
   if python3 "$ROOT/scripts/test-brick-portmaster-$suite.py"; then ok "PortMaster $suite"; else bad "PortMaster $suite regression tests"; fi
 done
 
-if python3 -I "$ROOT/scripts/test-brick-publish-sources.py"; then ok "source sidecars are separate and accessible with the matching release"; else bad "publish source sidecar regressions"; fi
+# The publisher (scripts/brick-publish.sh) is maintainer tooling of the private repo: a public tree has no publisher to test.
+if [ ! -f "$ROOT/scripts/brick-publish.sh" ]; then echo "skip: publish source sidecars (no scripts/brick-publish.sh in this tree)"
+elif python3 -I "$ROOT/scripts/test-brick-publish-sources.py"; then ok "source sidecars are separate and accessible with the matching release"; else bad "publish source sidecar regressions"; fi
 
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/brick-card-test.XXXXXX"); trap 'rm -rf "$WORK"' EXIT
 
@@ -897,7 +899,7 @@ ST=${STORE_TOOL:-}
 for c in "$ROOT/target/debug/store-tool" "$ROOT/target/gate/store-tool" "${CARGO_TARGET_DIR:-$ROOT/target}/gate/store-tool" "${CARGO_TARGET_DIR:-$ROOT/target}/debug/store-tool"; do
   [ -z "$ST" ] && [ -x "$c" ] && ST=$c
 done
-if [ -n "$ST" ]; then
+if [ -n "$ST" ] && [ -f "$ROOT/scripts/brick-publish.sh" ]; then
   PB=$WORK/publish; mkdir -p "$PB/app/bin" "$PB/app/msg" "$PB/app/hwroot/usr/bin" "$PB/web"
   "$ST" keygen "$PB/key" >/dev/null
   fake_arm() { # file version: an aarch64 ELF header with the version string inside, as zigbuild leaves POCKETUI_VERSION in the binary

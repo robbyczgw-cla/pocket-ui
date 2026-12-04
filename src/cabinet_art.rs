@@ -1969,7 +1969,7 @@ mod tests {
     }
     const SHADOW_PER_PICTURE: f64 = 3.0;
 
-    /// A console with its pad beside it is no box (17.11.2026, Alex on the first previews: "weirde Schatten"): the
+    /// A console with its pad beside it is no box (17.11.2026, the first previews showed odd shadows): the
     /// TV's box shadow round it was a grey block with corners where the picture has none. Its shadow keeps to its shape.
     #[test]
     fn a_shape_shadow_keeps_to_the_shape_and_is_soft() {

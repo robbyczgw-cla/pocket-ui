@@ -21,7 +21,6 @@ pages cover what works today and clearly flag anything that is still experimenta
 - A supported handheld, such as a TrimUI Brick, Retroid Pocket Mini V2, Anbernic RG35XX or R36S. The
   [install page](https://pocketui.xyz/install.html) lists them all.
 - A microSD card (8 GB or larger; 16 GB+ on the RG28XX and RG35XX 2024) for pocket-ui OS and your games.
-  <!-- TODO: recommended SD card size. The test card grew its game partition to about 60 GB. -->
 - Five minutes at a computer to prepare the ready-made card: flash the image with balenaEtcher or Raspberry Pi Imager,
   or on the TrimUI Brick unzip the card download onto an empty card. Grab the card for your handheld on the
   [install page](https://pocketui.xyz/install.html), or install pocket-ui onto an existing ROCKNIX card

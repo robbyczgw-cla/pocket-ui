@@ -9,7 +9,7 @@
 //! `game ( name "…" … rom ( name <set>.zip … ) )` per set, about 7,700 sets, 2 MB as text), downloaded once by the thread
 //! that recognises the cartridges (`rom_id::run_until`) when the Pocket is online and the library has arcade games,
 //! kept as `<data>/identify/FBNeo - Arcade Games.sets.tsv` (set, name) and fetched again after `DAT_MAX_AGE`, like the
-//! No-Intro lists. pocket-ui ships none of it (docs/LICENCES.md). The pictures look the title up as it is; the shelf
+//! No-Intro lists. pocket-ui ships none of it (NOTICE.md). The pictures look the title up as it is; the shelf
 //! shows it as people say it ([`shelf_title`]: "sf2ce.zip" is "Street Fighter II': Champion Edition"), unless a
 //! gamelist or RomM names the game (`library::load_with`). Before the list's first download (offline) the shelf shows
 //! the file's name. The file stays as it is, and everything kept about a game goes by its path.

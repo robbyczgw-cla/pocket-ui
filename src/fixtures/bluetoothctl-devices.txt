@@ -1,4 +1,4 @@
-Device E4:17:D8:0B:1D:0E 8BitDo Ultimate 2C Wireless
+Device 00:00:5E:00:53:01 8BitDo Ultimate 2C Wireless
 Device 98:B6:E9:12:34:56 Pro Controller
 Device 4C:B9:9B:0A:1B:2C Xbox Wireless Controller
 Device 7A:41:0F:0A:0B:0C 7A-41-0F-0A-0B-0C

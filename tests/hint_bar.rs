@@ -199,7 +199,7 @@ fn run(jobs: Vec<Job>, bar_everywhere: bool) {
                 }
                 let seen = read_record(&nav, &boxes);
                 let (rights, lh) = page_edges(job.size);
-                // Flat since 18.11.2026 (the owner: "flachere Tipps"): `HINT_GAP` over the bottom edge, at least `HINT_H` high
+                // Flat since 18.11.2026 (flatter hints): `HINT_GAP` over the bottom edge, at least `HINT_H` high
                 // and flatter than the old bar (`PILL`); the one height of a panel and text size is checked after the run.
                 // Under 960 lines (1024x768) gap and height keep 960's share of the page (`kit::chrome`, 0.6.1).
                 let (pad, gap, least, old) = (pocket_ui::kit::PAD, pocket_ui::kit::chrome(pocket_ui::kit::HINT_GAP, lh), pocket_ui::kit::chrome(pocket_ui::kit::HINT_H, lh), pocket_ui::kit::PILL);

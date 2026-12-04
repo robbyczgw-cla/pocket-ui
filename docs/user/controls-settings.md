@@ -211,7 +211,7 @@ System → [Battery](settings-system.md#battery)) with a description under each 
 |---|---|
 | Sleep | Saves your running game and suspends (same as default short press). |
 | Restart | Saves your running game, reboots and resumes right back in it. |
-| Power off | Saves your running game and shuts down cleanly. |
+| Power off | Saves your running game and shuts down cleanly. If the game hasn't closed after about 25 seconds (longer while it is still saving), the handheld stays on with the game: save it, then switch off again. |
 | Restart pocket-ui | Saves and closes the game, then restarts pocket-ui in a few seconds without rebooting the OS, handy if a menu ever looks stuck. |
 | Restart to boot menu | Reboots into the bootloader to switch back to Android (**Switch boot mode** → Android → **Start**). Where unavailable, explains the manual combo (Power off, then hold Vol Down + Power). |
 

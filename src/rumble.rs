@@ -169,7 +169,7 @@ pub fn strength() -> Strength {
     effective(Strength::from_u8(STRENGTH.load(Ordering::Relaxed)), games_rumble())
 }
 
-/// A game's Rumble choice under the switch for every game: Off wins (Alex 28.11.: "aus heißt aus", also for a game
+/// A game's Rumble choice under the switch for every game: Off wins (28.11.: off means off, also for a game
 /// whose own row says High).
 pub fn effective(game: Strength, games_on: bool) -> Strength {
     if games_on { game } else { Strength::Off }

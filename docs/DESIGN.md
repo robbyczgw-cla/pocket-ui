@@ -15,7 +15,7 @@ one is **pulled out**: it rises 16 template pixels out of the row, a strip of th
 where it stood (so the selection reads among cases of one colour and on 480 lines), and it is shown large above the
 shelf, turned to its front with the cover. This is the one memorable element; everything around it stays quiet. (The other looks keep the older idea,
 a list of spines with an edge stripe.)
-(Socket inspired the physical-media idea; NextUI inspired the flat, minimal list and "continue first".)
+(Socket inspired the physical-media idea; a minimal community launcher inspired the flat, minimal list and "continue first".)
 
 ## Design language
 One product, two kinds of surface (decided 2026-10-29, "cohesion"; the parts are in `src/kit.rs`). How every page
@@ -415,7 +415,7 @@ logical dimensions and reduction; their text-box findings describe the logical c
 By default (`POCKETUI_PAINT=scaled` and safe mode keep the reduction above) 640×480, 720×480 and 720×720 are
 painted without the logical buffer: the same layout in the same logical coordinates, divided by 2 as it is painted ([dev/native-paint.md](dev/native-paint.md)); page painters
 keep using `c.w`/`c.h` and canvas calls, never the buffer itself.
-[H700 scaled-layout measurements](H700-SCALED-LAYOUT.md) record JPEG inspection and performance limits.
+H700 scaled-layout measurements record JPEG inspection and performance limits.
 
 ## Layout (1240×1080, left aligned, 72 px margin)
 ```
@@ -575,7 +575,7 @@ is shown as the picture it was left at, in a dark bezel like the handheld's own 
 760 × 570, neighbours 34 % smaller and dimmed, peeking in at the edges). The selected picture,
 shrunk to 16 × 12 and stretched back with bilinear filtering, lights the background as a soft glow,
 darkened 70–92 % from top to bottom so the title stays readable. Title 67 px, meta 28 px, one dot per
-game, NextUI pills for the heading, status and hints. A game without a picture gets a title card in
+game, pills in the minimal launcher style for the heading, status and hints. A game without a picture gets a title card in
 its system colour. Slides with an ease-out glide (about 200 ms), retargeted from where it is when pressed again. Favourites: a gold star after the name (`#F2C14E` on dark,
 `#B07A12` on the paper label), and a "Favourites" row on Home in amber `#D39A2C`.
 

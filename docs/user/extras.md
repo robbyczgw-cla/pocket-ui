@@ -186,9 +186,6 @@ Good to know:
 - Typical storage footprint: ~450 KB per cover, plus ~20 KB per screenshot/title for 8/16-bit, ~180 KB for GBA and
   ~400 KB for PS1 (~40 MB for a mixed 330-game library, under 10 MB for 8/16-bit, ~140 MB for 330 PS1 titles).
 
-<!-- TODO: the covers folder is not inside the shared roms folder, so adding your own covers needs
-     another way to reach the SD card (SSH, or the SD card in a computer that reads ext4). -->
-
 ## PortMaster games
 
 An empty Ports shelf offers **Get PortMaster** straight to this page (B returns to the shelf).

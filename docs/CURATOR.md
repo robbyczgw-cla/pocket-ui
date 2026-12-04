@@ -64,7 +64,7 @@ layer of data.
 
 ## Data in three layers
 
-Built on 2026-10-23 (layers A, B and the file-name part of C): see [CURATOR-DATA.md](CURATOR-DATA.md) for what
+Built on 2026-10-23 (layers A, B and the file-name part of C): see CURATOR-DATA.md for what
 exists, the reader APIs and the quality numbers.
 
 ### A: Facts (Wikidata, CC0, extend `scripts/build-gamedb.py`)
@@ -459,7 +459,7 @@ item, the page), `UserEvent::PixelSetup` in `src/main.rs`.
 Play history (Curator → History, the Year in review) has its own document: [HISTORY.md](HISTORY.md).
 
 Lens, smart shelves, Stickers, Echoes and Versions are built, with Settings → Games → Curator, on the shipped data of
-[CURATOR-DATA.md](CURATOR-DATA.md): gamedb (layer A), curatordb (layer B) and romfacts (the file name). Pixel Path is
+CURATOR-DATA.md: gamedb (layer A), curatordb (layer B) and romfacts (the file name). Pixel Path is
 built too (see "Pixel Path as built" above); its switch is the last row of Settings → Games → Curator. The
 user guide is `docs/user/curator.md#curator`, `settings.md#curator`, `controls.md#in-the-lens`.
 

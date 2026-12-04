@@ -35,4 +35,4 @@ set by `scripts/ui-sounds/prep_media_sounds.py` (EXACT cut, its loudest 400 ms a
 | `switch-off.wav` | sliding toggle switch off | ["Toggle switch On Off", Freesound 556636](https://freesound.org/s/556636/) | cookies+policy | CC0 1.0 | 420-620 |
 | `wrap-tear.wav` | plastic film torn off a case | ["sound saran plastic wrap unroll tear wrap put down - homemade.wav", Freesound 431217](https://freesound.org/s/431217/) | buzzatsea | CC0 1.0 | 7360-8000 |
 
-Still generated (ElevenLabs, `docs/LICENCES.md`): the menu sounds, `case-open`, `box-open`, `disc-in`, `disc-drop`, `seat`.
+Still generated (ElevenLabs, paid plan with commercial use, see NOTICE.md): the menu sounds, `case-open`, `box-open`, `disc-in`, `disc-drop`, `seat`.

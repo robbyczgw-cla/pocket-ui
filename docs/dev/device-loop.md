@@ -20,7 +20,7 @@ scripts/dev.sh stop          # stop pocket-ui; EmulationStation comes back
 ```
 
 `send` accepts: `up down left right a b x y l1 r1 l2 r2 select start home quit leave wake`, and reads where the UI is
-before each key (`--at <page>`, `--launch`, `dev.sh expect <page>`: [DEVICE-TESTS.md](../DEVICE-TESTS.md#where-the-ui-is-tmppocket-uistatus)).
+before each key (`--at <page>`, `--launch`, `dev.sh expect <page>`: DEVICE-TESTS.md).
 `wake` turns a dark screen on and is no button. The letters are the menus' roles
 (a confirms, b goes back, x is the top button's action, y the left one's), the same in both Settings → Playing → Button
 layouts: the FIFO is not a physical pad (`button_layout`). A real pad's buttons, and `vdev.sh pad press A`, which is
@@ -87,7 +87,7 @@ Other scripts that work against the device:
 | `scripts/devlock.sh <who> <command...>` | Takes a lock so that several sessions do not use the one device at the same time. Wrap short runs: `scripts/devlock.sh me scripts/dev.sh deploy`. A lock older than 20 minutes counts as stale |
 | `scripts/syscheck.sh` | Plays a game on pocket-core with test input, takes screenshots, saves and loads, and measures CPU against RetroArch. See the header of the script |
 | `scripts/hwplay.sh` | Scripted play with the virtual pad and screenshots on the way |
-| Idle menu regression | `cargo test --profile gate --lib idle_shelf_requests_no_redraw`; real-binary measurement recipe and audit: [IDLE.md](../IDLE.md) |
+| Idle menu regression | `cargo test --profile gate --lib idle_shelf_requests_no_redraw`; real-binary measurement recipe and audit: IDLE.md |
 | `scripts/big-emu-bench.sh [--minutes M] [--rumble] ROM[@FPS]...` | PS2 (ARMSX2), GameCube/Wii (Dolphin) and 3DS (Azahar) games on the Mini V2: started like pocket-ui, muted and dimmed, then frame rate (average, 1 % low, long frames), audio underruns, clocks, temperature, fan and battery, and a verdict per game; stops when the fan starts, puts the emulators' folders back ([BIG-EMULATORS.md](../BIG-EMULATORS.md)) |
 | `scripts/pixelify-glyphs.py [FONTS_DIR]` | Patches the bundled Pixelify Sans (`assets/fonts/PixelifySans-*.ttf`, needs fonttools): C and c open (they read as O and o), a diagonal Z, a flat-topped 5; advances and bearings stay, running it twice changes nothing. An OFL modification, noted in `assets/fonts/OFL.txt`; the tests `retro_letters_are_crisp_and_digits_tell_apart_from_letters` and `pixel_font_look_alikes_tell_apart_at_every_size` (`src/text.rs`) check it from 21 to 240 px |
 | `scripts/ui-sounds/prep_media_sounds.py RAW OUT KIND FROM TO`, `media-sounds.tsv`, `loudness.py FILE…` | The media sounds (case, box, cartridge, disc, card, CRT): ElevenLabs output cut, filtered and levelled into `assets/ui-sounds/` (the table: prompt and cut of each); the loudness (M max, LUFS, also as a small speaker plays it), true peak, DC and edges of WAV files ([HOST.md](../HOST.md#ui-sounds-srcui_soundrs)) |

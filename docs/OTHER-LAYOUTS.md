@@ -14,7 +14,7 @@ them) and what pocket-ui does with it. Code: `src/layouts.rs` (names, picture fo
 | **Batocera, KNULLI** | `/userdata/roms/<id>/` (ES ids: `gba`, `megadrive`, `wswan`, `pcengine`, `atari2600`, `lynx` …) | `gamelist.xml` in the folder | `<image>` (screenshot or mix), `<thumbnail>` (**the box**), `<marquee>` (wheel), `<fanart>`, `<titleshot>`, `<video>`; files in `images/` (`<game>-image.png`, `-thumb.png`, `-marquee.png`) |
 | **ES-DE** | `ROMs/<id>/` (ES-DE ids: like the above, but `genesis` beside `megadrive`, `sfc` beside `snes`, `tg16`, `megacd` …) | `ES-DE/gamelists/<id>/gamelist.xml` (the folder's own is ignored by ES-DE; most users have one only after moving from another ES) | **No tags**: `ES-DE/downloaded_media/<id>/<type>/<game file name>.png\|jpg`, types `covers`, `3dboxes`, `miximages`, `screenshots`, `titlescreens`, `marquees`, `backcovers`, `fanart`, `physicalmedia`, `videos`; the name must equal the ROM's, a game in a subfolder mirrors the subfolders |
 | **Anbernic stock firmware** (RG35XX, RG28XX …) | `Roms/<SHORT>/` in capitals: `GB`, `GBC`, `GBA`, `FC`, `SFC`, `MD`, `PS`, `PCE`, `MS`, `GG`, `NGP`, `ARCADE`, `MAME`, `FBNEO` … | file names only | `Roms/<SHORT>/Imgs/<game file name>.png` (what Skraper writes with its output folder set to `Imgs`) |
-| **MinUI / NextUI** (Trimui Brick, Miyoo, RG35XX …) | `Roms/<Name> (<TAG>)/`: `Game Boy Advance (GBA)`, `Super Nintendo Entertainment System (SFC)`, `Sega Genesis (MD)`, `Sony PlayStation (PS)`, `Nintendo Entertainment System (FC)`; extras `(MGBA)`, `(SUPA)`, `(PCE)`, `(NGP)`, `(P8)`, `(FDS)`, `(LYNX)` … Folders may be renamed but keep the tag; two folders with the same name (GBA + MGBA) are one list | file names only (`map.txt` renames, not read) | NextUI only: `Roms/<folder>/.media/<game file name>.png` (a disc in its own folder: `<folder name>.png`); MinUI has no box art |
+| **Minimal community launchers** (Trimui Brick, Miyoo, RG35XX …) | `Roms/<Name> (<TAG>)/`: `Game Boy Advance (GBA)`, `Super Nintendo Entertainment System (SFC)`, `Sega Genesis (MD)`, `Sony PlayStation (PS)`, `Nintendo Entertainment System (FC)`; extras `(MGBA)`, `(SUPA)`, `(PCE)`, `(NGP)`, `(P8)`, `(FDS)`, `(LYNX)` … Folders may be renamed but keep the tag; two folders with the same name (GBA + MGBA) are one list | file names only (`map.txt` renames, not read) | the Brick's community launcher only: `Roms/<folder>/.media/<game file name>.png` (a disc in its own folder: `<folder name>.png`); the older launcher it was forked from has no box art |
 | **muOS** (Anbernic, Trimui) | `ROMS/<anything>/`: the system is a core assignment, not the folder name; the folders are usually named like the catalogue: `Nintendo Game Boy Advance`, `Sony PlayStation`, `Nintendo SNES-SFC`, `Sega Mega Drive - Genesis` | file names (`MUOS/info/name` has friendly names, not read) | `MUOS/info/catalogue/<System name>/box/<game>.png` (box), `preview/` (screenshot), `text/`; names match without regard to case |
 
 ## What pocket-ui does
@@ -48,7 +48,7 @@ keeps pocket-ui's cleaned one, because tags and regions are what tells two versi
 **Box art**, in this order (`gamelist::SystemData::ranked`), the first usable file wins (at most 1 MB):
 
 1. a box: the gamelist's `cover`/`boxart`/`thumbnail`, ES-DE's `covers` then `3dboxes`, a `-thumb`/`-boxart`/`-cover` file in `images/`,
-   `.media/` (NextUI), `Imgs/` (Anbernic), muOS's `box/`, folders called `covers`, `boxart`, `box2d` … (also under `media/`);
+   `.media/` (the Brick's community launcher), `Imgs/` (Anbernic), muOS's `box/`, folders called `covers`, `boxart`, `box2d` … (also under `media/`);
 2. a gamelist's lone `<image>` that sits in no screenshots folder (the scraper's one picture, most often the box);
 3. a mix (ES-DE's `miximages`, `-mix`, a bare file in `images/`);
 4. a screenshot (`screenshots`, `snaps`, `titlescreens`, `-image` beside a box, muOS's `preview/`).
@@ -63,9 +63,9 @@ Picture folders are listed once, on the gamelist thread after the first frame (`
 
 ## Not covered (on purpose)
 
-- **Saves.** They stay next to the game / in pocket-ui's own folders as before (an ArkOS card's included: they are next to its games); a MinUI/NextUI `Saves/<TAG>/` or a muOS save folder is not read here
+- **Saves.** They stay next to the game / in pocket-ui's own folders as before (an ArkOS card's included: they are next to its games); a minimal launcher's `Saves/<TAG>/` or a muOS save folder is not read here
   (the Brick card does that itself).
-- **Names from `map.txt`, muOS `MUOS/info/name`, MinUI collections, Anbernic stock's `*.db` lists.** Not read.
+- **Names from `map.txt`, muOS `MUOS/info/name`, the minimal launchers' collections, Anbernic stock's `*.db` lists.** Not read.
 - **Systems the device has no emulator for** (`Pico-8 (P8)` on a device without PICO-8, `Commodore PET`): the folder is left alone.
 - **Recalbox, OnionOS, spruce, Knulli's Batocera `.media` videos:** not researched in detail; Onion keeps `Roms/<SHORT>/Imgs/` like
   Anbernic stock and is read through that rule; spruce uses `Roms/<SHORT>/Imgs/` as well.

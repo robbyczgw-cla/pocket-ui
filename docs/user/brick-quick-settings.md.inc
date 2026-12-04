@@ -62,7 +62,9 @@ choose your brightness again in Quick settings.
 - **Power key, short press:** Screen off or Sleep (above). In a game on pocket-ui's own host nothing is drawn and the buttons don't
   reach the game while it is dark; the press that turns the screen on doesn't either.
 - **Held a moment:** the power menu: Screen off (or Sleep, as Short press says), Restart, Power off, Restart pocket-ui. Power off saves and closes the running game
-  first; the next start opens it again.
+  first; the next start opens it again. If the game hasn't closed after about 25 seconds (longer while it is still writing
+  its save), the Brick stays on and the game keeps running: save it, then switch off again. An empty battery, too much heat
+  or **Switch off after** still switches off.
 - **Inside the power menu:** a short press on Power moves to the next entry; hold it a moment and let go to run the
   selected one, even if the buttons stop responding.
 - **Held 6 seconds:** the Brick switches off, after the running game has written its save.

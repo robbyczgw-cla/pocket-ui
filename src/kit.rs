@@ -13,7 +13,7 @@ use crate::touch::{hint_button, Area, HitMap};
 use crate::type_scale;
 use crate::ui_art::{self, Art};
 
-/// The Settings family's grid: NextUI's menu metrics (padding 10, pill 30, button 20 at its scale 1) times three.
+/// The Settings family's grid: padding 30, pill 90, button 60 (10, 30 and 20 at scale 1, times three).
 /// The edge of the screen to a pill or a band.
 pub const PAD: i32 = 30;
 /// A pill's height (the status pill, the hint pill, the pause menu's title).
@@ -22,8 +22,8 @@ pub const PILL: i32 = 90;
 pub const BUTTON: i32 = 60;
 /// From a pill's or a band's end to its text.
 pub const BTN_PAD: i32 = 36;
-/// The hint bar at the bottom: its height, its keys' height and its gap to the screen's bottom edge at Normal text (the
-/// owner's choice, 18.11.2026: "flachere Tipps"). It was a pill as tall as the status pill (`PILL`, 90) with 60 px keys,
+/// The hint bar at the bottom: its height, its keys' height and its gap to the screen's bottom edge at Normal text (flatter
+/// since 18.11.2026). It was a pill as tall as the status pill (`PILL`, 90) with 60 px keys,
 /// `PAD` (30) over the edge, which took much of a small screen and floated under the shelf. With larger text the bar and
 /// its keys grow with the letters (`hint_h`, `hint_key`).
 pub const HINT_H: i32 = 62;

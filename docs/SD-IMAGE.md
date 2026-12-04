@@ -46,7 +46,7 @@ project's GRUB path has one tree and no choice, and a second image per device is
 ## How the image is made
 
 **Approach: the official ROCKNIX image, with files added, nothing rebuilt.** The alternatives in
-[IMAGE-AND-BOOT.md](IMAGE-AND-BOOT.md) part B (a ROCKNIX fork) cost days and would replace the kernel and system that
+IMAGE-AND-BOOT.md part B (a ROCKNIX fork) cost days and would replace the kernel and system that
 are verified on the device. This way the kernel and the boot files are byte for byte the ones that boot on the
 author's device today. Since 2026-10-28 SYSTEM is repacked without eight paths whose licences do not allow passing
 them on (below, "SYSTEM without a few files"); every other file in it is ROCKNIX's, unchanged.
@@ -97,7 +97,7 @@ Checked on 2026-10-28 in the unpacked ROCKNIX 20261001 SYSTEM and ROCKNIX's pack
 Proprietary or NC packages that stay, as in ROCKNIX: `aethersx2-sa` (CC BY-NC-ND 4.0 plus an LGPL library whose
 source its authors offer by e-mail; `AETHERSX2.pdf` in `rocknix-licenses/licenses/`), `bigpemu` (free, non-commercial,
 "may not distribute … without the inclusion of this document in unmodified form": `usr/share/bigpemu/ReadMe.txt` is in
-SYSTEM unchanged), `duckstation-sa` (CC BY-NC-ND 4.0, passed on unchanged), the NC libretro cores (LICENCES.md §8). All
+SYSTEM unchanged), `duckstation-sa` (CC BY-NC-ND 4.0, passed on unchanged), the NC libretro cores (NOTICE.md). All
 fit "free, non-commercial, unchanged, credited". DraStic is **not**
 in the SM8250 SYSTEM (only two sleep scripts of the Anbernic RG DS name it).
 
@@ -657,7 +657,7 @@ Three things keep the budget honest: `build.sh` stops when the free block counts
 (`POCKET_STORAGE_BIN_DIR`, or a build in `target/aarch64-unknown-linux-gnu*/release`) and fails when the programs no longer fit; less
 than 512 blocks (2 MiB) left is a NOTE to grow STORAGE again, not a stop. Against 31603 blocks that is about 24,500 blocks (95 MiB) to spare with today's programs.
 The historical finished-image/receipt minimum (128) stays unchanged, so existing immutable 0.3.1 image attestations remain valid.
-See [BINARY-SIZE.md](BINARY-SIZE.md) for the size attribution and why the translation tables stay uncompressed.
+See BINARY-SIZE.md for the size attribution and why the translation tables stay uncompressed.
 
 ## Experimental SM8250 tester cards (Pocket 5 and Flip 2)
 

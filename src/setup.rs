@@ -2244,7 +2244,7 @@ impl Setup {
     pub fn with_wifi_error_demo(self) -> Self {
         let mut page = self.with_wifi_demo();
         page.take_event(SetupEvent::ConnectedSaved {
-            ssid: "Xiaomi 15".into(),
+            ssid: "Phone Hotspot".into(),
             result: Err("Error: Timeout expired (45 seconds)".into()),
         });
         page

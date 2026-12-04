@@ -519,7 +519,7 @@ with Android SDK 35, NDK 27.2, JDK 17 and `cargo-ndk` (the MacBook Air has all o
 
     scripts/android/build-apk.sh        # -> android/build/pocket-android-mvp.apk (+ .apk.sha256)
 
-The merge gate compiles both Android crates on every merge (`scripts/check-platforms.sh`, [dev/merge-gate.md](dev/merge-gate.md#merge-gate)),
+The merge gate compiles both Android crates on every merge (`scripts/check-platforms.sh`, dev/merge-gate.md),
 so main stays buildable for Android. See [android/README.md](../android/README.md). Builds use scripts on our machines only, never GitHub Actions.
 The dedicated release keystore is outside every checkout, in `~/.local/share/pocket-ui/android-signing/release.jks`;
 its password is a separate private file. Neither is committed. `build-apk.sh` stops with a message when the key is missing
@@ -548,7 +548,7 @@ The player initially hides touch controls when Android reports a gamepad. Gamepa
 A public Android preview is a GitHub pre-release with fixed asset names, so that Obtainium (and IzzyOnDroid, which reads the same
 release) can follow it. Nothing here publishes anything: the release itself needs the owner's go.
 
-1. Export the public tree (`scripts/export-public.sh`) and copy it to the Apple Silicon build host. The release APK is built from that
+1. Export the public tree (the maintainers' export) and copy it to the Apple Silicon build host. The release APK is built from that
    tree, never from the private one: the private tree's artifacts carry private strings.
 2. `scripts/android/release-apk.sh --version X.Y.Z --out DIR [--build N]` there. It refuses to run without the release key (a missing key
    would be created by `build-apk.sh`, and an APK signed by another key is another app to Android), builds all cores with
@@ -558,8 +558,8 @@ release) can follow it. Nothing here publishes anything: the release itself need
    needs `--build N+1`. The manifest in the private tree is bumped to what was released in the commit after the release.
    A prebuilt core cache (`ANDROID_CORE_CACHE`) must match `android/cores.lock.json`; at the end `scripts/package-complete.py android
    --lock android/cores.lock.json` fails when a core the lock pins (Runs on offers it) is not in the APK.
-3. `scripts/android/release-check.sh DIR/pocket-ui-android.apk --sources <tree>/android/build/cores/corresponding-source --previous-code <last published versionCode>`
-   from the private tree on the same host. It checks the signature (the signer's certificate must be the release key, fingerprint in
+3. The maintainers' APK release check (not in this repository) on the same host, with the APK, the cores'
+   corresponding source and the last published versionCode. It checks the signature (the signer's certificate must be the release key, fingerprint in
    `android/release-cert.sha256`), package and version, minSdk 26 and arm64-v8a only, the size (90 MB, a limit of our own: every core is in the APK since 0.5.x, about 60 MB in all; IzzyOnDroid's 30 MB line needs their size exception), that every core of `android/cores.lock.json` is packed and none offered as a download (`--lock`), the 16 KB
    page alignment of every library, that `assets/cores.json` matches the packed libraries and names a source archive for each core,
    the store listing, and the export's leak scan over the APK's contents. Its parts that need no Android SDK are tested by

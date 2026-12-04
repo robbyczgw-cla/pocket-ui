@@ -16,7 +16,7 @@ rm -rf "$OUT"
 mkdir -p "$OUT"
 cp "$ROOT/LICENSE" "$ROOT/NOTICE.md" "$OUT/" || die "LICENSE or NOTICE.md is missing"
 cp "$ROOT/assets/fonts/OFL.txt" "$OUT/FONTS-OFL.txt" || die "assets/fonts/OFL.txt is missing"
-# The script exits 1 while the four Apache-2.0 crates are flagged (an accepted decision, docs/LICENCES.md); the files
+# The script exits 1 while the four Apache-2.0 crates are flagged (an accepted decision, NOTICE.md); the files
 # are written all the same, so only a missing or empty file counts here.
 "$ROOT/scripts/third-party.sh" --texts "$OUT/THIRD-PARTY-LICENSES.txt" --out "$OUT/THIRD-PARTY-CRATES.md" >/dev/null 2>&1 || true
 for f in LICENSE NOTICE.md FONTS-OFL.txt THIRD-PARTY-CRATES.md THIRD-PARTY-LICENSES.txt; do

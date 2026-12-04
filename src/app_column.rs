@@ -52,7 +52,7 @@ pub fn page_column_width(w: i32, h: i32) -> i32 {
 
 /// The Shelf look across the whole screen instead of in the column: Android's handheld view (the host read a phone,
 /// `play_route::phone`) and the Anbernic RG556 on pocket-ui OS for RG556 (its 1920x1080 in the column left 240 px black
-/// on each side, Alex 27.11.2026: "super annoying"). Other Linux handhelds keep the column (docs/DEVICES.md "Layouts").
+/// on each side, 27.11.2026). Other Linux handhelds keep the column (docs/DEVICES.md "Layouts").
 pub fn shelf_fills_width() -> bool {
     fills_width(pocket_ui::play_route::phone().is_some(), pocket_ui::device::current().model)
 }

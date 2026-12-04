@@ -170,9 +170,9 @@ mod tests {
     }
     #[test]
     fn same_ssid_activating_joins_one_activation_and_succeeds() {
-        let mut f = fake(vec![device(50, "Xiaomi 15"), device(70, "Xiaomi 15"), device(100, "Xiaomi 15")]);
+        let mut f = fake(vec![device(50, "Phone Hotspot"), device(70, "Phone Hotspot"), device(100, "Phone Hotspot")]);
         let mut activations = 1;
-        if !prepare(&mut f, "Xiaomi 15").unwrap() {
+        if !prepare(&mut f, "Phone Hotspot").unwrap() {
             activations += 1;
         }
         assert_eq!(activations, 1);

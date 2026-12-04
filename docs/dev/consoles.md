@@ -48,7 +48,7 @@ python3 -I scripts/build-console-credits.py build --strict  # check the chosen f
   input: it exists only as a program, and the test lets it have none.
 - **No copyrighted prose ships.** Only the short proof phrases stay in the input file; the output has names, figures, our own
   short role texts ("Led the design team") and our two-sentence `summary` per console. Write those only from facts on
-  the page (Hifiteam tone: calm, no marketing), and keep them true without the reader knowing more.
+  the page (calm, matter-of-fact, no marketing), and keep them true without the reader knowing more.
 - **People.** Wikidata has almost no "designed by" (P287) or inventor (P61) statements for consoles (only the
   WonderSwan's Gunpei Yokoi, 2026-10-23), so people come from the article's lead with the phrases as proof. The infobox
   fields "designer" don't exist for these articles. Launch titles have no field in either source and are left out.
@@ -67,7 +67,8 @@ python3 -I scripts/build-console-credits.py build --strict  # check the chosen f
 
 `assets/gamedb.bin` (Wikidata facts) and `assets/curatordb.bin` (Curator's feel tags) are built offline and
 committed; the device never fetches them. Rebuild with `scripts/build-gamedb.py` (Wikidata, cached in
-`~/.cache/pocket-gamedb`) and `scripts/build-curatordb.py label` then `write` (a batch labeller, cached in
-`~/.cache/pocket-curator`). Both files keep one zlib stream per system, so a lookup unpacks only its system.
-The vocabulary, the golden set, the quality numbers and the reader APIs are in [CURATOR-DATA.md](../CURATOR-DATA.md).
+`~/.cache/pocket-gamedb`); `assets/curatordb.bin` comes from the maintainers' offline labelling run (not in this
+repository). Both files keep one zlib stream per system, so a lookup unpacks only its system.
+The vocabulary is `assets/data/curator-tags.json`, the golden set `src/testdata/curator-golden.json`, the reader API
+`src/curatordb.rs`.
 Never commit a personal library list or file names from it.

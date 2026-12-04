@@ -385,7 +385,7 @@ fn the_case_comes_home_shut_then_its_game_comes_a_little_out() {
 }
 
 
-/// 12.11. (Alex on the Odin 2 Mini: "Cart kommt von unten rein", "clippt durch Konsole"): the start's console stood
+/// 12.11. (a hand test on the Odin 2 Mini: the cartridge came in from below and cut through the console): the start's console stood
 /// in the screen's middle over the page's case, half as large again as on the handhelds and cut off at the bottom, and
 /// the medium left the case behind it and went up into its slot. For every system with a scene, both looks with a case,
 /// the Odin (with and without its bars) and a phone held upright and across, with the launcher's own page: the console

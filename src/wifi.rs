@@ -1356,8 +1356,8 @@ esac
         fn forgetting_a_profile_that_is_already_gone_counts_as_forgotten() {
             let dir = TestDir::new("wifi-forget-twice");
             let nmcli = nm_with_iwd(&dir);
-            std::fs::write(dir.join("profiles/072aa1e0"), "Wifi\nright-key\n").unwrap();
-            let saved = Saved { id: "Wifi".into(), uuid: "072aa1e0".into(), ssid: "Wifi".into(), ..Saved::default() };
+            std::fs::write(dir.join("profiles/uuid-home"), "Wifi\nright-key\n").unwrap();
+            let saved = Saved { id: "Wifi".into(), uuid: "uuid-home".into(), ssid: "Wifi".into(), ..Saved::default() };
             assert_eq!(forget_with(&nmcli, &saved), Ok(()));
             assert!(profiles(&dir).is_empty());
             // A second Y on a list from before the delete (808 s on the fresh card): no error for the player.
@@ -1459,7 +1459,7 @@ case "$*" in
 esac
 "#,
             );
-            assert!(!prepare_connection(&nmcli, "Xiaomi 15").unwrap());
+            assert!(!prepare_connection(&nmcli, "Phone Hotspot").unwrap());
             Activation {
                 nmcli: &nmcli,
                 started: Instant::now(),
@@ -1504,7 +1504,7 @@ base=$(dirname "$0")
 printf '%s\n' "$*" >> "$base/log"
 case "$*" in
   '-g GENERAL.STATE,GENERAL.CON-UUID,GENERAL.REASON device show wlan0') cat "$base/state" ;;
-  '-e no -g 802-11-wireless.ssid connection show uuid uuid-phone') echo 'Xiaomi 15' ;;
+  '-e no -g 802-11-wireless.ssid connection show uuid uuid-phone') echo 'Phone Hotspot' ;;
   *) exit 1 ;;
 esac
 "#,
@@ -1517,7 +1517,7 @@ esac
                 state: dir.join("state"),
                 clock: Duration::ZERO,
             };
-            assert!(crate::wifi_activation::prepare(&mut ops, "Xiaomi 15").unwrap());
+            assert!(crate::wifi_activation::prepare(&mut ops, "Phone Hotspot").unwrap());
             let log = std::fs::read_to_string(dir.join("log")).unwrap();
             assert_eq!(log.matches("GENERAL.STATE").count(), 2, "the activation was observed until connected");
             assert!(!log.contains("connection up") && !log.contains("disconnect"), "{log}");
@@ -1962,13 +1962,13 @@ mod tests {
     #[test]
     fn picks_home_first_then_the_strongest_saved_network_in_range() {
         let net = |ssid: &str, signal: u8| Network { ssid: ssid.into(), signal, secure: true, active: false };
-        let saved: Vec<String> = ["Wifi", "Xiaomi 15", "hifiteameg"].iter().map(|s| s.to_string()).collect();
-        let home = [net("Wifi", 40), net("Xiaomi 15", 90), net("Cafe", 99)];
+        let saved: Vec<String> = ["Wifi", "Phone Hotspot", "Office"].iter().map(|s| s.to_string()).collect();
+        let home = [net("Wifi", 40), net("Phone Hotspot", 90), net("Cafe", 99)];
         assert_eq!(pick_network(&saved, &home, "Wifi").as_deref(), Some("Wifi"), "ROCKNIX's own network first");
-        let away = [net("Cafe", 99), net("Xiaomi 15", 60), net("hifiteameg", 30)];
-        assert_eq!(pick_network(&saved, &away, "Wifi").as_deref(), Some("Xiaomi 15"), "the strongest saved one");
+        let away = [net("Cafe", 99), net("Phone Hotspot", 60), net("Office", 30)];
+        assert_eq!(pick_network(&saved, &away, "Wifi").as_deref(), Some("Phone Hotspot"), "the strongest saved one");
         assert_eq!(pick_network(&saved, &[net("Cafe", 99)], "Wifi"), None, "never an unknown network");
-        assert_eq!(pick_network(&saved, &away, "").as_deref(), Some("Xiaomi 15"));
+        assert_eq!(pick_network(&saved, &away, "").as_deref(), Some("Phone Hotspot"));
     }
 
     #[test]
@@ -2140,7 +2140,7 @@ mod tests {
 
     #[test]
     fn only_an_activated_profile_is_in_use_an_activating_one_is_connecting() {
-        let out = "Wifi:072aa1e0:802-11-wireless:yes:activating\nCafe:4:802-11-wireless:no:\nHome:1:802-11-wireless:yes:activated\n";
+        let out = "Wifi:uuid-home:802-11-wireless:yes:activating\nCafe:4:802-11-wireless:no:\nHome:1:802-11-wireless:yes:activated\n";
         let saved = parse_profiles(out);
         assert_eq!(saved.iter().map(|s| (s.ssid.as_str(), s.active, s.connecting)).collect::<Vec<_>>(), [("Wifi", false, true), ("Cafe", false, false), ("Home", true, false)]);
         // The scan marks the access point from the first moment of the activation; the profile decides.

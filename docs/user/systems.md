@@ -118,13 +118,6 @@ player, carts play with FAKE-08 (RetroArch's FAKE-08 for a cart pocket-core can'
 Pause menu on pocket-core: Continue, Save, Load, Options and Save & quit (plus Achievements when signed in; START opens
 Quick settings; ScummVM, PICO-8 and TIC-80 show Quit since they lack save states). See [The pause menu](pause-menu.md).
 
-<!-- TODO: Master System, Game Gear, SG-1000, WonderSwan and Atari 2600 were checked only with
-     self-made test ROMs, not real games (docs/HOST.md). Famicom Disk System, SuperGrafx, Virtual Boy
-     and the second folders (famicom, sfc, the hacks folders) were checked in the virtual device only
-     (docs/HOST.md "More systems"). Sega CD, 32X, PC Engine CD, Neo Geo Pocket, Lynx, Atari 7800,
-     Pokemon mini, FBNeo arcade, NAOMI and Atomiswave are wired in src/hostsys.rs but not verified,
-     so they stay on their default emulator. Update the table as systems are verified. -->
-
 ### Games on several discs
 
 Group multi-disc PlayStation games (or other multi-disc pocket-core systems) into one shelf entry with an `.m3u`
@@ -256,9 +249,6 @@ pocket-ui detects each game's native phone resolution (176×208 Nokia, 240×320 
 **Screen size** (default **Automatic**). Note: 2D games play great, while 3D J2ME games often render imperfectly and
 touch-only games won't respond to buttons.
 
-<!-- TODO: confirm each system's default emulator against es_systems.cfg on the device; the
-     examples above come from the developer notes (docs/PER-CONSOLE.md, docs/HOST.md). -->
-
 Pause menu on RetroArch: Continue, Save, Load, Options, Save & quit (START opens Quick settings). Options opens
 [Runs on](options.md#runs-on) for core choice plus RetroArch aspect ratio, integer scaling, smoothing, shader, rewind,
 run-ahead and auto-save (applied next launch).
@@ -283,8 +273,6 @@ launched via Dolphin Qt, offer a simpler menu: Continue, Options (Runs on), Quic
 
 Wii games map your gamepad as a Wii Remote (motion/pointer-heavy titles stay tricky, same as stock ROCKNIX). On 3DS,
 screens stack vertically with touch on the bottom screen.
-<!-- TODO: Wii and 3DS Save/Load/Quit/continue are implemented but not yet confirmed on the device
-     (docs/BIG-EMULATORS.md, "Wii and 3DS"). -->
 
 On first launch per console, pocket-ui applies clean one-time defaults without overwriting later tweaks:
 
@@ -360,4 +348,3 @@ them. The console pictures stay the same; the SNES (US console) puts every SNES 
 
 Uploads over the [web companion](web-companion.md) and [from your phone](phone-upload.md) go into the main folder
 (`megadrive`, `snes`, `nes`, `pcengine`), or into the other one when only that is on your card.
-<!-- TODO: add a complete table of folder names and file types, generated from es_systems.cfg. -->

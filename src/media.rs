@@ -2570,7 +2570,7 @@ mod tests {
         assert!(upright_spine(&Image { w: 0, h: 0, px: Vec::new() }).is_none());
     }
 
-    /// Alex 26.11.2026 ("da überschneidet sich was"): a real spine shows whole, never cut and never stretched, and
+    /// 26.11.2026 (something overlapped the spine): a real spine shows whole, never cut and never stretched, and
     /// nothing is written over it. Every case, with a photo far thinner than its spine and one far thicker: the photo's
     /// four edges (marked in their own colours) are all on the spine, its shape is kept, the rest is the photo's edge
     /// colour, and the case's top (where a sticker goes) stays the template's.
@@ -2610,7 +2610,7 @@ mod tests {
         }
     }
 
-    /// The owner, 26.11.2026 ("Farben weird"): a real spine keeps the photo's own colours (nothing tints, dulls or
+    /// 26.11.2026 (the spine colours looked off): a real spine keeps the photo's own colours (nothing tints, dulls or
     /// palettes it; its mean colour is the photo's), and the case round it is a neutral grey, never the cover's colour.
     #[test]
     fn a_real_spine_keeps_its_colours_and_stands_in_a_neutral_case() {

@@ -1,12 +1,13 @@
 # System controls: volume, brightness, colour, quick settings, time
 
-NextUI-level controls on the shelf and in games. Everything goes through ROCKNIX's own mechanisms (read from
+Controls on the shelf and in games at the level of the best community launchers.
+The controls on the shelf and in games. Everything goes through ROCKNIX's own mechanisms (read from
 the ROCKNIX 20261001 image, `docs/VIRTUAL-DEVICE.md`), behind one seam (`system_ctl::Hw`) with a mock, so the
 virtual device shows a working panel although it has no backlight, radios, battery or systemd.
 
 > **Status** (ledger: [STATUS.md](STATUS.md)): built and tested in the virtual device. On the Mini V2 the quick
 > settings and the volume row were seen working (2026-10-24); the "Only checkable on the device" list at the end has
-> otherwise not been worked through (see [DEVICE-TESTS.md](DEVICE-TESTS.md)): not the night light's colours, the
+> otherwise not been worked through (see DEVICE-TESTS.md): not the night light's colours, the
 > brightness keys in a game, Sleep, Power off and Restart, or a real Bluetooth controller. Settings opens with START; the
 > quick settings (HOME on the shelf) have rows for brightness, volume, Wi-Fi, Bluetooth, Performance, Fan and Power….
 
@@ -41,7 +42,7 @@ On the affected H616 UCM, `h700_volume::Keeper` combines the system curve with t
 from raw 44 through 25% to raw 63 at 100%. Zero and mute keep the existing codec policy. Headphones retain Line Out
 attenuation. A worker follows keys, Quick settings and sleep/wake via a rate-limited DAC ramp on a persistent ALSA
 handle. It respects external edits and conditionally restores the mixer on exit.
-See [H700-VOLUME.md](H700-VOLUME.md).
+See H700-VOLUME.md.
 
 ### How the volume keys reach us
 

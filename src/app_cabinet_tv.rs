@@ -324,7 +324,7 @@ pub(crate) fn tv_scale_with(w: i32, h: i32, room: i32, bigger: bool) -> Option<f
 /// scene's top (`above`: the lines from the board up to it; a library of short cases only, N64 and SNES boxes, has a
 /// taller room than that, and the TV stood under the shelf's position arrows, Sol 01.12.2026); None on every
 /// other canvas. A quarter of the width, the rule of the wide screens, left it at 180x158 of the panel's 720 with half
-/// the showcase empty over it (the owner on the Rotate, 01.12.2026: "Fernseher könnte größer sein").
+/// the showcase empty over it (a hand test on the Rotate, 01.12.2026: the TV could be larger).
 /// `paint_cabinet_tv` steps it back for the console beside it and the case out of the shelf.
 pub(crate) fn square_scale(w: i32, h: i32, room: i32, above: i32, share: f32) -> Option<f32> {
     if w != h {

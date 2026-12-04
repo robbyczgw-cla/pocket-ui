@@ -4032,7 +4032,7 @@ mod tests {
         vec![g("InternalResolution"), frames, scaling.into(), fps.into(), ini_get(ini, "CPU", "CPUSpeed").unwrap_or_default()]
     }
 
-    /// Alex 29.11.2026 (RG556, GTA Vice City Stories on PPSSPP): "Alle Spiele müssen immer unsere Optionen haben." The
+    /// 29.11.2026 (RG556, a PSP game on PPSSPP): every game must always have our Options. The
     /// pause menu's Options of a PSP game on PPSSPP on its own opened the bare "Runs on" page: no option of the game at all.
     /// Not caught before: the Options page was only built for the emulators `standalone` drives (`Emu::detect`).
     #[test]

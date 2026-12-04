@@ -110,7 +110,7 @@ The `save_safety_` tests cover failed undo capture, failed exit handoff, stale A
 
 The Linux player's `core_command.rs` decodes the backward-compatible FIFO into typed commands and
 quit intent; `core_status.rs` projects the existing control flags into a read-only play state and
-publishes it with `ui_status::Writer`. The [core status contract](../DEVICE-TESTS.md#where-the-core-is)
+publishes it with `ui_status::Writer`. The core status contract
 documents fields, revisions and stale files. Run the `core_command_`, `core_status_` library tests
 and `core_contract_` pocket-core tests when changing either side of the contract.
 

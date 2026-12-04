@@ -548,7 +548,7 @@ mod tests {
 
     #[test]
     fn lines_read_as_sentences() {
-        // Alex, 30.11.2026 ("Schätzungen Shit, besser einfach %"): the pause menu's header is the charge alone, with
+        // 30.11.2026: estimates of the time left were unreliable, so the pause menu's header is the charge alone, with
         // whatever measurement there is.
         let t = |secs, basis| Left::Time { secs, basis, percent: 28 };
         for basis in [Basis::Game, Basis::System, Basis::AllGames] {

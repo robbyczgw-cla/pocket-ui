@@ -6,7 +6,7 @@
 //! recorded (the selected standing case lifted out of the row).
 //!
 //! Escaped bug (0.5.1, a hand test on the Brick): with Lived-in shelf on, a lying case selected rose like a standing one and
-//! hung over its stack ("sm64 auf chrono trigger wtf?"); the stack under it was painted a case lower. No test looked
+//! hung over its stack (one case floated over the case below it); the stack under it was painted a case lower. No test looked
 //! at where things rest: the snapshots compared pictures with themselves.
 //!
 //! On the made-up library of tests/common/shelf_library.rs. Needs python3 on Linux without a compositor

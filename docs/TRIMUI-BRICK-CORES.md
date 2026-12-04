@@ -7,7 +7,7 @@ normalises the Beetle filenames to pocket-core's `beetle_*` names, and links wit
 The builds were checked with Zig 0.17.0. Use `BRICK_CORES` to select a subset and `JOBS=1` to `4`.
 Source commits alone do not pin the toolchain: use the same Zig version to reproduce the recorded hashes.
 
-The standalone Brick profile adds routing without changing ROCKNIX's verified systems or the NextUI pak.
+The standalone Brick profile adds routing without changing ROCKNIX's verified systems or the pak on the community launcher card.
 `deploy/brick/es_systems.cfg`, the card builder and the updater include the ROM folders and cover binds.
 The default build excludes the new routing through `cfg(feature = "brick")`; the profile additionally
 requires the Brick device and `POCKETUI_BRICK_STANDALONE`.

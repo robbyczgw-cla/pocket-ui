@@ -1,8 +1,8 @@
 # TrimUI Brick, own card: Kids mode, Screenshots, Web companion, Over the game, Tour
 
-On top of the Brick's own card ([TRIMUI-BRICK-STANDALONE.md](TRIMUI-BRICK-STANDALONE.md), [TRIMUI-BRICK-REMOTE.md](TRIMUI-BRICK-REMOTE.md)).
+On top of the Brick's own card ([TRIMUI-BRICK-STANDALONE.md](TRIMUI-BRICK-STANDALONE.md), TRIMUI-BRICK-REMOTE.md).
 All of it is pocket-ui's own code that ROCKNIX already has; the Brick only hid the rows. What changed is behind the `brick` feature and
-the standalone card (`POCKETUI_BRICK_STANDALONE`): NextUI's pak and every ROCKNIX build are as they were (the tests below say so).
+the standalone card (`POCKETUI_BRICK_STANDALONE`): the pak on the community launcher card and every ROCKNIX build are as they were (the tests below say so).
 
 **Nothing here has run on the Brick.** The Brick was not reachable on 2026-11-03 (ssh refused); everything is proven on the host.
 
@@ -17,7 +17,7 @@ the standalone card (`POCKETUI_BRICK_STANDALONE`): NextUI's pak and every ROCKNI
 | `grim` on the card | `grim -t png -` and `grim FILE` hand over the window on show | `hwroot/usr/bin/grim` asks pocket-fb (`--ipc-send ... "pocket_grab FILE"`, `Server::grab`); pocket-ui's pause menu behind a standalone emulator and the web companion's screen view use the same call |
 | Settings > Connections > Web companion | pocket-ui's pages for the library, notes, uploads, play time, battery and a screen view, in a browser on the tailnet | see below |
 | Settings > Playing > Over the game | Off, FPS (frame rate and CPU), FPS + sensors (temperature, **charge in percent**, draw in watts), Pixel Path; HOME + Y goes to the next level | `over_game.rs`, `overlay.rs` (drawn by pocket-core); the Brick has no fan, so no fan figure; the charge figure is the Brick's (`osd_sensors::shows_charge`) |
-| Tour | adds Tailscale and Kids mode's profile, leaves out the cards whose page the Brick has no row for (Screen frames, RetroAchievements, Players; Over the game on NextUI's card) | `device::hides_here`, `device::brick_card_hidden`, `features::available` |
+| Tour | adds Tailscale and Kids mode's profile, leaves out the cards whose page the Brick has no row for (Screen frames, RetroAchievements, Players; Over the game on the launcher card) | `device::hides_here`, `device::brick_card_hidden`, `features::available` |
 
 Left out on purpose: Screen frames (needs the shaders branch), RetroAchievements, the starter pack. Haptics and stick lights stay out of the Tour
 until the Brick's hardware page ([TRIMUI-BRICK-HW.md](TRIMUI-BRICK-HW.md)) is in the Tour (its rows decide: `hides_here` must then stop hiding `haptics` and `leds` on the Brick).
@@ -43,7 +43,7 @@ is no `tailscale0`, and tailscaled hands a connection to the node's tailnet addr
 
 | What | Test |
 |---|---|
-| the rows are shown on the card, not on NextUI's | `app_settings_groups::brick_standalone_tests::the_standalone_card_shows_kids_screenshots_web_and_over_the_game` |
+| the rows are shown on the card, not on the launcher card | `app_settings_groups::brick_standalone_tests::the_standalone_card_shows_kids_screenshots_web_and_over_the_game` |
 | the Tour's cards | `device::tests::the_brick_tour_leaves_out_cards_without_a_page` |
 | wl_shm picture to RGB | `screenshot::tests::a_shm_picture_becomes_rgb_without_the_stride_padding` |
 | `grim` against a real pocket-fb | `cargo test --features brick --test brick_fb the_grim_stand_in` |

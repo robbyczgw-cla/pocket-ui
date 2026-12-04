@@ -55,8 +55,8 @@ the generated manifest, verifies hashes, and enforces the 90 MB size budget. `cl
 homebrew plus original SMS/GG/WonderSwan/2600 fixtures, manual slots, Earlier and warm resume on an emulator only.
 
 `launcher-smoke.py` captures the five looks and shared launcher/player menus in both appearances and EN/DE, using
-live accessibility bounds. The release smoke does not require a debuggable APK. `smoke-remote.sh` requires a clean,
-committed source tree and exports the own sources (the cleaned, scanned tree of `scripts/source-archive.sh`, not a raw `git archive`) and the core sources alongside the APK; downloaded ROMs are not exported.
+live accessibility bounds. The release smoke does not require a debuggable APK. The maintainers' remote smoke requires a clean,
+committed source tree and exports the own sources (the cleaned, scanned source tree, not a raw `git archive`) and the core sources alongside the APK; downloaded ROMs are not exported.
 
 Core builds reject an NDK revision that differs from the lock and tracked local edits in a pinned core checkout.
 

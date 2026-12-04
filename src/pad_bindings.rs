@@ -192,7 +192,7 @@ mod tests {
     fn a_capture_always_has_a_way_out() {
         let now = Instant::now();
         let c = Capture::new(Button::L2, now);
-        let pad = "bt:e4:17:d8:e7:2b:a1";
+        let pad = "bt:00:00:5e:00:53:02";
         assert_eq!(c.press(pad, pad, Button::South), CaptureStep::Take);
         assert_eq!(c.press("bt:other", pad, Button::South), CaptureStep::Swallow, "another pad can't steal it");
         assert_eq!(c.press("bt:other", pad, Button::Mode), CaptureStep::Cancel, "HOME on any pad");
