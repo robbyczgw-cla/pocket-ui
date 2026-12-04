@@ -15,7 +15,8 @@
 //! `roms` folder); on the Brick the card's root and the pocket-ui folder; on dArkOS the games part (EASYROMS) and the port's
 //! folder.
 //!
-//! The file is deleted after a good install (`remove_after_use`; `/flash` is mounted read-only, so it is mounted writable for that
+//! The file is deleted after a good install (`remove_used`; of an unpacked folder only the package's own files, and the
+//! folder only when nothing else is in it; `/flash` is mounted read-only, so it is mounted writable for that
 //! moment). If that fails, nothing loops: a file whose version is not newer is passed over in silence.
 
 use std::cell::RefCell;
@@ -179,6 +180,10 @@ impl Bundle {
 thread_local! {
     /// The update file the install on this thread takes its files from, and the SHA-256 of its app (`install_with`).
     static ACTIVE: RefCell<Option<(Bundle, String)>> = const { RefCell::new(None) };
+    /// The files of an unpacked folder that install took, checked by their signed hash (`from`): only these go after it.
+    static USED: RefCell<Vec<PathBuf>> = const { RefCell::new(Vec::new()) };
+    /// The component packages the install on this thread named (`note_named`): the only ones in `assets/` it owns.
+    static NAMED: RefCell<std::collections::HashSet<String>> = RefCell::new(std::collections::HashSet::new());
 }
 
 /// The download step of an install from the card (`update::download_checked`): None when this thread installs from a
@@ -195,6 +200,7 @@ fn from(bundle: &Bundle, app: &str, rel: &Release, dest: &Path, cancel: &Cancel,
         return Err(if rel.sha256.eq_ignore_ascii_case(app) { INCOMPLETE } else { needs_more(crate::device::no_wifi_chip()) }.into());
     };
     cancel.set_phase(super::WorkerPhase::Downloading);
+    USED.with(|u| u.borrow_mut().push(entry.path.clone()));
     let copied = Bundle::copy_to(entry, dest, cancel, progress).and_then(|()| {
         cancel.set_phase(super::WorkerPhase::CheckingDownload);
         let size = std::fs::metadata(dest).map_or(0, |m| m.len());
@@ -290,7 +296,9 @@ fn candidates(dir: &Path) -> Vec<PathBuf> {
     let mut out: Vec<PathBuf> = list.flatten().filter_map(|e| {
         let name = e.file_name().to_string_lossy().to_lowercase();
         let dir = e.metadata().is_ok_and(|m| m.is_dir());
-        (name.starts_with(PREFIX) && (dir || name.ends_with(".zip"))).then(|| e.path())
+        // A folder without the signed list is none (any more): what a player kept there after an install (`remove_used`).
+        let list = || ["update.json", "update.json.sig"].iter().any(|f| e.path().join(f).is_file());
+        (name.starts_with(PREFIX) && ((dir && list()) || (!dir && name.ends_with(".zip")))).then(|| e.path())
     }).collect();
     out.sort();
     out
@@ -364,11 +372,22 @@ type Installer<'a> = dyn Fn(&Release, &str, &Cancel, &dyn Fn(u64)) -> Result<(),
 pub(super) fn install_with(file: &Path, rel: &Release, cancel: &Cancel, progress: &dyn Fn(u64), installer: &Installer) -> Result<(), String> {
     // Where relative names in the list would point; every file is taken from the bundle anyway.
     let url = format!("file://{}/update.json", file.display());
+    USED.with(|u| u.borrow_mut().clear());
+    NAMED.with(|n| n.borrow_mut().clear());
     with_file(file, &rel.sha256, || installer(rel, &url, cancel, progress))??;
-    if !remove_after_use(file) {
+    let used = USED.with(|u| std::mem::take(&mut *u.borrow_mut()));
+    let named = NAMED.with(|n| std::mem::take(&mut *n.borrow_mut()));
+    if !remove_used(file, &used, &named) {
         eprintln!("update from the card: {} stays (couldn't delete it); it is older than the new version now", file.display());
     }
     Ok(())
+}
+
+/// The install on this thread names these component packages (SHA-256, lowercase): called by the installer where it reads
+/// the release's `asset-packages.json` (`brick_assets::from_json`), so the cleanup needs no second pass over the archive.
+#[cfg_attr(not(feature = "brick"), allow(dead_code))]
+pub(super) fn note_named(shas: impl Iterator<Item = String>) {
+    NAMED.with(|n| n.borrow_mut().extend(shas.map(|s| s.to_lowercase())));
 }
 
 /// Runs `f` with every download on this thread taken from the update file `file` (`from_bundle`); `app`: the SHA-256 of
@@ -382,18 +401,53 @@ pub(super) fn with_file<T>(file: &Path, app: &str, f: impl FnOnce() -> T) -> Res
     Ok(f())
 }
 
-/// Deletes the update file, or the files of an unpacked one and then its folder if nothing else is in it.
+/// Deletes the update file, or of an unpacked one only its signed list and our README (`remove_used`).
 pub fn remove_after_use(file: &Path) -> bool {
+    remove_used(file, &[], &Default::default())
+}
+
+/// Deletes the update file; of an unpacked folder only the package's own files: the signed list, `used` (the files the
+/// install took by their signed hash), component packages the installed release names (`named`, their SHA-256s) whose
+/// content matches the hash in their name, our README and the Mac's `._` shadows of those, then `assets/` and the folder
+/// only when nothing else is left. A save or anything else the player put beside them stays, and with it the folder;
+/// a package of another release too. Symbolic links to folders are never followed: a linked update folder or `assets`
+/// keeps what is behind it (Sol review).
+fn remove_used(file: &Path, used: &[PathBuf], named: &std::collections::HashSet<String>) -> bool {
+    let linked = |p: &Path| std::fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_symlink());
     let remove = |f: &Path| -> std::io::Result<()> {
         if !f.is_dir() { return std::fs::remove_file(f); }
-        for dir in [f.join("assets"), f.to_path_buf()] {
-            if let Ok(list) = std::fs::read_dir(&dir) {
-                for e in list.flatten() {
-                    if e.metadata().is_ok_and(|m| m.is_file()) { std::fs::remove_file(e.path())?; }
+        if linked(f) { return Ok(()); }
+        let assets = f.join("assets");
+        let assets_linked = linked(&assets);
+        let readme = f.join("README.txt");
+        let ours = std::fs::read(&readme).is_ok_and(|b| b.starts_with(b"pocket-ui update "));
+        let mut members: Vec<PathBuf> = [f.join("update.json"), f.join("update.json.sig")].into_iter().chain(ours.then_some(readme)).collect();
+        members.extend(used.iter().filter(|p| p.parent() == Some(f) || (p.parent() == Some(assets.as_path()) && !assets_linked)).cloned());
+        // A component package this handheld already had (so the install didn't take it): ours when the installed release
+        // names it and its content is the SHA-256 its name carries (`<platform>-asset-<sha256>.tar.gz`,
+        // scripts/brick-update-pack.py).
+        if let Some(list) = (!assets_linked).then(|| std::fs::read_dir(&assets).ok()).flatten() {
+            for e in list.flatten() {
+                let name = e.file_name().to_string_lossy().into_owned();
+                let Some((_, sha)) = name.strip_suffix(".tar.gz").and_then(|n| n.rsplit_once("asset-")) else { continue };
+                if sha.len() == 64 && named.contains(&sha.to_lowercase()) && e.file_type().is_ok_and(|t| t.is_file())
+                    && crate::store::sha256_file(&e.path()).is_ok_and(|h| h.eq_ignore_ascii_case(sha)) {
+                    members.push(e.path());
                 }
             }
-            let _ = std::fs::remove_dir(&dir);
         }
+        for m in &members {
+            match std::fs::remove_file(m) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+                _ => {}
+            }
+            if let (Some(dir), Some(name)) = (m.parent(), m.file_name()) {
+                let _ = std::fs::remove_file(dir.join(format!("._{}", name.to_string_lossy())));
+            }
+        }
+        // remove_dir fails on a folder that still holds something (and on a link): that's the point.
+        if !assets_linked { let _ = std::fs::remove_dir(&assets); }
+        let _ = std::fs::remove_dir(f);
         Ok(())
     };
     let delete = || {
@@ -402,7 +456,8 @@ pub fn remove_after_use(file: &Path) -> bool {
         Ok(())
     };
     let done = if file.starts_with("/flash") { crate::fsutil::with_writable_flash(delete) } else { delete() }.is_ok();
-    done && !file.exists()
+    // A folder kept for the player's own files is no failure; it isn't newer any more and is passed over in silence.
+    done && (!file.exists() || file.is_dir())
 }
 
 #[cfg(test)]

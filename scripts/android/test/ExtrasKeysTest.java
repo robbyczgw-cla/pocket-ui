@@ -79,6 +79,31 @@ public final class ExtrasKeysTest {
         check(!g.mayPress(t, "org.ppsspp.ppsspp", "org.ppsspp.ppsspp"), "a new menu opened meanwhile: no press");
         check(!new PressGate().mayPress(0, "org.ppsspp.ppsspp", "org.ppsspp.ppsspp"), "no window seen yet: no press");
 
+        // RG556, 03.12.2026: the Control Center (com.anbernic.control) puts a not-focusable overlay up right after an emulator
+        // starts. It counted as the app in front: HOME and SELECT + START opened nothing, and no Save went out after it.
+        String nx = "xyz.aethersx2.android", cc = "com.anbernic.control";
+        for (String emu : new String[]{nx, "com.armsx2", "org.dolphinemu.dolphinemu"}) {
+            FrontApp f = new FrontApp();
+            g = new PressGate();
+            check(f.window(emu, true, g) == (FrontApp.CHANGED | FrontApp.STALE), "the emulator's activity comes in front: " + emu);
+            check(f.armed(emu, true), "our game in it: armed");
+            check(f.window(cc, false, g) == FrontApp.STALE, "the Control Center's overlay: no new app in front");
+            check(f.get().equals(emu) && f.armed(emu, true), "the menu stays armed over " + emu);
+            t = g.now();
+            check(g.mayPress(t, emu, emu), "a Save after the overlay goes out into " + emu);
+            f.window(cc, false, g);
+            check(!g.mayPress(t, emu, emu), "an overlay coming up while a press is on its way stops it");
+            t = g.now();
+            check(f.window(emu, false, g) == 0 && g.mayPress(t, emu, emu), "the emulator's own popup changes nothing");
+            check(f.window("com.example.other", true, g) == (FrontApp.CHANGED | FrontApp.STALE) && !f.armed(emu, true), "another app's activity: not armed");
+            check(!g.mayPress(t, emu, emu), "and no press");
+            check(f.window(emu, true, g) == (FrontApp.CHANGED | FrontApp.STALE) && f.armed(emu, true), "back in the emulator: armed again");
+        }
+        FrontApp f = new FrontApp();
+        check(f.window(cc, false, new PressGate()) == FrontApp.STALE && f.get().isEmpty() && !f.armed("", true), "an overlay alone is no app in front");
+        check(f.window(nx, true, new PressGate()) != 0 && !f.armed(nx, false), "an app PadWatch doesn't watch: not armed");
+        check(!f.armed("org.ppsspp.ppsspp", true), "another game than the one in front: not armed");
+
         // The menu: without key presses only what Android can do; with them save, load and the Teach rows. No Save and quit.
         PadMenu m = new PadMenu(false);
         check(java.util.Arrays.equals(m.rows, new int[]{PadMenu.CONTINUE, PadMenu.SHELF, PadMenu.EMULATOR_MENU}), "no keys: three rows");
@@ -162,6 +187,31 @@ public final class ExtrasKeysTest {
         check(!FileAccess.readsPaths(33, 28, false, FileAccess.DEFAULT, false), "no storage permission, no All files access: no");
         check(FileAccess.readsPaths(28, 34, true, -1, false), "before Android 10 the permission is enough");
         check(FileAccess.readsPaths(29, 34, true, -1, false), "Android 10 still honours legacy storage for any target (Sol)");
+        // NetherSX2/DuckStation's bootPath: the game's path in shared storage when the app reads paths, our URI else (RG556 02.12.).
+        String uri = "content://xyz.pocketui.app.roms/storage/emulated/0/ROMs/ps2/A.chd";
+        check(FileAccess.bootValue("/storage/emulated/0/ROMs/ps2/A.chd", uri, true).equals("/storage/emulated/0/ROMs/ps2/A.chd"), "shared storage + All files access: the path");
+        check(FileAccess.bootValue("/storage/1234-ABCD/ps2/A.chd", uri, true).startsWith("/storage/1234-ABCD"), "an SD card in shared storage: the path");
+        check(FileAccess.bootValue("/storage/emulated/0/ROMs/ps2/A.chd", uri, false).equals(uri), "the app can't read paths: the URI");
+        check(FileAccess.bootValue("/data/user/0/xyz.pocketui.app/files/A.chd", uri, true).equals(uri), "our own files: the URI");
+        check(FileAccess.bootValue(null, uri, true).equals(uri), "no path: the URI");
+        // Which apps get the path: NetherSX2 always; DuckStation for a game of several files, which it can't put together from a
+        // content URI (a .cue finds no .bin beside the URI's name; lead 03.12.2026). Single files keep the URI as before.
+        String ds = FileAccess.DUCKSTATION, cue = "/storage/emulated/0/ROMs/psx/Disc Game (USA).cue";
+        check(FileAccess.wantsPath(ds, cue), "DuckStation + .cue: the path");
+        check(FileAccess.wantsPath(ds, "/storage/emulated/0/ROMs/psx/Two Discs (USA).m3u"), "DuckStation + .m3u: the path");
+        check(FileAccess.wantsPath(ds, "/storage/1234-ABCD/psx/OLD NAME.CUE"), "upper-case .CUE on a card: the path");
+        check(FileAccess.wantsPath(ds, "/storage/emulated/0/ROMs/psx/Game.ccd"), "DuckStation + .ccd (its .img/.sub beside it): the path");
+        check(!FileAccess.wantsPath(ds, "/storage/emulated/0/ROMs/psx/Game.chd"), "DuckStation + .chd: the URI as always");
+        check(!FileAccess.wantsPath(ds, "/storage/emulated/0/ROMs/psx/Game.pbp"), "DuckStation + .pbp: the URI as always");
+        check(!FileAccess.wantsPath(ds, "/storage/emulated/0/ROMs/psx.cue/Game.bin"), "a folder named .cue doesn't count");
+        check(FileAccess.wantsPath("xyz.aethersx2.android", "/storage/emulated/0/ROMs/ps2/A.chd"), "NetherSX2: the path for every game");
+        check(!FileAccess.wantsPath("org.dolphinemu.dolphinemu", "/storage/emulated/0/ROMs/gc/A.m3u"), "Dolphin: the URI");
+        check(!FileAccess.wantsPath(null, cue), "no app: the URI");
+        check(FileAccess.readsPathsSurely(33, false, FileAccess.ALLOWED, false), "All files access: surely");
+        check(FileAccess.readsPathsSurely(33, false, FileAccess.DEFAULT, true), "All files access by permission: surely");
+        check(!FileAccess.readsPathsSurely(29, true, -1, false), "Android 10 legacy storage is a guess: not surely (Sol)");
+        check(!FileAccess.readsPathsSurely(33, true, FileAccess.DEFAULT, false), "the storage permission alone: not surely");
+        check(FileAccess.readsPathsSurely(28, true, -1, false), "before scoped storage the permission reads paths");
 
         // Keys: F2/F4 for all, keys.txt changes them.
         EmulatorKeys k = EmulatorKeys.of("org.ppsspp.ppsspp", null);

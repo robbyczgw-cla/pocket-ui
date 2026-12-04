@@ -6,7 +6,7 @@ achievements, adding games, box art, shelf space and Curator. For Look and how S
 
 ## Playing
 
-Settings → **Playing** controls how games launch, pause, save and run. Android's Handheld view shows On start, Console
+Settings → **Playing** controls how games launch, pause, save and run. Android's Handheld view shows Console
 boot screen, Remind me where I was, Screen frames and RetroAchievements here; its player has its own pause menu.
 
 | Entry | What it holds |
@@ -138,20 +138,37 @@ In the Playing menu, the row shows your username when connected or "Off" when si
 
 ## Games
 
-Settings → **Games** manages your library, box art, visible consoles, Shelf space and Curator.
+Settings → **Games** manages your library, box art, emulators, visible consoles, Shelf space and Curator.
 
 | Entry | What it holds |
 |---|---|
 | **Add games** | System grid showing folders, file extensions and BIOS needs, plus File sharing, From your phone (Y) and unreadable-file notices. See [Getting started](getting-started.md#the-systems-grid) and [From your phone](phone-upload.md) |
 | **Box art & downloads** | Box art, Pictures downloads and Starter pack, plus PortMaster games (ROCKNIX/TrimUI) and optional Cheats (TrimUI). *(Previously called Extras.)* See [Box art & downloads](extras.md) |
 | **Game check** | Scans your card and reports missing BIOS files, bad zips, broken disc sheets or duplicates in plain English (press A to hide duplicates). See [Game check](game-check.md) |
+| **Emulators** | Every console with games and the emulator that plays them now: **Default · …** names the default, **No emulator yet** where nothing plays it, otherwise your choice. A opens that console's [Runs on](options.md#runs-on). The row shows how many consoles you changed. See [Emulators](#emulators) |
 | **Systems on the shelf** | Show or hide individual consoles on Home (displays "1 hidden" etc. when any console is unchecked). See [Systems on the shelf](#systems-on-the-shelf) |
 | **Shelf space** | **Off** (default), **10**, **20** or **50**; limits your active shelf to a curated handful while tucking the rest into a crate underneath. Cycle with A or Left/Right. See [Shelf space](#shelf-space) |
 | **Curator** | Individual switches for Lens, smart shelves, Just Play, Echoes, Versions, Pixel Path and Play history. See [Curator](#curator) |
-| **Screenshots** | Browse screenshots taken with HOME + A grouped by day (A views full screen, X deletes). Top row **My shelf as a picture** renders a shareable 1440×1440 square portrait of up to 20 games (favourites, stickered and boxed titles first) with trophy, plant and a small pocket-ui mark. See [Looking at your screenshots](playing.md#looking-at-your-screenshots) |
 | **From EmulationStation** | Imports favourites and star ratings from existing `gamelist.xml` files without touching them (shows "No gamelist" if none exist). See [Your gamelists](library-files.md#your-gamelists) |
 | **Android games** | pocket-ui for Android only: pick Android apps to place on an Android shelf beside your consoles (shared with Mobile view) |
 | **RomM** | Connect your self-hosted RomM server via QR code (5.0+) or token code (4.8/4.9) so remote games stand on your shelf and download on first launch. Shows game count or "Not paired", plus Refresh and Unpair. See [Games from your RomM server](romm.md) |
+
+### Emulators
+
+Settings → Games → **Emulators** is the one place to choose which emulator (also called core or app) plays a console's
+games, in every look. Each console with games has a row; its value is **Default · …** with what plays it while you have
+not chosen, or the emulator you chose. Select a console and press A: its [Runs on](options.md#runs-on) page opens, the same
+one START opens on a console page. Change the emulator with Left/Right, then **Save changes** › **For this console**; B
+brings you back to the list with the new value.
+
+For a single game, press X on it, then START (**This game** › **Runs on**). On pocket-ui for Android, the handheld view's
+Runs on lists pocket-ui's own player and the emulator apps on your device; **Plays with** in the Mobile view's Settings keeps
+the same choices.
+
+On pocket-ui for Android the list starts with **Pause menu in emulator apps**: **On** (pocket-ui's pause menu, with Save and
+Load, over ARMSX2, Dolphin and the other emulator apps), **On · no Save/Load** (the menu works, Save and Load need Shizuku or
+root and Android 13 or newer) or **Off**. A opens Settings › System › **Android extras** on that switch; B
+comes back here.
 
 ### Systems on the shelf
 

@@ -57,6 +57,7 @@ pub const PAGES: &[(&str, &str)] = &[
     ("options", include_str!("../docs/user/options.md")),
     ("options-screen", include_str!("../docs/user/options-screen.md")),
     ("options-cheats", include_str!("../docs/user/options-cheats.md")),
+    #[cfg(not(feature = "brick"))]
     ("options-big", include_str!("../docs/user/options-big.md")),
     #[cfg(not(feature = "brick"))]
     ("controls", include_str!("../docs/user/controls.md")),
@@ -137,8 +138,9 @@ pub const DESKTOP_ONLY: &[&str] = &[
 ];
 
 /// Pages of `docs/user/` the TrimUI Brick's manual leaves out: installing and running ROCKNIX, its other handhelds, the GAMES drive,
-/// coming from EmulationStation, ROCKNIX's systems and emulators, its safe mode and PC streaming (not on the Brick).
-pub const BRICK_SKIPS: &[&str] = &["getting-started", "other-handhelds", "games-drive", "coming-from", "systems", "safe-mode", "pc-streaming"];
+/// coming from EmulationStation, ROCKNIX's systems and emulators, its safe mode and PC streaming (not on the Brick), and the
+/// Options of PS2, GameCube, Wii and 3DS, which the Brick doesn't play.
+pub const BRICK_SKIPS: &[&str] = &["getting-started", "other-handhelds", "games-drive", "coming-from", "systems", "safe-mode", "pc-streaming", "options-big"];
 
 /// The text of the page called `name` (a file of `docs/user/` without `.md`).
 pub fn page(name: &str) -> Option<&'static str> {
@@ -192,8 +194,9 @@ pub enum Block {
 
 // ---- inline text ------------------------------------------------------------------------------------------
 
-/// The long button names, which are buttons wherever they stand in capitals.
-const LONG_BUTTONS: [&str; 9] = ["START", "SELECT", "HOME", "L1", "R1", "L2", "R2", "L3", "R3"];
+/// The long button names, which are buttons wherever they stand in capitals. MENU (the Brick's and the H700's HOME), F1 and
+/// F2 (the Brick's) and FN (the R36S's) too: "MENU + R1" drew a bare "MENU +" beside the R1 chip (manual polish 03.12.2026).
+const LONG_BUTTONS: [&str; 13] = ["START", "SELECT", "HOME", "MENU", "FN", "F1", "F2", "L1", "R1", "L2", "R2", "L3", "R3"];
 const LETTER_BUTTONS: [&str; 4] = ["A", "B", "X", "Y"];
 
 fn is_long_button(w: &str) -> bool {
@@ -2068,6 +2071,8 @@ mod tests {
         assert_eq!(chips(&spans("SELECT + START, held for 1 second")), vec!["SELECT", "START"]);
         assert_eq!(chips(&spans("**hold HOME and press SELECT**")), vec!["HOME", "SELECT"]);
         assert_eq!(chips(&spans("L1 / R1 jump, L2/R2 too")), vec!["L1", "R1", "L2", "R2"]);
+        // The other handhelds' names for HOME and the Brick's F keys (brick-controls: "MENU + R1").
+        assert_eq!(chips(&spans("MENU + R1 saves, F1 and F2 too; FN on the R36S")), vec!["MENU", "R1", "F1", "F2", "FN"]);
         // "Press A", and B, X and Y on their own; A is also the article, so it needs more than being a capital.
         assert_eq!(chips(&spans("Press A to begin. Press B to go back.")), vec!["A", "B"]);
         assert_eq!(

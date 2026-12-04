@@ -71,6 +71,11 @@ pub fn needs_jitter_reserve(system: &str) -> bool {
 }
 
 const MAX_SKEW: f64 = 0.005;
+/// One step of [`Audio::grow_after_underruns`]: above the reserve the queue ran dry with, in ms.
+const GROW_STEP_MS: usize = 16;
+/// The grown reserve in frames, for the rest of the process: Android's player opens a new `Audio` after a suspend (another
+/// app in front), and the same game on the same phone would run dry again with the short one.
+static GROWN_FRAMES: AtomicUsize = AtomicUsize::new(0);
 /// How much of each new fill reading the rate control takes (an average over about a second at 60 pushes a second).
 /// The queue's fill saws up and down by a core frame (17 ms) and by a writer chunk or a whole graph cycle (5 or 21 ms)
 /// at rates that beat against each other; steering on the raw reading turned that into a pitch wobble of ±2.4 cents
@@ -242,6 +247,9 @@ pub struct Audio {
     /// Time-paced cores (e.g. PAL 50 Hz on a 60 Hz display) skip some display ticks. Their audio
     /// arrives less often than the writer's short reserve can bridge.
     cadence_target: Arc<AtomicUsize>,
+    /// The reserve after the queue ran dry while playing ([`Audio::grow_after_underruns`]): 0 until then.
+    grown: Arc<AtomicUsize>,
+    grow: Arc<std::sync::atomic::AtomicBool>,
     startup_target: Arc<AtomicUsize>,
     startup_remaining: usize,
     startup_silent_trimmed: usize,
@@ -573,6 +581,11 @@ impl Audio {
         // The queue's target for each `Ring` (read once: POCKET_CORE_AUDIO_MS).
         let targets = (target_frames(heavy, true), target_frames(heavy, false));
         let cadence_target = Arc::new(AtomicUsize::new(0));
+        // Android: a phone whose queue ran dry once gets the heavy cores' reserve for the rest of the game.
+        let grow_here = cfg!(target_os = "android");
+        let grown = Arc::new(AtomicUsize::new(if grow_here { GROWN_FRAMES.load(Ordering::Relaxed) } else { 0 }));
+        let grow = Arc::new(std::sync::atomic::AtomicBool::new(grow_here));
+        let (writer_grown, writer_grow, target_grown) = (grown.clone(), grow.clone(), grown.clone());
         let startup_target = Arc::new(AtomicUsize::new(0));
         let startup_reserve = startup_target.clone();
         let first_queue = queue_health.clone();
@@ -581,7 +594,7 @@ impl Audio {
         let cadence = cadence_target.clone();
         let target_for = move |ring: Ring| {
             let base = if ring == Ring::Short { targets.0 } else { targets.1 };
-            startup::writer_target(base.max(cadence.load(Ordering::Relaxed)),
+            startup::writer_target(base.max(cadence.load(Ordering::Relaxed)).max(target_grown.load(Ordering::Relaxed)),
                 startup_reserve.load(Ordering::Relaxed), first_queue.ever_played.load(Ordering::Relaxed))
         };
         std::thread::spawn(move || {
@@ -695,6 +708,8 @@ impl Audio {
                 // Startup uses the same short fade-in as resume, including after streaming a large
                 // restored SPU packet. A pause before the first sample stays silent too.
                 let mut was_paused = true;
+                // This game's queue grew once already (a later game in the same process may grow again).
+                let mut grew = false;
                 while !stopped() {
                     // The Brick goes to sleep (pocket-core `sleep`): the stream closes and nothing is written until `wake`.
                     // A PCM that is open across the kernel's suspend fails its first write after it (counted as an xrun).
@@ -768,6 +783,18 @@ impl Audio {
                             }
                         } else if health.playing_chunk(&mut q, &mut chunk) != 0 {
                             crate::mark!("audio-underrun", "missing_total={}", health.playing_missing_frames.load(Ordering::Relaxed));
+                            // Once a game: the heavy cores' reserve, or a step above the one it ran dry with (a 60 fps
+                            // game on a 90 Hz screen already has 48 ms).
+                            if writer_grow.load(Ordering::Relaxed) && !grew {
+                                grew = true;
+                                let grown_to = (out_rate() as usize * HEAVY_TARGET_MS / 1000).max(target + out_rate() as usize * GROW_STEP_MS / 1000);
+                                writer_grown.fetch_max(grown_to, Ordering::Relaxed);
+                                GROWN_FRAMES.fetch_max(grown_to, Ordering::Relaxed);
+                                // Refill as after a pause: silence inside the dropout that happened anyway until the
+                                // core has filled the new reserve, then a fade in (not seconds of pitch change).
+                                was_paused = true;
+                                started.store(false, Ordering::Relaxed);
+                            }
                             *u.lock().unwrap() += 1;
                             let mut at = ua.lock().unwrap();
                             if at.len() < 1000 {
@@ -825,6 +852,8 @@ impl Audio {
             in_rate,
             targets,
             cadence_target,
+            grown,
+            grow,
             startup_target,
             startup_remaining: 0,
             startup_silent_trimmed: 0,
@@ -919,7 +948,15 @@ impl Audio {
         } else {
             self.targets.1
         };
-        base.max(self.cadence_target.load(Ordering::Relaxed))
+        base.max(self.cadence_target.load(Ordering::Relaxed)).max(self.grown.load(Ordering::Relaxed))
+    }
+
+    /// Whether a queue that ran dry while playing grows to the heavy cores' reserve (`HEAVY_TARGET_MS`) for the rest of
+    /// the game. On by itself on Android only: phones differ in their sound path and their CPUs far more than the
+    /// handhelds whose reserves were measured, and a reserve too thin for one crackles all game long (SNES and GBA on a
+    /// Galaxy A06, 0.8.1, Discord 02.12.2026). A phone that never runs dry keeps the short reserve and its latency.
+    pub fn grow_after_underruns(&self, on: bool) {
+        self.grow.store(on, Ordering::Relaxed);
     }
 
     fn target(&self) -> usize {
@@ -1918,6 +1955,42 @@ mod tests {
 
     fn paced_sink() -> Sink {
         Sink::Pulse { _lib: None, stream: std::ptr::NonNull::<c_void>::dangling().as_ptr(), write: paced_write, latency: fake_latency, free: counted_free, observation: Default::default() }
+    }
+
+    /// Android: a queue that ran dry while playing grows to the heavy cores' reserve for the rest of the game, on the
+    /// producer's side (the rate control steers to it) and the writer's alike; one that never runs dry keeps its own.
+    /// 0.8.1 kept 32 ms all game long on every phone, and a Galaxy A06 crackled in every SNES and GBA game.
+    #[test]
+    fn a_queue_that_ran_dry_grows_its_reserve_for_the_rest_of_the_game() {
+        let wait = |condition: &dyn Fn() -> bool| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+            while !condition() {
+                assert!(std::time::Instant::now() < deadline, "writer did not reach the requested phase");
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+        };
+        let heavy = HEAVY_TARGET_MS as f64;
+        let mut audio = Audio::start(paced_sink(), 48000.0, false, None, |_| None);
+        audio.grow_after_underruns(true);
+        let before = audio.target_ms();
+        assert!(before < heavy, "a light core starts with the short reserve: {before} ms");
+        wait(&|| audio.queue_health.prefill_waits.load(Ordering::Relaxed) > 0);
+        audio.push(&vec![100; 4800 * 2]);
+        wait(&|| audio.queue_health.playing_underruns.load(Ordering::Relaxed) > 0);
+        wait(&|| audio.target_ms() >= heavy);
+        assert_eq!(audio.target_ms(), heavy, "grown to the heavy reserve, no further");
+        // The writer refills to it as after a pause (silence, then a fade in), not over seconds of pitch change.
+        wait(&|| audio.queue_health.refill_silence_chunks.load(Ordering::Relaxed) > 0);
+        drop(audio);
+        // Off (Linux, measured handhelds): the reserve stays as it was.
+        let mut audio = Audio::start(paced_sink(), 48000.0, false, None, |_| None);
+        audio.grow_after_underruns(false);
+        wait(&|| audio.queue_health.prefill_waits.load(Ordering::Relaxed) > 0);
+        audio.push(&vec![100; 4800 * 2]);
+        wait(&|| audio.queue_health.playing_underruns.load(Ordering::Relaxed) > 0);
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        assert_eq!(audio.target_ms(), before);
+        assert_eq!(audio.queue_health.refill_silence_chunks.load(Ordering::Relaxed), 0, "no refill without growing");
     }
 
     #[test]

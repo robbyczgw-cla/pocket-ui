@@ -31,6 +31,11 @@ pub struct Subject {
     pub phone: Option<PhoneSubject>,
 }
 
+/// Runs on's value where nothing plays the console, the words of Settings › Games › Emulators.
+pub const NO_EMULATOR: &str = "No emulator yet";
+/// Its line on a Linux handheld.
+const NO_EMULATOR_LINE: &str = "No emulator on this handheld plays this console yet.";
+
 /// What the page needs to know about a phone (`play_route`, `app_runs_on_android`).
 #[derive(Clone, Debug, Default)]
 pub struct PhoneSubject {
@@ -90,6 +95,8 @@ pub enum SaveChoice {
     Console,
     Game,
     Defaults,
+    /// B with a change not saved: leave the page and keep what was saved before (`EmuChoicePage::closing`).
+    Discard,
 }
 
 impl SaveChoice {
@@ -98,6 +105,7 @@ impl SaveChoice {
             SaveChoice::Console => "For this console",
             SaveChoice::Game => "For this game",
             SaveChoice::Defaults => "Restore defaults",
+            SaveChoice::Discard => "Leave unchanged",
         }
     }
 }
@@ -151,6 +159,9 @@ pub struct EmuChoicePage {
     pub download: Download,
     /// The Shortcuts row: the pause menu of a running RetroArch game (`app_shortcut_list`).
     pub shortcuts: bool,
+    /// B was pressed with a change not saved yet: the save choices are open with "Leave unchanged" among them, any of them
+    /// (and B again, as Leave unchanged) leaves the page (RG556 walk 03.12.2026: B dropped the pick without a word, the game started in the old app).
+    pub closing: bool,
 }
 
 impl EmuChoicePage {
@@ -169,6 +180,7 @@ impl EmuChoicePage {
             note: None,
             download: Download::Idle,
             shortcuts: false,
+            closing: false,
         };
         page.choices = emu_choice::choices(&page.ctx(page.subject.fell_back))
             .into_iter()
@@ -207,6 +219,18 @@ impl EmuChoicePage {
             .map(|s| (s.key, emu_choice::effective_value(&self.cfg, sys, file, s)))
             .collect();
         (self.resolved().runner, ra)
+    }
+
+    /// A save that didn't reach the file (the Brick's late write error): the page stands on what the file says again, so
+    /// the next Save changes writes the choice instead of finding it already there (Sol 03.12.2026).
+    /// A change made after that save and not saved yet stays on the page (Sol 03.12.2026).
+    pub fn restore(&mut self, cfg: Cfg) {
+        let draft = self.unsaved().then(|| (self.runner.clone(), self.ra.clone()));
+        self.cfg = cfg;
+        self.reload();
+        if let Some((runner, ra)) = draft {
+            (self.runner, self.ra) = (runner, ra);
+        }
     }
 
     fn reload(&mut self) {
@@ -264,6 +288,14 @@ impl EmuChoicePage {
     }
 
     pub fn save_choices(&self) -> Vec<SaveChoice> {
+        // Leaving with a change: keep it for the console (or the game), or leave it.
+        if self.closing {
+            return if self.subject.game.is_some() {
+                vec![SaveChoice::Console, SaveChoice::Game, SaveChoice::Discard]
+            } else {
+                vec![SaveChoice::Console, SaveChoice::Discard]
+            };
+        }
         if self.subject.game.is_some() {
             vec![SaveChoice::Console, SaveChoice::Game, SaveChoice::Defaults]
         } else {
@@ -296,6 +328,9 @@ impl EmuChoicePage {
 
     pub fn value(&self, row: Row) -> String {
         match row {
+            // Nothing plays it (Android without an app for it, a console without an emulator): as the Emulators list says it,
+            // never "Default ()".
+            Row::RunsOn if self.runner.emulator.is_empty() => NO_EMULATOR.to_string(),
             Row::RunsOn if self.runner == self.default => format!("Default ({})", self.runner_label(&self.runner)),
             Row::RunsOn => self.runner_label(&self.runner),
             Row::Ra(i) => {
@@ -326,7 +361,9 @@ impl EmuChoicePage {
                     None => "Which way plays this console's games: pocket-ui's own player or another emulator app on this device.",
                 }
                 .to_string();
-                let choice = if self.runner.is_pocket_core() {
+                let choice = if self.runner.emulator.is_empty() {
+                    return [what, closed_line(&self.subject.phone.as_ref().map_or(&[][..], |p| &p.labels[..]))];
+                } else if self.runner.is_pocket_core() {
                     if self.download_offered() {
                         "This system is not installed yet. Choose Download now to add it on Wi-Fi."
                     } else {
@@ -350,6 +387,9 @@ impl EmuChoicePage {
                     None => "Which emulator plays this console's games. Save states don't carry over to another one.",
                 }
                 .to_string();
+                if self.runner.emulator.is_empty() {
+                    return [what, NO_EMULATOR_LINE.to_string()];
+                }
                 let installed = self.choices.iter().find(|(r, _)| *r == self.runner).is_none_or(|(_, ok)| *ok);
                 let mut choice = emu_choice::note(&self.runner, &self.subject.system);
                 if !installed {
@@ -496,6 +536,11 @@ impl EmuChoicePage {
                     b if b == confirm && row == Row::Download => return self.download_pressed(),
                     b if b == confirm && row == Row::Shortcuts => return Action::Shortcuts,
                     b if b == confirm => self.step(row, 1),
+                    // A change not saved yet: B asks where it goes instead of dropping it without a word.
+                    b if b == cancel && self.unsaved() => {
+                        self.closing = true;
+                        self.mode = Mode::Save { sel: 0 };
+                    }
                     b if b == cancel => return Action::Close,
                     _ => {}
                 }
@@ -512,7 +557,18 @@ impl EmuChoicePage {
                 match b {
                     Button::Up | Button::Left => self.mode = Mode::Save { sel: (sel + n - 1) % n },
                     Button::Down | Button::Right => self.mode = Mode::Save { sel: (sel + 1) % n },
+                    // B on the question B asked: leave unchanged (the second B leaves; B never keeps a player on the page).
+                    b if b == cancel && self.closing => {
+                        self.mode = Mode::List;
+                        self.closing = false;
+                        return Action::Close;
+                    }
                     b if b == cancel => self.mode = Mode::List,
+                    b if b == confirm && choices[sel.min(n - 1)] == SaveChoice::Discard => {
+                        self.mode = Mode::List;
+                        self.closing = false;
+                        return Action::Close;
+                    }
                     b if b == confirm => {
                         let choice = choices[sel.min(n - 1)];
                         let (mut edits, clear_fallback, note) = self.edits(choice);
@@ -677,6 +733,8 @@ impl EmuChoicePage {
                 };
                 (edits, pocket_retry, note.to_string())
             }
+            // Nothing to write: the page closes (`press`).
+            SaveChoice::Discard => return (Vec::new(), false, String::new()),
             SaveChoice::Defaults => {
                 edits.push(del(emu_choice::key(sys, None, Level::Console, "emulator")));
                 edits.push(del(emu_choice::key(sys, None, Level::Console, "core")));
@@ -791,6 +849,49 @@ mod tests {
             other => panic!("{other:?}"),
         }
         all
+    }
+
+    /// Sol 03.12.2026: the Brick's write failed after the page had taken the choice as saved; Save changes again found
+    /// nothing to change and said "Saved" while the old emulator still started. After `restore` the same choice is
+    /// written again.
+    #[test]
+    fn a_save_that_did_not_reach_the_file_can_be_saved_again() {
+        let mut p = page(None, "");
+        let pick_retroarch = |p: &mut EmuChoicePage| {
+            p.sel = p.rows().iter().position(|r| *r == Row::RunsOn).unwrap();
+            for _ in 0..12 {
+                if p.runner.emulator == "retroarch" {
+                    return;
+                }
+                p.press(Button::Right, A, B);
+            }
+            panic!("no RetroArch among the choices");
+        };
+        pick_retroarch(&mut p);
+        let first = save(&mut p, SaveChoice::Console);
+        assert!(first.iter().any(|(k, v)| k == "gba.emulator" && v.as_deref() == Some("retroarch")), "{first:?}");
+        // A newer change made before the failure came back stays.
+        let mut newer = page(None, "");
+        pick_retroarch(&mut newer);
+        save(&mut newer, SaveChoice::Console);
+        newer.sel = newer.rows().iter().position(|r| *r == Row::RunsOn).unwrap();
+        let saved = newer.runner.clone();
+        newer.press(Button::Right, A, B);
+        let draft = newer.runner.clone();
+        assert_ne!(draft, saved, "a change after the save");
+        newer.restore(Cfg::default());
+        assert_eq!(newer.runner, draft, "the newer, unsaved change stays");
+        p.restore(Cfg::default());
+        assert_ne!(p.runner.emulator, "retroarch", "the page shows what the file says");
+        pick_retroarch(&mut p);
+        let at = p.save_choices().iter().position(|c| *c == SaveChoice::Console).unwrap();
+        p.sel = p.rows().iter().position(|r| *r == Row::Save).unwrap();
+        p.press(A, A, B);
+        p.mode = Mode::Save { sel: at };
+        match p.press(A, A, B) {
+            Action::Save { edits, .. } => assert!(edits.iter().any(|(k, _)| k == "gba.emulator"), "written again: {edits:?}"),
+            other => panic!("{other:?}"),
+        }
     }
 
     /// A RetroArch game's pause menu lists its HOME shortcuts from here (its Options is this page): a row above Save
@@ -1020,7 +1121,11 @@ mod tests {
         assert_eq!(p.mode, Mode::Save { sel: 0 });
         p.press(B, A, B);
         assert_eq!(p.mode, Mode::List);
+        // RetroArch on screen, not saved: B asks first (03.12.2026), B again leaves it unchanged.
+        assert_eq!(p.press(B, A, B), Action::Nothing);
+        assert!(p.closing);
         assert_eq!(p.press(B, A, B), Action::Close);
+        assert_eq!(p.mode, Mode::List);
         // Leaving RetroArch takes its rows away; the selection stays inside the list.
         p.sel = 3;
         p.runner = Runner::new("pocket-core", "mgba");
@@ -1054,8 +1159,66 @@ mod tests {
         EmuChoicePage::new(subject, Cfg::parse(cfg), Cfg::default(), |r| !r.is_pocket_core() || present)
     }
 
+    /// Snapshots 03.12.2026: GameCube on a phone without an app for it said "No emulator yet" in Settings › Games ›
+    /// Emulators, and A there opened a Runs on reading "Default ()" with a line about "another app". Red before: the empty
+    /// runner was labelled as the default. The same for a Linux console without an emulator.
+    #[test]
+    fn a_console_nothing_plays_says_so_instead_of_an_empty_default() {
+        let subject = |phone: bool| Subject {
+            system: "gc".into(),
+            system_name: "GameCube".into(),
+            game: None,
+            emulators: Vec::new(),
+            pocket_core: None,
+            pocket_cores: &[],
+            default_override: None,
+            file_ok: true,
+            fell_back: false,
+            phone: phone.then(PhoneSubject::default),
+        };
+        for phone in [true, false] {
+            let page = EmuChoicePage::new(subject(phone), Cfg::default(), Cfg::default(), |_| true);
+            assert_eq!(page.value(Row::RunsOn), "No emulator yet", "phone {phone}");
+            let [_, line] = page.describe(Row::RunsOn);
+            assert!(!line.is_empty() && !line.contains("Another app starts"), "phone {phone}: {line}");
+        }
+    }
+
     fn press(p: &mut EmuChoicePage, b: Button) -> Action {
         p.press(b, Button::East, Button::South)
+    }
+
+    /// RG556 walk 03.12.2026: Right picked another emulator, B left the page, and the game started in the old one with no
+    /// word. B with a change not saved asks where it goes (for the console, for the game, or leave it); each of them leaves
+    /// the page, and B there is Leave unchanged.
+    #[test]
+    fn b_with_a_change_not_saved_asks_instead_of_dropping_it() {
+        let mut p = page(Some("Golden Sun.gba"), "");
+        let was = p.runner.clone();
+        press(&mut p, Button::Right);
+        assert!(p.unsaved() && p.runner != was, "Right picked another emulator");
+        assert_eq!(press(&mut p, Button::South), Action::Nothing, "B doesn't close with a change on screen");
+        assert!(p.closing && p.mode == Mode::Save { sel: 0 });
+        assert_eq!(p.save_choices(), [SaveChoice::Console, SaveChoice::Game, SaveChoice::Discard]);
+        // B again: leave unchanged, the page closes (B never keeps a player on the page).
+        assert_eq!(press(&mut p, Button::South), Action::Close);
+        // Leave unchanged with A: the same.
+        let mut p = page(Some("Golden Sun.gba"), "");
+        press(&mut p, Button::Right);
+        press(&mut p, Button::South);
+        press(&mut p, Button::Down);
+        press(&mut p, Button::Down);
+        assert_eq!(press(&mut p, Button::East), Action::Close);
+        // For this console: saved, and the page knows it was leaving (the host closes it).
+        let mut p = page(None, "");
+        press(&mut p, Button::Right);
+        press(&mut p, Button::South);
+        assert_eq!(p.save_choices(), [SaveChoice::Console, SaveChoice::Discard], "a console's page has no game to keep it for");
+        assert!(matches!(press(&mut p, Button::East), Action::Save { .. }));
+        assert!(p.closing && !p.unsaved());
+        // Nothing changed: B closes at once, as before.
+        let mut p = page(None, "");
+        assert_eq!(press(&mut p, Button::South), Action::Close);
     }
 
     #[test]

@@ -504,12 +504,12 @@ fn a_headered_rom_is_asked_for_again_without_its_header() {
 
 #[test]
 fn games_without_a_checksum_cost_no_request() {
-    let c = card("disc");
-    let games = [c.game("psx", "Disc (Europe).chd", &[0; 64]), c.game("gba", "Several.rar", &[0; 16]), c.game("unknownsys", "x.bin", &[1; 8])];
+    let c = card("no-checksum");
+    let games = [c.game("gba", "Several.rar", &[0; 16]), c.game("unknownsys", "x.bin", &[1; 8])];
     let server = Server::new(|_, _| panic!("no request for these"));
     let clock = FakeClock::default();
     let r = run(&server, &clock, &c, &games, &[Face::Cover], &never);
-    assert_eq!((r.no_checksum, r.asked, r.ended), (3, 0, Ended::Done));
+    assert_eq!((r.no_checksum, r.asked, r.ended), (2, 0, Ended::Done));
 }
 
 #[test]
@@ -945,7 +945,7 @@ fn the_shelf_gets_spines_for_recognized_games_without_replacing_their_fronts() {
     let names = [&card_cover_game, &cached_cover_game, &no_cover_game].into_iter()
         .map(|(_, rom)| (rom.clone(), rom.file_stem().unwrap().to_string_lossy().into_owned())).collect();
     let mut games = vec![hack, card_cover_game.clone(), cached_cover_game.clone(), no_cover_game.clone()];
-    prioritize_recognized(&mut games, &names);
+    prioritize_recognized(&mut games, &names, &crate::disc_serial::Cache::default());
 
     let server = Server::new(|a, nth| match a.endpoint.as_str() {
         "jeuInfos.php" if a.query["romnom"] == "A Hack.gba" => Say::Status(404),
@@ -1651,4 +1651,211 @@ fn a_failed_account_read_doesnt_hold_an_arcade_folder_back_for_the_day() {
     let server = Server::usual();
     let r = run(&server, &clock, &c, std::slice::from_ref(&game), &[Face::Cover], &never);
     assert_eq!((r.asked, r.found, r.pictures), (1, 1, 1), "{:?}", server.endpoints());
+}
+
+// ---- discs (`disc`) -------------------------------------------------------------------------------------------------
+
+/// A disc game file with these bytes (a header fixture, never a real disc).
+fn disc(c: &Card, system: &str, file: &str, bytes: &[u8]) -> (String, PathBuf) {
+    let p = c.roms.join(system).join(file);
+    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    std::fs::write(&p, bytes).unwrap();
+    (system.to_string(), p)
+}
+
+/// A `jeuInfos` answer for a disc game: the recorded one with this system, ROM serial, name and a description.
+fn disc_found(system: u32, romserial: &str, name: &str) -> String {
+    let mut body: Value = serde_json::from_str(FOUND).unwrap();
+    let jeu = &mut body["response"]["jeu"];
+    jeu["systeme"]["id"] = Value::String(system.to_string());
+    jeu["rom"]["romserial"] = Value::String(romserial.to_string());
+    jeu["noms"] = serde_json::json!([{ "region": "us", "text": name }]);
+    jeu["synopsis"] = serde_json::json!([{ "langue": "en", "text": "A disc game." }]);
+    body.to_string()
+}
+
+const PS1_CNF: &str = "BOOT = cdrom:\\SLES_556.73;1\r\nTCB = 4\r\n";
+
+#[test]
+fn a_disc_is_found_by_its_serial_and_gets_its_spine_its_face_and_its_facts() {
+    let c = card("disc-serial");
+    let game = disc(&c, "psx", "SLES_556.73.bin", &crate::disc_serial::test_image(PS1_CNF, 2352));
+    let server = Server::new(|a, _| match a.endpoint.as_str() {
+        "ssuserInfos.php" => Say::Json(200, USER.into()),
+        "jeuInfos.php" => Say::Json(200, disc_found(57, "SLES-55673", "Some Other Title")),
+        _ => Say::Png,
+    });
+    let clock = FakeClock::default();
+    let r = run(&server, &clock, &c, std::slice::from_ref(&game), &[Face::BoxSide, Face::BoxBack, Face::SupportTexture, Face::Support], &never);
+    assert_eq!((r.asked, r.found, r.no_checksum, r.ended), (1, 1, 0, Ended::Done), "{r:?}");
+    let ask = server.asked().into_iter().find(|a| a.endpoint == "jeuInfos.php").unwrap();
+    assert_eq!((ask.query["serialnum"].as_str(), ask.query["romtype"].as_str(), ask.query["systemeid"].as_str()), ("SLES-55673", "iso", "57"));
+    assert!(!ask.query.contains_key("romnom") && !ask.query.contains_key("crc") && !ask.query.contains_key("romtaille"), "the serial alone: {:?}", ask.query);
+    // The spine, the back and the disc's face; its texture is not fetched when it has a face.
+    assert_eq!(server.media(), ["box-2D-side(us)", "box-2D-back(eu)", "support-2D(wor)"]);
+    for f in [Face::BoxSide, Face::BoxBack, Face::Support] {
+        assert!(crate::image::png_size(&path(&c.data, f, "psx", &game.1)).is_some(), "{f:?}");
+    }
+    assert!(!path(&c.data, Face::SupportTexture, "psx", &game.1).exists());
+    assert!(crate::screenscraper_facts::load(&c.data, "psx", &game.1).is_some_and(|f| !f.synopsis.is_empty()), "the description came with it");
+    let crc = crc32fast::hash(b"SLES55673");
+    assert!(matches!(Index::load(&c.data, "psx").files.get("SLES_556.73"), Some((k, _, Entry::Found { .. })) if *k == crc));
+}
+
+#[test]
+fn a_wrong_game_for_a_disc_leaves_nothing_on_the_card() {
+    let c = card("disc-wrong");
+    // A Saturn disc whose serial ScreenScraper answers with another game (another serial, another name).
+    let mut sectors = crate::disc_serial::iso_with(&[]);
+    sectors[0][..16].copy_from_slice(b"SEGA SEGASATURN ");
+    sectors[0][0x20..0x2A].copy_from_slice(b"MK-81009  ");
+    let game = disc(&c, "saturn", "Nights into Dreams (USA).iso", &crate::disc_serial::raw_image(&sectors, 2048, 0));
+    let server = Server::new(|a, _| match a.endpoint.as_str() {
+        "ssuserInfos.php" => Say::Json(200, USER.into()),
+        "jeuInfos.php" => Say::Json(200, disc_found(22, "MK-81088", "Sega Rally Championship")),
+        _ => panic!("no picture of a game that isn't surely this one"),
+    });
+    let clock = FakeClock::default();
+    let r = run(&server, &clock, &c, std::slice::from_ref(&game), &[Face::BoxSide, Face::Support], &never);
+    assert_eq!((r.asked, r.found, r.pictures), (1, 0, 0), "{r:?}");
+    // Serial, then name and size (a raw image), then the name alone; each answer another serial, so never this disc.
+    let asked: Vec<HashMap<String, String>> = server.asked().into_iter().filter(|a| a.endpoint == "jeuInfos.php").map(|a| a.query).collect();
+    assert_eq!(asked.len(), 3, "{asked:?}");
+    assert_eq!(asked[0]["serialnum"], "MK-81009");
+    assert_eq!((asked[1]["romnom"].as_str(), asked[1]["romtaille"].clone()), ("Nights into Dreams (USA).iso", std::fs::metadata(&game.1).unwrap().len().to_string()));
+    assert!(!asked[1].contains_key("serialnum"));
+    assert!(asked[2]["romnom"] == "Nights into Dreams (USA).iso" && !asked[2].contains_key("romtaille") && !asked[2].contains_key("serialnum"));
+    assert!(crate::screenscraper_facts::load(&c.data, "saturn", &game.1).is_none(), "no facts of another game");
+    assert!(matches!(Index::load(&c.data, "saturn").files.get("Nights into Dreams (USA)"), Some((_, _, Entry::Missing))));
+    // Noted: the next run asks nothing for it.
+    let again = Server::new(|a, _| match a.endpoint.as_str() {
+        "ssuserInfos.php" => Say::Json(200, USER.into()),
+        other => panic!("{other} asked again"),
+    });
+    let r = run(&again, &clock, &c, std::slice::from_ref(&game), &[Face::BoxSide], &never);
+    assert_eq!(r.asked, 0);
+}
+
+#[test]
+fn a_disc_without_a_serial_is_found_by_its_name_when_the_answer_has_it() {
+    let c = card("disc-name");
+    let game = disc(&c, "pcenginecd", "Ys Book I & II (USA).cue", b"FILE \"Ys.bin\" BINARY\n TRACK 01 AUDIO\n INDEX 01 00:00:00\n");
+    let server = Server::new(|a, _| match a.endpoint.as_str() {
+        "ssuserInfos.php" => Say::Json(200, USER.into()),
+        "jeuInfos.php" => Say::Json(200, disc_found(114, "", "Ys Book I & II")),
+        _ => Say::Png,
+    });
+    let clock = FakeClock::default();
+    let r = run(&server, &clock, &c, std::slice::from_ref(&game), &[Face::BoxSide], &never);
+    assert_eq!((r.asked, r.found, r.pictures), (1, 1, 1), "{r:?}");
+    let ask = server.asked().into_iter().find(|a| a.endpoint == "jeuInfos.php").unwrap().query;
+    assert_eq!((ask["romnom"].as_str(), ask["romtype"].as_str()), ("Ys Book I & II (USA).cue", "iso"));
+    assert!(!ask.contains_key("serialnum") && !ask.contains_key("romtaille") && !ask.contains_key("crc"));
+}
+
+#[test]
+fn discs_asked_by_name_alone_keep_the_days_unknown_games() {
+    // A folder of discs ScreenScraper doesn't know by their names: a run stops asking after `ARCADE_MISSES` in a row,
+    // like arcade sets, and a disc with a serial is still asked.
+    let c = card("disc-misses");
+    let mut games: Vec<(String, PathBuf)> = (0..15).map(|i| disc(&c, "neocd", &format!("Unknown {i}.iso"), &[0u8; 64])).collect();
+    games.push(disc(&c, "psx", "SLES_556.73.bin", &crate::disc_serial::test_image(PS1_CNF, 2352)));
+    let server = Server::new(|a, _| match a.endpoint.as_str() {
+        "ssuserInfos.php" => Say::Json(200, USER.into()),
+        "jeuInfos.php" if a.query.contains_key("serialnum") => Say::Json(200, disc_found(57, "SLES-55673", "x")),
+        "jeuInfos.php" => Say::Status(404),
+        _ => Say::Png,
+    });
+    let clock = FakeClock::default();
+    let r = run(&server, &clock, &c, &games, &[Face::BoxSide], &never);
+    // Each raw image is asked by its name and size, then by its name.
+    let names = server.asked().iter().filter(|a| a.endpoint == "jeuInfos.php" && !a.query.contains_key("serialnum")).count();
+    assert_eq!(names, 2 * ARCADE_MISSES, "{r:?}");
+    assert_eq!(r.found, 1, "the disc with a serial is asked: {r:?}");
+}
+
+#[test]
+fn the_disc_with_a_serial_goes_before_the_ones_without() {
+    let c = card("disc-order");
+    let named = disc(&c, "psx", "Later.bin", &crate::disc_serial::test_image(PS1_CNF, 2352));
+    let plain = disc(&c, "psx", "Plain.chd", &[0; 64]);
+    let arcade = c.game("fbneo", "sf2.zip", &[1; 8]);
+    let cart = c.game("gba", "Cart (USA).gba", &[2; 8]);
+    crate::disc_serial::run_until(&c.data, std::slice::from_ref(&named), &|_| None, false, || false);
+    let serials = crate::disc_serial::Cache::load(&c.data);
+    let names: crate::rom_id::Names = [(cart.1.clone(), "Cart".to_string())].into_iter().collect();
+    let mut games = vec![arcade.clone(), plain.clone(), named.clone(), cart.clone()];
+    prioritize_recognized(&mut games, &names, &serials);
+    assert_eq!(games, vec![cart, named, plain, arcade]);
+}
+
+#[test]
+fn look_up_again_takes_screenscrapers_part_of_the_game_away() {
+    // Sol/Neon 03.12.2026: "Wrong pictures? Look up again" left a wrong match's spine, back, labels and facts behind.
+    let c = card("forget-all");
+    let game = c.game("gba", "Test Quest (Europe).gba", &[7; 64]);
+    let faces = [Face::BoxSide, Face::BoxBack, Face::Support, Face::SupportTexture, Face::Wheel];
+    let clock = FakeClock::default();
+    run(&Server::usual(), &clock, &c, std::slice::from_ref(&game), &faces, &never);
+    for f in faces {
+        assert!(path(&c.data, f, "gba", &game.1).exists(), "{f:?}");
+    }
+    crate::screenscraper_facts::save(&c.data, "gba", &game.1, &crate::screenscraper_facts::parse(include_bytes!("../testdata/screenscraper/jeuInfos-facts.json")));
+    assert!(crate::screenscraper_facts::load(&c.data, "gba", &game.1).is_some());
+    let other = c.game("gba", "Other (USA).gba", &[8; 64]);
+    run(&Server::usual(), &clock, &c, std::slice::from_ref(&other), &[Face::BoxSide], &never);
+    forget_all(&c.data, "gba", &game.1);
+    for f in faces {
+        assert!(!path(&c.data, f, "gba", &game.1).exists(), "{f:?} stayed");
+    }
+    assert!(crate::screenscraper_facts::load(&c.data, "gba", &game.1).is_none());
+    let index = Index::load(&c.data, "gba");
+    assert!(!index.files.contains_key("Test Quest (Europe)") && index.files.contains_key("Other (USA)"), "only that game's line goes");
+    assert!(path(&c.data, Face::BoxSide, "gba", &other.1).exists(), "another game's spine stays");
+}
+
+/// Sol review 03.12.2026: a disc whose serial ScreenScraper didn't know, on a day already half spent on unknown games,
+/// must not be noted as unknown for good: its name questions were never asked, so a later day asks it again.
+#[test]
+fn a_disc_whose_name_questions_wait_for_another_day_is_not_noted_as_unknown() {
+    let c = card("disc-half");
+    let game = disc(&c, "psx", "SLES_556.73.bin", &crate::disc_serial::test_image(PS1_CNF, 2352));
+    let user = USER.replace("\"requestskotoday\": \"3\"", "\"requestskotoday\": \"999\"");
+    let server = Server::new(move |a, _| match a.endpoint.as_str() {
+        "ssuserInfos.php" => Say::Json(200, user.clone()),
+        "jeuInfos.php" => Say::Status(404),
+        _ => Say::Png,
+    });
+    let clock = FakeClock::default();
+    run(&server, &clock, &c, std::slice::from_ref(&game), &[Face::BoxSide], &never);
+    let asked: Vec<Asked> = server.asked().into_iter().filter(|a| a.endpoint == "jeuInfos.php").collect();
+    assert_eq!(asked.len(), 1, "the serial only: the day's misses are half used after it");
+    assert!(asked[0].query.contains_key("serialnum"));
+    assert!(Index::load(&c.data, "psx").is_empty(), "not noted: asked again another day");
+    // The same day, another run doesn't spend another miss on the same serial.
+    let again = Server::new(|a, _| match a.endpoint.as_str() {
+        "ssuserInfos.php" => Say::Json(200, USER.replace("\"requestskotoday\": \"3\"", "\"requestskotoday\": \"1000\"")),
+        other => panic!("{other} asked again the same day"),
+    });
+    let r = run(&again, &clock, &c, std::slice::from_ref(&game), &[Face::BoxSide], &never);
+    assert_eq!(r.asked, 0);
+}
+
+/// A live answer (03.12.2026): Final Fantasy VII by its serial alone, no `romserial` in it. Found, its spine fetched.
+#[test]
+fn a_disc_is_found_by_its_serial_as_screenscraper_really_answers() {
+    let c = card("disc-live");
+    let cnf = "BOOT = cdrom:\\SCUS_941.63;1\r\nTCB = 4\r\n";
+    let game = disc(&c, "psx", "SCUS_941.63.bin", &crate::disc_serial::test_image(cnf, 2352));
+    let server = Server::new(|a, _| match a.endpoint.as_str() {
+        "ssuserInfos.php" => Say::Json(200, USER.into()),
+        "jeuInfos.php" if a.query.get("serialnum").map(String::as_str) == Some("SCUS-94163") => Say::Json(200, include_str!("../testdata/screenscraper/jeuInfos-disc-psx.json").into()),
+        "jeuInfos.php" => Say::Status(404),
+        _ => Say::Png,
+    });
+    let clock = FakeClock::default();
+    let r = run(&server, &clock, &c, std::slice::from_ref(&game), &[Face::BoxSide], &never);
+    assert_eq!((r.asked, r.found, r.pictures), (1, 1, 1), "{r:?}");
+    assert_eq!(server.asked().iter().filter(|a| a.endpoint == "jeuInfos.php").count(), 1);
+    assert!(crate::screenscraper_facts::load(&c.data, "psx", &game.1).is_some_and(|f| !f.synopsis.is_empty()));
 }

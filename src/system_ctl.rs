@@ -365,6 +365,10 @@ pub fn no_bluetooth() -> bool {
 
 /// The RG556 Linux image uses the bootloader framebuffer until a native display driver supplies a backlight.
 pub fn brightness_available() -> bool {
+    // A TV keeps its own picture settings: the window's brightness does nothing there (`tv_mode`).
+    if crate::tv_mode::on() {
+        return false;
+    }
     if crate::device::current().model != Some(crate::device::Model::Rg556) || crate::device::android_profile() {
         return true;
     }
@@ -1983,6 +1987,28 @@ mod tests {
         assert!(none.brightness().is_none() && !none.has_backlight());
     }
 
+    /// The RG Rotate's panel (beebono 7.1: `pwm_bl` makes its own CIE 1931 table from the 40 us PWM period, so sysfs says
+    /// `max_brightness` 2499 whatever the device tree's `max-brightness` says) is black at a raw 80 or less and equally
+    /// dim from 90 to 170; 200 is the first brighter step (Thwonp's measurement, base618 docs/hardware.md, CC-BY-4.0).
+    /// The lowest step must stay lit and the next one a visible step up, also after ROCKNIX's own linear
+    /// `brightness set` (start, hotkeys), which computes the same raw value. Guards `MIN_BRIGHTNESS` and `STEP`.
+    #[test]
+    fn the_rg_rotates_lowest_brightness_is_lit_and_the_next_step_is_visible() {
+        let root = fake_root("backlight-rotate");
+        put(&root, "sys/class/backlight/backlight/max_brightness", "2499\n");
+        put(&root, "sys/class/backlight/backlight/brightness", "1249\n");
+        let hw = RealHw::with_root(&root);
+        let raw = |_: &RealHw| read(&root.join("sys/class/backlight/backlight/brightness")).unwrap().parse::<u32>().unwrap();
+        hw.set_brightness(0);
+        let lowest = raw(&hw);
+        assert!(lowest > 80, "the lowest step {lowest} is black on the Rotate");
+        assert_eq!(hw.brightness(), Some(MIN_BRIGHTNESS));
+        // ROCKNIX's `brightness set <pct>`: `pct / 100 * max`, cut to a whole number.
+        assert_eq!(lowest, MIN_BRIGHTNESS as u32 * 2499 / 100, "pocket-ui and ROCKNIX agree on the lowest step");
+        hw.set_brightness(MIN_BRIGHTNESS + STEP);
+        assert!(raw(&hw) >= 200, "one step up ({}) is still in the panel's flat dim zone", raw(&hw));
+    }
+
     #[test]
     fn radios_come_from_rfkill_and_a_hard_block_counts() {
         let root = fake_root("rfkill");
@@ -2074,8 +2100,8 @@ mod tests {
         let model = crate::device::identify("Retroid Pocket Mini V2", b"retroidpocket,rpminiv2\0").model;
         let level = low_battery::read_for_guard(&dir, model);
         let mut guard = low_battery::Guard::default();
-        assert_eq!(guard.observe(level), Some(low_battery::Alert::Low(2)));
-        assert_eq!(guard.observe(level), Some(low_battery::Alert::Critical(2)));
+        assert_eq!(guard.observe_reading(level), Some(low_battery::Alert::Low(2)));
+        assert_eq!(guard.observe_reading(level), Some(low_battery::Alert::Critical(2)));
 
         write("battery/capacity", "85");
         for (source, online) in [("tcpm-source-psy", "1"), ("pm8150b-charger", "16")] {

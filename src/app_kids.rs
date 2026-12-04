@@ -115,6 +115,17 @@ impl App {
             }
             return;
         }
+        // Android has no Kids mode (`device::ANDROID_HIDES`: its player has no lock): a mode switched on before it was hidden is
+        // turned off, not kept with no row to leave it by. The PIN goes with it, as with the file below.
+        if pocket_ui::device::android_profile() {
+            println!("kids mode: not on this device, turning the mode off");
+            self.kids.cfg.on = false;
+            self.kids.cfg.pin.clear();
+            self.kids.cfg.save(&self.data_dir);
+            self.sys.kids_volume_leave(&self.data_dir);
+            self.kids_doors(false);
+            return;
+        }
         // PIN forgotten: the file on the card turns the mode off (docs/KIDS-MODE.md).
         if let Some(t) = kids::reset_wanted(&kids::reset_places(), self.kids.cfg.reset_seen) {
             println!("kids mode: {} found, turning the mode off", kids::RESET_FILE);

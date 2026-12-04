@@ -300,7 +300,7 @@ impl App {
         let series = self.series_logo_candidates();
         std::thread::spawn(move || {
             pocket_ui::web::lower_priority();
-            screenscraper::prioritize_recognized(&mut games, &names);
+            screenscraper::prioritize_recognized(&mut games, &names, &pocket_ui::disc_serial::Cache::load(&data_dir));
             let net = pocket_ui::romm_net::system();
             let clock = screenscraper::RealClock::new();
             let login = screenscraper::login(&data_dir);

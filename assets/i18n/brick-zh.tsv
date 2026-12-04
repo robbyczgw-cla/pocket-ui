@@ -71,8 +71,6 @@ How fast it breathes, fades, pulses or cycles.	呼吸、渐变、脉冲或色彩
 Not saved.	未保存。
 The emulator choice couldn't be saved on the card. Nothing was changed.	无法将模拟器选择保存到 SD 卡。未做任何更改。
 Wireless pads and headphones. Connected headphones take all audio and hand it back to the speaker on disconnect.	无线手柄和耳机。连接耳机后所有声音将通过耳机输出，断开后自动切回扬声器。
-Restart pocket-ui?	重启 pocket-ui？
-Restarts pocket-ui in seconds. Your games, saves and settings stay untouched.	几秒内重启 pocket-ui。你的游戏、存档和设置不受影响。
 User	用户
 (unchanged)	（未更改）
 CPU speed limits for games and menus.	游戏和菜单中的 CPU 频率上限。

@@ -8,6 +8,7 @@ import contextlib
 import importlib.util
 import io
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
 
@@ -327,6 +328,70 @@ class CheckChangelog(unittest.TestCase):
         tree.run("--record", "v0.5.1", "--from-file", str(tree.root / "tag-CHANGELOG.md"))
         rc, out = tree.run("--fix", "--no-vetoed", "--good-file", str(main))
         self.assertEqual(tree.changelog.read_bytes().decode(), crlf.replace("Only on main.\r\n\r\n## [0.5.1]", "Only on main.\r\n- **Branch.**\r\n\r\n## [0.5.1]"))
+
+
+# Built, not written: this file is tracked too and must not trip the check it tests.
+OURS, THEIRS, MID = "<" * 7, ">" * 7, "=" * 7
+
+
+class ConflictMarkers(unittest.TestCase):
+    """03.12.2026: a rebase loop git-added CHANGELOG.md with its markers; a stray `<<<<<<< HEAD` reached main, all green."""
+
+    def tree(self, changelog):
+        tree = Tree(changelog)
+        self.addCleanup(tree.close)
+        return tree
+
+    def test_a_stray_marker_in_the_changelog_is_red(self):
+        for marker in (f"{OURS} HEAD", f"{THEIRS} 6ce919bdd (PS2)"):
+            text = with_unreleased(PUBLISHED_TEXT, UNRELEASED.replace("- **New fix.**", f"{marker}\n- **New fix.**"))
+            rc, findings = self.tree(text).check()
+            self.assertEqual((rc, findings), (1, [["conflict", "CHANGELOG.md:13"]]), marker)
+
+    def test_a_whole_conflict_is_red_and_fix_cannot_make_it_green(self):
+        block = f"{OURS} HEAD\n- **Ours.**\n{MID}\n- **Theirs.**\n{THEIRS} branch\n"
+        tree = self.tree(with_unreleased(PUBLISHED_TEXT, UNRELEASED.replace("- **New fix.**", block + "- **New fix.**")))
+        self.assertEqual(tree.check(), (1, [["conflict", f"CHANGELOG.md:{n}"] for n in (13, 15, 17)]))
+        rc, out = tree.run("--no-vetoed", "--fix", "--good-file", str(tree.tag))
+        self.assertEqual(rc, 1)
+        self.assertIn("resolve", out)
+
+    def test_a_lone_heading_underline_passes_but_not_between_a_pair(self):
+        text = with_unreleased(PUBLISHED_TEXT, UNRELEASED.replace("- **New fix.**", f"Heading\n{MID}\n- **New fix.**"))
+        self.assertEqual(self.tree(text).check(), (0, []))
+        half = with_unreleased(PUBLISHED_TEXT, UNRELEASED.replace("- **New fix.**", f"{OURS} HEAD\n{MID}\n- **New fix.**"))
+        self.assertEqual(self.tree(half).check(), (1, [["conflict", "CHANGELOG.md:13"]]))
+
+    def test_look_alikes_pass(self):
+        text = with_unreleased(PUBLISHED_TEXT, UNRELEASED.replace(
+            "- **New fix.**", f"- {OURS} HEAD inside a line\n{MID}=\n{OURS}\n{OURS}x\n {THEIRS} b\nHeading\n{MID}\n- **New fix.**"))
+        self.assertEqual(self.tree(text).check(), (0, []))
+
+    def test_every_tracked_text_file_of_the_tree_is_searched(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            git = lambda *a: subprocess.run(["git", "-C", d, *a], check=True, capture_output=True)
+            git("init", "-q")
+            (root / "CHANGELOG.md").write_text(with_unreleased(PUBLISHED_TEXT), encoding="utf-8")
+            (root / "src").mkdir()
+            (root / "src" / "a.rs").write_text(f"fn a() {{}}\n{OURS} HEAD\nfn b() {{}}\n{MID}\nfn c() {{}}\n{THEIRS} b\n{MID}\n",
+                                               encoding="utf-8")
+            (root / "README.md").write_text(f"Title\n{MID}\n\nText.\n", encoding="utf-8")
+            (root / "picture.bin").write_bytes(b"\0" + f"\n{OURS} HEAD\n".encode())
+            (root / "untracked.txt").write_text(f"{OURS} HEAD\n", encoding="utf-8")
+            git("add", "CHANGELOG.md", "src/a.rs", "picture.bin", "README.md")
+            tree = Tree(with_unreleased(PUBLISHED_TEXT))
+            self.addCleanup(tree.close)
+            tree.changelog = root / "CHANGELOG.md"
+            rc, out = tree.run("--no-vetoed", "--tree", d)
+            found = [line.split("\t")[1:3] for line in out.splitlines() if line.startswith("FINDING")]
+            self.assertEqual((rc, found), (1, [["conflict", f"src/a.rs:{n}"] for n in (2, 4, 6)]))
+            (root / "src" / "a.rs").write_text("fn a() {}\n", encoding="utf-8")
+            rc, out = tree.run("--no-vetoed", "--tree", d)
+            self.assertEqual(rc, 0, out)
+            self.assertIn("no conflict markers", out)
+            rc, out = tree.run("--no-vetoed", "--tree", str(root / "nothing-here"))
+            self.assertEqual(rc, 2)
 
 
 if __name__ == "__main__":

@@ -208,6 +208,9 @@ sh scripts/image/test-check-phrases.sh >"${TMPDIR:-/tmp}/pu-check-phrases.$$" 2>
   || { cat "${TMPDIR:-/tmp}/pu-check-phrases.$$" >&2; bad "scripts/image/test-check-phrases.sh"; }
 sh scripts/image/test-shipped-fonts-in-checks.sh >"${TMPDIR:-/tmp}/pu-fonts-checks.$$" 2>&1 && ok "the card checks expect the fonts build.sh ships (scripts/image/test-shipped-fonts-in-checks.sh)" \
   || { cat "${TMPDIR:-/tmp}/pu-fonts-checks.$$" >&2; bad "scripts/image/test-shipped-fonts-in-checks.sh"; }
+sh scripts/image/test-armgba-in-checks.sh >"${TMPDIR:-/tmp}/pu-armgba-checks.$$" 2>&1 && ok "every family's card check expects armGBA as armgba-files.sh --expected lists it (scripts/image/test-armgba-in-checks.sh)" \
+  || { cat "${TMPDIR:-/tmp}/pu-armgba-checks.$$" >&2; bad "scripts/image/test-armgba-in-checks.sh"; }
+rm -f "${TMPDIR:-/tmp}/pu-armgba-checks.$$"
 sh scripts/image/test-card-texts.sh >"${TMPDIR:-/tmp}/pu-card-texts.$$" 2>&1 && ok "every card's SOURCE-OFFER, README and grub.cfg name its model and image, no other (scripts/image/test-card-texts.sh)" \
   || { cat "${TMPDIR:-/tmp}/pu-card-texts.$$" >&2; bad "scripts/image/test-card-texts.sh"; }
 rm -f "${TMPDIR:-/tmp}/pu-card-texts.$$"
@@ -229,7 +232,8 @@ done
 T=$(mktemp -d)
 mkdir -p "$T/cores/armgba"; : >"$T/cores/armgba_libretro.so"; : >"$T/cores/armgba/LICENSE"; : >"$T/cores/armgba/source.tar.gz"
 (cd "$T/cores/armgba" && { find . -type f ! -name SHA256SUMS | LC_ALL=C sort | xargs sha256sum; sha256sum ../armgba_libretro.so; } >SHA256SUMS)
-want="755 0:0 f ./pocket-ui/releases/9.9/cores/armgba_libretro.so
+want="755 0:0 d ./pocket-ui/releases/9.9/cores
+755 0:0 f ./pocket-ui/releases/9.9/cores/armgba_libretro.so
 755 0:0 d ./pocket-ui/releases/9.9/cores/armgba
 644 0:0 f ./pocket-ui/releases/9.9/cores/armgba/SHA256SUMS
 644 0:0 f ./pocket-ui/releases/9.9/cores/armgba/LICENSE

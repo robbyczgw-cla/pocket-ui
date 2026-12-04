@@ -57,6 +57,8 @@ pub struct Facts {
     pub systems: Vec<SystemLine>,
     /// Cores chosen for download and those installed.
     pub downloads: Vec<(String, bool)>,
+    /// The host doesn't know the optional cores (Android's Handheld view): the report says nothing about them.
+    pub downloads_unknown: bool,
     /// Android's side (`PocketActivity.recentLog`): the first line says `main=<pid> player=<pid>`, then logcat lines.
     pub log: String,
 }
@@ -102,7 +104,7 @@ pub fn build(facts: &Facts, games: &[GameName]) -> String {
     for s in &facts.systems {
         head.push_str(&format!("{}: {} game{}, {}\n", s.system, s.games, if s.games == 1 { "" } else { "s" }, s.core));
     }
-    if facts.downloads.is_empty() {
+    if facts.downloads.is_empty() && !facts.downloads_unknown {
         head.push_str("No optional cores chosen for download.\n");
     }
     for (core, installed) in &facts.downloads {
@@ -251,8 +253,20 @@ mod tests {
             settings: vec![("Look".into(), "Shelf".into()), ("Appearance".into(), "dark".into()), ("Language".into(), "English".into())],
             systems: vec![SystemLine { system: "gba".into(), games: 2, core: "mGBA".into() }, SystemLine { system: "n64".into(), games: 1, core: "Mupen64Plus-Next (optional download, not installed)".into() }],
             downloads: vec![("mupen64plus_next".into(), false)],
+            downloads_unknown: false,
             log,
         }
+    }
+
+    /// Android's Handheld view doesn't know the optional cores: its report leaves them out instead of saying none were
+    /// chosen (Sol 03.12.2026).
+    #[test]
+    fn a_host_that_does_not_know_the_downloads_says_nothing_about_them() {
+        let mut f = facts();
+        f.downloads.clear();
+        assert!(build(&f, &[]).contains("No optional cores chosen for download"));
+        f.downloads_unknown = true;
+        assert!(!build(&f, &[]).contains("optional cores"));
     }
 
     /// What the maintainer needs, in order, with the numbers filled in.

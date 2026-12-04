@@ -22,4 +22,52 @@ final class FileAccess {
         boolean legacy = sdk <= 29 || target <= 29;
         return (legacy && readGranted) || allFiles == ALLOWED || (allFiles == DEFAULT && allFilesGranted);
     }
+
+    /**
+     * `readsPaths` without its guesses, for a start that would otherwise land on a "no disc" screen: All files access (the op
+     * allowed, or at its default with the permission granted), or the storage permission before Android 10 (no scoped
+     * storage at all). An Android 10 app on legacy storage counts as no: no public API tells whether it asked for it (Sol).
+     */
+    static boolean readsPathsSurely(int sdk, boolean readGranted, int allFiles, boolean allFilesGranted) {
+        return (sdk <= 28 && readGranted) || allFiles == ALLOWED || (allFiles == DEFAULT && allFilesGranted);
+    }
+
+    /**
+     * What an emulator that takes the game by an extra (NetherSX2's and DuckStation's `bootPath`) gets: the game's real path
+     * when it lies in shared storage and the app can read paths there, else our content URI. NetherSX2 boots no disc from a
+     * content URI ("Please insert a PlayStation … disc"; RG556, 26.11. and 02.12.2026, the owner's PS2 games), but reads the
+     * path with All files access, as ES-DE hands it.
+     */
+    static String bootValue(String path, String contentUri, boolean readsPaths) {
+        boolean shared = path != null && (path.startsWith("/storage/") || path.startsWith("/sdcard/"));
+        return shared && readsPaths ? path : contentUri;
+    }
+
+    /** DuckStation's package (EmulatorIntents' "psx" profile). */
+    static final String DUCKSTATION = "com.github.stenzek.duckstation";
+
+    /** NetherSX2 and its Turnip builds: they boot no disc from our content URI, only from a path (RG556 26.11./02.12.2026). */
+    static boolean isNetherSX2(String pkg) {
+        return pkg != null && (pkg.equals("xyz.aethersx2.android") || pkg.startsWith("xyz.aethersx2.") || pkg.equals("xyz.nethersx2.android"));
+    }
+
+    /**
+     * A game file that names other files beside it: a .cue its .bin tracks, a .m3u its discs, a .ccd its .img/.sub, a .mds
+     * its .mdf, a .toc or .gdi its tracks. An app opens those by their names in the same folder, which a content URI doesn't have.
+     */
+    static boolean namesOtherFiles(String path) {
+        if (path == null) return false;
+        String name = path.substring(path.lastIndexOf('/') + 1).toLowerCase(java.util.Locale.ROOT);
+        return name.endsWith(".cue") || name.endsWith(".m3u") || name.endsWith(".ccd") || name.endsWith(".mds") || name.endsWith(".toc") || name.endsWith(".gdi");
+    }
+
+    /**
+     * Whether the app `pkg` should get the game at `path` by its real path (`bootValue`) instead of our content URI:
+     * NetherSX2 for every game; DuckStation for a game of several files (a .cue with its .bin tracks, a .m3u), which it
+     * can't put together from a content URI (it looks for the tracks beside the URI's name and finds none). A single-file
+     * game (.chd, .pbp, a lone .bin) keeps the URI DuckStation always opened.
+     */
+    static boolean wantsPath(String pkg, String path) {
+        return isNetherSX2(pkg) || (DUCKSTATION.equals(pkg) && namesOtherFiles(path));
+    }
 }

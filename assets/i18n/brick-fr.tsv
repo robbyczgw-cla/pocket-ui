@@ -70,8 +70,6 @@ How fast it breathes, fades, pulses or cycles.	La vitesse de respiration, de fon
 Not saved.	Non enregistré.
 The emulator choice couldn't be saved on the card. Nothing was changed.	Le choix de l'émulateur n'a pas pu être enregistré sur la carte. Rien n'a été modifié.
 Wireless pads and headphones. Connected headphones take all audio and hand it back to the speaker on disconnect.	Manettes et casques. Un casque connecté reçoit le son des jeux et des menus ; il revient sur le haut-parleur quand il est débranché.
-Restart pocket-ui?	Redémarrer pocket-ui ?
-Restarts pocket-ui in seconds. Your games, saves and settings stay untouched.	Seul pocket-ui redémarre, en quelques secondes. Tes jeux, sauvegardes et réglages restent comme ils sont.
 User	Utilisateur
 (unchanged)	(inchangé)
 CPU speed limits for games and menus.	La vitesse maximale du processeur, en jeu et dans les menus.

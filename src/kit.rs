@@ -92,7 +92,8 @@ pub const EASY_HINTS: usize = 3;
 /// the order the page lists them.
 fn hint_ranks(hints: &[(&str, &str)]) -> Vec<usize> {
     let fixed: &[&str] = if START_YIELDS.with(|y| y.get()) { &["A", "B", "HOME"] } else { &["A", "B", "HOME", "START"] };
-    hints.iter().enumerate().map(|(i, (k, _))| fixed.iter().position(|f| f == k).unwrap_or(4 + i)).collect()
+    // A TV remote's "Hold OK More" (`tv_mode::bar_for_remote`) stands where HOME stands: what the bar leaves out is in its sheet.
+    hints.iter().enumerate().map(|(i, (k, _))| fixed.iter().position(|f| f == k || *k == crate::tv_mode::HOLD_HINT.0 && *f == "HOME").unwrap_or(4 + i)).collect()
 }
 
 thread_local! {
@@ -223,8 +224,18 @@ impl Drop for HintsHidden {
 
 fn paint_bar(c: &mut Canvas, text: &mut Text, hints: &[(&str, &str)]) -> (i32, Vec<(Area, Button)>) {
     if HINTS_HIDDEN.with(|h| h.get()) {
+        crate::tv_mode::note_no_bar();
         return (c.w - PAD, Vec::new());
     }
+    // On a TV: the bar's keys a remote lacks go into held OK's sheet, and a remote in use sees "Hold OK More" (`tv_mode`).
+    let remote;
+    let hints = if crate::tv_mode::on() {
+        crate::tv_mode::note_bar(hints);
+        remote = crate::tv_mode::bar_for_remote(hints);
+        &remote[..]
+    } else {
+        hints
+    };
     // One bar on every page: a wide page's factor (`type_scale::wide_page`, Settings at 1920x1080) doesn't grow it or its
     // letters, so it stands the same over the shelf and over Settings (it was 71 there and 62 on the shelf, 18.11.2026).
     let _one = type_scale::panel(1.0);

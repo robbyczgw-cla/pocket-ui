@@ -222,8 +222,8 @@ fn off_the_box_has_no_photos_at_all() {
     let stub = wayland(tmp.path());
     let front = shot(tmp.path(), stub.as_ref(), "box:gba:Golden Sun", "en", "640x480");
     assert!(!front.hints().iter().any(|k| k == "DOWN"), "off: the bar names Down: {:?}", front.hints());
-    // The box's own bar as before (since 19.11. START gives way there to SELECT and turning over, `Card::start_yields`).
-    assert!(front.hints().iter().any(|k| k == "LEFT RIGHT"), "off: the box's own bar as before: {:?}", front.hints());
+    // The box's own bar: X More and START This game (02.12.2026: the way to the game's emulator; Turn over gives way to it).
+    assert!(front.hints().iter().any(|k| k == "START"), "off: the box's own bar names START This game: {:?}", front.hints());
     let down = shot(tmp.path(), stub.as_ref(), "box:gba:Golden Sun:d", "en", "640x480");
     assert!(down.marks("‹nav:row›").is_empty() && !down.has("of 3") && !down.has("No photos yet"), "off: Down opened a case");
 }

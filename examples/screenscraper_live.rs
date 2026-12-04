@@ -48,7 +48,7 @@ fn public_params(url: &str) -> String {
         .split('&')
         .filter(|kv| {
             let k = kv.split('=').next().unwrap_or_default();
-            matches!(k, "systemeid" | "crc" | "romtaille" | "jeuid" | "media" | "romnom")
+            matches!(k, "systemeid" | "crc" | "romtaille" | "jeuid" | "media" | "romnom" | "serialnum" | "romtype")
         })
         .collect::<Vec<_>>()
         .join("&")
@@ -64,6 +64,9 @@ struct Recorder {
     secrets: Vec<String>,
     record: Option<PathBuf>,
     n: Mutex<usize>,
+    /// `--max-requests`: past this many, nothing more goes to the server (a probe's hard budget).
+    max: usize,
+    sent: Mutex<usize>,
     pub statuses: Mutex<BTreeMap<String, BTreeMap<u16, usize>>>,
 }
 
@@ -103,14 +106,33 @@ impl Recorder {
     }
 }
 
+impl Recorder {
+    /// One more request within the budget; false once it is spent.
+    fn may_send(&self) -> bool {
+        let mut sent = self.sent.lock().unwrap();
+        if *sent >= self.max {
+            eprintln!("budget of {} requests spent: not sent", self.max);
+            return false;
+        }
+        *sent += 1;
+        true
+    }
+}
+
 impl Net for Recorder {
     fn call(&self, method: &str, url: &str, token: Option<&str>, json: Option<&str>) -> Answer {
+        if !self.may_send() {
+            return Answer::none();
+        }
         let a = self.inner.call(method, url, token, json);
         self.note(&endpoint(url), a.status, a.body.len() as u64, &public_params(url), Some(&a.body));
         a
     }
 
     fn fetch(&self, url: &str, token: &str, part: &Path, size: u64, stop: &AtomicBool, progress: &(dyn Fn(u64) + Sync)) -> Fetched {
+        if !self.may_send() {
+            return Fetched::Unreachable;
+        }
         let f = self.inner.fetch(url, token, part, size, stop, progress);
         let bytes = std::fs::metadata(part).map_or(0, |m| m.len());
         let status = match f {
@@ -128,15 +150,20 @@ impl Net for Recorder {
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let (Some(data), Some(list)) = (args.first(), args.get(1)) else {
-        eprintln!("usage: screenscraper_live <data dir> <list> [--record <dir>] [--want side,back,support,texture,cover,supporttexture,wheel]");
+        eprintln!("usage: screenscraper_live <data dir> <list> [--record <dir>] [--want side,back,support,texture,cover,supporttexture,wheel] [--max-requests <n>]");
         std::process::exit(2);
     };
     let data = PathBuf::from(data);
     let mut record = None;
     let mut want = vec![Face::BoxSide, Face::BoxBack, Face::Support, Face::BoxTexture];
+    let mut max = usize::MAX;
     let mut i = 2;
     while i < args.len() {
         match args[i].as_str() {
+            "--max-requests" => {
+                max = args.get(i + 1).and_then(|n| n.parse().ok()).expect("--max-requests <n>");
+                i += 1;
+            }
             "--record" => {
                 record = args.get(i + 1).map(PathBuf::from);
                 i += 1;
@@ -178,7 +205,7 @@ fn main() {
         secrets.push(l.user.clone());
         secrets.push(l.password.clone());
     }
-    let net = Recorder { inner: romm_net::system(), secrets, record, n: Mutex::new(0), statuses: Mutex::new(BTreeMap::new()) };
+    let net = Recorder { inner: romm_net::system(), secrets, record, n: Mutex::new(0), max, sent: Mutex::new(0), statuses: Mutex::new(BTreeMap::new()) };
     let clock = screenscraper::RealClock::new();
     let mut client = screenscraper::Client::new(&net, &clock, screenscraper::API, dev, login).expect("https");
     let started = std::time::Instant::now();

@@ -237,7 +237,11 @@ pub(crate) fn card_files(roots: &Roots, states: bool) -> Vec<(String, PathBuf, u
     if let Some(own) = &roots.saves {
         let mut found = Vec::new();
         walk_saves(own, own, 4, &mut found, &mut 40_000);
-        out.extend(found.into_iter().map(|(rel, p, bytes, modified)| (format!("saves/{rel}"), p, bytes, modified)));
+        // dArkOS's `/storage/saves` is in the saves backup's list too (`backup_saves::wanted`), and its `psp` is the memory
+        // stick `roms/psp/ppsspp` shows read only: each file once in the ZIP, by the file and not its name.
+        let id = |p: &Path| std::fs::metadata(p).ok().map(|m| (std::os::unix::fs::MetadataExt::dev(&m), std::os::unix::fs::MetadataExt::ino(&m)));
+        let have: std::collections::HashSet<(u64, u64)> = out.iter().filter_map(|(_, p, _, _)| id(p)).collect();
+        out.extend(found.into_iter().filter(|(_, p, _, _)| id(p).is_none_or(|i| !have.contains(&i))).map(|(rel, p, bytes, modified)| (format!("saves/{rel}"), p, bytes, modified)));
     }
     out
 }

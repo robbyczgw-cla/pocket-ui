@@ -22,6 +22,33 @@ public class HandheldActivity extends PocketBase {
     private native void nativeCoverPicked(String outcome);
 
     private static final int PICK_COVER = 52;
+    /** The game the home screen's Continue asked for (ContinueWidget, the shortcuts, ContinueTile), until the view takes it. */
+    private static volatile String continueAsked;
+    @Override protected void onCreate(android.os.Bundle saved) {
+        // Made again by Android with its old state (after its process ended): the start's intent is not asked again.
+        if (saved == null) noteContinue(getIntent());
+        super.onCreate(saved);
+    }
+    @Override protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        noteContinue(intent);
+    }
+    private static void noteContinue(Intent intent) {
+        if (intent == null) return;
+        String path = ContinueFeed.asked(intent.getAction(), intent.getFlags(), intent.getStringExtra(ContinueFeed.EXTRA_PATH));
+        if (path != null) { continueAsked = path; android.util.Log.i("PocketHandheld", "continue: asked from the home screen"); }
+    }
+    /** The asked game's path, once ("" for none): the view checks it against its own list (`continue_feed::pick`). */
+    public String takeContinue() {
+        String path = continueAsked;
+        continueAsked = null;
+        return path == null ? "" : path;
+    }
+    /** The view wrote a new list for the home screen (`continue_feed`): the widget, the shortcuts and the tile follow it. */
+    public String continueChanged() {
+        ContinueWidget.refresh(getApplicationContext());
+        return "";
+    }
     private volatile String coverDest;
     private volatile long coverLimit;
 
@@ -91,6 +118,22 @@ public class HandheldActivity extends PocketBase {
         try { nativeEnding(); } catch (Throwable t) { android.util.Log.w("PocketHandheld", "ending", t); }
         Views.endProcess(this);
         super.onDestroy();
+    }
+
+    /** SELECT + START held, "Restart pocket-ui" (`rescue::DialogKind::AndroidLeave`): this view ends as it always ends
+     *  (`onDestroy`: written, then the process), and `RestartView` in the main process opens it again once it is gone. */
+    public String restartView() {
+        runOnUiThread(() -> {
+            try {
+                startActivity(new Intent(this, RestartView.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_NO_ANIMATION));
+            } catch (RuntimeException e) {
+                android.util.Log.w("PocketHandheld", "restart: not started, the view stays", e);
+                return;
+            }
+            android.util.Log.i("PocketHandheld", "restart: the view ends and opens again");
+            finish();
+        });
+        return "ok";
     }
 
     private static final int ASK_HOME = 53;
@@ -184,8 +227,13 @@ public class HandheldActivity extends PocketBase {
     public String askFilesAccess() {
         runOnUiThread(() -> {
             if (android.os.Build.VERSION.SDK_INT >= 30) {
+                // Android TV and some boxes have neither page: the view stays on its sheet instead of the app closing
+                // (the second startActivity threw out of the UI thread before, docs/ANDROID-TV.md).
                 try { startActivity(new Intent(android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:" + getPackageName()))); }
-                catch (RuntimeException e) { startActivity(new Intent(android.provider.Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)); }
+                catch (RuntimeException e) {
+                    try { startActivity(new Intent(android.provider.Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)); }
+                    catch (RuntimeException none) { android.util.Log.w("PocketHandheld", "files access: Android has no page for All files access", none); }
+                }
             } else requestPermissions(new String[] { android.Manifest.permission.READ_EXTERNAL_STORAGE }, READ_GAMES);
         });
         return "";

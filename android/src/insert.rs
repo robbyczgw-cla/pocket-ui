@@ -234,6 +234,11 @@ impl Launch {
         now.saturating_duration_since(self.at)
     }
 
+    /// The last frame painted didn't reach the screen (the window had no buffer to hand over): the end is painted again.
+    pub fn not_shown(&mut self) {
+        self.end_shown = None;
+    }
+
     /// One frame on the screen's pixels: the page, the scene over it, the launch fade, black at the end.
     pub fn paint(&mut self, buf: &mut [u32], text: &mut Text, now: Instant) {
         let (w, h) = self.size;

@@ -4,7 +4,7 @@ Look | Layout | Appearance | Colours | Style | Text size | Motion | Game start a
 Screen & sound | Brightness | Volume | Screen colour | Menu sounds | Case sounds | Photos of big moments
 Controls | Buttons | Controller setup | Test buttons | Haptics | Game rumble
 Playing | On start | Continue where I quit | Console boot screen | Remind me where I was | Screen frames | Zoom in the pause menu
-Games | Game check | Systems on the shelf | Shelf space | Curator | RomM
+Games | Game check | Emulators | Systems on the shelf | Shelf space | Curator | RomM
 System | Language | Battery | Storage | Backup & reset
 Help & tools | Manual | Tour | How you like to play | First-start setup | Report a problem | About
 
@@ -14,7 +14,7 @@ Look | Layout | Appearance | Colours | Style | Text size | Motion | Game start a
 Screen & sound | Brightness | Volume | Screen colour | Menu sounds | Case sounds | Photos of big moments
 Controls | Buttons | Controller setup | Test buttons | Haptics | Game rumble
 Playing | On start | Continue where I quit | Console boot screen | Remind me where I was | Zoom in the pause menu
-Games | Game check | Systems on the shelf | Shelf space | Curator | RomM
+Games | Game check | Emulators | Systems on the shelf | Shelf space | Curator | RomM
 System | Language | Battery | Storage | Backup & reset
 Help & tools | Manual | Tour | How you like to play | First-start setup | Report a problem | About
 
@@ -24,7 +24,7 @@ Look | Layout | Appearance | Colours | Style | Text size | Motion | Game start a
 Screen & sound | Brightness | Volume | Screen colour | Menu sounds | Case sounds | Photos of big moments
 Controls | Buttons | Controller setup | Test buttons | Haptics | Game rumble | Lights & buttons
 Playing | On start | Continue where I quit | Console boot screen | Remind me where I was | Screen frames | Zoom in the pause menu
-Games | Game check | Systems on the shelf | Shelf space | Curator | RomM
+Games | Game check | Emulators | Systems on the shelf | Shelf space | Curator | RomM
 System | Language | Battery | Storage | Backup & reset
 Help & tools | Manual | Tour | How you like to play | First-start setup | Report a problem | About
 
@@ -34,66 +34,66 @@ Look | Layout | Appearance | Colours | Style | Text size | Motion | Game start a
 Screen & sound | Brightness | Volume | Screen colour | Menu sounds | Case sounds | Photos of big moments
 Controls | Buttons | Controller setup | Test buttons | Haptics | Game rumble | Lights & buttons
 Playing | On start | Continue where I quit | Console boot screen | Remind me where I was | Zoom in the pause menu
-Games | Game check | Systems on the shelf | Shelf space | Curator | RomM
+Games | Game check | Emulators | Systems on the shelf | Shelf space | Curator | RomM
 System | Language | Battery | Storage | Backup & reset
 Help & tools | Manual | Tour | How you like to play | First-start setup | Report a problem | About
 
 [card/smartpro]
 Connections | Wi-Fi | Bluetooth | Tailscale | Remote access (SSH) | Sync | Pocket Sync | Web companion
 Look | Layout | Appearance | Colours | Style | Text size | Motion | Game start animation | Cozy extras | Lived-in shelf
-Screen & sound | Brightness | Volume | Screen colour | Night light | Menu sounds | Case sounds | Photos of big moments
+Screen & sound | Brightness | Volume | Screen colour | Night light | Menu sounds | Case sounds | Photos of big moments | Screenshots
 Controls | Buttons | Controller setup | Test buttons | Haptics | Game rumble
 Playing | On start | Continue where I quit | Console boot screen | Remind me where I was | Over the game | Zoom in the pause menu | Performance | RetroAchievements
-Games | Add games | Box art & downloads | Game check | Systems on the shelf | Shelf space | Curator | Screenshots | RomM
+Games | Add games | Box art & downloads | Game check | Emulators | Systems on the shelf | Shelf space | Curator | RomM
 System | Updates | Language | Sleep & power | Battery | Time | Storage | Backup & reset | Kids mode
 Help & tools | Manual | Tour | How you like to play | First-start setup | Report a problem | About
 
 [card-gpu/smartpro]
 Connections | Wi-Fi | Bluetooth | Tailscale | Remote access (SSH) | Sync | Pocket Sync | Web companion
 Look | Layout | Appearance | Colours | Style | Text size | Motion | Game start animation | Cozy extras | Lived-in shelf
-Screen & sound | Brightness | Volume | Screen colour | Night light | Menu sounds | Case sounds | Photos of big moments
+Screen & sound | Brightness | Volume | Screen colour | Night light | Menu sounds | Case sounds | Photos of big moments | Screenshots
 Controls | Buttons | Controller setup | Test buttons | Haptics | Game rumble
 Playing | On start | Continue where I quit | Console boot screen | Remind me where I was | Screen frames | Over the game | Zoom in the pause menu | Performance | RetroAchievements
-Games | Add games | Box art & downloads | Game check | Systems on the shelf | Shelf space | Curator | Screenshots | RomM
+Games | Add games | Box art & downloads | Game check | Emulators | Systems on the shelf | Shelf space | Curator | RomM
 System | Updates | Language | Sleep & power | Battery | Time | Storage | Backup & reset | Kids mode
 Help & tools | Manual | Tour | How you like to play | First-start setup | Report a problem | About
 
 [card/brick, card/brickpro]
 Connections | Wi-Fi | Bluetooth | Tailscale | Remote access (SSH) | Sync | Pocket Sync | Web companion
 Look | Layout | Appearance | Colours | Style | Text size | Motion | Game start animation | Cozy extras | Lived-in shelf
-Screen & sound | Brightness | Volume | Screen colour | Night light | Menu sounds | Case sounds | Photos of big moments
+Screen & sound | Brightness | Volume | Screen colour | Night light | Menu sounds | Case sounds | Photos of big moments | Screenshots
 Controls | Buttons | Controller setup | Test buttons | Haptics | Game rumble | Lights & buttons
 Playing | On start | Continue where I quit | Console boot screen | Remind me where I was | Over the game | Zoom in the pause menu | Performance | RetroAchievements
-Games | Add games | Box art & downloads | Game check | Systems on the shelf | Shelf space | Curator | Screenshots | RomM
+Games | Add games | Box art & downloads | Game check | Emulators | Systems on the shelf | Shelf space | Curator | RomM
 System | Updates | Language | Sleep & power | Battery | Time | Storage | Backup & reset | Kids mode
 Help & tools | Manual | Tour | How you like to play | First-start setup | Report a problem | About
 
 [card-gpu/brick, card-gpu/brickpro]
 Connections | Wi-Fi | Bluetooth | Tailscale | Remote access (SSH) | Sync | Pocket Sync | Web companion
 Look | Layout | Appearance | Colours | Style | Text size | Motion | Game start animation | Cozy extras | Lived-in shelf
-Screen & sound | Brightness | Volume | Screen colour | Night light | Menu sounds | Case sounds | Photos of big moments
+Screen & sound | Brightness | Volume | Screen colour | Night light | Menu sounds | Case sounds | Photos of big moments | Screenshots
 Controls | Buttons | Controller setup | Test buttons | Haptics | Game rumble | Lights & buttons
 Playing | On start | Continue where I quit | Console boot screen | Remind me where I was | Screen frames | Over the game | Zoom in the pause menu | Performance | RetroAchievements
-Games | Add games | Box art & downloads | Game check | Systems on the shelf | Shelf space | Curator | Screenshots | RomM
+Games | Add games | Box art & downloads | Game check | Emulators | Systems on the shelf | Shelf space | Curator | RomM
 System | Updates | Language | Sleep & power | Battery | Time | Storage | Backup & reset | Kids mode
 Help & tools | Manual | Tour | How you like to play | First-start setup | Report a problem | About
 
 [darkos-no-motor/darkos-a10mini, darkos-no-motor/darkos-g350, darkos-no-motor/darkos-generic, darkos-no-motor/darkos-miniloong, darkos-no-motor/darkos-r36s, darkos-no-motor/darkos-rg351mp, darkos-no-motor/darkos-rg353m, darkos-no-motor/darkos-rg353v, darkos-no-motor/darkos-rk2023]
 Connections | Wi-Fi | Pocket Sync | Web companion | PC streaming
 Look | Layout | Appearance | Colours | Style | Text size | Motion | Game start animation | Cozy extras | Lived-in shelf
-Screen & sound | Brightness | Volume | Screen colour | Night light | Menu sounds | Case sounds | Photos of big moments
+Screen & sound | Brightness | Volume | Screen colour | Night light | Menu sounds | Case sounds | Photos of big moments | Screenshots
 Controls | Buttons | Controller setup | Test buttons
 Playing | On start | Continue where I quit | Console boot screen | Remind me where I was | Over the game | Zoom in the pause menu | Performance | RetroAchievements
-Games | Add games | Box art & downloads | Game check | Systems on the shelf | Shelf space | Curator | Screenshots | From EmulationStation
+Games | Add games | Box art & downloads | Game check | Emulators | Systems on the shelf | Shelf space | Curator | From EmulationStation
 System | Back to EmulationStation | Updates | Language | Sleep & power | Battery | Storage | Backup & reset | Kids mode
 Help & tools | Manual | Tour | How you like to play | First-start setup | Tools | Report a problem | About
 
 [darkos/darkos-a10mini, darkos/darkos-g350, darkos/darkos-generic, darkos/darkos-miniloong, darkos/darkos-r36s, darkos/darkos-rg351mp, darkos/darkos-rg353m, darkos/darkos-rg353v, darkos/darkos-rk2023]
 Connections | Wi-Fi | Pocket Sync | Web companion | PC streaming
 Look | Layout | Appearance | Colours | Style | Text size | Motion | Game start animation | Cozy extras | Lived-in shelf
-Screen & sound | Brightness | Volume | Screen colour | Night light | Menu sounds | Case sounds | Photos of big moments
+Screen & sound | Brightness | Volume | Screen colour | Night light | Menu sounds | Case sounds | Photos of big moments | Screenshots
 Controls | Buttons | Controller setup | Test buttons | Haptics | Game rumble
 Playing | On start | Continue where I quit | Console boot screen | Remind me where I was | Over the game | Zoom in the pause menu | Performance | RetroAchievements
-Games | Add games | Box art & downloads | Game check | Systems on the shelf | Shelf space | Curator | Screenshots | From EmulationStation
+Games | Add games | Box art & downloads | Game check | Emulators | Systems on the shelf | Shelf space | Curator | From EmulationStation
 System | Back to EmulationStation | Updates | Language | Sleep & power | Battery | Storage | Backup & reset | Kids mode
 Help & tools | Manual | Tour | How you like to play | First-start setup | Tools | Report a problem | About

@@ -1,6 +1,7 @@
 # CHANGELOG.md sections as the public tag has them: version, sha256 of the section's bytes (its "## [" line
 # up to the next one). Checked by scripts/check-changelog.py; written by its --record vX.Y.Z after a release.
-# from v0.8.1
+# from v0.8.2
+0.8.2 96e45c36d9e1c9d932c46742ffea15883631066c53cca42a6976bf26e732cbff
 0.8.1 f55387b880012f8fdabe3b3551c0c1454a5fa00610bbe988c1a409ffa3a84167
 0.8.0 17a83967d47e4912185b5294658e27855adb8905318b6ffb8e26dd3dc7705cc3
 0.7.2 2c867d9e5554d60cef648b5ab1947db5f998a2f172f6f3a1bff2bcc9faa174b5

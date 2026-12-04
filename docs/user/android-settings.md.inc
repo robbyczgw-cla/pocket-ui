@@ -10,12 +10,27 @@ under it that says what it does.
 |---|---|
 | Connections | Syncing saves straight between your handhelds, no computer needed. |
 | Look | Layout (Shelf, Easy, Split or Cabinet), appearance, colours, style, text size, motion, the game start animation, cozy extras and Lived-in shelf. |
-| Screen & sound | Brightness and volume (the same as the quick settings), menu sounds, case sounds and photos of big moments. |
-| Controls | Buttons, controller setup and Game rumble (rumble in every game, On or Off; Off wins over each game's own Rumble in Options). |
-| Playing | What happens at the start, the console boot screen, Remind me where I was, screen frames and RetroAchievements. |
-| Games | Add games, box art & downloads (the starter pack too), Game check, which systems are on the shelf, shelf space, Curator, Screenshots, Android games and RomM. |
-| System | Updates, Language, View (handheld or Mobile), Home app, Android extras, Run in background and Kids mode. |
-| Help & tools | The first-start setup again, how you like to play, the Tour, this guide and About. |
+| Screen & sound | Brightness and volume (the same as the quick settings), menu sounds, case sounds, photos of big moments and Screenshots. |
+| Controls | Buttons and Game rumble (rumble in every game, On or Off; Off wins over each game's own Rumble in Options). Controllers pair in Android's own settings. |
+| Playing | The console boot screen, Remind me where I was, screen frames and RetroAchievements. |
+| Games | Add games, box art & downloads (the starter pack too), Game check, Emulators (each console's player or emulator app, and first the pause menu in emulator apps), which systems are on the shelf, shelf space, Curator, Android games and RomM. |
+| System | Updates, Language, View (handheld or Mobile), Home app, Android extras, Storage (Hidden games: bring back games you hid), Save backup (your saves and save states into one file and back) and Run in background. |
+| Help & tools | The first-start setup again, how you like to play, the Tour, this guide, Report a problem (share or copy a report for us) and About. |
+
+## Emulators
+
+Settings › Games › **Emulators** lists every console with games and what plays it now: **Default · …** while you have not
+chosen, otherwise your choice, or **No emulator yet** where nothing on this handheld plays it. Select a console and press
+**A**: its **Runs on** page lists pocket-ui's own player and the emulator apps you have installed. Choose with Left/Right,
+then **Save changes** › **For this console**; **B** brings you back to the list. The Mobile view's Settings › **Plays with**
+keeps the same choices.
+
+The list's first row is **Pause menu in emulator apps**: **A** opens Settings › System › **Android extras** on that switch
+(below), **B** comes back.
+
+The same **Runs on** page also opens from a console page (X on a console, then **START**) and, for one game, from its card
+(X on the game, **START** for **This game**, then **Runs on**). The pause menu in a game has no Runs on: choose before the
+game starts.
 
 ## Android extras
 
@@ -28,7 +43,7 @@ changes until you set a step up, and every step can be undone. The first row, **
 |---|---|---|---|
 | **Standard** | Nothing | Everything without special rights: the shelf, the player, Settings › System › **Home app** and **Run in background**, pocket-ui's own volume bar | Nothing to undo |
 | **ADB grant** | Once, from a computer: `adb shell pm grant xyz.pocketui.app android.permission.WRITE_SECURE_SETTINGS`, then **A** on the row | The four switches (below). It stays after restarts | Switches **Off**, then `adb shell pm revoke xyz.pocketui.app android.permission.WRITE_SECURE_SETTINGS`, or uninstall pocket-ui |
-| **Shizuku** | No computer, Android 11 or newer: get Shizuku, Wireless debugging on, pair and start it, allow pocket-ui | The ADB grant with one **A** (and back), plus the whole system log in the Mobile view's **Report a problem** | **A** on **ADB grant** (**Take back**). After a restart start Shizuku again; the switches keep working |
+| **Shizuku** | No computer, Android 11 or newer: get Shizuku, Wireless debugging on, pair and start it, allow pocket-ui | The ADB grant with one **A** (and back), plus the whole system log in **Report a problem** (Help & tools) | **A** on **ADB grant** (**Take back**). After a restart start Shizuku again; the switches keep working |
 | **Root** | Only if your handheld is already rooted: **A** on **Root (Magisk)**, allow pocket-ui in Magisk | The same as Shizuku, through Magisk | **A** on **ADB grant** (**Take back**) |
 
 **Root is for tinkerers and not needed.** Shizuku covers nearly everything, and today root adds nothing more on this page.
@@ -47,7 +62,7 @@ With the grant these switches work all over Android; **Off** puts Android's own 
 **No animations**, **Stay awake while charging**, and on Android 10 and older **Hide system bars**.
 
 **Pause menu in other emulators** needs no level at all: with it on, HOME or SELECT + START opens pocket-ui's pause menu over
-a game that pocket-ui started in another emulator app (ARMSX2, Dolphin, Azahar, PPSSPP, DuckStation, hakuX, RetroArch):
+a game that pocket-ui started in another emulator app (ARMSX2, NetherSX2, Dolphin, Azahar, PPSSPP, DuckStation, hakuX, RetroArch):
 Continue, Back to the shelf and the emulator's own menu (save and quit there). With Shizuku or root on Android 13 and newer
 it also has **Save state** and **Load state**: the menu presses F2 and F4 in the emulator (on Android 14 and newer only there; on Android 13
 pocket-ui checks first that the emulator is in front, but in rare cases another app can get the key). RetroArch has those keys already; for the others open their controls or
@@ -93,8 +108,22 @@ memory size bucket and pocket-ui version at most once a day on a network that co
 data; Off sends nothing beyond the normal update check.
 
 When a newer pocket-ui is out, a card on the shelf says so a few seconds after pocket-ui opens, and again when you come
-back to pocket-ui an hour or more later. **A** installs it, **B** closes it. A version you closed is not said again; the
+back to pocket-ui an hour or more later. The card takes no button: **A** and **B** do on the shelf what they always do and
+close it. Install from Settings › System › **Updates** when you are ready. A version you closed is not said again; the
 next one is. A card you never closed (pocket-ui was swiped away from Recents first) comes back the next time.
+
+## Save backup
+
+Settings › System › **Save backup** keeps your progress safe before you uninstall pocket-ui or move to another
+handheld (Android deletes an app's own data when it is uninstalled).
+
+- **Export saves:** packs the in-game saves and save states of the games you play in pocket-ui (with their slot pictures) into one `pocket-ui-saves-<date>.zip`, where
+  you choose in Android's file picker.
+- **Import saves:** reads such a file back. Games without saves here get theirs; where saves already exist you
+  choose **Keep the saves here** (those games keep theirs, the others get the backup's) or **Use the backup's saves**. Nothing is overwritten
+  without asking, and a backup that misses files it lists is not used.
+
+Settings, Favourites and the Continue list are not part of it.
 
 ## RetroAchievements
 

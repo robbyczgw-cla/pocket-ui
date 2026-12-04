@@ -87,6 +87,8 @@ fn from_json(
         total = total.saturating_add(asset.size);
     }
     if total > UNPACKED_LIMIT { return Err(INVALID.into()); }
+    // An install from an unpacked update folder removes afterwards only the packages this release names (`card`).
+    super::card::note_named(assets.assets.iter().map(|a| a.package.sha256.clone()));
     let mut entries = Vec::new();
     let mut reused = Vec::new();
     let mut needed = 32u64 << 20;

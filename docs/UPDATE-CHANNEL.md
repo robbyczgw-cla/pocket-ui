@@ -440,7 +440,11 @@ No new key and no new format: the device checks the list's signature with `store
 the `-aarch64` tarball for ROCKNIX), a newer version and a release build, and finds the tarball by its hash. The install is
 `install_app` / `update::install` unchanged; only `download_checked` takes each file from the update file
 (`card::from_bundle`, checked by size and SHA-256 like a download) and never asks a server during it. After a good install
-the file is deleted (`/flash` is remounted writable for that moment); a file that isn't newer is passed over in silence.
+the file is deleted (`/flash` is remounted writable for that moment); of an unpacked folder only the package's own files go
+(the signed list, the files the install took by their signed hash, component packages the installed release names, as its
+installer read them from `asset-packages.json` (`card::note_named`, no second pass over the archive), whose content matches the
+hash in their name, our `README.txt`), and the folder only when nothing else is left: a save the player put beside them
+stays, and nothing behind a symbolic link is removed (`card::remove_used`). A folder without `update.json` is no update file. A file that isn't newer is passed over in silence.
 
 Where the device looks (`card::places_for`): ROCKNIX `/flash`, `/storage/games-external` (the RG28XX's GAMES drive or a
 games card in the second slot) and `/storage/roms`; Brick the card's root and `pocket-ui/`; dArkOS the games part over

@@ -107,7 +107,9 @@ pub(crate) fn settings_page_holds_games(page: &SettingsPage) -> bool {
         | SettingsPage::Gamelist
         | SettingsPage::Screenshots
         | SettingsPage::AndroidGames
+        | SettingsPage::Emulators
         | SettingsPage::AndroidExtras
+        | SettingsPage::SaveBackup
         | SettingsPage::SleepPower => false,
     }
 }

@@ -645,8 +645,9 @@ pub fn spine_photo_rect(m: Medium, k: f32) -> (i32, i32, i32, i32) {
 }
 
 /// An upright spine photo fitted whole into `w` x `h` (Alex 26.11.2026: never cut, never stretched): as large as fits
-/// with its shape kept, centred, the rest of the spine in the colour of the photo's own edge (the mean of its outermost
-/// pixels), so it reads as the box's printed card. None only for an empty picture or spine.
+/// with its shape kept, centred, the rest of the spine carrying on the photo's own edge (each row's outermost pixel at
+/// the sides, each column's above and below), so it reads as the box's printed card. None only for an empty picture or
+/// spine.
 pub fn spine_photo_fit(img: &Image, w: i32, h: i32) -> Option<Image> {
     if img.w == 0 || img.h == 0 || w <= 0 || h <= 0 {
         return None;
@@ -658,15 +659,17 @@ pub fn spine_photo_fit(img: &Image, w: i32, h: i32) -> Option<Image> {
         (((iw * h as u64) / ih).clamp(1, w as u64) as u32, h as u32)
     };
     let body = resample(img, (0.0, 0.0, img.w as f32, img.h as f32), fw, fh);
-    let edge: Vec<u32> = (0..img.w)
-        .flat_map(|x| [img.px[x as usize], img.px[((img.h - 1) * img.w + x) as usize]])
-        .chain((0..img.h).flat_map(|y| [img.px[(y * img.w) as usize], img.px[(y * img.w + img.w - 1) as usize]]))
-        .collect();
-    let mut px = vec![average(&edge); (w * h) as usize];
+    // The room beside (or above and below) the photo carries on each row's (column's) own edge pixel: a two-tone spine
+    // (a light logo band over a dark body, a disc case's) keeps its tones out to the slot's sides instead of one grey
+    // averaged from all its edges (Neon's look at the disc spines, 03.12.2026). Nothing of the photo is stretched.
     let (ox, oy) = ((w as u32 - fw) / 2, (h as u32 - fh) / 2);
-    for y in 0..fh {
-        let dst = ((oy + y) * w as u32 + ox) as usize;
-        px[dst..dst + fw as usize].copy_from_slice(&body.px[(y * fw) as usize..((y + 1) * fw) as usize]);
+    let mut px = vec![0u32; (w * h) as usize];
+    for y in 0..h as u32 {
+        let by = y.saturating_sub(oy).min(fh - 1);
+        for x in 0..w as u32 {
+            let bx = x.saturating_sub(ox).min(fw - 1);
+            px[(y * w as u32 + x) as usize] = body.px[(by * fw + bx) as usize];
+        }
     }
     Some(Image { w: w as u32, h: h as u32, px })
 }
@@ -696,13 +699,6 @@ pub fn photo_spine(m: Medium, k: f32, look: Look, photo: &Image) -> Option<Pic> 
         }
     }
     Some(p)
-}
-
-/// The mean colour of `px` (black for none).
-fn average(px: &[u32]) -> u32 {
-    let n = px.len().max(1) as u64;
-    let sum = |s: u32| px.iter().map(|&c| (c >> s & 0xff) as u64).sum::<u64>() / n;
-    (sum(16) << 16 | sum(8) << 8 | sum(0)) as u32
 }
 
 /// What a spine shows of a title, for tests/spine_names.rs: `POCKETUI_SPINE_LINES` names the file the spines made go to
@@ -2603,9 +2599,10 @@ mod tests {
                 for (c, edge) in [(0xd02020, "top"), (0x2020d0, "bottom"), (0x20d020, "left"), (0xd0d020, "right")] {
                     assert!(inside(c), "{m:?} {pw}x{ph}: the photo's {edge} edge is on the spine, not cut off");
                 }
-                // Its shape: the drawn photo's height and width (where its edges' colours are) as the photo's.
-                let rows: Vec<i32> = (ry..ry + rh).filter(|&y| (rx..rx + rw).any(|x| matches!(p.get(x, y) & 0xffffff, 0xd02020 | 0x2020d0 | 0x20d020 | 0xd0d020 | 0x808080))).collect();
-                let cols: Vec<i32> = (rx..rx + rw).filter(|&x| (ry..ry + rh).any(|y| matches!(p.get(x, y) & 0xffffff, 0xd02020 | 0x2020d0 | 0x20d020 | 0xd0d020 | 0x808080))).collect();
+                // Its shape: the photo's grey middle (half its width, half its height; the room beside the photo carries on
+                // the edges' colours, never this grey) drawn in the photo's proportions.
+                let rows: Vec<i32> = (ry..ry + rh).filter(|&y| (rx..rx + rw).any(|x| p.get(x, y) & 0xffffff == 0x808080)).collect();
+                let cols: Vec<i32> = (rx..rx + rw).filter(|&x| (ry..ry + rh).any(|y| p.get(x, y) & 0xffffff == 0x808080)).collect();
                 let (dh, dw) = (rows.len() as f32, cols.len() as f32);
                 let want = pw as f32 / ph as f32;
                 assert!((dw - dh * want).abs() <= 3.0, "{m:?} {pw}x{ph}: shape kept, not stretched ({dw}x{dh} drawn for {pw}x{ph})");
@@ -2668,6 +2665,21 @@ mod tests {
         assert!((ry..ry + rh).all(|y| (rx..rx + rw).all(|x| a.get(x, y) == b.get(x, y))), "the print is the photo, whatever the game");
         let fitted = spine_photo_fit(&photo, rw, rh).unwrap();
         assert!((0..rh).all(|y| (0..rw).all(|x| a.get(rx + x, ry + y) & 0xffffff == fitted.px[(y * rw + x) as usize])), "the photo alone, no letters");
+    }
+
+    /// A thin disc case spine (a light logo band over a dark body) set in a wider slot: the room at its sides keeps each
+    /// row's own tone, never one grey of all its edges (Neon's look at the disc spines, 03.12.2026).
+    #[test]
+    fn a_thin_spine_keeps_its_tones_out_to_the_slots_sides() {
+        let (w, h) = (60u32, 1024u32);
+        let photo = Image { w, h, px: (0..w * h).map(|i| if i / w < 128 { 0xf0f0f0 } else { 0x141418 }).collect() };
+        let fitted = spine_photo_fit(&photo, 12, 100).unwrap();
+        for y in [2, 8] {
+            assert_eq!(fitted.px[(y * 12) as usize], 0xf0f0f0, "row {y}: the logo band's white out to the side");
+        }
+        for y in [40, 90] {
+            assert_eq!(fitted.px[(y * 12 + 11) as usize], 0x141418, "row {y}: the body's dark out to the side");
+        }
     }
 
     /// A SNES box's black side strip (and a case front's margin) is not put on a cartridge's label.

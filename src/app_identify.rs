@@ -214,6 +214,8 @@ impl App {
                     self.auto_covers("after look up again");
                 }
                 self.identify_names_rescan();
+                // ScreenScraper's part of the game went with the look-up (`screenscraper::forget_all`): asked afresh.
+                self.auto_screenscraper("after look up again");
             }
         }
     }
@@ -263,9 +265,10 @@ impl App {
         let pictures = self.pictures.wanted();
         let (proxy, data_dir) = (self.proxy.clone(), self.data_dir.clone());
         std::thread::spawn(move || {
-            let _claim = claim;
             let (name, outcome) = look_up_again(&data_dir, &system, &path, pictures);
             println!("look up again: {} -> {outcome:?}", path.display());
+            // Free before the end is told: the end starts ScreenScraper's run, which needs the claim.
+            drop(claim);
             let _ = proxy.send_event(UserEvent::Identify(IdentifyEvent::LookedUp { path, name, outcome }));
         });
     }
@@ -293,6 +296,8 @@ impl App {
 fn look_up_again(data_dir: &std::path::Path, system: &str, path: &std::path::Path, pictures: bool) -> (Option<String>, Again) {
     use pocket_ui::game_pictures;
     rom_id::forget(data_dir, system, path);
+    // What ScreenScraper brought goes too (a wrong match's spine, back, label, facts): its next run asks afresh.
+    pocket_ui::screenscraper::forget_all(data_dir, system, path);
     let games = [(system.to_string(), path.to_path_buf())];
     let name = rom_id::run_until(data_dir, &games, &rom_id::fetch_dat, false, || false).names.remove(path);
     let run = game_pictures::run_until(&game_pictures::Libretro, data_dir, &games, pictures.then_some(&games[..]), |_, _, _| {}, || false);

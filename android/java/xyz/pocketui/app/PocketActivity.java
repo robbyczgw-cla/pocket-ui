@@ -43,8 +43,10 @@ public class PocketActivity extends PocketBase {
         if (!routedAway) Views.endProcess(this);
         super.onDestroy();
     }
+    /** Opened from a launcher: the phone's or handheld's apps, the Home key, or Android TV's apps row (LEANBACK_LAUNCHER). */
     private static boolean fromLauncher(Intent intent) {
-        return intent != null && intent.hasCategory(Intent.CATEGORY_LAUNCHER) || intent != null && intent.hasCategory(Intent.CATEGORY_HOME);
+        return intent != null && (intent.hasCategory(Intent.CATEGORY_LAUNCHER) || intent.hasCategory(Intent.CATEGORY_HOME)
+            || intent.hasCategory(Intent.CATEGORY_LEANBACK_LAUNCHER));
     }
     public String routedAway() { return Boolean.toString(routedAway); }
     @Override protected native boolean nativeBack();
@@ -172,6 +174,8 @@ abstract class PocketBase extends NativeActivity {
     public String batterySaver(){return Boolean.toString(((android.os.PowerManager)getSystemService(POWER_SERVICE)).isPowerSaveMode());}
     @Override public void onConfigurationChanged(android.content.res.Configuration config){super.onConfigurationChanged(config);getWindow().getDecorView().requestApplyInsets();}
     public String language() { return Locale.getDefault().getLanguage(); }
+    /** Android TV or Google TV: "true" or "false" (the handheld view's TV mode, src/tv_mode.rs). */
+    public String isTelevision() { return Boolean.toString(Tv.isTelevision(this)); }
     private static CoreDownloads coreDownloads;
     private synchronized CoreDownloads coreDownloads(){if(coreDownloads==null)coreDownloads=new CoreDownloads(getApplicationContext());return coreDownloads;}
     public String coreOffers() throws Exception {try(InputStream in=getAssets().open("core-downloads.json");ByteArrayOutputStream out=new ByteArrayOutputStream()){byte[] b=new byte[16384];int n;while((n=in.read(b))!=-1)out.write(b,0,n);return out.toString("UTF-8");}}
@@ -381,9 +385,10 @@ abstract class PocketBase extends NativeActivity {
         return out.toString();
     }
     public String copyGames(String root) { return copyStore(root).games(); }
-    public String copyManifest(String root, String dir) { return copyStore(root).manifest(dir); }
+    public String copyManifest(String root, String dir, String name) { return copyStore(root).manifest(dir, name); }
     public String copyPut(String root, String dir, String rel, String local) { return copyStore(root).put(dir, rel, local); }
-    public String copyPutManifest(String root, String dir, String text) { return copyStore(root).putManifest(dir, text); }
+    public String copyPutManifest(String root, String dir, String name, String text) { return copyStore(root).putManifest(dir, name, text); }
+    public String copyRemove(String root, String dir, String rel) { return copyStore(root).remove(dir, rel); }
     public String copyGet(String root, String dir, String rel, String local) { return copyStore(root).get(dir, rel, local); }
     private void error(String title, Exception e) {
         android.util.Log.e(TAG, title, e);
@@ -785,7 +790,7 @@ abstract class PocketBase extends NativeActivity {
         synchronized(handOver){if(!launching.compareAndSet(false,true))return "Already opening a game";turn=launchTurn;launchFailed=false;}
         // The playing note (with a new launch id) before the start: a pause-menu press for the game before is stale from here on.
         // Not started here is said on the shelf (`appStartFailed`), never only in the log (lead 27.11.2026).
-        whenReleased(turn,()->{try{if(profile.startsWith("retroarch:")&&!EmulatorIntents.readsSharedFiles(this,app)){android.util.Log.w(TAG,"launchApp: "+app+" can't read files by path");appStartFailed("files");return;}if(!Extras.gameStarted(this,intent.getComponent()==null?null:intent.getComponent().getPackageName())){android.util.Log.w(TAG,"launchApp: storage refused the launch note, not started");appStartFailed("storage");return;}startActivity(intent);writeSmall(last,game);}catch(Exception e){Extras.gameEnded(this);android.util.Log.w(TAG,"launchApp: "+e);appStartFailed("open");}finally{launching.set(false);}});
+        whenReleased(turn,()->{try{if(profile.startsWith("retroarch:")&&!EmulatorIntents.readsSharedFiles(this,app)){android.util.Log.w(TAG,"launchApp: "+app+" can't read files by path");appStartFailed("files");return;}String noPath=EmulatorIntents.pathAppWouldGetUri(this,app,file);if(noPath!=null){android.util.Log.w(TAG,"launchApp: "+app+" can't read files by path ("+noPath+")");appStartFailed(noPath);return;}if(!Extras.gameStarted(this,intent.getComponent()==null?null:intent.getComponent().getPackageName())){android.util.Log.w(TAG,"launchApp: storage refused the launch note, not started");appStartFailed("storage");return;}startActivity(intent);writeSmall(last,game);}catch(Exception e){Extras.gameEnded(this);android.util.Log.w(TAG,"launchApp: "+e);appStartFailed("open");}finally{launching.set(false);}});
         return "";
     }
     /** A small note file, "" when it is missing or unreadable. */

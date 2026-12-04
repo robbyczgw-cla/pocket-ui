@@ -164,7 +164,8 @@ final class ReportSupport {
             String[] f = fields(line);
             if (f == null) continue;
             boolean mine = f[0].equals(Integer.toString(main)) || f[0].equals(Integer.toString(player)) || emulators.contains(f[0]);
-            boolean written = f[3].equals(TAG);
+            // The Handheld view's own lines (its launches and returns, `app_android`) as well as the Mobile view's and the player's.
+            boolean written = f[3].equals(TAG) || f[3].equals("PocketHandheld");
             boolean trouble = f[2].equals("W") || f[2].equals("E") || f[2].equals("F");
             boolean crash = f[3].equals("AndroidRuntime") && ours.containsKey(f[0]);
             if (written || (mine && trouble) || crash) out.append(line).append('\n');

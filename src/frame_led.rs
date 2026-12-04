@@ -1,7 +1,7 @@
 //! The power light of the handheld frames (Brick, Pocket slim, Clamshell, Wide, Gloss, Swan and the lens of the Game Gear
 //! and Lynx), live, as the original's light does it ([`Model`]): the Game Boy's red light dims when the battery runs low,
 //! the GBA's and the SP's green one turns red, the PSP's blinks orange, the Game Gear's red one flashes. Low is the level
-//! of the "Battery low" warning ([`LOW`], `low_battery::WARN_AT`). A save (a slot, the auto state) blinks the light twice,
+//! of the "Battery low" warning ([`low`], `low_battery::limits`). A save (a slot, the auto state) blinks the light twice,
 //! briefly and bright, as a memory light does ([`save_blink_level`]).
 //!
 //! Settings → Look → Cozy extras → Power lights ([`live`]): off, the light stays as the frame was drawn, steadily on.
@@ -106,8 +106,10 @@ impl Default for Look {
     }
 }
 
-/// Low at or below this many percent: the "Battery low" warning's level (`low_battery::WARN_AT`, held equal by a test).
-pub const LOW: u8 = 5;
+/// Low at or below this many percent: the "Battery low" warning's level (`low_battery::limits`, held equal by a test).
+pub fn low() -> u8 {
+    if cfg!(target_os = "android") { crate::low_battery::ANDROID_PLAYER.warn } else { crate::low_battery::limits().warn }
+}
 /// One blink while low: lit for the first half.
 pub const BLINK_MS: u64 = 1000;
 /// A save's blink: twice, short and bright, then out (`save_blink_level`).
@@ -143,7 +145,7 @@ pub fn save_blink_level(since: Duration) -> f32 {
 /// What the light of `model` shows at `capacity` percent (None: no battery), `ms` after the clock started,
 /// `since_flash` ms after the last save (None: none yet).
 pub fn look_at(model: Model, capacity: Option<u8>, ms: u64, since_flash: Option<u64>) -> Look {
-    let low = capacity.is_some_and(|c| c <= LOW);
+    let low = capacity.is_some_and(|c| c <= low());
     let blink = ms % BLINK_MS < BLINK_MS / 2;
     let mut look = model.steady();
     if low {
@@ -202,7 +204,7 @@ impl Clock {
     /// so a low light that blinks on the frame shows as low steadily (the PSP's orange, the Game Gear's dimmed red).
     pub fn still(&mut self, now: Instant) -> Look {
         let mut look = Look { flash: 0, ..self.look(now) };
-        let low = self.capacity.is_some_and(|c| c <= LOW);
+        let low = self.capacity.is_some_and(|c| c <= low());
         look.lit = true;
         look.dim |= low && self.model == Model::RedFlashes;
         look
@@ -387,7 +389,7 @@ mod tests {
     #[cfg(not(target_os = "android"))]
     #[test]
     fn low_is_the_battery_low_warnings_level() {
-        assert_eq!(LOW, crate::low_battery::WARN_AT);
+        assert_eq!(low(), crate::low_battery::limits().warn);
     }
 
     /// Each light as the original's: above the warning level steady in its colour; at it the Game Boy's dims, the GBA's
@@ -397,19 +399,19 @@ mod tests {
         for model in ALL {
             assert_eq!(look_at(model, None, 1500, None), model.steady(), "{model:?}: no battery, steady");
             assert_eq!(look_at(model, Some(100), 1500, None), model.steady(), "{model:?}: full");
-            assert_eq!(look_at(model, Some(LOW + 1), 1700, None), model.steady(), "{model:?}: just above the warning");
+            assert_eq!(look_at(model, Some(low() + 1), 1700, None), model.steady(), "{model:?}: just above the warning");
         }
         assert_eq!(Model::RedDims.steady(), look(Lamp::Red, true, false));
         assert_eq!(Model::RedFlashes.steady(), look(Lamp::Red, true, false));
         assert_eq!(Model::GreenToRed.steady(), look(Lamp::Green, true, false));
         assert_eq!(Model::GreenBlinksOrange.steady(), look(Lamp::Green, true, false));
         for ms in [0, 400, 600, 1700] {
-            assert_eq!(look_at(Model::RedDims, Some(LOW), ms, None), look(Lamp::Red, true, true), "Game Boy: dim, never off");
-            assert_eq!(look_at(Model::GreenToRed, Some(LOW), ms, None), look(Lamp::Red, true, false), "GBA, SP: red, steady");
+            assert_eq!(look_at(Model::RedDims, Some(low()), ms, None), look(Lamp::Red, true, true), "Game Boy: dim, never off");
+            assert_eq!(look_at(Model::GreenToRed, Some(low()), ms, None), look(Lamp::Red, true, false), "GBA, SP: red, steady");
         }
         // Blinking: lit for the first half of every second.
         for (ms, lit) in [(0, true), (499, true), (500, false), (999, false), (1000, true), (7600, false)] {
-            assert_eq!(look_at(Model::GreenBlinksOrange, Some(LOW), ms, None), look(Lamp::Orange, lit, false), "PSP {ms} ms");
+            assert_eq!(look_at(Model::GreenBlinksOrange, Some(low()), ms, None), look(Lamp::Orange, lit, false), "PSP {ms} ms");
             assert_eq!(look_at(Model::RedFlashes, Some(2), ms, None), look(Lamp::Red, lit, false), "Game Gear {ms} ms");
         }
     }
@@ -499,13 +501,13 @@ mod tests {
         assert_eq!(clock.look(t0 + Duration::from_millis(15_100)).flash, 0);
         assert_eq!(clock.look(t0 + Duration::from_millis(15_200)).flash, 3);
         assert_eq!(clock.look(t0 + Duration::from_millis(15_500)).flash, 0);
-        // A fake battery right at the "Battery low" level: 6 % is still steady green, 5 % is red.
+        // A fake battery right at the "Battery low" level: one over the level is still steady green, at it red.
         let fake = TestDir::new("led-threshold");
         let mut gba = Clock::new(fake.to_path_buf(), Model::GreenToRed);
         let t1 = gba.start;
-        std::fs::write(fake.join("capacity"), format!("{}\n", LOW + 1)).unwrap();
+        std::fs::write(fake.join("capacity"), format!("{}\n", low() + 1)).unwrap();
         assert_eq!(gba.look(t1).lamp, Lamp::Green);
-        std::fs::write(fake.join("capacity"), format!("{LOW}\n")).unwrap();
+        std::fs::write(fake.join("capacity"), format!("{}\n", low())).unwrap();
         assert_eq!(gba.look(t1 + READ_EVERY).lamp, Lamp::Red, "at the warning's level");
         // The Cabinet's still light: low shows without a blink.
         let mut gg = Clock::new(fake.to_path_buf(), Model::RedFlashes);

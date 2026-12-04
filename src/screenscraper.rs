@@ -294,14 +294,14 @@ pub fn system_id(system: &str) -> Option<u32> {
         "gbc" => 10,
         "virtualboy" => 11,
         "gba" => 12,
-        "gamecube" => 13,
+        "gamecube" | "gc" => 13,
         "n64" => 14,
         "nds" => 15,
         "wii" => 16,
         "3ds" | "n3ds" => 17,
         "wiiu" => 18,
         "sega32x" => 19,
-        "segacd" | "megacd" => 20,
+        "segacd" | "megacd" | "megacdjp" => 20,
         "gamegear" => 21,
         "saturn" => 22,
         "dreamcast" => 23,
@@ -319,14 +319,14 @@ pub fn system_id(system: &str) -> Option<u32> {
         "wonderswan" => 45,
         "wonderswancolor" => 46,
         "colecovision" => 48,
-        "psx" => 57,
+        "psx" | "ps1" | "playstation" => 57,
         "ps2" => 58,
         "ps3" => 59,
         "psp" => 61,
         "psvita" => 62,
         "amiga" => 64,
         "c64" => 66,
-        "neocd" => 70,
+        "neocd" | "neogeocd" => 70,
         "vic20" => 73,
         "zxspectrum" => 76,
         "channelf" => 80,
@@ -337,7 +337,7 @@ pub fn system_id(system: &str) -> Option<u32> {
         "fds" => 106,
         "sg-1000" | "sg1000" => 109,
         "msx" => 113,
-        "pcenginecd" | "tg16cd" => 114,
+        "pcenginecd" | "tg16cd" | "turbografxcd" | "tg-cd" => 114,
         "intellivision" => 115,
         "msx2" => 116,
         "n64dd" => 122,
@@ -1248,6 +1248,18 @@ pub fn forget(data_dir: &Path, system: &str, rom: &Path) {
     }
 }
 
+/// "Look up again" on the game's card, ScreenScraper's part: the game's line in the index, the pictures only
+/// ScreenScraper brings (spine, back, box texture, disc or cartridge label, logo) and its description and facts go,
+/// so a wrong match leaves nothing behind and the next run asks afresh. Box art, title screen and screenshot are
+/// `rom_id::forget`'s.
+pub fn forget_all(data_dir: &Path, system: &str, rom: &Path) {
+    forget(data_dir, system, rom);
+    for face in [Face::BoxSide, Face::BoxBack, Face::BoxTexture, Face::Support, Face::SupportTexture, Face::Wheel] {
+        let _ = std::fs::remove_file(path(data_dir, face, system, rom));
+    }
+    crate::screenscraper_facts::forget(data_dir, system, rom);
+}
+
 /// The series of each game ScreenScraper knows in `system`, by ROM stem (`<data>/screenscraper/<system>.tsv`): for
 /// the series shelf, read on its own thread, never on the UI's. Games it doesn't know, and games without a series, are
 /// not in it.
@@ -1673,6 +1685,14 @@ impl<'a> Client<'a> {
         self.get_as(if new_game { Booking::Game } else { Booking::Ask }, "jeuInfos.php", &params, stop)
     }
 
+    /// A disc by what it says of itself and its name (`romtype=iso`, [`disc::steps`]: `serialnum`, `romnom`,
+    /// `romtaille`), no checksum.
+    pub fn game_disc(&mut self, system_id: u32, step: &disc::Step, new_game: bool, stop: &(dyn Fn() -> bool + Sync)) -> Result<Option<Reply>, Refusal> {
+        let mut params = vec![("systemeid", system_id.to_string()), ("romtype", "iso".to_string())];
+        params.extend(step.params.iter().cloned());
+        self.get_as(if new_game { Booking::Game } else { Booking::Ask }, "jeuInfos.php", &params, stop)
+    }
+
     /// Misses may still be spent on guesses by name (arcade sets): under half of the day's unknown games used, the rest
     /// kept for the games asked for by their checksum, which ScreenScraper nearly always knows. While no answer has said
     /// the day's limits (a guest's first look-ups) only the day's first request: the few probes of such a day
@@ -1844,8 +1864,9 @@ pub struct Run {
     pub found: usize,
     /// Pictures saved.
     pub pictures: usize,
-    /// Games left out because they have no checksum (discs, rar) or a system ScreenScraper has no id for, and arcade
-    /// sets not asked for by name (not a set, a BIOS, a folder that keeps missing: `ARCADE_MISSES`).
+    /// Games left out because they have no checksum (rar, a zip of several games) or a system ScreenScraper has no id
+    /// for, discs whose file can't be read, and arcade sets and discs without a serial not asked for by name (not a
+    /// set, a BIOS, a folder that keeps missing: `ARCADE_MISSES`).
     pub no_checksum: usize,
     /// Games a guest's brake held back for tomorrow (`GUEST_GAMES_PER_DAY`): not looked up today; the pictures of the
     /// games already known still came.
@@ -1861,9 +1882,21 @@ pub struct Progress {
     pub pictures: usize,
 }
 
-/// Prefer cartridge titles the local No-Intro list recognised. Keep library order within each group.
-pub fn prioritize_recognized(games: &mut [(String, PathBuf)], names: &crate::rom_id::Names) {
-    games.sort_by_key(|(system, rom)| !(crate::rom_id::dat_name(system).is_some() && names.contains_key(rom)));
+/// The order games are looked up in, library order within each group: cartridges the local No-Intro list recognised
+/// (ScreenScraper nearly always knows them, and their answers say the day's limits), then discs with a serial read
+/// off them, then the rest (other cartridges, discs asked by name), arcade sets last (guesses by a set's name).
+pub fn prioritize_recognized(games: &mut [(String, PathBuf)], names: &crate::rom_id::Names, serials: &crate::disc_serial::Cache) {
+    games.sort_by_key(|(system, rom)| {
+        if crate::arcade_names::is_arcade(system) {
+            3
+        } else if crate::rom_id::dat_name(system).is_some() && names.contains_key(rom) {
+            0
+        } else if disc::is_disc(system) && serials.has_serial(rom) {
+            1
+        } else {
+            2
+        }
+    });
 }
 
 /// The card's own front cover only rules out another front cover. The library's cover cache and existing
@@ -1920,6 +1953,8 @@ pub fn run_until(
         Ok(!stop())
     };
     let sums = crate::rom_id::Cache::load(data_dir);
+    // Discs (`disc`): the serials read off them and the names their lists give, loaded at the first disc.
+    let mut discs: Option<(crate::disc_serial::Cache, crate::rom_id::Names)> = None;
     let mut indexes: HashMap<String, Index> = HashMap::new();
     // Arcade sets asked for by name (`arcade_names`): the FBNeo list once, and each folder's misses in a row this run.
     let mut sets: Option<Option<HashMap<String, String>>> = None;
@@ -1933,7 +1968,25 @@ pub fn run_until(
         }
         let by_name = crate::arcade_names::is_arcade(sys);
         let hopeless = by_name && !crate::arcade_names::worth_asking(sys, rom, sets.get_or_insert_with(|| crate::arcade_names::load_table(data_dir)).as_ref());
-        let (false, Some(system_id), Some(id)) = (hopeless, system_id(sys), identity(sys, rom, Some(&sums))) else {
+        // A disc: by its serial and its name ([`disc::steps`]), never by a checksum.
+        let (id, ask) = match disc::is_disc(sys) {
+            true => {
+                let (serials, names) = discs.get_or_insert_with(|| (crate::disc_serial::Cache::load(data_dir), crate::disc_serial::known(data_dir, games)));
+                match disc::ask_for(sys, rom, serials, names, stop) {
+                    Some((id, ask)) => (Some(id), Some(ask)),
+                    None => (None, None),
+                }
+            }
+            false => (identity(sys, rom, Some(&sums)), None),
+        };
+        // A look-up stopped while it read the disc: the run goes on from here next time.
+        if stop() {
+            run.ended = Ended::Stopped;
+            break;
+        }
+        // A guess by name (an arcade set, a disc without a serial): kept from spending the day's unknown games.
+        let guess = by_name || ask.as_ref().is_some_and(|a| a.serial.is_none());
+        let (false, Some(system_id), Some(id)) = (hopeless, system_id(sys), id) else {
             run.no_checksum += 1;
             progress(Progress { done: done + 1, total, pictures: run.pictures });
             continue;
@@ -1944,14 +1997,16 @@ pub fn run_until(
         // is asked for again: its answer says the limit, before any picture goes on a guess. Not an arcade set it
         // didn't know: asked by name again it would only miss again.
         let in_index = index.get(&stem, &id).cloned();
+        // A disc found by its name this run (not its serial): its pictures' misses are guarded like a guess's.
+        let mut name_found = false;
         let was_known = in_index.is_some();
-        let known = if client.limit_known() || (by_name && in_index == Some(Entry::Missing)) { in_index } else { None };
+        let known = if client.limit_known() || (guess && in_index == Some(Entry::Missing)) { in_index } else { None };
         // An arcade folder whose names keep missing (another naming, a folder of something else) stops costing the day's
         // unknown games: after `ARCADE_MISSES` misses in a row this run, and for good once `ARCADE_HOLD` of its files on
         // the card missed and none was found (until they change); never past half of the day's unknown games
         // (`misses_to_spare`, asked below once the account's counts are read: counts read before that are stale, and a
         // failed read must not hold the folder back for the day).
-        let held_back = by_name && known.is_none() && {
+        let held_back = guess && known.is_none() && {
             let here = present.entry(sys.clone()).or_insert_with(|| {
                 games.iter().filter(|(s, _)| s == sys).filter_map(|(_, r)| Some((r.file_stem()?.to_str()?.to_string(), stamp(r)?.0))).collect()
             });
@@ -1971,8 +2026,9 @@ pub fn run_until(
                     Ok(true) => {}
                 }
                 // The account's counts are read now (`ssuserInfos`): a day already half spent on unknown games asks no
-                // arcade set by name.
-                if by_name && !client.misses_to_spare() {
+                // arcade set or disc by its name alone, and no disc at all once its limits are known (a disc's chain
+                // ends in names; its serial alone, asked again each run, would spend a miss every time).
+                if (guess || (ask.is_some() && client.limit_known())) && !client.misses_to_spare() {
                     run.no_checksum += 1;
                     progress(Progress { done: done + 1, total, pictures: run.pictures });
                     continue;
@@ -1983,7 +2039,50 @@ pub fn run_until(
                 // is booked as one of the day's games (a guest's brake: only new look-ups wait for tomorrow, the
                 // pictures of known games go on under the day's requests); a known game asked again only to learn the
                 // day's limit is not a new one.
-                for (i, (crc, size)) in std::iter::once((id.crc, id.size)).chain(id.alt).enumerate() {
+                if let Some(ask) = &ask {
+                    // A disc: each question of the chain only while the one before found nothing sure; a name only
+                    // while the day has unknown games to spare. An answer that isn't surely this disc keeps nothing.
+                    for (i, step) in disc::steps(ask).into_iter().enumerate() {
+                        // A question left for a day with misses to spare: nothing is noted, it is asked again then.
+                        if step.by != disc::By::Serial && !client.misses_to_spare() {
+                            if asked == Some(Entry::Missing) {
+                                asked = None;
+                            }
+                            break;
+                        }
+                        match client.game_disc(system_id, &step, i == 0 && !was_known, stop) {
+                            Ok(Some(Reply::Held)) => {
+                                held = true;
+                                break;
+                            }
+                            Err(why) => return end(client, run, why),
+                            Ok(None) => return Run { ended: Ended::Stopped, ..run },
+                            Ok(Some(Reply::Ok(body))) => match (parse_game(&body), disc::judge(&body, ask, &step, system_id)) {
+                                (Some((game, _)), Some(sure)) => {
+                                    name_found = sure != disc::Sure::Serial;
+                                    crate::screenscraper_facts::save(data_dir, sys, rom, &crate::screenscraper_facts::parse(&body));
+                                    asked = Some(Entry::Found { game: game.id, system: game.system, medias: game.medias, rom_regions: game.rom_regions, series: game.series });
+                                    break;
+                                }
+                                // Another game, or one not surely this disc: the next question may find it.
+                                (Some(_), None) => asked = Some(Entry::Missing),
+                                (None, _) => {
+                                    asked = None;
+                                    break;
+                                }
+                            },
+                            Ok(Some(Reply::NotFound)) => asked = Some(Entry::Missing),
+                            // A name ScreenScraper refuses: the next question.
+                            Ok(Some(Reply::Bad)) => {}
+                            // No answer: asked again on the next run, not noted as unknown.
+                            Ok(Some(Reply::NoAnswer)) => {
+                                asked = None;
+                                break;
+                            }
+                        }
+                    }
+                }
+                for (i, (crc, size)) in std::iter::once((id.crc, id.size)).chain(id.alt).enumerate().filter(|_| ask.is_none()) {
                     let asked_now = if by_name {
                         client.game_by_name(system_id, &id.name, !was_known, stop)
                     } else {
@@ -2016,7 +2115,7 @@ pub fn run_until(
                 } else {
                     run.asked += 1;
                 }
-                if by_name {
+                if guess {
                     match asked {
                         Some(Entry::Missing) => *arcade_misses.entry(sys.clone()).or_default() += 1,
                         Some(Entry::Found { .. }) => {
@@ -2054,8 +2153,13 @@ pub fn run_until(
                 }
                 // A picture's 404 counts as an unknown game too: an arcade set's wait for a day with misses to spare
                 // (the account's counts read first).
-                if by_name && !client.misses_to_spare() {
+                if (guess || name_found) && !client.misses_to_spare() {
                     break;
+                }
+                // A disc's label is its face (`support-2D`, what `real_label` draws on a disc first): its texture only
+                // where the disc has no face.
+                if ask.is_some() && face == Face::SupportTexture && want.contains(&Face::Support) && pick_media(medias, Face::Support, &order).is_some() {
+                    continue;
                 }
                 match client.download(media_system, *game, face, media, &path(data_dir, face, sys, rom), stop) {
                     Err(why) => return end(client, run, why),
@@ -2079,6 +2183,10 @@ pub fn run_until(
 /// A game's real manual (`manuel`): fetched when the player opens it, kept as its pages' pictures.
 #[path = "screenscraper_manual.rs"]
 pub mod manual;
+
+/// Disc games: asked for by their serial and their name, every answer checked ([`disc::judge`]).
+#[path = "screenscraper_disc.rs"]
+pub mod disc;
 
 #[cfg(test)]
 #[path = "screenscraper_tests.rs"]

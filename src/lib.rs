@@ -10,6 +10,7 @@ macro_rules! contact_address { () => { "robby@robbyczesany.com" }; }
 pub const CONTACT: &str = contact_address!();
 
 pub mod core_pacing;
+pub mod perf_hint;
 pub mod ds_pad;
 pub mod ds;
 pub mod fps_line;

@@ -69,8 +69,8 @@ real back first, with the description and facts below it.
 | R2 | On a real box back: zoom in to read it. The D-pad moves around; B or R2 zooms back out. |
 | A | Play the game, or follow a highlighted fact into [Connections](#connections). |
 | B, Y | Back, status & rating. |
-| X | **More**: a short list with **Details** (the full page, as SELECT), **Note**, **Hide from the shelf** and **Delete from the card** (the last two where the card offers them). Delete opens the same sheet as on the card and asks twice ([Hide or delete a game](#hide-or-delete-a-game)). |
-| START | Open [This game](options.md#this-game). |
+| X | **More**: a short list with **Details** (the full page, as SELECT), **Note**, **Console page** (the game's [console page](console-pages.md), where START chooses the emulator; B comes back to the box), **Hide from the shelf** and **Delete from the card** (the last two where the card offers them). Delete opens the same sheet as on the card and asks twice ([Hide or delete a game](#hide-or-delete-a-game)). |
+| START | Open [This game](options.md#this-game), with **Runs on** for this game's emulator. The hint bar shows **START This game**. |
 | SELECT | Switch to the full Details page (Echoes, Screenshots, Delete from the card…); SELECT flips back to the box, and pocket-ui remembers which view you prefer. The hint bar shows X More in its place; SELECT still works. |
 
 Pressing L1/R1 leaves any highlighted fact so A plays the game again.
@@ -233,10 +233,12 @@ separately; see the next section.)*
 
 ## Wrong pictures? Look up again
 
-Wrong or missing cover/screenshot? Press **Y → Wrong pictures? Look up again** (requires Wi-Fi). pocket-ui clears cached
-images for that game, re-checks its ROM checksum or PS1/PS2 disc serial
+Wrong or missing cover or screenshot? Press **Y → Wrong pictures? Look up again** (requires Wi-Fi). pocket-ui clears
+the cached images for that game, checks its ROM checksum or PS1 and PS2 disc serial again
 ([PlayStation 1 and 2 discs](library-files.md#playstation-1-and-2-discs)) and fetches fresh art, updating the shelf
-title and facts if the match changed. *(Note: also replaces any custom PNG under that filename.)*
+title and facts if the match changes. Any spine, box back, label and description from
+[ScreenScraper](extras.md#screenscraper) are cleared too, and fetched fresh when ScreenScraper is on. *(Note: this also
+replaces any custom PNG under that filename.)*
 
 ## Notes
 
@@ -252,6 +254,7 @@ description) are **Delete from the card** and **Hide from the shelf**. The quick
 - **Hide from the shelf:** hides the game everywhere (Home, lists, Favourites, Search, Curator, On start,
   [web companion](web-companion.md)) without deleting a single byte, great for BIOS tests, demos or spare discs. Restore
   anytime under Settings → System → Storage → **Hidden games** ([Play history](curator.md#play-history) keeps past time).
+  On pocket-ui for Android's Handheld view, Storage holds just this list: Android looks after the storage itself.
 - **Delete from the card:** names the game, previews space freed and filenames ("Frees 2.3 GB: 3 files."), then asks
   twice (A, then A again; B cancels). Removes every file belonging to the game (`.cue` + `.bin`, `.gdi`, `.m3u` discs,
   single-game folders, `.zip` or `.7z`), plus its cover art, screenshots, `gamelist.xml` entry with exclusive scraped

@@ -117,7 +117,8 @@ fn minimal_cards_and_split_open_the_info_page_and_nothing_is_cut_off() {
     // The collector's looks keep the box.
     for look in ["shelf", "cabinet"] {
         let (seen, _) = shot(tmp.path(), stub.as_ref(), &format!("info:{look}:gba:advance wars"), "640x480", "en", "normal");
-        assert!(seen.contains("Turn over") && !seen.contains("Status"), "{look}: not the box\n{seen}");
+        // The box's bar: X More and START This game (Turn over gives way since 02.12.2026; Left/Right still turn it).
+        assert!(seen.contains("More") && seen.contains("This game") && !seen.contains("Status"), "{look}: not the box\n{seen}");
     }
 }
 

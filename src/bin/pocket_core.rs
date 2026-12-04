@@ -3552,10 +3552,11 @@ fn main() {
         if let Some(a) = app.audio.as_mut() {
             a.keep_quantum();
         }
-        // Publish any pending save-history capture to tmpfs BEFORE signaling pocket-ui so the
-        // post-game drain never races ahead of Core::drop.
-        app.core.spool_pending_history();
         pocket_ui::fast_switch::announce_saved();
+        // Pending older-saves captures to the spool on the card after the announcement: the Brick's card is mounted
+        // `sync`, so even unsynced writes would hold the next game (Sol review 03.12.). One the drain after this game
+        // misses is drained after the next one, or at the next start (`save_history::drain_spools`).
+        app.core.spool_pending_history();
     }
     if std::env::var_os("POCKET_CORE_TEST").is_some() {
         println!("player pacing: {}", app.pacing.line(app.pacer.locked(), app.core.av.timing.fps, 1.0 / app.period.as_secs_f64(), -1, 0, "all"));
@@ -3633,9 +3634,27 @@ fn main() {
     pocket_ui::fast_switch::mark("torn down");
     PROGRESS.stop();
     if !hw_context_ok {
-        // Skip Core::drop (`retro_unload_game`/`retro_deinit`) when the core's GL context was lost.
+        // Skip Core::drop (`retro_unload_game`/`retro_deinit`) when the core's GL context was lost; a core thread left
+        // running may hold a stdio lock, so no flush either.
         std::mem::forget(teardown);
         unsafe { libc::_exit(0) };
+    }
+    drop(teardown);
+    end_after_teardown();
+}
+
+/// Ends the process once the teardown above is done, without the C library's exit handlers. The Wayland connection
+/// closed with the window above, and a GPU driver's handler still reaches into it: libmali on the RG Rotate (T618) ends
+/// EGL there (`eglTerminate` → `wl_proxy_destroy`) and wrote into the freed display, a crash on quitting Mario Kart DS
+/// with a save (02.12.2026; the save was already on the card). Everything of ours is closed and written by now; printed
+/// lines are flushed first.
+fn end_after_teardown() -> ! {
+    use std::io::Write;
+    let _ = std::io::stdout().flush();
+    let _ = std::io::stderr().flush();
+    unsafe {
+        libc::fflush(std::ptr::null_mut());
+        libc::_exit(0)
     }
 }
 

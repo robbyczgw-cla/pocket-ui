@@ -22,8 +22,7 @@ pub(crate) fn row_at_open(run: &Running, saves: Saves, settings: Option<&GameSet
     if !run.hosted() || saves != Saves::Slots {
         return None;
     }
-    let stem = run.path.file_stem().and_then(|s| s.to_str()).unwrap_or_default();
-    let entries = timeline::entries(&slots::base_for_core(&run.system, stem, &run.core));
+    let entries = timeline::entries(&slots::base_for_core_at(&run.system, &run.path, &run.core));
     (settings.is_some_and(on) || !entries.is_empty()).then(|| Row::new(entries, timeline::Zone::Local))
 }
 

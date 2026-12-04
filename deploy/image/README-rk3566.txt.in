@@ -112,7 +112,8 @@ FAT partition "ROCKNIX" (readable on any computer):
   extlinux/extlinux.conf     ROCKNIX's, with one line changed: FDT /device_trees/@DTB_NAME@.dtb (ROCKNIX's
                              image names the Powkiddy X55's tree there)
 #endif
-  post-flash.sh              boot hook: starts without the ROCKNIX logo
+  post-flash.sh              boot hook: pocket-ui's start picture from the first moment
+  pocket-ui-splash/          that picture's small program and art (delete it for a text start)
   mount-storage.sh           boot hook: puts pocket-ui's start entry in place once the storage has
                              grown; at every start, sets aside system updates pocket-ui did not check
   pocket-ui-info/            this file; SOURCE-OFFER.txt; pocket-ui-os.txt (name and version, shown

@@ -266,7 +266,8 @@ mod tests {
         for ours in [LOAD_FAILED, SCREENSHOT_FAILED, SETTING_FAILED, START_FAILED, NOTHING_EARLIER, MOMENT_FAILED, UNDO_FAILED,
             Trouble::Full.line(), Trouble::Unwritable.line(), Trouble::Unreadable.line(), slot.as_str(),
             "Could not load or restore the game. Load another moment or return to the library. Your earlier saves are kept.",
-            "A kept moment can only be loaded: pick a slot to save", "The emulator's files could not be prepared.", "The game's document could not be opened"] {
+            "A kept moment can only be loaded: pick a slot to save", "The emulator's files could not be prepared.", "The game's document could not be opened",
+            crate::save_copy::RESTORE_RUNNING] {
             assert_eq!(shown(ours, START_FAILED), ours, "our sentence {ours:?} stays (and is translated)");
         }
     }

@@ -197,7 +197,7 @@ where 1 h would cost a boot every time a Pocket is put down for an evening and 8
 | Light sleep after failed suspends | a Pocket whose suspends keep failing is dark in light sleep (`Timers::deep_wait`); when the time is up there and the battery, read fresh at that moment (`low_battery::read`, not the guard's reading of up to 30 s before, 2026-10-26), says battery, it switches off the same way; on the charger, or with an unreadable battery, it stays dark and looks again a minute on |
 | The next start | `on_start` rule 1: the resume note wins over On start = Home. `Sleep::new` reads `switched-off.json` (one small file, removed): the backlight back to its level if it is still 0, and `app_auto_off` says "Switched off after 3 h asleep to save the battery." once: over a pocket-core game (its new `note` command, six seconds at the bottom), on the shelf when another emulator's game ends, or on the shelf at once when no game was resumed |
 
-The low-battery guard is unchanged: at 2 % it saves and switches off with the screen on ("Battery empty. Saving…"),
+The low-battery guard is unchanged: at 2 % (5 % on the RG Rotate) it saves and switches off with the screen on ("Battery empty. Saving…"),
 whatever L3 says; a `SwitchOff` after it does nothing (the state is `PoweringOff`). The wake-time measurements are
 untouched: with the harness's suspend command (its own RTC alarm) every wake comes before the switch-off time and is a
 normal wake. Not covered: an RTC alarm the kernel refuses (the log says `couldn't set the RTC alarm`; the Pocket then
@@ -241,11 +241,33 @@ and are unchanged.
   light sleep for good: dark screen, CPU and radios on until the cell was empty. Now each failure doubles the wait
   before the next try (2, 4, 8, 16, then every 30 min, `Timers::deep_wait`); a new dark period starts at 2 min again.
 - `low_battery::Guard`, fed every 30 s on its own thread (`battery-guard`; the first sysfs read is the thread's too):
-  at ≤ 5 % on battery `Sleep::take_battery_warning` gives the app one warning (a notice on the shelf, the OSD level
-  pill over a pocket-core game; a dark screen gets none); at ≤ 2 % in two readings in a row (one stray reading of
+  at ≤ 5 % (RG Rotate: 10 %) on battery `Sleep::take_battery_warning` gives the app one warning (a notice on the shelf, the OSD level
+  pill over a pocket-core game; a dark screen gets none); at ≤ 2 % (RG Rotate: 5 %) in two readings in a row (one stray reading of
   the gauge is no reason) `Sleep` runs the power-off path (`shut_down_for`: "Battery empty. Saving…", the game saves
   and quits, `resume.json`, `systemctl poweroff`), from Awake or Light, or right after a suspend under way returns.
-- A reading of ≤ 2 % at 3.70 V or higher is ignored by the guard and breaks the shutdown sequence. The guard reads
+  The levels per handheld (`low_battery::limits_for`, `Device::battery_limits`): 5 % / 2 % (`HANDHELD`), and since
+  0.8.3 10 % / 5 % on the RG Rotate only (`SMALL_CELL`, 03.12.2026): at 2 % the gauge of its small cell
+  (1900 mAh) can be past the PMIC's hard cut, losing the game in memory and leaving the ext4 card unclean. The levels
+  follow plorpOS v2.0.1 (Thwonp, MIT); the code is our own. Android's player keeps `ANDROID_PLAYER`, 5 % / 2 %.
+  Switched on at or under the switch-off level without a charger, the first reading's note says "Battery empty (N%).
+  Connect the charger." (`low_battery::warning_text_at`; over a resumed pocket-core game the pill's title is "Battery
+  empty"); the switch-off follows at the second reading and its last words are `low_battery::EMPTY_OFF_TEXT` ("Battery
+  empty. Connect the charger.") instead of "Switching off…", and stay 3 s after the sync. The last look for a charger is the
+  fresh read in `Sleep::tick` right before `shut_down_for` (above); once the game is being saved the switch-off goes on.
+- A power off with a game running (`Game::quit_for_power_off`) posts Quit (pocket-core: the command FIFO; when that
+  write fails, SIGTERM, which pocket-core takes as the same Quit with the same exit save) and waits until the game's
+  process group is gone (`quit::POWER_OFF_WAIT`, longer while it writes its exit save, up to `SAVE_LIMIT`). A game still
+  there after that has not shown that its progress was written: a power off the player asked for (power menu, quick
+  settings) then stays on, says "The game didn't quit. Save it, then switch off again." and leaves the game running (no `resume.json`; Sol review #4). The low-battery guard, the heat guard and
+  the switch-off after sleeping (its state was confirmed saved before) still switch off after the wait; one of them whose
+  alert came while a refused power off of the same game was under way gets only what is left of that wait
+  (`System::quit_wait`), so the two together wait once; one that comes later (the game played on) gets the whole wait. The refusal wraps on the screen (`sleep::overlay_lines`).
+- A reading at or under the switch-off level at 3.70 V or higher is vetoed (`low_battery::Reading::vetoed`): it breaks the shutdown sequence
+  and never switches off, but it still gives the warning (03.12.2026; before, the whole reading was dropped and a
+  Pocket started near the switch-off level got no warning). A vetoed 0 % gives none: that is the gauges' known false zero.
+- Right before the guard's switch-off starts (`Sleep::tick`, also after a suspend came back) the battery is read again
+  (`low_battery::still_switch_off`): a charger plugged in since keeps the Pocket on. Android's player does the same
+  before it saves and closes. The guard reads
   the battery's `voltage_now`, then tries `voltage_avg` if needed. It accepts Linux's µV and legacy mV values.
   With no usable voltage it uses the reported percentage.
   - TrimUI Brick (AXP2202) and RG35XX Plus (AXP717) on battery, 23–24 November 2026: at ≤ 2 % the highest
@@ -311,7 +333,7 @@ amixer -c 0 -M set "${DEVICE_AUDIO_MIXER}" ${DEVICE_VOLUME}%
   Brick's own card via `POCKETUI_POWER_KEY`); there the hint bar shows `POWER Next, hold: OK`
   (`Sys::power_key_steps`). Where it is not (NextUI's Brick, logind without the inhibitor) the press still reaches
   the menu and closes it, as before; Android's power key is Android's and its handheld view has no power menu.
-  Guards (Sol review 29.11.): `MenuKey::Run` runs only while the menu is armed (a pad move or a new menu takes it
+  Guards (review 29.11.): `MenuKey::Run` runs only while the menu is armed (a pad move or a new menu takes it
   back); a release that comes before `MenuHeld` could be told is `MenuRunLate` and runs what is selected; a closed
   or newly opened menu drops an old menu press (`Sleep::power_menu_closed`); the release `pad::Mux` makes up for a
   device that went away is dropped in `app_players` (`Sleep::power_key_lost`), and the evdev reader sends none for
@@ -366,7 +388,7 @@ with its visible rows. `tests/nav_explorer.rs` walks every row in Spanish at tha
   (`short_press`, `hold`) fall back to the defaults without losing the rest of the file.
 - **Sleep after: Never** stays dark in light sleep until a button. A failed suspend that the power button asked for is
   still tried again (from 2 min, doubling, `Timers::deep_wait`), and the low-battery guard still saves and switches
-  off at 2 %.
+  off at 2 % (5 % on the RG Rotate).
 
 ### What the defaults match
 | | Short press | Hold | Long hold | Idle |

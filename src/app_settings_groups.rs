@@ -106,6 +106,10 @@ fn shown_on(opens: Opens, sticks: bool, nextui_owned: bool) -> bool {
     if matches!(opens, Opens::Brightness) && !pocket_ui::system_ctl::brightness_available() {
         return false;
     }
+    // A TV: no Home app, no Run in background (`tv_mode::TV_HIDES`).
+    if pocket_ui::tv_mode::on() && device_key(opens).is_some_and(|k| pocket_ui::tv_mode::TV_HIDES.contains(&k)) {
+        return false;
+    }
     // Cartridge mode needs a second card to put the game on (`device::has_second_card_slot`).
     if matches!(opens, Opens::Cartridge) && !pocket_ui::device::current().has_second_card_slot() {
         return false;
@@ -181,6 +185,9 @@ fn device_key(opens: Opens) -> Option<&'static str> {
         Opens::Romm => "romm",
         Opens::Time => "time",
         Opens::Kids => "kids",
+        // Not on Android (`device::ANDROID_HIDES`).
+        Opens::OnStart => "on_start",
+        Opens::Controllers => "controllers",
         Opens::Updates => "updates",
         // What only a Linux handheld has (`device::ANDROID_HIDES`).
         Opens::SleepPower => "sleep",
@@ -208,6 +215,7 @@ fn device_key(opens: Opens) -> Option<&'static str> {
         // Android's alone: its apps on a shelf (`device::hides_in`).
         Opens::AndroidGames => "android_games",
         Opens::AndroidExtras => "android_extras",
+        Opens::SaveBackup => "android_saves",
         _ => return None,
     })
 }
@@ -258,6 +266,8 @@ pub(crate) fn row_line_in(i: usize, android: bool) -> &'static str {
             Opens::About => return "Version, games, free space and battery.",
             Opens::Setup(Only::Games) => return "Where each system's games and BIOS files go.",
             Opens::Setup(Only::Extras) => return "Box art and starter pack.",
+            // Android's Storage page has Hidden games only (`storage_page::ANDROID_ROWS`): no sizes, no clean-ups.
+            Opens::Storage => return "Games you hid from your shelf, and how to bring them back.",
             // Android's quick settings have no Rumble row (Alex 29.11.2026: Quick settings stay small).
             Opens::GameRumble => return "Off: no game rumbles, even if its own Rumble is on.",
             // Android's player has no HOME + A: its Screenshot is in the pause menu's Options (device test 29.11.2026).
@@ -566,6 +576,8 @@ impl App {
             Opens::Screenshots => self.gallery_list_value(),
             // How many Android games are on the shelf: memory only (`app_android_games`).
             Opens::AndroidGames => self.android_games_list_value(),
+            // How many consoles play with another emulator than their default: the cache only (`app_emulators`).
+            Opens::Emulators => self.emulators_list_value(),
             // The level as Android said it last (`app_android_extras`); only ">" before the page was opened.
             Opens::AndroidExtras => self.android_extras_list_value(),
             #[cfg(feature = "brick")]
@@ -614,7 +626,7 @@ impl App {
             Opens::About => page(&update::brick_short(update::app_version())),
             _ => ">".to_string(),
         };
-        let max_w = room.min(values::MAX_W);
+        let max_w = values::max_w(room);
         let shown = marked(SETTINGS[i].1, value, i == sel);
         let lang = pocket_ui::i18n::current();
         // The words only are looked up and drawn (`kit::row_value`): "Shelf >" and "‹ Home ›" are no lines of the table, and asking
@@ -1190,12 +1202,12 @@ mod tests {
         let want: [(&str, &[&str]); 8] = [
             ("Connections", &["Wi-Fi", "Bluetooth", "Tailscale", "Remote access (SSH)", "Sync", "Pocket Sync", "Web companion", "PC streaming"]),
             ("Look", &["Layout", "Appearance", "Colours", "Style", "Text size", "Motion", "Game start animation", "Cozy extras", "Lived-in shelf"]),
-            ("Screen & sound", &["Brightness", "Volume", "Screen colour", "Night light", "Menu sounds", "Case sounds", "Photos of big moments"]),
+            ("Screen & sound", &["Brightness", "Volume", "Screen colour", "Night light", "Menu sounds", "Case sounds", "Photos of big moments", "Screenshots"]),
             ("Controls", &["Buttons", "Controller setup", "Test buttons", "Haptics", "Game rumble", "LEDs"]),
             // Zoom in the pause menu since 0.5.1 (too prominent in Look, under Text size; a hand walk).
             ("Playing", &["On start", "Continue where I quit", "Console boot screen", "Remind me where I was", "Screen frames", "Over the game", "Zoom in the pause menu", "Performance & fan", "RetroAchievements"]),
-            ("Games", &["Add games", "Box art & downloads", "Game check", "Systems on the shelf", "Shelf space", "Curator", "Screenshots", "From EmulationStation", "Android games", "RomM"]),
-            ("System", &["Back to EmulationStation", "Updates", "Language", "View", "Home app", "Android extras", "Sleep & power", "Cartridge mode", "Battery", "Time", "Storage", "Backup & reset", "Run in background", "Kids mode"]),
+            ("Games", &["Add games", "Box art & downloads", "Game check", "Emulators", "Systems on the shelf", "Shelf space", "Curator", "From EmulationStation", "Android games", "RomM"]),
+            ("System", &["Back to EmulationStation", "Updates", "Language", "View", "Home app", "Android extras", "Sleep & power", "Cartridge mode", "Battery", "Time", "Storage", "Save backup", "Backup & reset", "Run in background", "Kids mode"]),
             ("Help & tools", &["Manual", "Tour", "How you like to play", "First-start setup", "Tools", "Report a problem", "About"]),
         ];
         let want: Vec<(&str, Vec<&str>)> = want.iter().map(|(c, r)| (*c, r.to_vec())).collect();
@@ -1204,11 +1216,11 @@ mod tests {
         assert!(matches!(SETTINGS[settings_row("Game start animation")].1, Opens::Animations));
         assert!(matches!(SETTINGS[settings_row("Menu sounds")].1, Opens::Sounds));
         assert!(matches!(SETTINGS[settings_row("Controller setup")].1, Opens::Controllers));
-        // Android: Controls keeps Buttons, Controller setup and Game rumble (the player's, 29.11.2026), Screen & sound the levels
-        // and the sounds.
+        // Android: Controls keeps Buttons and Game rumble (the player's, 29.11.2026; Controller setup's layouts reach no Android menu
+        // or player, hidden 0.8.3), Screen & sound the levels and the sounds.
         let android = |g: usize| rows_in(g, true, false, true).iter().map(|i| SETTINGS[*i].0).collect::<Vec<_>>();
-        assert_eq!(android(category("Controls")), ["Buttons", "Controller setup", "Game rumble"]);
-        assert_eq!(android(category("Screen & sound")), ["Brightness", "Volume", "Menu sounds", "Case sounds", "Photos of big moments"]);
+        assert_eq!(android(category("Controls")), ["Buttons", "Game rumble"]);
+        assert_eq!(android(category("Screen & sound")), ["Brightness", "Volume", "Menu sounds", "Case sounds", "Photos of big moments", "Screenshots"]);
         // Controller setup's line names where pairing is, only where that row is.
         let ctl = settings_row("Controller setup");
         assert!(row_line_in(ctl, false).contains("Connections › Bluetooth"), "{}", row_line_in(ctl, false));
@@ -1269,11 +1281,9 @@ mod tests {
         ("Volume", "the media volume (`android_controls`), as the quick settings' row"),
         ("Menu sounds", "the UI sounds (AAudio)"),
         ("Case sounds", "the shelf"),
-        ("On start", "the start of the app (`on_start::decide`)"),
         ("Remind me where I was", "the shelf's Where was I"),
         ("Console boot screen", "the player: its switch from this view's settings, the BIOS from its private folder (`boot_screen`)"),
         ("Buttons", "the hints; the prompts are handed to the player"),
-        ("Controller setup", "the menus' buttons per controller (`pad::bindings`), as from the pause menu's Controls"),
         ("Game rumble", "the player: rumble in every game, handed over at the start (`android_handheld::launch_settings`, `rumble::player_games_rumble`)"),
         ("Screen frames", "the frame every game starts with (`options` globals, `GamePicture`)"),
         ("RetroAchievements", "the player scores into the shared tallies"),
@@ -1282,6 +1292,7 @@ mod tests {
         ("Box art & downloads", "box art and the starter pack"),
         ("Curator", "the shelf"),
         ("Photos of big moments", "the player's camera (`album::Camera` in android/src/player.rs) and the case's album; no Also in play there"),
+        ("Emulators", "each console's Runs on: the player or the emulator app a game starts with (`app_runs_on_android`, launcher.json, the Mobile view's Plays with)"),
         ("Screenshots", "the player's Screenshot (Options) in the app's folder, which this view's gallery reads (`POCKETUI_SCREENSHOTS`, `screenshot_name`)"),
         ("Android games", "the Android shelf (app_android_games, launcher.json's marks)"),
         ("RomM", "the shelf's RomM games and their downloads (`app_romm`, `romm_net::AndroidNet`)"),
@@ -1292,12 +1303,14 @@ mod tests {
         ("Run in background", "Android's battery optimisation (`app_android::ask_battery_exempt`, `PowerManager`)"),
         ("Updates", "Android's signed list and installer (app_update_hint)"),
         ("Pocket Sync", "Pocket-to-Pocket sync with the player's saves (pocket_sync::Layout::android, app_android::pocket_sync_layout)"),
-        ("Kids mode", "the shelf"),
         ("First-start setup", "the setup"),
         ("How you like to play", "the setup"),
         ("Tour", "the cards"),
         ("Manual", "the manual"),
         ("About", "the page"),
+        ("Report a problem", "Android's share sheet or clipboard (`app_report::android_report`, as the Mobile view)"),
+        ("Storage", "Hidden games (`storage_page::ANDROID_ROWS`): what Hide from the shelf put away comes back here"),
+        ("Save backup", "the player's saves and states into one ZIP and back (`app_save_backup`, SaveBackup.java, as the Mobile view)"),
     ];
 
     /// The class behind "First-start setup names Wi-Fi" and "Screen frame offers Glow": every row of Settings that Android's handheld
@@ -1440,6 +1453,13 @@ mod tests {
                 }
             }
         }
+        // Android's Storage page has Hidden games only (`storage_page::ANDROID_ROWS`): its line says that, no space or clean-ups
+        // (Sol review 03.12.2026: "What takes up space on this device, and what can go." promised a page Android does not have).
+        let storage = SETTINGS.iter().position(|s| matches!(s.1, Opens::Storage)).unwrap();
+        assert_eq!(pocket_ui::storage_page::ANDROID_ROWS, [pocket_ui::storage_page::Row::Hidden]);
+        let line = row_line_in(storage, true);
+        assert!(line.contains("hid") && !line.contains("space"), "{line}");
+        assert!(row_line_in(storage, false).contains("SD card"), "Linux's Storage counts the card");
         let first = SETTINGS.iter().position(|s| matches!(s.1, Opens::FirstStart)).unwrap();
         assert!(row_line_in(first, false).contains("Wi-Fi"), "Linux's setup has the Wi-Fi step");
     }

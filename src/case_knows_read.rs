@@ -48,7 +48,7 @@ pub fn save_places(system: &str, rom: &Path) -> Vec<PathBuf> {
         out.push(directory.join(format!("{stem}.srm")));
     }
     // Android's handheld view: `<player>/states/<key>/<stem>` has its battery save in `<player>/saves/<key>/`.
-    let base = crate::slots::base(system, stem);
+    let base = crate::slots::base_at(system, rom);
     if let (Some(key), Some(states)) = (base.parent(), base.parent().and_then(Path::parent)) {
         if states.file_name().is_some_and(|n| n == "states") {
             if let (Some(player), Some(key)) = (states.parent(), key.file_name()) {

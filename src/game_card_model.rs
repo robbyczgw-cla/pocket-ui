@@ -149,6 +149,9 @@ pub struct CardData {
     pub port_update: bool,
     /// An Android game (Android's handheld view): its app starts it, so the card has no "This game" (START does nothing).
     pub app_game: bool,
+    /// The game's console has a console page (`consoles::for_system`): X More offers "Console", the way to it from every look,
+    /// the Cabinet too (it has no console to select, Alex 02.12.2026).
+    pub console_page: bool,
     /// Opened by X on Just Play: why this game ("Not played for 3 months · you like platformers"); Right picks again.
     pub surprise: Option<String>,
     /// The game's pictures come from the libretro collection: the status picker offers "Wrong pictures? Look up
@@ -265,8 +268,8 @@ impl CardSaves {
         if !handheld {
             crate::hostsys::find(system).filter(|h| h.no_states.is_none())?;
         }
-        let stem = rom.file_stem()?.to_str()?;
-        let base = crate::slots::base_for_core(system, stem, core);
+        rom.file_stem()?.to_str()?;
+        let base = crate::slots::base_for_core_at(system, rom, core);
         let times: Vec<Option<std::time::SystemTime>> = (0..crate::slots::SLOTS).map(|i| crate::slots::saved_at(&base, i)).collect();
         let newest = times.iter().flatten().max().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs());
         Some(CardSaves { system: system.to_string(), stripe, filled: times.iter().map(Option::is_some).collect(), newest })
@@ -295,8 +298,10 @@ pub enum RowKind {
     Manual,
     /// "Into the crate": Shelf space's, while the game is on the shelf (`app_crate`), before Delete.
     Crate,
-    /// "Setting up Dolphin": Android, a GameCube or Wii game that plays in the Dolphin app (`rescue::DialogKind::Dolphin`).
-    Dolphin,
+    /// "Setting up Dolphin" (NetherSX2, DuckStation, Azahar): Android, a game that plays in that app
+    /// (`rescue::DialogKind::AppSetup`). The app's key (`rescue::SetupApp::key`): this module is also built for Android's
+    /// player library, which has no `rescue`.
+    AppSetup(&'static str),
     /// "Choose cover…": Android's handheld view, Android's photo picker for the game's own cover (`app_cover_pick`).
     ChooseCover,
     /// "Reset to automatic": a game with a chosen cover, the usual one again (`app_cover_pick`).

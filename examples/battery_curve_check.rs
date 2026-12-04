@@ -56,7 +56,8 @@ fn main() {
         curve.learn(History::load(std::path::Path::new(file)).samples());
     }
     println!("curve: {}", if curve.usable(50).is_some() { "learned" } else { "too little to use" });
-    let floor = pocket_ui::low_battery::CRITICAL_AT;
+    // The switch-off of the handheld named by POCKETUI_DEVICE (e.g. `rgrotate`: 5 %), else the usual 2 %.
+    let floor = pocket_ui::low_battery::limits().critical;
     let h = History::load(std::path::Path::new(test));
     let s = h.samples();
     let mut i = 0;

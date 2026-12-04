@@ -75,8 +75,6 @@ The emulator choice couldn't be saved on the card. Nothing was changed.	Impossib
 Wireless pads and headphones. Connected headphones take all audio and hand it back to the speaker on disconnect.	Controller e cuffie. Le cuffie collegate ricevono l'audio di giochi e menu; torna all'altoparlante quando si scollegano.
 
 # Settings walk 06.11.: the leave dialog on the Brick's own card
-Restart pocket-ui?	Riavviare pocket-ui?
-Restarts pocket-ui in seconds. Your games, saves and settings stay untouched.	Riparte solo pocket-ui, in pochi secondi. I tuoi giochi, i save e le impostazioni restano come sono.
 User	Utente
 (unchanged)	(invariato)
 CPU speed limits for games and menus.	Quanto veloce può girare il processore, nei giochi e nei menu.

@@ -13,7 +13,7 @@ What you see on the shelf before even opening the page depends on your layout:
 |---|---|
 | **Split** | Shows maker, year and generation under the console name, followed by **Released**, **Ended**, **Sold**, **Inside**, **Your games** (count and last played) and **Runs on** (the active emulator). Missing facts are skipped cleanly; systems without hardware specs (like PC Engine CD) still show Your games and Runs on. On tight screens, lower-priority rows drop first. |
 | **Shelf** | Shows maker, year and generation right after the game count on the pulled-out label. |
-| **Cabinet** | Systems are shelf rows rather than selectable items, so X on a game opens its card. |
+| **Cabinet** | Systems are shelf rows rather than selectable items, so X on a game opens its card; there **X More** › **Console page** opens the console page. |
 
 Inside the console page, top to bottom:
 
@@ -28,10 +28,10 @@ Inside the console page, top to bottom:
 | Button | On the console page |
 |---|---|
 | A | Open that console's games list. |
-| B | Return to Home (or to the previous console if you jumped here via [Credits & links](#credits--links)). |
+| B | Return to Home (or to the previous console if you jumped here via [Credits & links](#credits--links), or to the game's box if you came from **More** › **Console page**). |
 | X | Open [Credits & links](#credits--links): creators, chips and console family. |
-| Y | View the full source list for every fact on the page. Press B or Y to return. |
-| START | Pick which emulator runs this console: [Runs on](options.md#runs-on). |
+| Y | View the full source list for every fact on the page (or tap the line of sources over the hint bar). Press B or Y to return. With Credits the hint bar has no room for Y; it still works. |
+| START | Pick which emulator runs this console: [Runs on](options.md#runs-on). The hint bar always shows **START Runs on**. Every console's emulator is also in Settings › Games › [Emulators](settings-playing.md#emulators). |
 | Up / Down, L1 / R1 | Scroll when the page is taller than the screen. |
 
 On touchscreens: tap any hint at the bottom, or swipe up and down to scroll.

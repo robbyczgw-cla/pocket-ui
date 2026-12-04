@@ -421,13 +421,9 @@ impl App {
         );
     }
 
-    /// A on the notice: gone, and the Updates page is up (B from there goes back through Settings to the shelf). In
-    /// Android's handheld view, which has no such page, A hands the offered APK to Android's installer instead.
+    /// A on the notice: gone, and the Updates page is up (B from there goes back through Settings to the shelf). Android's
+    /// handheld view never comes here: its card leaves A to the shelf (`close_notice_pad`, walk 03.12.2026).
     pub(crate) fn open_updates_from_notice(&mut self) {
-        if ANDROID_APK {
-            self.android_install(Instant::now());
-            return;
-        }
         self.settings_page = Some(self.open_updates());
     }
 

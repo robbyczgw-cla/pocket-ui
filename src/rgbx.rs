@@ -32,6 +32,33 @@ pub fn canvas_to_rgbx(src: &[u32], width: usize, dst: &mut [MaybeUninit<u32>], s
     }
 }
 
+/// The canvas (`src`, `size`) in the middle of a larger buffer (`frame`, rows `stride` apart), its top-left at `at`: a TV's
+/// safe area (`tv_mode`). The margin around it is the canvas's own edge drawn out (each row's first and last pixel to the
+/// sides, the first and last row up and down), so a page's background reaches the TV's edge without a frame of its own.
+/// Nothing is written outside `frame`; a canvas that doesn't fit at `at` is cut.
+pub fn canvas_to_rgbx_at(src: &[u32], size: (usize, usize), dst: &mut [MaybeUninit<u32>], stride: usize, frame: (usize, usize), at: (usize, usize)) {
+    let ((w, h), (fw, fh)) = (size, frame);
+    if w == 0 || h == 0 || stride == 0 || fw > stride || src.len() < w * h {
+        return;
+    }
+    let (x0, y0) = (at.0.min(fw), at.1.min(fh));
+    let columns = w.min(fw - x0);
+    let row = |y: usize, s: &[u32], dst: &mut [MaybeUninit<u32>]| {
+        let Some(d) = dst.get_mut(y * stride..y * stride + fw) else { return };
+        let (left, rest) = d.split_at_mut(x0);
+        let (middle, right) = rest.split_at_mut(columns);
+        row_to_rgbx(&s[..columns], middle);
+        let (l, r) = (to_rgbx(s[0]), to_rgbx(s[w - 1]));
+        left.iter_mut().for_each(|p| *p = MaybeUninit::new(l));
+        right.iter_mut().for_each(|p| *p = MaybeUninit::new(r));
+    };
+    for y in 0..fh {
+        // Above the canvas its first row, below it its last.
+        let sy = y.saturating_sub(y0).min(h - 1);
+        row(y, &src[sy * w..sy * w + w], dst);
+    }
+}
+
 /// The canvas of a surface, kept from frame to frame: made once per size, never cleared (the page paints all of it, as on
 /// every other target). softbuffer's Android backend made a new zeroed one every frame.
 #[derive(Default)]
@@ -136,5 +163,43 @@ mod tests {
         let mut dst = [MaybeUninit::new(0u32); 3];
         canvas_to_rgbx(&src, 4, &mut dst, 2);
         assert_eq!(unsafe { dst[2].assume_init() }, to_rgbx(1));
+    }
+}
+
+/// A page of `viewport`'s width placed at the viewport of a `size` frame, `margin` around it: Android's Mobile view fills only
+/// the margin and copies the page's rows once (its canvas is kept between frames, so every pixel is written).
+pub fn place(canvas: &mut [u32], size: (u32, u32), (left, top, w, h): (u32, u32, u32, u32), rows: &[u32], margin: u32) {
+    let (width, height) = (size.0 as usize, size.1 as usize);
+    let (left, top, w, h) = (left as usize, top as usize, w as usize, h as usize);
+    for (y, line) in canvas.chunks_exact_mut(width).take(height).enumerate() {
+        let inside = y >= top && y < top + h && left + w <= width;
+        let Some(src) = inside.then(|| rows.get((y - top) * w..(y - top + 1) * w)).flatten() else {
+            line.fill(margin);
+            continue;
+        };
+        line[..left].fill(margin);
+        line[left..left + w].copy_from_slice(src);
+        line[left + w..].fill(margin);
+    }
+}
+
+#[cfg(test)]
+mod place_tests {
+    /// The Mobile view's frame: the page at the viewport, the margin around it, nothing of an earlier frame left over
+    /// (the canvas is kept between frames now, not a fresh zeroed one).
+    #[test]
+    fn the_page_lands_at_the_viewport_and_the_margin_covers_the_rest() {
+        let (size, viewport) = ((6, 5), (1, 2, 3, 2));
+        let rows: Vec<u32> = (1..=6).collect();
+        let mut canvas = vec![0xdead; 30];
+        super::place(&mut canvas, size, viewport, &rows, 7);
+        let want = [
+            7, 7, 7, 7, 7, 7, //
+            7, 7, 7, 7, 7, 7, //
+            7, 1, 2, 3, 7, 7, //
+            7, 4, 5, 6, 7, 7, //
+            7, 7, 7, 7, 7, 7,
+        ];
+        assert_eq!(canvas, want);
     }
 }

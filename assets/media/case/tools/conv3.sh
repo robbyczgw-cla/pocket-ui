@@ -1,7 +1,8 @@
 #!/bin/bash
 # conv3.sh <kind> <part>: three PixelLab conversions (default, strength 150, strength 250 + fixer), at most 2 at once.
 cd "$(dirname "$0")/.."
-V=~/pocket-review/scratch/cases-ref/venv/bin/python; P=tools/pixellab_i2p.py
+V=${PY:-python3};  # PY: a Python with Pillow
+P=tools/pixellab_i2p.py
 k=$1; p=$2
 read W H < <(python3 -c "import json;print(*json.load(open('specs.json'))['$k']['$p']['size'])")
 mkdir -p raw/$k

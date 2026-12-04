@@ -1,5 +1,8 @@
 # Storage
 
+On pocket-ui for Android, Settings → System → **Storage** has one row, **Hidden games**: the games you hid, to bring
+back. The rest of this page is about pocket-ui OS and the TrimUI Brick.
+
 Settings → System → **Storage** gives you a single breakdown of everything on your SD card and how much room it takes.
 Sizes calculate in the background whenever you open the page ("Counting…" on your first visit; after that, cached numbers
 appear immediately with a quiet "Updating…" beside the title while fresh totals load, catching anything copied over File
@@ -14,7 +17,7 @@ what pressing A does.
 | **Earlier states** | Automatic snapshots kept by [Earlier](pause-menu-saves.md#earlier) (part of Save states; capped at 1 GB total and 100 MB per game, oldest dropped first) | nothing (cleaned up with Save states) |
 | **Saves** | In-game saves and virtual memory cards | nothing (never deleted here) |
 | **Older saves** | Automatic copies of older in-game saves (up to 64 MB total, 10 per game; oldest dropped first) | nothing (restore from a game's card → More → **Older saves**, [details below](#older-saves)) |
-| **Screenshots** | Screenshots taken with HOME + A | nothing (delete in [Settings → Games → Screenshots](playing.md#looking-at-your-screenshots) or from your PC) |
+| **Screenshots** | Screenshots taken with HOME + A | nothing (delete in [Settings → Screen & sound → Screenshots](playing.md#looking-at-your-screenshots) or from your PC) |
 | **Box art and pictures** | Downloaded box art, screenshots and title screens | clears the cache |
 | **Logs** | pocket-ui log files | clears logs from earlier boots |
 | **Backups** | Contents of the backup folder | clears older pocket-ui settings backups |

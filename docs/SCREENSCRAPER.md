@@ -57,9 +57,59 @@ token), never logged or put on a command line. `forget_login` signs out; the pic
   only (`Client::game_by_name`): a romset zip's CRC and size are the packer's, and a wrong one only makes a miss. Not asked:
   a name that isn't a set's (`Street Fighter II (World).zip`), a BIOS (`neogeo.zip`), and once the FBNeo list is on the
   card a set it doesn't have (`arcade_names::worth_asking`). Their index line has `crc` 0 and the file's size.
-- **Left out** (no request, counted as `no_checksum`): systems without a No-Intro list in `rom_id` (discs: PlayStation's
-  serial is no checksum the API takes), rar, a zip of several games, files over `rom_id::MAX_HASH`, systems
-  ScreenScraper has no id for (`system_id`, the same numbers as ROCKNIX's EmulationStation scraper).
+- **Discs** (`disc::is_disc`: PlayStation 1/2, PSP, Saturn, Sega CD, Dreamcast, GameCube, Wii, PC Engine CD, Neo Geo
+  CD, 3DO, CD32, CD-i, Xbox): see [Discs](#discs) below; no checksum.
+- **Left out** (no request, counted as `no_checksum`): cartridge systems without a No-Intro list in `rom_id`, rar, a zip
+  of several games, files over `rom_id::MAX_HASH`, systems ScreenScraper has no id for (`system_id`, the same numbers
+  as ROCKNIX's EmulationStation scraper, with pocket-ui's aliases `gc`, `ps1`, `megacdjp`, `neogeocd`, `turbografxcd`,
+  `tg-cd`), a disc whose file can't be read now.
+
+## Discs
+
+A disc image is gigabytes, and a CHD's, CSO's or RVZ's checksum is the packer's, never Redump's: discs are asked for by
+what they say of themselves and by their name (`src/screenscraper_disc.rs`), `romtype=iso`, never with `crc`.
+
+- **The serial** (`disc_serial::serial_for`, read by the identify thread into `<data>/identify/discs.tsv`, or here when
+  that has no line yet): PlayStation 1/2 `SYSTEM.CNF` (`SLUS-20946`), PSP `UMD_DATA.BIN` or a `.pbp`'s `DISC_ID`
+  (`ULUS-10041`), Saturn sector 0 at 0x20 (`MK-81009`), Sega CD at 0x183 (`T-93175`), Dreamcast `IP.BIN` at 0x40 on
+  track 3 (`T-8101N`), GameCube/Wii the disc id (`GALE01`). Formats (`disc_image`, a few KB each, never the whole
+  image): `.iso`/`.bin`/`.img`/`.gcm`, `.cue` (its first data track, past audio tracks, at its `INDEX 01`), `.gdi`
+  (track 3), `.m3u`, `.chd` v5 (`chd.rs`: deflate, LZMA and huff hunks, chdman's defaults, CD and DVD; zstd and FLAC hunks and parent
+  images are not read; nothing past its first 256 MB is read, every hunk must unpack to its full size), `.cso` (CISO v1), `.pbp`, `.rvz`/`.wia` (the disc header at 0x58), `.wbfs`, GameCube `.ciso`,
+  `.gcz`. Not read (asked by name): `.cdi`, `.zso`, a disc with no serial (PC Engine CD, Neo Geo CD, 3DO, …).
+- **The questions** (`disc::steps`), one `jeuInfos` each, the next only when the one before brought nothing sure:
+  `serialnum` alone (dashed as Redump writes it; no `romnom`, so its answer can't be a guess by a name); then, for a raw image only, the data file's
+  `romnom` with its `romtaille` (a container's size is no disc's; never for a track named by its place, `track03.bin`);
+  then `romnom` alone, the Redump list's name with the data file's extension when the serial gave one (and is still the
+  file's), else the file's name. The first is booked as the day's game, the rest as requests of it. A name question
+  the day has no misses to spare for ends the chain without noting the disc: it is asked again on a later day.
+- **Only a sure answer is kept** (`disc::judge`): never `notgame` (text or boolean) or a "ZZZ(notgame)" name, never an
+  answer without the system asked by; then `rom.romserial` is the disc's serial (a GameCube/Wii id also as the game-code
+  part of Redump's `DL-DOL-GALE-USA`); an answer with another serial is never the disc, whatever its name. The answer
+  to the serial question without a `romserial` (ScreenScraper's usual one, see below) is sure unless its ROM's regions
+  contradict the serial's (`serial_region`: `SCUS` us, `SLES` eu, `SLPS` jp, a GameCube/Wii id's fourth letter) or the
+  Redump name for the serial is none of `jeu.noms`. Without a serial in the answer otherwise: its ROM is the very file (same `romfilename` and `romsize`, the name-and-size question), or one
+  of `jeu.noms` is exactly the disc's title (the Redump name, else the file name cleaned; compared as
+  `library::display_name` + `covers::normalize` without a leading "the"; `title_matches`), never for a demo, beta,
+  prototype, sample or kiosk disc. Anything else is noted as not known (`Entry::Missing`) with nothing saved: no
+  picture, no facts. The shelf keeps the painted spine. A disc found by its name has its pictures' misses guarded like
+  a guess's.
+- **Its index line** has the serial's CRC-32 (0 without one) and the data file's size: a disc whose serial is read
+  later, or a changed file, is asked again.
+- **Unknown games**: a disc without a serial is a guess like an arcade set (`ARCADE_MISSES`, `ARCADE_HOLD`,
+  `misses_to_spare`); a disc with one asks its serial like a cartridge its checksum, and its name questions only while
+  `misses_to_spare`.
+- **Order** (`prioritize_recognized`): recognised cartridges, discs with a serial, the rest, arcade sets last.
+- **Labels**: a disc's face (`support-2D`) is what `real_label` draws first; its `support-texture` is fetched only when
+  it has no face.
+- **Correcting a match**: "Look up again" on the card (`app_identify::look_up_again`) also calls
+  `screenscraper::forget_all` (the index line, spine, back, box texture, labels, logo, facts) and starts a run.
+- **Live probe** (03.12.2026, the developer id as a guest, 10 requests, header-only test discs named by their serial;
+  answers in `testdata/screenscraper/jeuInfos-disc-*.json`): `serialnum` finds the game (`SCUS-94163` Final Fantasy
+  VII, `SCUS-97328` Gran Turismo 4, `GALE01` Melee), also without any `romnom`, and answers with the ROM of the
+  serial's region ("Final Fantasy VII (USA).m3u"); `rom.romserial` and every `roms[].romserial` are empty, so the serial
+  can't be checked against the answer. The same files asked by name (with or without `romtaille`) were 404 (not counted
+  as unknown games that day: `requestskotoday` stayed 0).
 - **The pictures** come from `mediaJeu.php` by `jeuid`, `systemeid` and `media=<type>(<region>)`, as PNG
   (`outputformat=png`) and at most `Face::max_edge` pixels on a side (`maxwidth`, `maxheight`: 1024 for box faces and labels,
   2048 for textures, 640 for screenshots). A file is kept only when its PNG header is one pocket-ui decodes
@@ -261,7 +311,8 @@ Settings → Games → **Box art & downloads** ([docs/user/extras.md](user/extra
 `examples/screenscraper_live.rs` runs the real job (`run_until`) from a host build against the real server (an x86-64
 build for an x86-64 machine: the copy comes back to `<wt>/target/air/`). The id is read
 at run time from `~/.config/screenscraper-dev` (never built in, never printed); `--record <dir>` keeps every answer with
-the ids and `commandRequested` cut out.
+the ids and `commandRequested` cut out; `--max-requests <n>` is a hard budget (past it nothing more is sent, also no
+picture).
 
 ```sh
 tools/air-build.sh -f gate/examples/screenscraper_live <wt> build --profile gate --example screenscraper_live
@@ -383,8 +434,7 @@ in the review folder (26.11.2026: 17 of 17 well-known SNES, GBA, N64, PS1 and PS
 
 ## Still open
 
-- Discs (PlayStation, Saturn, …) have no checksum the API takes (`identity`): a look-up by `serialnum` (PlayStation's
-  serial from `rom_id`) or by `romnom` + `romtaille` comes after 0.8.
+- Discs: a live probe of `serialnum` per system (see [Discs](#discs)); CHD hunks in zstd/FLAC/huff, `.cdi`, `.zso`.
 - `box-texture` (the whole box unfolded) is not fetched until something reads it.
 - Signing in from the phone (QR code, the web companion): after 0.8; 0.8 signs in with the on-screen keyboard.
 - Parallel downloads for accounts with more than one `maxthreads`.

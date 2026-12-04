@@ -2671,13 +2671,30 @@ fn restore_battery_inner(
     Ok(Restored { before_id, parked_auto: parked_count })
 }
 
-// --- Non-coalescing background capture worker + tmpfs exit spool ---------------------------------
+// --- Non-coalescing background capture worker + exit spool on the card ----------------------------
 
-/// Tmpfs / `TMPDIR` spool directory for handing off pending captures from `pocket-core` to
-/// `pocket-ui` without blocking exit on FAT32 `sync` mounts (Brick measured ~48–70 ms per version).
-/// Uses `std::env::temp_dir()` so Android's app-private `TMPDIR` and isolated test `TMPDIR` work.
+/// The spool of versions before 0.8.3: tmpfs / `TMPDIR`. A power cut before `pocket-ui`'s drain lost what was in it, so
+/// `pocket-core` now spools to [`spool_dir`] on the card; this one is still drained, so nothing an older one left is lost.
 pub fn default_spool_dir() -> PathBuf {
     std::env::temp_dir().join("pocket-ui-save-history-spool")
+}
+
+/// Where `pocket-core` hands off pending captures to `pocket-ui` on exit: a hidden folder in the history root, on the
+/// same card, written with `fsutil::write_atomic` (synced, renamed, folder synced), so a power cut or an empty battery
+/// before the drain keeps them (review 03.12.: the spool was in /tmp, unsynced). Costs one small synced write per pending
+/// capture at exit, only when a capture was still pending.
+pub fn spool_dir(history_root: &Path) -> PathBuf {
+    history_root.join(".spool")
+}
+
+/// Every spool `pocket-ui` drains: the one on the card of [`default_root`], and the older /tmp one.
+pub fn spool_dirs() -> Vec<PathBuf> {
+    vec![spool_dir(&default_root()), default_spool_dir()]
+}
+
+/// Drains every spool of [`spool_dirs`]; the number of jobs processed.
+pub fn drain_spools() -> usize {
+    spool_dirs().iter().map(|d| drain_spool(d)).sum()
 }
 
 #[derive(Clone, Debug)]
@@ -2755,17 +2772,53 @@ fn decode_spool_job(bytes: &[u8]) -> Option<CaptureJob> {
     })
 }
 
+/// Tests: one spool job, written and synced on its own.
+#[cfg(test)]
 fn write_spool_job(spool_dir: &Path, seq: usize, job: &CaptureJob) -> io::Result<()> {
-    fs::create_dir_all(spool_dir)?;
+    write_spool_job_unsynced(spool_dir, seq, job)?;
+    sync_spool(spool_dir)
+}
+
+/// One spool job, whole or absent (temporary file and rename, `fsutil::replace_file`), not yet synced: the exit writes all
+/// of its jobs first and syncs once after (`sync_spool`), so Quit doesn't wait for the card once per job.
+fn write_spool_job_unsynced(spool_dir: &Path, seq: usize, job: &CaptureJob) -> io::Result<()> {
     let payload = encode_spool_job(job)?;
     let pid = std::process::id();
     let name = format!("{:016}-{pid}-{seq}.spool", job.now);
-    let tmp = spool_dir.join(format!(".{name}.tmp"));
-    let dst = spool_dir.join(&name);
-    fs::write(&tmp, &payload)?;
-    fs::rename(&tmp, &dst)?;
+    crate::fsutil::replace_file(&spool_dir.join(&name), &payload)
+}
+
+/// Everything written to the spool's file system is on the card: one `syncfs` for all the jobs of an exit.
+fn sync_spool(spool_dir: &Path) -> io::Result<()> {
+    #[cfg(test)]
+    SPOOL_SYNCS.with(|n| n.set(n.get() + 1));
+    #[cfg(test)]
+    if SPOOL_SYNC_FAILS.get() {
+        return Err(io::Error::from_raw_os_error(libc::EIO));
+    }
+    let f = fs::File::open(spool_dir)?;
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        // SAFETY: the descriptor is open for the length of the call.
+        if unsafe { libc::syncfs(std::os::fd::AsRawFd::as_raw_fd(&f)) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    f.sync_all()?;
     Ok(())
 }
+
+#[cfg(test)]
+thread_local! {
+    /// Tests: how many times this thread synced a spool.
+    static SPOOL_SYNCS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Tests: a spool sync on this thread fails (EIO).
+    static SPOOL_SYNC_FAILS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Names the spool jobs of this process apart (an exit can spool twice: before Fast Switch's hand-over and in `Drop`).
+static SPOOL_SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 /// Drain any jobs handed off to `spool_dir` by an exiting `pocket-core` process.
 /// Returns the number of spooled jobs processed.
@@ -2780,6 +2833,10 @@ pub fn drain_spool(spool_dir: &Path) -> usize {
             if e.file_type().is_ok_and(|t| t.is_file()) && s.ends_with(".spool") && !s.starts_with('.') {
                 Some(p)
             } else {
+                // A spool write a power cut stopped (`write_atomic`'s temporary file): gone after a day.
+                if s.ends_with(".tmp") && e.metadata().ok().and_then(|m| m.modified().ok()).and_then(|t| SystemTime::now().duration_since(t).ok()).is_some_and(|age| age > Duration::from_secs(24 * 3600)) {
+                    let _ = fs::remove_file(&p);
+                }
                 None
             }
         })
@@ -2840,15 +2897,17 @@ pub fn drain_spool(spool_dir: &Path) -> usize {
     processed
 }
 
-/// Drain [`default_spool_dir`] on a detached background thread so `pocket-ui` startup and the
+/// Drain [`spool_dirs`] on a detached background thread so `pocket-ui` startup and the
 /// post-game shelf return never wait on SD-card I/O.
 pub fn drain_spool_in_background() -> Option<std::thread::JoinHandle<()>> {
-    let dir = default_spool_dir();
-    if !dir.exists() {
+    let dirs: Vec<PathBuf> = spool_dirs().into_iter().filter(|d| d.exists()).collect();
+    if dirs.is_empty() {
         return None;
     }
     std::thread::Builder::new().name("save-history-drain".into()).spawn(move || {
-        let _ = drain_spool(&dir);
+        for dir in dirs {
+            let _ = drain_spool(&dir);
+        }
     }).ok()
 }
 
@@ -2874,13 +2933,18 @@ impl WorkerShared {
 /// **never coalesced** (so a pre-session `BeforeOverwrite` snapshot is never overwritten by a
 /// later periodic snapshot) and history failures never block or fail active SRAM writes.
 ///
-/// When configured with a `spool_dir` (in production `pocket-core`), `Drop` never blocks the exit
-/// path waiting for slow FAT32 `sync` I/O: any pending or in-flight jobs are spooled to tmpfs
-/// (`< 1 ms`) and drained asynchronously by `pocket-ui` after `pocket-core` exits.
+/// When configured with a `spool_dir` (in production `pocket-core`, [`spool_dir`] on the card), `Drop`
+/// never waits for a capture itself: any pending or in-flight jobs are written to the spool (a small
+/// file each, one sync for all, only when one is pending) and drained asynchronously by `pocket-ui`
+/// after `pocket-core` exits.
 pub struct HistoryWorker {
     shared: Arc<WorkerShared>,
     thread: Option<JoinHandle<()>>,
     spool_dir: Option<PathBuf>,
+    /// Where a job goes when the spool on the card refuses it (full, read-only): the older tmpfs spool, still drained.
+    fallback_spool: PathBuf,
+    /// Jobs written to `spool_dir` and not synced yet, with their numbers (`sync_pending_spool`).
+    spool_unsynced: Vec<(usize, CaptureJob)>,
 }
 
 impl HistoryWorker {
@@ -2895,7 +2959,7 @@ impl HistoryWorker {
             .name("save-history".into())
             .spawn(move || history_worker_loop(&s))
             .ok();
-        HistoryWorker { shared, thread, spool_dir }
+        HistoryWorker { shared, thread, spool_dir, fallback_spool: default_spool_dir(), spool_unsynced: Vec::new() }
     }
 
     /// Enqueue a capture job; returns immediately without waiting for disk I/O.
@@ -2928,10 +2992,15 @@ impl HistoryWorker {
         }
     }
 
-    /// Hand off any queued or in-flight jobs to the configured tmpfs spool right away without
+    /// Hand off any queued or in-flight jobs to the configured spool (`spool_dir`) right away without
     /// waiting for SD-card I/O (called before Fast Switch announces handoff and on `Drop`).
+    ///
+    /// The jobs are written whole but not synced here: the one sync of the exit comes in `Drop` (`sync_pending_spool`). A
+    /// job the card refuses goes to the tmpfs spool instead. pocket-core calls this after Fast Switch's announcement (the
+    /// Brick's card is mounted `sync`: even these writes wait for it); a job the next game's drain misses waits for the
+    /// following drain.
     pub fn flush_to_spool(&mut self) {
-        let Some(spool) = self.spool_dir.as_deref() else { return };
+        let Some(spool) = self.spool_dir.clone() else { return };
         let pending = {
             let mut st = self.shared.lock();
             let mut jobs: Vec<CaptureJob> = Vec::new();
@@ -2941,9 +3010,35 @@ impl HistoryWorker {
             jobs.extend(st.jobs.drain(..));
             jobs
         };
-        for (i, job) in pending.iter().enumerate() {
-            if let Err(e) = write_spool_job(spool, i, job) {
-                eprintln!("save_history: spool handoff failed: {e}");
+        for job in &pending {
+            let seq = SPOOL_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            match write_spool_job_unsynced(&spool, seq, job) {
+                Ok(()) => self.spool_unsynced.push((seq, job.clone())),
+                Err(e) => {
+                    eprintln!("save_history: spool on the card refused a job ({e}); into {} instead", self.fallback_spool.display());
+                    if let Err(e) = write_spool_job_unsynced(&self.fallback_spool, seq, job) {
+                        eprintln!("save_history: spool handoff failed: {e}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// The one sync of the jobs `flush_to_spool` wrote to the card, if any. When the card answers it with an error, the
+    /// same jobs go to the tmpfs spool too, under the same names: a job drained from both is captured once (`capture`
+    /// keeps one version per content).
+    fn sync_pending_spool(&mut self) {
+        let Some(spool) = self.spool_dir.clone() else { return };
+        let jobs = std::mem::take(&mut self.spool_unsynced);
+        if jobs.is_empty() {
+            return;
+        }
+        if let Err(e) = sync_spool(&spool) {
+            eprintln!("save_history: spool sync failed ({e}); the jobs into {} too", self.fallback_spool.display());
+            for (seq, job) in &jobs {
+                if let Err(e) = write_spool_job_unsynced(&self.fallback_spool, *seq, job) {
+                    eprintln!("save_history: spool handoff failed: {e}");
+                }
             }
         }
     }
@@ -2957,6 +3052,7 @@ impl Drop for HistoryWorker {
                 st.quit = true;
             }
             self.flush_to_spool();
+            self.sync_pending_spool();
             self.shared.changed.notify_all();
             // Detach without joining if anything is still busy (the exiting process terminates it;
             // atomic writes in history never touch active saves).
@@ -3988,6 +4084,106 @@ mod tests {
             let _ = drain_spool(&spool);
         }
         assert_eq!(list_entries(&hist, &roms, &sram).len(), 2);
+    }
+
+    /// pocket-core's exit hands a pending capture (the save from before the session) to a spool on the card, beside the
+    /// older saves, written whole; pocket-ui's drain finds it there, and still finds one an older version left in /tmp.
+    /// Before, the spool was in /tmp (RAM) and unsynced, so a power cut before the drain lost it (review 03.12., Neon); the
+    /// spool test passed its own folder and never asked where pocket-core puts it.
+    #[test]
+    fn the_exit_spool_is_on_the_card_beside_the_history_and_drained_from_there() {
+        let d = TestDir::new("hist-spool-card");
+        let (hist, roms) = (d.join("roms/backup/pocket-ui-history"), d.join("roms"));
+        let spool = spool_dir(&hist);
+        assert!(spool.starts_with(&hist), "{spool:?}");
+        let sram = roms.join("gba/Zelda.srm");
+        let job = CaptureJob {
+            history_root: hist.clone(),
+            save_root: roms.clone(),
+            sram_path: sram.clone(),
+            sram_bytes: b"ZELDA-V1".to_vec(),
+            rtc_path: None,
+            rtc_bytes: None,
+            reason: Reason::BeforeOverwrite,
+            now: 1234,
+            limits: test_limits(),
+        };
+        // A worker whose thread hasn't got to the job: it is still queued, as at a quick exit while the card is slow.
+        let shared = Arc::new(WorkerShared { state: Mutex::new(WorkerState::default()), changed: Condvar::new() });
+        shared.lock().jobs.push_back(job);
+        let mut w = HistoryWorker { shared, thread: None, spool_dir: Some(spool.clone()), fallback_spool: d.join("tmpfs"), spool_unsynced: Vec::new() };
+        w.flush_to_spool();
+        let names: Vec<String> = fs::read_dir(&spool).unwrap().flatten().map(|e| e.file_name().into_string().unwrap()).collect();
+        assert_eq!(names.len(), 1, "{names:?}");
+        assert!(names[0].ends_with(".spool") && !names[0].starts_with('.'), "whole, under its own name: {names:?}");
+        drop(w);
+        assert_eq!(drain_spool(&spool), 1);
+        assert_eq!(list_entries(&hist, &roms, &sram).len(), 1);
+        assert_eq!(fs::read_dir(&spool).unwrap().count(), 0, "drained");
+        // The history's own listings don't see the spool folder.
+        assert_eq!(list_entries(&hist, &roms, &sram).len(), 1);
+        assert!(spool_dirs().contains(&default_spool_dir()), "the older /tmp spool is still drained");
+        assert!(spool_dirs().contains(&spool_dir(&default_root())));
+    }
+
+    /// Quit stays quick: every pending job of an exit is written first and the card is synced once, in `Drop` (after Fast
+    /// Switch's hand-over), not once per job before it. A spool on the card that refuses a job (full, read-only) sends it to
+    /// the tmpfs spool instead of dropping it (review 03.12., Sol on the first fix: the job was lost).
+    #[test]
+    fn the_exit_spools_every_job_with_one_sync_and_falls_back_to_tmpfs() {
+        let d = TestDir::new("hist-spool-once");
+        let (hist, roms) = (d.join("roms/backup/pocket-ui-history"), d.join("roms"));
+        let job = |name: &str, now: u64| CaptureJob {
+            history_root: hist.clone(),
+            save_root: roms.clone(),
+            sram_path: roms.join(format!("gba/{name}.srm")),
+            sram_bytes: name.as_bytes().to_vec(),
+            rtc_path: None,
+            rtc_bytes: None,
+            reason: Reason::BeforeOverwrite,
+            now,
+            limits: test_limits(),
+        };
+        let worker = |spool: &Path, jobs: Vec<CaptureJob>| {
+            let shared = Arc::new(WorkerShared { state: Mutex::new(WorkerState::default()), changed: Condvar::new() });
+            shared.lock().jobs.extend(jobs);
+            HistoryWorker { shared, thread: None, spool_dir: Some(spool.to_path_buf()), fallback_spool: d.join("tmpfs"), spool_unsynced: Vec::new() }
+        };
+        let count = |dir: &Path| fs::read_dir(dir).map_or(0, |r| r.flatten().filter(|e| e.file_name().to_string_lossy().ends_with(".spool")).count());
+
+        let spool = spool_dir(&hist);
+        SPOOL_SYNCS.set(0);
+        let mut w = worker(&spool, vec![job("A", 1000), job("B", 1000), job("C", 1000)]);
+        w.flush_to_spool();
+        assert_eq!(SPOOL_SYNCS.get(), 0, "nothing synced before the hand-over");
+        assert_eq!(count(&spool), 3, "three jobs of the same second, three files");
+        drop(w);
+        assert_eq!(SPOOL_SYNCS.get(), 1, "one sync for the exit");
+
+        let full = d.join("full-card/.spool");
+        crate::fsutil::card_refuses(&full, libc::ENOSPC);
+        let mut w = worker(&full, vec![job("D", 2000), job("E", 2000)]);
+        w.flush_to_spool();
+        drop(w);
+        crate::fsutil::card_works_again(&full);
+        assert_eq!(count(&full), 0);
+        assert_eq!(count(&d.join("tmpfs")), 2, "both jobs kept in the tmpfs spool");
+        assert_eq!(drain_spool(&d.join("tmpfs")), 2);
+
+        // The card took the jobs but its sync failed (EIO): they go to the tmpfs spool too, and draining both spools
+        // captures each job once.
+        let shaky = spool_dir(&d.join("shaky"));
+        let tmpfs = d.join("tmpfs");
+        let mut w = worker(&shaky, vec![job("F", 3000), job("G", 3000)]);
+        w.flush_to_spool();
+        SPOOL_SYNC_FAILS.set(true);
+        drop(w);
+        SPOOL_SYNC_FAILS.set(false);
+        assert_eq!((count(&shaky), count(&tmpfs)), (2, 2), "in both spools");
+        assert_eq!(drain_spool(&shaky) + drain_spool(&tmpfs), 4);
+        for name in ["F", "G"] {
+            assert_eq!(list_entries(&hist, &roms, &roms.join(format!("gba/{name}.srm"))).len(), 1, "{name} captured once");
+        }
     }
 
     #[cfg(target_os = "linux")]

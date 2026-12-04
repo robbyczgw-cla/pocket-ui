@@ -242,6 +242,41 @@ fn row_scale(art: Art) -> i32 {
     }
 }
 
+/// The handheld to draw (About, the first start's welcome): this one's own picture. On Android, where the device tree names no
+/// handheld, the one Android's model name (`ro.product.model`) names; none for an Android device we have no picture of (0.8.3:
+/// every Android phone and handheld showed a Retroid Pocket Mini V2). A Linux handheld not known keeps the Mini V2. Not in the
+/// Mobile view's build (android/Cargo.toml), which draws no handheld.
+#[cfg(not(all(target_os = "android", not(feature = "handheld"))))]
+pub fn this_device() -> Option<Art> {
+    #[cfg(target_os = "android")]
+    let name = crate::render_scale::android_property("ro.product.model");
+    #[cfg(not(target_os = "android"))]
+    let name = std::env::var("POCKETUI_ANDROID_MODEL").unwrap_or_default();
+    device_art_for(crate::device::current().model, crate::device::android_profile(), &name)
+}
+
+/// [`this_device`] with the device tree's model, Android's profile and Android's model name given.
+pub fn device_art_for(model: Option<Model>, android: bool, android_name: &str) -> Option<Art> {
+    let model = match model {
+        Some(m) => m,
+        None if android => android_model(android_name)?,
+        None => Model::MiniV2,
+    };
+    Some(Art::Device(model)).filter(|a| get(*a).is_some())
+}
+
+/// Our pictures' handhelds by Android's model name (Retroid's say "Retroid Pocket Mini V2", "Retroid Pocket 5", …).
+fn android_model(name: &str) -> Option<Model> {
+    let n = name.to_ascii_lowercase();
+    if !n.contains("retroid") && !n.contains("pocket") {
+        return None;
+    }
+    [("mini v2", Model::MiniV2), ("pocket 5", Model::Pocket5), ("flip 2", Model::Flip2), ("flip2", Model::Flip2), ("pocket 6", Model::Pocket6), ("nova", Model::Nova), ("pocket mini", Model::MiniV1)]
+        .into_iter()
+        .find(|(k, _)| n.contains(k))
+        .map(|(_, m)| m)
+}
+
 /// Width and height of `arts` side by side at `k` (the tallest sets the height); (0, 0) when none is there.
 pub fn row_size(arts: &[Art], k: i32) -> (i32, i32) {
     let sizes: Vec<(i32, i32)> = arts.iter().map(|a| size(*a, k * row_scale(*a))).filter(|s| s.1 > 0).collect();
@@ -269,6 +304,23 @@ pub fn paint_row(c: &mut Canvas, arts: &[Art], x: i32, y: i32, k: i32) {
 
 #[cfg(test)]
 mod tests {
+    /// 0.8.3: About and the first start drew a Retroid Pocket Mini V2 on every Android device. Android's model name picks
+    /// one of ours, an unknown Android device gets none (About shows pocket-ui's mark), a device tree's model wins.
+    #[test]
+    fn the_handheld_drawn_is_this_one_or_none_on_an_unknown_android_device() {
+        assert_eq!(device_art_for(None, true, "RG556"), None, "no picture of it: none");
+        assert_eq!(device_art_for(None, true, "Pixel 8"), None);
+        assert_eq!(device_art_for(None, true, ""), None);
+        assert_eq!(device_art_for(None, true, "Retroid Pocket Mini V2"), Some(Art::Device(Model::MiniV2)));
+        assert_eq!(device_art_for(None, true, "Retroid Pocket 5"), Some(Art::Device(Model::Pocket5)));
+        assert_eq!(device_art_for(None, true, "Retroid Pocket Flip 2"), Some(Art::Device(Model::Flip2)));
+        assert_eq!(device_art_for(None, true, "Retroid Pocket Flip2"), Some(Art::Device(Model::Flip2)));
+        assert_eq!(device_art_for(None, true, "Retroid Pocket Nova"), Some(Art::Device(Model::Nova)));
+        assert_eq!(device_art_for(None, true, "Retroid Pocket Mini"), Some(Art::Device(Model::MiniV1)));
+        assert_eq!(device_art_for(Some(Model::Pocket6), true, "RG556"), Some(Art::Device(Model::Pocket6)), "the device tree's model first");
+        assert_eq!(device_art_for(None, false, ""), Some(Art::Device(Model::MiniV2)), "a Linux handheld not known: as before");
+    }
+
     use super::*;
 
     #[test]

@@ -213,6 +213,19 @@ pub(crate) const SETTINGS_ROWS: [(&str, &str); 7] = [
     ("Play history", "Curator › History: what you played this week, month and year, and a Year in review. Kept on this Pocket only. Off: nothing new is recorded, and what was recorded stays."),
 ];
 
+/// The Pixel Path row of [`SETTINGS_ROWS`].
+const PIXEL_PATH_ROW: usize = 5;
+
+/// The rows of [`SETTINGS_ROWS`] this device shows, as its indexes: Pixel Path lives in pocket-core's pause menu, which Android's
+/// player doesn't have (`device::ANDROID_HIDES` "pixel_path"), so no switch there that does nothing.
+pub(crate) fn shown_rows() -> Vec<usize> {
+    shown_rows_in(pocket_ui::device::hides_here("pixel_path"))
+}
+
+fn shown_rows_in(no_pixel_path: bool) -> Vec<usize> {
+    (0..SETTINGS_ROWS.len()).filter(|i| !(no_pixel_path && *i == PIXEL_PATH_ROW)).collect()
+}
+
 pub(crate) fn switch(p: &mut Prefs, row: usize) -> &mut bool {
     match row {
         0 => &mut p.lens,
@@ -1359,7 +1372,11 @@ impl App {
             // Shelf space: off the shelf into the crate (`app_crate`).
             RowKind::Crate => self.card_into_crate(),
             // How to set up the Dolphin app (`app_runs_on_android`).
-            RowKind::Dolphin => self.open_dolphin_card(None),
+            RowKind::AppSetup(key) => {
+                if let Some(app) = pocket_ui::rescue::SetupApp::from_key(key) {
+                    self.open_setup_card(app, None);
+                }
+            }
             // The game's own cover, Android's handheld view (`app_cover_pick`).
             RowKind::ChooseCover => self.card_choose_cover(),
             RowKind::ResetCover => self.card_reset_cover(),
@@ -1920,14 +1937,16 @@ impl App {
     }
 
     pub(crate) fn curator_settings_input(&mut self, b: Button) -> Option<SettingsPage> {
-        let n = SETTINGS_ROWS.len();
+        // `settings_sel` counts the rows shown (`shown_rows`).
+        let shown = shown_rows();
+        let n = shown.len();
         let sel = &mut self.curator.settings_sel;
         match b {
             Button::Up => *sel = (*sel + n - 1) % n,
             Button::Down => *sel = (*sel + 1) % n,
             b if b == CANCEL => return Some(SettingsPage::List(super::settings_row(SETTINGS_NAME))),
             b if b == CONFIRM || b == Button::Left || b == Button::Right => {
-                let row = *sel;
+                let row = shown[(*sel).min(n - 1)];
                 let s = switch(&mut self.curator.prefs, row);
                 *s = !*s;
                 if !self.curator.prefs.save(&self.data_dir) {
@@ -1956,11 +1975,12 @@ impl App {
         // On a short screen (768 lines) the rows share what is left above the explanation (as many lines as it has: a third ran
         // into the hints on the Brick) and the hints.
         let step = pocket_ui::type_scale::line(NU_SMALL, 12);
-        let sel = self.curator.settings_sel;
+        let shown = shown_rows();
+        let sel = self.curator.settings_sel.min(shown.len() - 1);
         let width = c.w - 2 * (pad + NU_BTN_PAD);
-        let help = self.text.wrap_prose(Face::Body, NU_SMALL, SETTINGS_ROWS[sel.min(SETTINGS_ROWS.len() - 1)].1, width);
-        let row = row.min((pocket_ui::kit::hint_bar_top(c.h) - 16 - top - 44 - help.len().max(2) as i32 * step) / SETTINGS_ROWS.len() as i32).max(row * 3 / 4);
-        for (i, (name, _)) in SETTINGS_ROWS.iter().enumerate() {
+        let help = self.text.wrap_prose(Face::Body, NU_SMALL, SETTINGS_ROWS[shown[sel]].1, width);
+        let row = row.min((pocket_ui::kit::hint_bar_top(c.h) - 16 - top - 44 - help.len().max(2) as i32 * step) / shown.len() as i32).max(row * 3 / 4);
+        for (i, (name, _)) in shown.iter().map(|r| SETTINGS_ROWS[*r]).enumerate() {
             let y = top + i as i32 * row;
             self.hits.row(Area::new(pad, y, right - pad, row), i);
             let base = y + row / 2 + pocket_ui::type_scale::mid(font);
@@ -1973,16 +1993,16 @@ impl App {
             } else {
                 self.text.draw(c, Face::Body, font, pad + NU_BTN_PAD, base, pal().text, &name);
             }
-            let on = *switch(&mut self.curator.prefs.clone(), i);
+            let on = *switch(&mut self.curator.prefs.clone(), shown[i]);
             self.text.draw_right(c, Face::Body, font, right - NU_BTN_PAD, base, if i == sel { pal().ink } else { pal().text }, if on { "On" } else { "Off" });
         }
-        self.hits.list(sel, SETTINGS_ROWS.len(), 0.0, row as f32);
+        self.hits.list(sel, shown.len(), 0.0, row as f32);
         let (left, width) = (pad + NU_BTN_PAD, c.w - 2 * (pad + NU_BTN_PAD));
-        let mut y = top + SETTINGS_ROWS.len() as i32 * row + 44;
+        let mut y = top + shown.len() as i32 * row + 44;
         // Never under the hints: what doesn't fit ends with "…" (at the smallest rows).
         let last = pocket_ui::kit::hint_bar_top(c.h) - 8 - pocket_ui::type_scale::px(NU_SMALL) as i32 / 4;
         let room = if y > last { 0 } else { ((last - y) / step + 1) as usize };
-        for line in self.text.wrap_prose_at_most(Face::Body, NU_SMALL, SETTINGS_ROWS[sel].1, width, room.max(1)).into_iter().take(room) {
+        for line in self.text.wrap_prose_at_most(Face::Body, NU_SMALL, SETTINGS_ROWS[shown[sel]].1, width, room.max(1)).into_iter().take(room) {
             self.text.draw(c, Face::Body, NU_SMALL, left, y, pal().text, &line);
             y += step;
         }
@@ -2129,7 +2149,10 @@ impl App {
             }
             "settings" => {
                 self.settings_page = self.open_curator_settings();
-                self.curator.settings_sel = parts.get(1).and_then(|n| n.parse().ok()).unwrap_or(0);
+                // `curator:settings:N` names a row of SETTINGS_ROWS; the page counts the rows it shows (`shown_rows`).
+                let row: usize = parts.get(1).and_then(|n| n.parse().ok()).unwrap_or(0);
+                let shown = shown_rows();
+                self.curator.settings_sel = shown.iter().position(|r| *r >= row).unwrap_or(shown.len() - 1);
             }
             "card" | "echoes" | "versions" | "stickers" | "walk" => {
                 let Some((s, g)) = game(self) else {
@@ -2219,8 +2242,14 @@ impl App {
         };
         if self.curator.page.is_some() {
             self.curator_input(b);
+        } else if self.emu_choice_on_shelf() {
+            // Runs on over a card or a console page (`app_emu_choice`).
+            self.emu_choice_input(b);
         } else if self.card.is_some() {
             self.card_input(b);
+        } else if self.console.is_some() {
+            // A console page, also one opened from a card's More › Console (`app_console`).
+            self.console_input(b);
         } else {
             self.press(b);
         }
@@ -2321,7 +2350,7 @@ fn name_page(title: &str, name: &str, purpose: Purpose, back: Option<Page>) -> P
 fn save_states(system: &str, path: &Path) -> usize {
     let system = pocket_ui::region_pairs::own_system(system, path);
     let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or_default();
-    let base = pocket_ui::slots::base(system, stem);
+    let base = pocket_ui::slots::base_at(system, path);
     let bases = if system == "nds" { vec![base.clone(), pocket_ui::ds::state_base(&base, "dsperate")] } else { pocket_ui::armgba::bases(system, &base) };
     let slots: usize = bases.iter().map(|base| pocket_ui::slots::filled(base).iter().filter(|f| **f).count()).sum();
     let auto = bases.iter().filter(|base| pocket_ui::state_file::exists(&pocket_ui::slots::auto_path(base))).count();
@@ -2347,5 +2376,23 @@ pub(crate) fn look_named(name: &str) -> pocket_ui::settings::Theme {
         "split" => Theme::Split,
         "cabinet" => Theme::Cabinet,
         _ => Theme::Shelf,
+    }
+}
+
+#[cfg(test)]
+mod shown_rows_tests {
+    use super::{shown_rows_in, SETTINGS_ROWS, PIXEL_PATH_ROW};
+
+    /// 0.8.3: Android's player has no Pixel Path (`device::ANDROID_HIDES` "pixel_path"), so Settings → Curator shows no switch
+    /// for it there; every other row stays, in its order. Elsewhere all rows.
+    #[test]
+    fn curator_settings_leave_out_pixel_path_where_the_pause_menu_has_none() {
+        assert_eq!(SETTINGS_ROWS[PIXEL_PATH_ROW].0, "Pixel Path in the pause menu");
+        assert_eq!(shown_rows_in(false), (0..SETTINGS_ROWS.len()).collect::<Vec<_>>());
+        let android = shown_rows_in(true);
+        assert!(!android.contains(&PIXEL_PATH_ROW));
+        assert_eq!(android.len(), SETTINGS_ROWS.len() - 1);
+        assert!(android.windows(2).all(|w| w[0] < w[1]), "the rows keep their order");
+        assert!(pocket_ui::device::hides_in("pixel_path", true, false, true), "Android hides Pixel Path");
     }
 }

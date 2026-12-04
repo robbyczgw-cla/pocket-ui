@@ -87,7 +87,7 @@ Brick, Pocket slim, Clamshell, Wide, Gloss, Swan and the Handheld lens put a pow
 (`Bezel::led`), each as the handheld it is shaped after (`frame_led::Model::of`): Brick and Pocket slim red, dimming
 when low (the Game Boy's); Wide, Clamshell and Swan green, red when low (GBA, SP); Gloss green, blinking orange when
 low (PSP); the lens red, flashing when low (Game Gear, Lynx). Low is the "Battery low" warning's level
-(`frame_led::LOW` = `low_battery::WARN_AT`, 5 %); a blink is 0.5 s on, 0.5 s off. A slot save or an auto save
+(`frame_led::low`: the handheld's warning level, `low_battery::limits`, 5 %, on the RG Rotate 10 %; `ANDROID_PLAYER.warn`, 5 %, in Android's player); a blink is 0.5 s on, 0.5 s off. A slot save or an auto save
 blinks it twice (`frame_led::save_blink_level`, 360 ms, brighter and with a wider halo; `pocket_core.rs`:
 `save_slot`, `save_auto` → `Renderer::flash_frame_light`). A save from the pause menu happens while nothing is drawn,
 so the blink starts with the next frame drawn, as the game comes back. Without a battery (desktop, virtual device

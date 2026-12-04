@@ -224,7 +224,7 @@ pub fn estimate_full(samples: &[Sample], now: u64, curve: Option<&crate::battery
     if let Some(full) = size {
         if let Some((ma, over)) = draw_now(awake) {
             // Down to the low-battery switch-off: what is below it is not play time.
-            let left = last.capacity.saturating_sub(crate::low_battery::CRITICAL_AT) as f64 / 100.0 * full;
+            let left = last.capacity.saturating_sub(crate::low_battery::limits().critical) as f64 / 100.0 * full;
             return Some(Estimate::Left {
                 per_hour: (ma / full * 100.0) as f32,
                 secs: (left / ma * 3600.0) as u64,
@@ -252,7 +252,8 @@ pub fn estimate_full(samples: &[Sample], now: u64, curve: Option<&crate::battery
     });
     Some(Estimate::Left {
         per_hour: -rate,
-        secs: by_curve.unwrap_or((last.capacity as f32 / -rate * 3600.0) as u64),
+        // Without a curve: the straight line down to the low-battery switch-off, not to 0 %.
+        secs: by_curve.unwrap_or((last.capacity.saturating_sub(crate::low_battery::limits().critical) as f32 / -rate * 3600.0) as u64),
         over: span,
         basis: if by_curve.is_some() { Basis::Curve } else { Basis::Slope },
     })
@@ -594,7 +595,7 @@ mod tests {
         let neg = hours(estimate_full(&draining(NOW, &[(20, 80.0, 20.0, -1200)]), NOW, None, g(3850)));
         let pos = hours(estimate_full(&draining(NOW, &[(20, 80.0, 20.0, 1200)]), NOW, None, g(3850)));
         assert_eq!(neg, pos);
-        // 74 % of 3850 mAh down to the switch-off at 2 %, at 1200 mA: about 2.3 h.
+        // 74 % less the switch-off level (`low_battery::limits`) of 3850 mAh, at 1200 mA: about 2.3 h.
         assert!((2.1..=2.5).contains(&pos), "{pos}");
     }
 
@@ -699,11 +700,12 @@ mod tests {
 
     #[test]
     fn steady_discharge() {
-        // 20 points an hour for an hour, from 80 to 60: 3 hours left.
+        // 20 points an hour for an hour, from 80 to 60: down to the switch-off (2 %, 5 % on the RG Rotate), about 2.9 h left.
         let v = curve(NOW, 60, 80.0, 20.0, false);
         let (rate, secs, over) = left(&v);
         assert!((rate - 20.0).abs() < 1.5, "{rate}");
-        assert!((secs as f32 - 10_800.0).abs() < 900.0, "{secs}");
+        let want = (60 - crate::low_battery::limits().critical) as f32 / 20.0 * 3600.0;
+        assert!((secs as f32 - want).abs() < 600.0, "{secs} vs {want}");
         assert_eq!(over, 3600);
         // 6 points an hour from 100 %: a long day.
         let v = curve(NOW, 60, 100.0, 6.0, false);

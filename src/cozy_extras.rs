@@ -244,12 +244,18 @@ impl Extra {
     /// Whether its feature is there to switch: the row is on the page only then. The key and [`on`] work either way,
     /// so a feature can read its switch before its row is shown.
     pub fn built(self) -> bool {
+        self.built_in(android_here())
+    }
+
+    /// [`built`](Self::built) with Android's profile given.
+    pub fn built_in(self, android: bool) -> bool {
         // A new one starts as `!matches!(self, Extra::<New>)` until it is built.
         // Sealed new games too on Android's handheld view (14.11.): it has its own play history, and the Mobile view's comes
         // in (`android_handheld::take_mobile_history`, `mobile_played`).
         // The Window is taken off for 0.6 (19.11.: out of place in the room): no row, nothing drawn
         // (`App::room_window`); its key is still read, so a choice made before stays for when it comes back.
-        !matches!(self, Extra::Window)
+        // TV plays the game runs a second pocket-core (`showcase`): Android has none (the player is the APK's), so no row there.
+        !matches!(self, Extra::Window) && !(self == Extra::TvPlaysGame && android)
     }
 
     /// The extras with a row on the page, in its order.
@@ -260,6 +266,15 @@ impl Extra {
     fn bit(self) -> u32 {
         1 << Extra::ALL.iter().position(|e| *e == self).unwrap_or(0)
     }
+}
+
+/// Android's handheld view (`device::android_profile`); the Mobile view's build (android/Cargo.toml), which has no device
+/// profile of its own, is Android too.
+fn android_here() -> bool {
+    #[cfg(all(target_os = "android", not(feature = "handheld")))]
+    return true;
+    #[cfg(not(all(target_os = "android", not(feature = "handheld"))))]
+    crate::device::android_profile()
 }
 
 /// A switch elsewhere in Settings that an extra needs.
@@ -604,5 +619,8 @@ mod tests {
         assert_eq!(shown, Extra::PAGE_ROWS.into_iter().filter(|e| *e != Extra::Window).collect::<Vec<_>>());
         assert!(!Extra::Window.built() && !shown.contains(&Extra::Window));
         assert_eq!(Extra::CabinetTv.only(), Some("Cabinet look only."));
+        // Android has no second pocket-core for the cabinet's TV (`showcase`): no TV plays the game row there, the rest stays.
+        assert!(!Extra::TvPlaysGame.built_in(true), "TV plays the game is not offered on Android");
+        assert!(Extra::TvPlaysGame.built_in(false) && Extra::CabinetTv.built_in(true) && Extra::Stickers.built_in(true));
     }
 }

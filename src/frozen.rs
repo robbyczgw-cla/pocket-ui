@@ -208,18 +208,17 @@ pub struct Game {
 /// moment to go back to (ports, ScummVM's, a game on an emulator without states). On a phone: `frozen_phone::files`.
 #[cfg(not(all(target_os = "android", not(feature = "handheld"))))]
 pub fn resume_files(g: &Game) -> Vec<PathBuf> {
-    let stem = g.path.file_stem().and_then(|s| s.to_str()).unwrap_or_default();
     if g.emulator == "pocket-core" {
         // Hardcore: the start begins at the in-game save, the moment stays for later (`achievements::hardcore`).
         if crate::achievements::hardcore::skips_moments(&g.system, &g.path) {
             return Vec::new();
         }
         // Not the state a start already gave up on (`slots::retry_auto_path`): no start loads it by itself.
-        let auto = crate::slots::auto_path(&crate::slots::base_for_core(&g.system, stem, &g.core));
+        let auto = crate::slots::auto_path(&crate::slots::base_for_core_at(&g.system, &g.path, &g.core));
         return crate::slots::auto_candidates(&auto, false);
     }
     if g.emulator == "retroarch" {
-        let mut name = crate::slots::base(&g.system, stem).into_os_string();
+        let mut name = crate::slots::base_at(&g.system, &g.path).into_os_string();
         name.push(".state.auto");
         return vec![name.into()];
     }
@@ -235,8 +234,7 @@ pub fn resume_files(g: &Game) -> Vec<PathBuf> {
 fn current_mark(g: &Game) -> Option<Mark> {
     #[cfg(not(all(target_os="android",not(feature="handheld"))))]
     if g.system=="nds"&&g.emulator=="pocket-core" {
-        let stem=g.path.file_stem().and_then(|s|s.to_str()).unwrap_or_default();
-        let base=crate::slots::base_for_core(&g.system,stem,&g.core);
+        let base=crate::slots::base_for_core_at(&g.system,&g.path,&g.core);
         if let Some(mut mark)=crate::frozen_phone::read_mark(&base) {
             if mark.emulator==crate::frozen_phone::EMULATOR {mark.emulator=g.emulator.clone();}
             return Some(mark);
@@ -251,9 +249,8 @@ fn current_mark(g: &Game) -> Option<Mark> {
     // any other the old way.
     #[cfg(not(all(target_os="android",not(feature="handheld"))))]
     if crate::armgba::is_system(&g.system) && g.emulator == "pocket-core" {
-        let stem = g.path.file_stem().and_then(|s| s.to_str()).unwrap_or_default();
-        let base = crate::slots::base_for_core(&g.system, stem, &g.core);
-        let pocket_elsewhere = |m: &Mark| m.emulator == "pocket-core" && crate::slots::base_for_core(&g.system, stem, &m.core) != base;
+        let base = crate::slots::base_for_core_at(&g.system, &g.path, &g.core);
+        let pocket_elsewhere = |m: &Mark| m.emulator == "pocket-core" && crate::slots::base_for_core_at(&g.system, &g.path, &m.core) != base;
         let this_namespace = g.mark.as_ref().is_some_and(|m| m.emulator == "pocket-core" && !pocket_elsewhere(m));
         if !this_namespace {
             if let Some(mut mark) = crate::frozen_phone::read_mark(&base) {

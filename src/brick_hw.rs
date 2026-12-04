@@ -132,6 +132,45 @@ pub fn black_frame() -> String {
     "000000 ".repeat(LED_COUNT)
 }
 
+/// Where a board's lights are in the driver (`brick_profile::Board::leds`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Layout {
+    /// The zones that carry the colour, in the order they are written.
+    pub zones: &'static [&'static str],
+    /// Zones Off also stops: halves of a zone above, or ones the firmware lights that carry no colour of ours.
+    pub also_off: &'static [&'static str],
+    /// The driver's brightness files. All get the same value: which one dims which zone matters no more.
+    pub scales: &'static [&'static str],
+    /// Settings › Lights & buttons › Each light (`LIGHT_ZONES`) reaches these lights.
+    pub each_light: bool,
+    /// Off writes the driver's raw picture black (`black_frame`: the Brick's 23 LEDs).
+    pub raw_frame: bool,
+}
+
+/// The Brick, read on the Brick (03.11.): one `max_scale` is all we write; `l` and `r` are halves of `lr` (the grips).
+pub const BRICK_LAYOUT: Layout = Layout { zones: &ZONES, also_off: &[], scales: &["max_scale"], each_light: true, raw_frame: true };
+
+/// The Brick Pro from public sources, no project hardware (docs/TRIMUI-BRICK-PRO.md): `lr` the stick rings, `rear` the shoulders,
+/// `m` the top bar, `f1` `f2` the F keys (NextUI `platform.c`, spruceOS `BrickPro.sh`), each group with its own brightness file:
+/// `max_scale`, `max_scale_lr`, `max_scale_f1f2`, `max_scale_rear` (MinUI-Zero read `max_scale_rear` 40 off a Brick Pro, the shoulders
+/// stayed lit with every other scale 0). spruceOS names `l` and `r` for the single sticks: Off stops them too.
+pub const BRICK_PRO_LAYOUT: Layout = Layout {
+    zones: &["lr", "m", "f1", "f2", "rear"],
+    also_off: &["l", "r"],
+    scales: &["max_scale", "max_scale_lr", "max_scale_f1f2", "max_scale_rear"],
+    each_light: false,
+    // How many LEDs its raw picture has is not known: Off leaves it alone (its effects and scales are what the firmware lights).
+    raw_frame: false,
+};
+
+/// This device's layout: the Brick's unless start.sh named a Brick Pro (a computer and the tests: the Brick's).
+pub fn layout() -> Layout {
+    match crate::brick_profile::board() {
+        Some(crate::brick_profile::Board::BrickPro) => BRICK_PRO_LAYOUT,
+        _ => BRICK_LAYOUT,
+    }
+}
+
 /// A brightness step of the page (25/50/75/100 %) as the share of the driver's full scale the lights get: 50/67/83/100 %. On the real
 /// Brick (03.11., with the owner) the firmware's own `max_scale` 14 was too weak to notice and 50 of 60 clearly visible, so the lowest
 /// step stays well above 14 (scale 30) and the page's default (50 %) gives 40.
@@ -170,10 +209,18 @@ impl Look {
     }
 }
 
-/// The driver is there, on a board whose zones are these (the Brick; the Smart Pro's rings are the same driver, unmapped:
-/// `brick_profile::Board::leds`, so nothing of ours lights them).
+/// The driver is there, on a board whose zones we know (the Brick and the Brick Pro, `layout`; the Smart Pro's rings are the same
+/// driver with other zones: `brick_profile::Board::leds`, so nothing of ours lights them).
 pub fn leds_present(root: &Path) -> bool {
-    has(root, &format!("{LED_DIR}/effect_enable")) && has(root, &format!("{LED_DIR}/effect_lr")) && crate::brick_profile::board().is_none_or(|b| b.leds())
+    leds_present_on(root, layout())
+}
+
+/// `leds_present` for a layout: the driver and its zones (the Brick: `lr`, as always; another board: any of its colour zones).
+pub fn leds_present_on(root: &Path, layout: Layout) -> bool {
+    let zones: &[&str] = if layout == BRICK_LAYOUT { &["lr"] } else { layout.zones };
+    has(root, &format!("{LED_DIR}/effect_enable"))
+        && zones.iter().any(|z| has(root, &format!("{LED_DIR}/effect_{z}")))
+        && crate::brick_profile::board().is_none_or(|b| b.leds())
 }
 
 fn hex(c: (u8, u8, u8)) -> String {
@@ -183,11 +230,17 @@ fn hex(c: (u8, u8, u8)) -> String {
 
 /// The writes a look needs, in order: effect off, colours, cycles, the effect, the scale, then enable.
 pub fn led_writes(look: Look) -> Vec<(String, String)> {
-    led_writes_with(look, if look.custom { lights() } else { None })
+    led_writes_on(layout(), look, if look.custom { lights() } else { None })
 }
 
 /// `led_writes` with the lights' choices given (None: the page's look alone).
 pub fn led_writes_with(look: Look, custom: Option<Lights>) -> Vec<(String, String)> {
+    led_writes_on(BRICK_LAYOUT, look, custom)
+}
+
+/// `led_writes_with` for a board's layout. Without Each light the player's choices don't apply (all lights one colour).
+pub fn led_writes_on(layout: Layout, look: Look, custom: Option<Lights>) -> Vec<(String, String)> {
+    let custom = custom.filter(|_| layout.each_light);
     let p = |name: &str| format!("{LED_DIR}/{name}");
     let mut w = vec![(p("effect_enable"), "0".to_string())];
     let (mode, colour) = match look.effect {
@@ -216,7 +269,12 @@ pub fn led_writes_with(look: Look, custom: Option<Lights>) -> Vec<(String, Strin
         w.push((p(&format!("effect_{z}")), mode.to_string()));
     };
     let normal = Speed::Normal.millis();
-    for z in ZONES {
+    if mode == 0 {
+        for z in layout.also_off {
+            w.push((p(&format!("effect_{z}")), "0".to_string()));
+        }
+    }
+    for &z in layout.zones {
         match (&custom, LIGHT_ZONES.iter().position(|n| *n == z)) {
             (Some(l), Some(i)) => {
                 let (m, c) = l.zones[i].resolve(mode, colour, look.percent);
@@ -235,13 +293,17 @@ pub fn led_writes_with(look: Look, custom: Option<Lights>) -> Vec<(String, Strin
             }
         }
     }
-    w.push((p("max_scale"), scale.to_string()));
+    for z in layout.scales {
+        w.push((p(z), scale.to_string()));
+    }
     // Off is off: the driver's own effects stop too (the firmware's boot breathing, white with green F keys, never came back down).
     w.push((p("effect_enable"), if mode == 0 { "0" } else { "1" }.to_string()));
     // And its raw picture: what stays in `frame_hex` glows on past the effects.
     if mode == 0 {
         w.push((p("anim_frames_enable"), "0".to_string()));
-        w.push((p("frame_hex"), black_frame()));
+        if layout.raw_frame {
+            w.push((p("frame_hex"), black_frame()));
+        }
     }
     w
 }
@@ -249,10 +311,15 @@ pub fn led_writes_with(look: Look, custom: Option<Lights>) -> Vec<(String, Strin
 /// Puts `look` on the lights below `root`. A file the Brick does not have (a zone of another model) is skipped; false when
 /// the driver is not there at all.
 pub fn apply_look(root: &Path, look: Look) -> bool {
-    if !leds_present(root) {
+    apply_look_on(root, layout(), look)
+}
+
+/// `apply_look` for a board's layout.
+pub fn apply_look_on(root: &Path, layout: Layout, look: Look) -> bool {
+    if !leds_present_on(root, layout) {
         return false;
     }
-    for (rel, value) in led_writes(look) {
+    for (rel, value) in led_writes_on(layout, look, if look.custom { lights() } else { None }) {
         if has(root, &rel) {
             put(root, &rel, &value);
         }
@@ -922,6 +989,61 @@ mod tests {
         std::fs::write(d.join("sys/class/led_anim/frame_hex"), "x").unwrap();
         apply_look(&d, Look::of(Effect::Static((0, 255, 0)), 100));
         assert_eq!(read(&d, "sys/class/led_anim/frame_hex"), "x");
+    }
+
+    /// Reddit, 03.12.2026: on a Brick Pro the stick rings stayed white and the F keys green, and Settings had no Lights row. Its
+    /// zones are `lr m f1 f2 rear`, each group with a brightness file of its own: Off stops every zone and zeroes every brightness
+    /// file (the firmware lights the shoulders at 40 with all others 0), a colour reaches all of them at one brightness, and the
+    /// Brick's 23-LED raw picture is not written on a board whose LED count nobody has read.
+    #[test]
+    fn the_brick_pros_lights_all_go_out_and_all_take_the_colour() {
+        let d = brick_tree("brickpro-leds");
+        let led = |n: &str| format!("sys/class/led_anim/{n}");
+        for z in ["rear"] {
+            for f in ["effect", "effect_rgb_hex", "effect_cycles", "effect_duration"] {
+                std::fs::write(d.join(led(&format!("{f}_{z}"))), "0\n").unwrap();
+            }
+        }
+        // As the firmware leaves them: every zone lit, the scales up.
+        for z in ["l", "r", "lr", "m", "f1", "f2", "rear"] {
+            std::fs::write(d.join(led(&format!("effect_{z}"))), "4\n").unwrap();
+        }
+        for (n, v) in [("max_scale", "14"), ("max_scale_lr", "60"), ("max_scale_f1f2", "60"), ("max_scale_rear", "40")] {
+            std::fs::write(d.join(led(n)), format!("{v}\n")).unwrap();
+        }
+        std::fs::write(d.join(led("frame_hex")), "373737 ").unwrap();
+        // Each light's choices are the Brick's: on the Pro they don't split the colour.
+        let mut own = Lights::default();
+        own.zones[0].glow = Glow::Off;
+        let green = Look::of(Effect::Static((0, 255, 0)), 100);
+        assert_eq!(led_writes_on(BRICK_PRO_LAYOUT, green, Some(own)), led_writes_on(BRICK_PRO_LAYOUT, green, None));
+        assert!(apply_look_on(&d, BRICK_PRO_LAYOUT, green));
+        for z in ["lr", "m", "f1", "f2", "rear"] {
+            assert_eq!(read(&d, &led(&format!("effect_{z}"))), "4", "{z} lit");
+            assert_eq!(read(&d, &led(&format!("effect_rgb_hex_{z}"))), "003c00", "{z} green");
+        }
+        for n in BRICK_PRO_LAYOUT.scales {
+            assert_eq!(read(&d, &led(n)), "60", "{n}: one brightness for all");
+        }
+        apply_look_on(&d, BRICK_PRO_LAYOUT, Look::OFF);
+        for z in ["l", "r", "lr", "m", "f1", "f2", "rear"] {
+            assert_eq!(read(&d, &led(&format!("effect_{z}"))), "0", "{z} out");
+        }
+        for n in ["max_scale", "max_scale_lr", "max_scale_f1f2", "max_scale_rear"] {
+            assert_eq!(read(&d, &led(n)), "0", "{n} dark");
+        }
+        assert_eq!(read(&d, &led("effect_enable")), "0");
+        assert_eq!(read(&d, &led("frame_hex")), "373737", "the Pro's raw picture is left alone");
+        // The Brick's writes stay as they were: one scale, no rear zone, the raw picture black.
+        let brick = led_writes_on(BRICK_LAYOUT, Look::OFF, None);
+        assert_eq!(brick, led_writes_with(Look::OFF, None));
+        assert!(!brick.iter().any(|(n, _)| n.contains("rear") || n.contains("max_scale_")), "{brick:?}");
+        assert!(brick.iter().any(|(n, v)| n.ends_with("frame_hex") && *v == black_frame()));
+        // A firmware without the `lr` zone still has its other zones and scales put out.
+        std::fs::remove_file(d.join(led("effect_lr"))).unwrap();
+        std::fs::write(d.join(led("max_scale_rear")), "40\n").unwrap();
+        assert!(apply_look_on(&d, BRICK_PRO_LAYOUT, Look::OFF));
+        assert_eq!(read(&d, &led("max_scale_rear")), "0");
     }
 
     #[test]

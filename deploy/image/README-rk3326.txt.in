@@ -96,7 +96,8 @@ FAT partition "ROCKNIX" (readable on any computer):
   extlinux/extlinux.conf     ROCKNIX's, with one line changed: FDT /@DTB_NAME@.dtb (ROCKNIX's image has
                              that line commented out; its boot script would pick the R33S's tree)
   r36s-panels/               screen files for the newer R36S screens, and a README (see "Black screen?")
-  post-flash.sh              boot hook: starts without the ROCKNIX logo
+  post-flash.sh              boot hook: pocket-ui's start picture from the first moment
+  pocket-ui-splash/          that picture's small program and art (delete it for a text start)
   mount-storage.sh           boot hook: puts pocket-ui's start entry in place once the storage has
                              grown; at every start, sets aside system updates pocket-ui did not check
   pocket-ui-info/            this file; SOURCE-OFFER.txt; pocket-ui-os.txt (name and version, shown

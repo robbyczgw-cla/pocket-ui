@@ -8,7 +8,7 @@ pocket-ui/releases/*/cores/gpsp_libretro.so # GPL-2.0-or-later gpSP 5819380c2ffb
 cores/gpsp/source.tar.gz!bios/open_gba_bios.bin # GPL2 open GBA BIOS by Normmatt and VBA/VBA-M, source and terms in the pinned gpSP archive
 pocket-ui-*-rocknix-install/files/cores/gpsp/source.tar.gz!bios/open_gba_bios.bin # GPL2 open replacement BIOS with source/terms in gpSP 5819380
 pocket-ui/releases/*/cores/gpsp/source.tar.gz!bios/open_gba_bios.bin # GPL2 open replacement BIOS with source/terms in gpSP 5819380
-# armGBA (src/armgba.rs, scripts/armgba-files.sh) ships beside gpSP in the same packages: one list for both (Sol P1 01.12.2026).
+# armGBA (src/armgba.rs, scripts/armgba-files.sh) ships beside gpSP in the same packages: one list for both (review 01.12.2026).
 cores/armgba_libretro.so # GPL-2.0-or-later armGBA a70182ade0ff4e8eef3f0c987627739e0aa12401 (v2.1.1); pinned by armgba-files.sh, licences/source/recipe alongside
 pocket-ui-*-rocknix-install/files/cores/armgba_libretro.so # GPL-2.0-or-later armGBA a70182a; verified install package with licences/source/recipe alongside
 pocket-ui/releases/*/cores/armgba_libretro.so # GPL-2.0-or-later armGBA a70182a; versioned image release with licences/source/recipe alongside

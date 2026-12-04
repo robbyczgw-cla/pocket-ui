@@ -243,6 +243,10 @@ impl App {
 
     /// The value of the Settings row: the free space when it is known.
     pub(crate) fn storage_list_value(&self) -> String {
+        // Android: the page has only Hidden games, no free space of a card of ours to name.
+        if pocket_ui::device::android_profile() {
+            return pocket_ui::settings_values::page("");
+        }
         pocket_ui::settings_values::page(&self.storage.free.map(|f| format!("{} free", storage::size_localized(f))).unwrap_or_default())
     }
 
@@ -285,7 +289,7 @@ impl App {
             Check::Fine => {}
             Check::Warn(free) => {
                 if self.shelf_notice_free() {
-                    self.notice = Some(Notice::new(storage::low_notice(free)));
+                    self.notice = Some(Notice::new(storage::low_notice(free, pocket_ui::device::android_profile())));
                     pocket_ui::fsutil::write_json_soon(&file, &Warned { low_space: true });
                     self.request_redraw();
                 }
@@ -313,7 +317,7 @@ impl App {
         let saved = self.library.set_hidden(&open.path, true);
         if let Err(e) = &saved {
             eprintln!("library: hidden flag not saved: {e}");
-            self.warn("Could not save: is the SD card full?");
+            self.warn(pocket_ui::storage_page::save_failed(pocket_ui::device::android_profile()));
             self.card = Some(open);
             return;
         }
@@ -328,7 +332,7 @@ impl App {
     fn show_game_again(&mut self, path: &Path) {
         if let Err(e) = self.library.set_hidden(path, false) {
             eprintln!("library: hidden flag not saved: {e}");
-            self.warn("Could not save: is the SD card full?");
+            self.warn(pocket_ui::storage_page::save_failed(pocket_ui::device::android_profile()));
             return;
         }
         println!("library: {} shown again", path.display());
@@ -576,7 +580,7 @@ impl App {
             View::Hidden => page
                 .hidden
                 .iter()
-                .map(|g| (g.name.clone(), if g.there { g.system.clone() } else { format!("{} · not on the SD card", g.system) }, false))
+                .map(|g| (g.name.clone(), pocket_ui::storage_page::hidden_value(&g.system, g.there, pocket_ui::device::android_profile()), false))
                 .collect(),
         };
         let sel = if page.view == View::Main { page.sel } else { page.sub_sel };
@@ -723,7 +727,7 @@ impl App {
     /// `storage-notice` (Home with the low-space notice).
     pub(crate) fn storage_shelf_snapshot(&mut self, state: &str) -> bool {
         if state == "storage-notice" {
-            self.notice = Some(Notice::new(storage::low_notice(812_000_000)));
+            self.notice = Some(Notice::new(storage::low_notice(812_000_000, pocket_ui::device::android_profile())));
             return true;
         }
         let Some(rest) = state.strip_prefix("card-manage:") else { return false };

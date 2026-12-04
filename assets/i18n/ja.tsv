@@ -2,7 +2,7 @@
 # Placeholders: {n} {m} {k} {n2}... a number, {s} {s2}... text kept as it is, {t} {t2}... text translated in turn.
 # How to add lines: docs/dev/translations.md "Translations". Terms: docs/i18n-glossary.md. Lines of a description that the
 # code draws line by line are separate entries.
-# Translated by Neon (26.11.2026), checked by a blind back-translation (Sol); Lang::Ja stays `complete: false` until
+# Translated (26.11.2026), checked by a blind back-translation; Lang::Ja stays `complete: false` until
 # Japanese is switched on. The Japanese letters come from
 # the font files pocket-ui ships in their Japanese forms (src/text_fallback.rs: Fusion Pixel 12px ja for Retro, Noto Sans
 # JP for Barlow), JIS X 0208's kanji and the kana. Japanese has no spaces: a line breaks between any two kanji or kana
@@ -182,6 +182,7 @@ No facts for this game	このゲームの情報がありません
 Now: {t}	現在：{t}
 None of these	該当なし
 Could not save: is the SD card full?	保存できませんでした。SD カードの空き容量が不足していませんか？
+Could not save: is this device full?	保存できませんでした。この端末の空き容量が不足していませんか？
 
 # --- Curator
 # pocket-ui's own names keep their word (docs/i18n-glossary.md); as lines, so a list of them is translated whole.
@@ -1261,6 +1262,22 @@ Fan	ファン
 Cuts 1–2 frames of input lag by predicting ahead.	先読み処理で入力遅延を 1〜2 フレーム短縮します。
 Auto-disables if a game can't keep full speed.	フル速度を保てないゲームでは自動でオフになります。
 Which emulator plays this console's games.	この機種のゲームを実行するエミュレーターを選びます。
+Which emulator plays each console's games. For one game: X on it, then START.	機種ごとにゲームを実行するエミュレーターです。1本だけなら、そのゲームで X、次に START。
+Pick a console to choose what plays all its games. For one game: X on the game, then START.	機種を選ぶと、その機種のすべてのゲームを実行するものを選べます。1本だけなら、そのゲームで X、次に START。
+No games yet, so no emulators to choose. Put games on the card: Settings › Games › Add games.	まだゲームがないため、選べるエミュレーターはありません。ゲームをカードに入れてください: 設定 › ゲーム › ゲームを追加。
+No emulator on this handheld plays this console yet.	この携帯機には、この機種を実行できるエミュレーターがまだありません。
+No games yet, so no emulators to choose. Settings › Games › Add games shows where they go.	まだゲームがないため、選べるエミュレーターはありません。置き場所は 設定 › ゲーム › ゲームを追加 で確認できます。
+All default	すべてデフォルト
+Default · {t}	デフォルト · {t}
+Console page	ゲーム機のページ
+Leave unchanged	変更しない
+Your change goes: games start with what was saved before.	変更は破棄され、ゲームは以前に保存した設定で始まります。
+Keep your change? · {s}	変更を残しますか? · {s}
+Pause menu in emulator apps	エミュレーターアプリで一時停止メニュー
+First row: pocket-ui's pause menu over the emulator apps too. Then pick a console to choose what plays all its games.	最初の行: エミュレーターアプリの上でも pocket-ui の一時停止メニューを使います。次に機種を選ぶと、その機種のすべてのゲームを実行するものを選べます。
+On · no Save/Load	オン · セーブ/ロードなし
+{n} chosen	{n} 件を選択
+No emulator yet	エミュレーターなし
 Save states don't carry over to another one.	ステートセーブは別のエミュレーターに引き継げません。
 Achievement unlocked · {n} points	実績を解除 · {n} ポイント
 First lap	最初のラップ
@@ -3685,6 +3702,7 @@ Back on the built-in screen	本体画面に戻りました
 # --- Storage, hide and delete (Settings > System > Storage, the game card's Hide or delete, app_storage.rs)
 Storage	ストレージ
 What takes up space on the SD card, and what can go.	SD カードの容量内訳と整理できる項目を確認します。
+Games you hid from your shelf, and how to bring them back.	棚から隠したゲームと、再表示する方法です。
 Time, updates, storage, backup and reset, the Tour, the manual, about.	時刻、アップデート、ストレージ、バックアップと初期化、ツアー、マニュアル、情報。
 Free on the SD card	SD カードの空き容量
 What takes the room on the card, and what can go.	カードの容量内訳と整理できる項目を確認します。
@@ -3739,6 +3757,7 @@ Delete 1 old backup?	古いバックアップ 1 件を削除しますか？
 Shown again: {s}	再表示しました：{s}
 Taken off the list: {s}	一覧から外しました：{s}
 {s} · not on the SD card	{s}・SD カードになし
+{s} · file not found	{s}・ファイルなし
 No hidden games	非表示のゲームなし
 Hide one from its card: X on a game, then Hide from the shelf.	ゲームカードから隠せます：ゲーム上で X を押し「棚から隠す」を選択。
 No games on the SD card	SD カードにゲームがありません
@@ -3747,6 +3766,7 @@ Largest first. To delete a game, open its card (X on the game), then Delete from
 Hidden games vanish from the shelf, lists, search, Curator and web companion.	非表示のゲームは棚、一覧、検索、Curator、Web コンパニオンから隠れます。
 Press A to restore it to the shelf, lists, search, Curator and web companion.	A で棚、一覧、検索、Curator、Web コンパニオンに再表示します。
 The SD card is nearly full: {s} left. Settings › System › Storage shows what takes up space.	SD カードの空きが残りわずかです（空き {s}）。「設定 › システム › ストレージ」で内訳を確認できます。
+This device is nearly full: {s} left. Android's storage settings show what takes up space.	この端末の空きが残りわずかです（空き {s}）。Android のストレージ設定で内訳を確認できます。
 {n} could not be deleted. Is the SD card read-only?	{n} 件を削除できませんでした。SD カードが読み取り専用になっていませんか？
 Hide from the shelf	棚から隠す
 Delete from the card	カードから削除
@@ -3985,6 +4005,9 @@ Hide	非表示
 pocket-ui hasn't been tested on a {s} yet. Most things should work; if something doesn't, Settings › Help & tools › Report a problem.	{s} ではまだ pocket-ui の動作テストが行われていません。ほとんどの機能は動くはずですが、問題があれば「設定 › ヘルプとツール › 問題を報告」からお知らせください。
 pocket-ui hasn't been tested on an {s} yet. Most things should work; if something doesn't, Settings › Help & tools › Report a problem.	{s} ではまだ pocket-ui の動作テストが行われていません。ほとんどの機能は動くはずですが、問題があれば「設定 › ヘルプとツール › 問題を報告」からお知らせください。
 pocket-ui on the {s} is a beta. Most things work; if something doesn't, Settings › Help & tools › Report a problem.	{s} 向け pocket-ui はベータ版です。ほとんどの機能は動作しますが、問題があれば「設定 › ヘルプとツール › 問題を報告」からお知らせください。
+pocket-ui hasn't been tested on an {s} yet. Most things should work; if something doesn't, tell us on GitHub or in #help on Discord.	{s} ではまだ pocket-ui の動作テストが行われていません。ほとんどの機能は動くはずですが、問題があれば GitHub か Discord の #help でお知らせください。
+pocket-ui hasn't been tested on a {s} yet. Most things should work; if something doesn't, tell us on GitHub or in #help on Discord.	{s} ではまだ pocket-ui の動作テストが行われていません。ほとんどの機能は動くはずですが、問題があれば GitHub か Discord の #help でお知らせください。
+pocket-ui on the {s} is in beta. Most things work; if something doesn't, tell us on GitHub or in #help on Discord.	{s} 向け pocket-ui はベータ版です。ほとんどの機能は動作しますが、問題があれば GitHub か Discord の #help でお知らせください。
 
 # --- The boot screen (pocket-splash, src/splash.rs; docs/BOOT-SPLASH.md)
 Getting ready for the first start…	初回起動の準備中…
@@ -5097,6 +5120,7 @@ Of these, already with saves on this phone: {n}	うちこの端末にセーブ�
 This file is not a pocket-ui save backup.	このファイルは pocket-ui のセーブバックアップではありません。
 This backup was made by a newer pocket-ui. Update the app first.	このバックアップは新しいバージョンの pocket-ui で作成されています。先にアプリを更新してください。
 This backup holds no saves.	このバックアップにセーブは含まれていません。
+This backup is incomplete and was not used. Nothing was changed.	このバックアップは不完全なため使用しませんでした。何も変更されていません。
 No saves yet. They appear here after you have played.	セーブはまだありません。ゲームをプレイするとここに表示されます。
 1 game has its saves back.	1 本のゲームのセーブを復元しました。
 {n} games have their saves back.	{n} 本のゲームのセーブを復元しました。
@@ -5125,6 +5149,7 @@ Show the pick	選んだゲームを表示
 Experimental	実験的機能
 Experimental: compatibility, sound and saves are still being tested.	実験的機能：互換性、音声、セーブは現在テスト中です。
 The emulator's files could not be prepared.	エミュレーターのファイルを準備できませんでした。
+Your saves for this game are still coming back from your folder. Try again in a moment.	このゲームのセーブをフォルダーから戻しているところです。少し待ってからもう一度試してください。
 This game plays in RetroArch, which isn't installed. Get it from retroarch.com or Google Play, then start the game again.	このゲームは RetroArch で動作しますが、インストールされていません。retroarch.com または Google Play から入手し、再度ゲームを起動してください。
 PlayStation 2 games play in ARMSX2, which isn't installed. Get it from github.com/ARMSX2/ARMSX2 (Releases), add your console's BIOS in it once, then start the game again.	PlayStation 2 のゲームは ARMSX2 で動作しますが、インストールされていません。github.com/ARMSX2/ARMSX2（Releases）から入手し、ARMSX2 内で本体の BIOS を登録してからゲームを再度起動してください。
 GameCube and Wii games play in Dolphin, which isn't installed. Get it from F-Droid, Google Play or dolphin-emu.org, then start the game again.	GameCube と Wii のゲームは Dolphin で動作しますが、インストールされていません。F-Droid、Google Play、または dolphin-emu.org から入手し、再度起動してください。
@@ -5369,7 +5394,7 @@ Left stick: the D-pad moves the left stick, for games that need one. Automatic d
 Screen size	画面サイズ
 The phone screen the game was made for. Automatic reads it from the game.	ゲームが想定している携帯画面サイズです。「自動」ではゲームから自動判別します。
 Java phone games (J2ME)	Java 携帯ゲーム (J2ME)
-Press A to install it, B to close. pocket-ui closes after the update; open it again.	A でインストール、B で閉じます。アップデート後に pocket-ui は終了するので、再度開いてください。
+Install it any time in Settings › System › Updates. pocket-ui closes after the update; open it again.	設定 › システム › アップデートからいつでもインストールできます。アップデート後に pocket-ui は終了するので、再度開いてください。
 Press B to cancel.	B でキャンセルします。
 Downloading the update… {n}%	アップデートをダウンロード中… {n}%
 Step {n} of {m}: Downloading the update… {n2}%	ステップ {n}/{m}：アップデートをダウンロード中… {n2}%
@@ -5695,6 +5720,22 @@ GameCube and Wii games play in the Dolphin app. Set it up once, there:	GameCube 
 2. Touch buttons off: in a game, press Back, then Overlay Controls › Toggle Controls › Toggle All.	2. タッチボタンを消す：ゲーム中に戻るを押し、Overlay Controls › Toggle Controls › Toggle All を選択します。
 3. Picture: Screen Orientation During Emulation: Landscape, and Graphics Settings, Aspect Ratio: Auto.	3. 映像：Screen Orientation During Emulation を Landscape、Graphics Settings の Aspect Ratio を Auto にします。
 4. Back to the shelf: hold Back, or press Back and choose Exit Emulation.	4. 棚に戻る：戻るを長押しするか、戻るを押して Exit Emulation を選びます。
+Setting up NetherSX2	NetherSX2 の設定
+PS2 games play in the NetherSX2 app. Set it up once, there:	PS2 のゲームは NetherSX2 アプリで遊びます。一度だけ、そこで設定してください:
+1. Pad: in a game, press Back, then the controller icon › Port 1 › Automatic Mapping, and choose your pad.	1. パッド: ゲーム中に戻るを押し、コントローラーのアイコン › Port 1 › Automatic Mapping でパッドを選びます。
+2. Touch buttons off: on the same page, Touchscreen, and turn on Hide With External Controller.	2. タッチボタンを消す: 同じページの Touchscreen で Hide With External Controller をオンにします。
+3. Picture: the gear icon › General › Emulation Screen Orientation: Landscape.	3. 画面: 歯車アイコン › General › Emulation Screen Orientation: Landscape。
+4. Back to the shelf: press Back and choose Exit Game.	4. 棚に戻る: 戻るを押して Exit Game を選びます。
+Setting up DuckStation	DuckStation の設定
+PlayStation games play in the DuckStation app. Set it up once, there:	PlayStation のゲームは DuckStation アプリで遊びます。一度だけ、そこで設定してください:
+1. Pad: in a game, press Back, then the controller icon › Port 1, and let it map your pad automatically.	1. パッド: ゲーム中に戻るを押し、コントローラーのアイコン › Port 1 で、パッドを自動で割り当てます。
+2. Touch buttons off: on the same page, Touchscreen, and turn on Auto-Hide Touchscreen Controller.	2. タッチボタンを消す: 同じページの Touchscreen で Auto-Hide Touchscreen Controller をオンにします。
+Setting up Azahar	Azahar の設定
+3DS games play in the Azahar app. Open it once to choose its folder, then set it up there:	3DS のゲームは Azahar アプリで遊びます。一度開いてフォルダーを選び、そこで設定してください:
+1. Pad: Settings, Gamepad › Auto-Map Controller, then press each button it asks for.	1. パッド: Settings、Gamepad › Auto-Map Controller を選び、聞かれたボタンを順に押します。
+2. Touch buttons off: in a game, press Back, then Overlay Options and turn off Show Controller Overlay.	2. タッチボタンを消す: ゲーム中に戻るを押し、Overlay Options で Show Controller Overlay をオフにします。
+3. Picture: Settings, Layout › Screen Orientation: Landscape.	3. 画面: Settings、Layout › Screen Orientation: Landscape。
+4. Back to the shelf: press Back and choose Close Game.	4. 棚に戻る: 戻るを押して Close Game を選びます。
 Start the game	ゲームを起動
 # --- Web companion: saves and Pocket Sync (src/web/page/saves.js)
 Cartridge clock	カートリッジ時計
@@ -5933,7 +5974,7 @@ Loads your last save state.	最後に保存したステートをロードしま�
 Turns fast-forward on and off.	早送りのオン・オフを切り替えます。
 Hold HOME + L2	HOME + L2 長押し
 Rewinds gameplay while held.	押している間、プレイを巻き戻します。
-A picture of the game, in Settings › Games › Screenshots.	ゲーム画面を撮影し、設定 › ゲーム › スクリーンショットに保存します。
+A picture of the game, in Settings › Screen & sound › Screenshots.	ゲーム画面を撮影し、設定 › 画面とサウンド › スクリーンショットに保存します。
 Shows RetroArch's frame rate in the corner, or hides it.	画面の隅に RetroArch のフレームレートを表示・非表示にします。
 RetroArch's menu	RetroArch メニュー
 RetroArch's own settings.	RetroArch 独自の設定を開きます。
@@ -6015,6 +6056,10 @@ Name the Nintendo console: NES or Famicom. One shelf holds the games of all its 
 Name the NEC console: PC Engine or TurboGrafx-16. One shelf holds the games of all its folders; the CD follows. Saves and pictures stay with each game.	NEC の機種名を選びます：PC Engine または TurboGrafx-16。すべてのフォルダのゲームが 1 つの棚にまとまり、CD も連動します。セーブと画像は各ゲームに保持されます。
 Battery low ({n}%). At {m}% the game is saved and closed.	バッテリー残量低下 ({n}%)。{m}% になるとゲームを保存して閉じます。
 Battery empty. Saving…	バッテリー切れ。保存中…
+Battery empty	バッテリー切れ
+Battery empty. Connect the charger.	バッテリー切れ。充電器を接続してください。
+Battery empty ({n}%). Connect the charger.	バッテリー切れ ({n}%)。充電器を接続してください。
+The game didn't quit. Save it, then switch off again.	ゲームが終了していません。保存してから、もう一度電源を切ってください。
 Read your games	ゲームの読み込み
 The Handheld view reads your games straight from the ROMs folder (for example ROMs/gba, ROMs/snes). For that, Android asks for access to all files. pocket-ui only reads games and pictures there.	携帯機ビューは ROMs フォルダー (例: ROMs/gba、ROMs/snes) からゲームを直接読み込みます。そのため Android がすべてのファイルへのアクセスを求めます。pocket-ui がそこで読むのはゲームと画像だけです。
 Your saves live in the app's own folder; if the Mobile view has a games folder, a copy of them goes into its folder "pocket-ui saves" when a game ends.	セーブデータはアプリ専用のフォルダーにあります。モバイルビューにゲームフォルダーがある場合、ゲーム終了時にそのコピーが「pocket-ui saves」フォルダーに入ります。
@@ -6384,3 +6429,24 @@ Your other saved moments of this game are for another emulator: choose it in Run
 pocket-ui's own host with armGBA: continues where you left off, eight save slots, Options and achievements. Saved moments stay with the emulator that made them; in-game saves are shared.	armGBA を使う pocket-ui 独自のホストです。前回の続きから再開でき、8 つのセーブ枠、オプション、実績に対応します。ステートは作成したエミュレーター専用で、ゲーム内セーブは共有されます。
 # --- armGBA on Android: Settings → Plays with (android/src/plays_with_page.rs)
 armGBA is an optional emulator for the Game Boys in pocket-ui's player. Saved moments stay with their emulator; in-game saves are shared.	armGBA は pocket-ui のプレイヤーで使える Game Boy 用の追加エミュレーターです。ステートは各エミュレーター専用ですが、ゲーム内セーブは共有されます。
+# --- Android: the home screen's Continue asked for a game that can't start now (android/handheld/app_android.rs)
+{s} isn't on your shelf right now.	{s} は今、棚にありません。
+{s} didn't start: NetherSX2 can't open games from your folders. Allow it All files access in Android's settings, or choose ARMSX2 on the game's Runs on page.	{s} を起動できませんでした：NetherSX2 はフォルダーのゲームを開けません。Android の設定ですべてのファイルへのアクセスを許可するか、ゲームの「実行コア」ページで ARMSX2 を選んでください。
+{s} didn't start: DuckStation can't open games made of several files (.cue, .m3u) from your folders. Allow it All files access in Android's settings, or choose another emulator on the game's Runs on page.	{s} を起動できませんでした：DuckStation はフォルダーにある複数ファイルのゲーム（.cue、.m3u）を開けません。Android の設定ですべてのファイルへのアクセスを許可するか、ゲームの「実行コア」ページで別のエミュレーターを選んでください。
+# TV mode (src/tv_mode.rs, src/app_tv.rs): the sheet behind a held OK on a TV remote.
+More actions	その他の操作
+Hold OK	OK長押し
+# SELECT + START's dialog in Android's handheld view and on the Brick's own card (src/rescue.rs `DialogKind::AndroidLeave`).
+Restart pocket-ui?	pocket-ui を再起動しますか？
+Restarts pocket-ui in seconds. Your games, saves and settings stay untouched.	数秒で pocket-ui を再起動します。ゲーム、セーブ、設定はそのまま残ります。
+Not enough room on this device for the backup's saves. Nothing was changed.	バックアップのセーブを戻す空き容量がこの端末にありません。変更はありませんでした。
+Keep the saves here	この端末のセーブを残す
+Back up your saves and save states to one file, or bring them back. Removing the app deletes them.	セーブとステートを1つのファイルにバックアップしたり、戻したりできます。アプリを削除すると消えます。
+Choose the backup file when Android asks.	Android に聞かれたらバックアップファイルを選んでください。
+Putting the backup's saves in place.	バックアップのセーブを配置しています。
+No saves here yet. Play a game first, or import a backup.	まだセーブがありません。まずゲームを遊ぶか、バックアップをインポートしてください。
+{n} of the {m} games in this backup already have saves here.	このバックアップの {m} 本のうち {n} 本は、この端末にすでにセーブがあります。
+Keep those saves, or use the backup's? Games without saves here get the backup's either way.	そのセーブを残しますか、バックアップのものを使いますか？ この端末にセーブがないゲームは、どちらでもバックアップのセーブが入ります。
+1 game kept its existing saves.	1 本のゲームは既存のセーブを残しました。
+{n} games kept their existing saves.	{n} 本のゲームは既存のセーブを残しました。
+Finish the save import first: Settings › System › Save backup.	先にセーブのインポートを終えてください：設定 › システム › セーブバックアップ。

@@ -84,7 +84,7 @@ Saves pair across devices (`pair`, each save once, never two whose game files ha
 2. the CRC32 of the game file (up to 64 MB; disc images have none), where it is one save on each side;
 3. system and file name without the folder, case-insensitive, where that is one save on each side.
 
-What stays ambiguous stays unpaired, and an unpaired save only ever goes to a free place (Sol review 19.11.2026:
+What stays ambiguous stays unpaired, and an unpaired save only ever goes to a free place (review 19.11.2026:
 `gba/A/Game.srm` was paired with `gba/B/Game.srm` although `gba/B/Game.srm` was there too). A save new on this device
 lands under this device's own name for the game (`target`, the system folder and one subfolder, like the scan; none
 when two games fit), and never on a file the card has in other letters (`collides`: one file on FAT and exFAT). The
@@ -100,7 +100,7 @@ On ROCKNIX the saves are in `/storage/roms/<system>/` and one subfolder level be
 copies no record knows are beside it; plus the id this device's changes are counted under (`Versions`). Written whole
 (`fsutil::write_atomic`) and its copy `versions.json.bak` with it.
 
-A record must never be guessed (Sol review 19.11.2026 #3: a lost record started this device's count at 1 again, so
+A record must never be guessed (review 19.11.2026 #3: a lost record started this device's count at 1 again, so
 a peer's older save with a higher count looked newer and would have replaced the newer one here):
 
 - damaged or missing, with a whole copy: the copy is used;

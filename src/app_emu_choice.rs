@@ -30,11 +30,51 @@ pub(crate) enum Opener {
     Shelf,
     /// The pause menu: back to Options (pocket-core) or its main page.
     Menu,
+    /// Settings › Games › Emulators (`app_emulators`): the list stays open under the page.
+    Settings,
 }
 
 #[derive(Default)]
 pub(crate) struct EmuChoiceUi {
     pub(crate) page: Option<(EmuChoicePage, Opener)>,
+    /// Counts the pages opened: a Brick write's answer comes back with the number of the page that saved
+    /// (`emu_choice_written`), so a late "Not saved." lands on that page only.
+    pub(crate) opened: u64,
+    /// The core Android's download fetches (`phone_download`): its news goes to a page about that core only.
+    pub(crate) download: Option<String>,
+}
+
+impl EmuChoiceUi {
+    /// A Brick write failed for the page numbered `serial`: that page, if it is still the open one, says "Not saved.". Another
+    /// page opened since (another console, the same one again from the card) is not marked (Sol 02.12.2026). True when marked.
+    #[cfg_attr(not(feature = "brick"), allow(dead_code))]
+    /// That page also stands on what the file says again (`file`, read only then), so Save changes writes the choice
+    /// again instead of finding it already saved.
+    pub(crate) fn mark_not_saved(&mut self, serial: u64, file: impl FnOnce() -> Cfg) -> bool {
+        if self.opened != serial {
+            return false;
+        }
+        let Some((page, _)) = self.page.as_mut() else { return false };
+        page.restore(file());
+        page.note = Some("Not saved.".to_string());
+        true
+    }
+
+    /// News of the download of `self.download`: to the open page only where its own player's core is that core, so a page
+    /// opened for another console meanwhile is never marked installed or failed (Sol 02.12.2026). A download that ended is
+    /// forgotten. True when a page took it.
+    #[cfg_attr(not(all(target_os = "android", feature = "handheld")), allow(dead_code))]
+    pub(crate) fn download_news(&mut self, state: pocket_ui::emu_choice_page::Download, installed: Option<bool>) -> bool {
+        let ended = installed.is_some() || matches!(state, pocket_ui::emu_choice_page::Download::Failed(_));
+        let core = if ended { self.download.take() } else { self.download.clone() };
+        let Some(core) = core else { return false };
+        let Some((page, _)) = self.page.as_mut() else { return false };
+        if page.subject.phone.as_ref().and_then(|p| p.own.as_ref()).is_none_or(|o| o.core != core) {
+            return false;
+        }
+        page.download_state(state, installed);
+        true
+    }
 }
 
 /// What `resolve_runner` and the page need besides system.cfg.
@@ -50,6 +90,12 @@ pub(crate) struct Inputs<'a> {
 
 /// What `resolve_runner` needs besides system.cfg, without the app: also on a thread (`App::core_prewarm_start`).
 /// `inputs` for a game inside Kids Mode (`kids`): no `rocknix_first`, so an unset R36S PSP game plays in pocket-core.
+/// Whose Runs on START on a console page opens: the shelf's, or opened from a game's card, that game's folder system
+/// (`genesis` on a merged Mega Drive shelf).
+pub(crate) fn console_choice_id(shelf: &System, card_game: Option<&Path>) -> String {
+    card_game.map_or_else(|| shelf.name.clone(), |p| shelf.own_id(p).to_string())
+}
+
 pub(crate) fn kids_inputs(inputs: Inputs<'_>, kids: bool) -> Inputs<'_> {
     Inputs { rocknix_first: inputs.rocknix_first && !kids, ..inputs }
 }
@@ -322,15 +368,27 @@ impl App {
     }
 
     fn emu_subject(&self, system: &str, game: Option<(&str, &Path)>, host_bin: bool) -> Option<Subject> {
-        let sys = self.systems.iter().find(|s| pocket_ui::region_pairs::same_shelf(&s.name, system))?;
-        // A game's Runs on is its folder's system's (`genesis` on the merged Mega Drive shelf).
-        let own = game.map(|(_, p)| sys.for_game(p));
-        let sys = own.as_deref().unwrap_or(sys);
+        let shelf = self.systems.iter().find(|s| pocket_ui::region_pairs::same_shelf(&s.name, system))?;
+        // A game's Runs on is its folder's system's (`genesis` on the merged Mega Drive shelf); so is a part's own, asked
+        // by its id (Settings › Games › Emulators' `genesis` row).
+        let own = match game {
+            Some((_, p)) => Some(shelf.for_game(p)),
+            None if shelf.name != system => shelf.part_system(system).map(std::borrow::Cow::Owned),
+            None => None,
+        };
+        let sys = own.as_deref().unwrap_or(shelf);
         let i = self.runner_inputs(sys, game.map(|(_, p)| p), host_bin);
         let phone = pocket_ui::play_route::phone();
+        // A console of a merged shelf is named with its folder, as its row in Settings › Games › Emulators ("Mega Drive
+        // (megadrive)"): which folder the choice is for (Neon 03.12.2026).
+        let system_name = if game.is_none() && !shelf.parts.is_empty() {
+            super::app_emulators::row_name(&sys.fullname, &sys.name, true)
+        } else {
+            sys.fullname.clone()
+        };
         Some(Subject {
             system: sys.name.clone(),
-            system_name: sys.fullname.clone(),
+            system_name,
             game: game.and_then(|(name, p)| Some((name.to_string(), p.file_name()?.to_str()?.to_string()))),
             emulators: phone.as_ref().map_or_else(|| sys.emulators.clone(), |phone| App::phone_emulators(phone, &sys.name)),
             phone: phone.as_ref().map(|phone| App::phone_subject(phone, &sys.name)),
@@ -346,14 +404,18 @@ impl App {
     /// 50 ms a page may take to open; logged).
     pub(crate) fn open_emu_choice(&mut self, system: &str, game: Option<(&str, &Path)>, from: Opener) -> bool {
         let started = Instant::now();
-        let host_bin = Path::new(host_bin()).exists();
+        // As the Emulators list and the console page say it (`--snapshot` draws pocket-core installed, as on the device).
+        let host_bin = super::app_console::pocket_core_installed();
         let Some(subject) = self.emu_subject(system, game, host_bin) else {
             return false;
         };
         // A game in another folder of a merged shelf is its folder's system on this page (`emu_subject`).
         let own = subject.system.clone();
         let system = own.as_str();
-        let sys = self.systems.iter().find(|s| pocket_ui::region_pairs::same_shelf(&s.name, system));
+        let shelf = self.systems.iter().find(|s| pocket_ui::region_pairs::same_shelf(&s.name, system));
+        // A part of a merged shelf with its own games (`genesis`), else the shelf.
+        let part = shelf.filter(|s| s.name != system).and_then(|s| s.part_system(system));
+        let sys = part.as_ref().or(shelf);
         let (cfg, shipped, on_phone) = match (pocket_ui::play_route::phone(), sys) {
             // Android: the choices of launcher.json in system.cfg's words; no ROCKNIX file to read.
             (Some(_), Some(sys)) => (self.phone_cfg(sys, None), Cfg::default(), true),
@@ -375,6 +437,7 @@ impl App {
         emu_choice::find_shaders_in_background();
         println!("emulator choice: page for {system} opened in {:?}", started.elapsed());
         self.emu.page = Some((page, from));
+        self.emu.opened += 1;
         true
     }
 
@@ -385,9 +448,18 @@ impl App {
 
     /// START on a console page.
     pub(crate) fn emu_choice_for_console(&mut self, s: usize) {
-        let Some(system) = self.systems.get(s).map(|sys| sys.name.clone()) else {
+        let Some(shelf) = self.systems.get(s) else {
             return;
         };
+        // Opened from a game's card (X More › Console, the Cabinet's way): the game's folder system on a merged shelf
+        // (`genesis` on the Mega Drive's), whose choice that game plays with (Sol 03.12.2026).
+        // The card that opened this page: kept on the page (`OpenConsole::card`), or, over another console page, on the way
+        // back to that one (`open_console_from_card`); a page a link led to has none there.
+        let card_game = self.console.as_ref().and_then(|o| match o.back.last() {
+            Some((_, _, card)) => card.as_ref(),
+            None => o.card.as_ref(),
+        }).map(|c| c.path.as_path());
+        let system = console_choice_id(shelf, card_game);
         if !self.open_emu_choice(&system, None, Opener::Shelf) {
             pocket_ui::ui_sound::refuse();
         }
@@ -445,20 +517,27 @@ impl App {
                 if pocket_ui::play_route::phone().is_some() {
                     self.phone_save(&edits);
                     self.emu_choice_refresh_console();
-                    return;
+                } else {
+                    // The next start sees it at once; the file is written on a thread, under ROCKNIX's lock.
+                    emu_choice::apply_to_cache(&edits);
+                    if clear_fallback {
+                        if let Some(path) = self.emu_page_path() {
+                            self.fallback.remove(&path);
+                        }
+                    }
+                    #[cfg(feature = "brick")]
+                    self.emu_choice_write_brick(edits);
+                    #[cfg(not(feature = "brick"))]
+                    emu_choice::write_in_background(edits);
+                    self.emu_choice_refresh_console();
                 }
-                // The next start sees it at once; the file is written on a thread, under ROCKNIX's lock.
-                emu_choice::apply_to_cache(&edits);
-                #[cfg(feature = "brick")]
-                self.emu_choice_write_brick(edits);
-                #[cfg(not(feature = "brick"))]
-                emu_choice::write_in_background(edits);
-                if clear_fallback {
-                    if let Some(path) = self.emu_page_path() {
-                        self.fallback.remove(&path);
+                // Saved from the question B asked (`EmuChoicePage::closing`): the page goes, as B meant.
+                if self.emu.page.as_ref().is_some_and(|(p, _)| p.closing) {
+                    self.emu.page = None;
+                    if from == Opener::Menu {
+                        self.emu_choice_back_to_menu();
                     }
                 }
-                self.emu_choice_refresh_console();
             }
         }
     }
@@ -472,6 +551,7 @@ impl App {
             return;
         }
         let proxy = self.proxy.clone();
+        let serial = self.emu.opened;
         let _ = std::thread::Builder::new().name("system-cfg".into()).spawn(move || {
             let started = std::time::Instant::now();
             let result = emu_choice::write_system_cfg_brick(&edits, Path::new(emu_choice::SYSTEM_CFG));
@@ -479,22 +559,25 @@ impl App {
                 Ok(()) => println!("emulator choice: wrote {} system.cfg key(s) in {:?}", edits.len(), started.elapsed()),
                 Err(e) => eprintln!("emulator choice: {e}"),
             }
-            let _ = proxy.send_event(super::UserEvent::EmuChoiceWritten(result));
+            let _ = proxy.send_event(super::UserEvent::EmuChoiceWritten(result, serial));
         });
     }
 
     /// The Brick's write came back. A failed one takes the choice back out of the cache (it would have held only until the next
     /// start) and says so instead of "Saved".
     #[cfg(feature = "brick")]
-    pub(crate) fn emu_choice_written(&mut self, result: Result<(), String>) {
+    pub(crate) fn emu_choice_written(&mut self, result: Result<(), String>, serial: u64) {
         if result.is_ok() {
             return;
         }
         emu_choice::reload_cache();
-        if let Some((page, _)) = self.emu.page.as_mut() {
-            page.note = Some("Not saved.".to_string());
-        }
+        // Only the page that saved says so; the warning below tells the player wherever they are.
+        self.emu.mark_not_saved(serial, || Cfg::read(Path::new(emu_choice::SYSTEM_CFG)));
         self.emu_choice_refresh_console();
+        // Settings › Games › Emulators under it says what plays now, not the choice that failed.
+        if self.settings_page == Some(super::SettingsPage::Emulators) {
+            self.emulators_refresh();
+        }
         self.warn("The emulator choice couldn't be saved on the card. Nothing was changed.");
         self.request_redraw();
     }
@@ -660,7 +743,7 @@ impl App {
     pub(crate) fn paint_emu_choice(&mut self, c: &mut Canvas) {
         let Some((page, from)) = self.emu.page.take() else { return };
         // In the pause menu the page is drawn over the dimmed game, in the menu's dark colours (`paint_menu`).
-        if from == Opener::Shelf {
+        if from != Opener::Menu {
             c.clear(pal().void);
         } else {
             // Long explanations over a busy game: darker than the menu's own dimming.
@@ -678,6 +761,8 @@ impl App {
         let title = self.text.fit(Face::Title, 50, title, c.w - 2 * pad - 2 * NU_BTN_PAD - 330);
         self.text.draw(c, Face::Title, 50, pad + NU_BTN_PAD, pocket_ui::kit::header_title(c.h), pal().chalk, &title);
         let sub = match (&page.subject.game, page.mode) {
+            // B with a change not saved: the question is where it goes.
+            (_, Mode::Save { .. }) if page.closing => format!("Keep your change? · {}", page.subject.system_name),
             (_, Mode::Save { .. }) => format!("Save changes · {}", page.subject.system_name),
             (Some(_), _) => page.subject.system_name.clone(),
             (None, _) => format!("{}: every game", page.subject.system_name),
@@ -762,7 +847,7 @@ impl App {
         let mut notes: Vec<(String, u32)> = Vec::new();
         if let Some(n) = &page.note {
             notes.push((n.clone(), pal().chalk));
-        } else if page.unsaved() {
+        } else if page.unsaved() && matches!(page.mode, Mode::List) {
             notes.push(("Not saved yet: Save changes keeps it.".to_string(), pal().amber));
         }
         // The Save changes row and its choices say it in their own text.
@@ -785,6 +870,7 @@ impl App {
             // One emulator for this console: nothing for A or Left/Right to step to (the navigation explorer, 2026-11-07).
             Mode::List if !page.changes(page.row()) => &[("B", "Back")],
             Mode::List => &[("B", "Back"), ("A", "Next"), ("< >", "Change")],
+            Mode::Save { .. } if page.closing => &[("B", "Leave unchanged"), ("A", "OK")],
             Mode::Save { .. } => &[("B", "Cancel"), ("A", "Save")],
         };
         self.nu_hints(c, hints);
@@ -797,6 +883,7 @@ fn save_desc(s: pocket_ui::emu_choice_page::SaveChoice) -> &'static str {
         Console => "Every game on this console starts with these. A game's own choices are removed.",
         Game => "Only this game starts with these: what differs from the console's is kept for it.",
         Defaults => "Back to ROCKNIX's settings and pocket-ui's default emulator for this console and this game.",
+        Discard => "Your change goes: games start with what was saved before.",
     }
 }
 
@@ -829,6 +916,81 @@ mod tests {
         let kids = resolve_with(&sys, Some(rom), kids_inputs(inputs(), true)).runner;
         assert_eq!((kids.emulator.as_str(), kids.core.as_str()), ("pocket-core", "ppsspp"), "inside Kids Mode: built in");
         assert!(pocket_ui::kids::route_keeps_moment("psp", &kids.emulator, &kids.core, rom, hosted).is_some(), "the mode offers it");
+    }
+
+    /// A phone page about `system` whose own player's core is `core`, not on the phone yet.
+    fn phone_page(system: &str, core: &str) -> EmuChoicePage {
+        use pocket_ui::emu_choice_page::{OwnCore, PhoneSubject};
+        let subject = Subject {
+            system: system.into(),
+            system_name: system.into(),
+            game: None,
+            emulators: Vec::new(),
+            pocket_core: Some(core.into()),
+            pocket_cores: &[],
+            default_override: None,
+            file_ok: true,
+            fell_back: false,
+            phone: Some(PhoneSubject { labels: Vec::new(), own: Some(OwnCore { core: core.into(), name: system.into(), size: 1, present: false, channel_open: true }) }),
+        };
+        EmuChoicePage::new(subject, Cfg::default(), Cfg::default(), |r| !r.is_pocket_core())
+    }
+
+    /// Sol 02.12.2026: the Android download's news went to whatever page was open. Start the PSP core's download, B, open
+    /// N64's page: "System installed" and our player ready landed on N64, whose core was still missing. Red before: the
+    /// poll marked the open page (`page.download_state` on `self.emu.page`, whatever it was about).
+    #[test]
+    fn a_download_marks_only_a_page_about_its_core() {
+        use pocket_ui::emu_choice_page::Download;
+        let mut ui = EmuChoiceUi { download: Some("ppsspp".into()), ..Default::default() };
+        ui.page = Some((phone_page("n64", "mupen64plus_next"), Opener::Shelf));
+        assert!(!ui.download_news(Download::Busy("40 %".into()), None), "another console's page hears nothing");
+        assert!(!ui.download_news(Download::Idle, Some(true)), "nor that the download ended");
+        let (n64, _) = ui.page.as_ref().unwrap();
+        assert!(n64.note.is_none() && n64.download == Download::Idle, "N64's page stays as it was: {:?}", n64.note);
+        assert!(!n64.subject.phone.as_ref().unwrap().own.as_ref().unwrap().present, "N64's core is still to download");
+        assert!(ui.download.is_none(), "the ended download is forgotten");
+        // The page about the core that downloads takes it, also opened again since.
+        let mut ui = EmuChoiceUi { download: Some("ppsspp".into()), ..Default::default() };
+        ui.page = Some((phone_page("psp", "ppsspp"), Opener::Settings));
+        assert!(ui.download_news(Download::Busy("40 %".into()), None));
+        assert!(ui.download_news(Download::Idle, Some(true)));
+        let (psp, _) = ui.page.as_ref().unwrap();
+        assert!(psp.subject.phone.as_ref().unwrap().own.as_ref().unwrap().present, "PSP's page: installed");
+    }
+
+    /// Sol 02.12.2026: the Brick writes system.cfg on a thread; its failure, coming back after the page was closed and
+    /// another one opened, marked that other page "Not saved." although nothing was saved there. Red before: the answer
+    /// carried no page and `emu_choice_written` marked the open one.
+    #[test]
+    fn a_late_failed_write_marks_only_the_page_that_saved() {
+        let mut ui = EmuChoiceUi::default();
+        ui.page = Some((phone_page("gba", "mgba"), Opener::Settings));
+        ui.opened = 1;
+        let saved_by = ui.opened;
+        // B, A on another console's row: a new page.
+        ui.page = Some((phone_page("snes", "snes9x"), Opener::Settings));
+        ui.opened += 1;
+        assert!(!ui.mark_not_saved(saved_by, Cfg::default), "the SNES page saved nothing");
+        assert!(ui.page.as_ref().unwrap().0.note.is_none());
+        // The page that saved, still open: it says so.
+        assert!(ui.mark_not_saved(ui.opened, Cfg::default));
+        assert_eq!(ui.page.as_ref().unwrap().0.note.as_deref(), Some("Not saved."));
+        // No page open: nothing to mark (the warning still tells the player).
+        ui.page = None;
+        assert!(!ui.mark_not_saved(ui.opened, Cfg::default));
+    }
+
+    /// Sol 03.12.2026: in the Cabinet a Genesis game's X More › Console page, START opened the merged Mega Drive shelf's
+    /// Runs on; saving there changed the `megadrive` folder, not the game's `genesis`. Red before: START always took the
+    /// shelf's id.
+    #[test]
+    fn start_on_a_console_page_from_a_card_is_the_games_folder_systems() {
+        let part = pocket_ui::library::Part { name: "genesis".into(), fullname: "Sega Genesis".into(), folders: vec![PathBuf::from("/roms/genesis")], emulator: None, core: None, emulators: Vec::new() };
+        let shelf = System { name: "megadrive".into(), fullname: "Mega Drive".into(), emulator: None, core: None, emulators: Vec::new(), games: Vec::new(), parts: vec![part] };
+        assert_eq!(console_choice_id(&shelf, Some(Path::new("/roms/genesis/Sonic (USA).md"))), "genesis");
+        assert_eq!(console_choice_id(&shelf, Some(Path::new("/roms/megadrive/Sonic (Japan).md"))), "megadrive");
+        assert_eq!(console_choice_id(&shelf, None), "megadrive", "a console page of the shelf itself");
     }
 
     #[test]

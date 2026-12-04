@@ -67,6 +67,15 @@ fn note_tail() -> i32 {
     48 + 34 + type_scale::line(SMALL, 8) + type_scale::px(SMALL) as i32 / 3 + 12
 }
 
+/// A core's aspect ratio (libretro's `geometry.aspect_ratio`) as a shape for `MainPage::shape`; None when it says none.
+pub fn aspect_shape(aspect: f32) -> Option<(u32, u32)> {
+    (aspect.is_finite() && (0.2..=5.0).contains(&aspect)).then(|| ((aspect * 1000.0).round() as u32, 1000))
+}
+
+/// How far a picture's shape may differ from the square's window (the game's shape) and still fill it: a save's
+/// picture in the core's own pixels (a SNES game's 8:7 shown at 4:3) fills it, a DS game saved in another screen layout
+/// keeps its own shape.
+const SQUARE_RESHAPE: f32 = 0.2;
 /// The square's picture inside its frame: 53 % of the screen's width (`square_split`).
 const SQUARE_PICTURE: i32 = 53;
 /// The rows' type on the square, in hundredths of the design's size: at most the 1280x720 pause menu's for the same
@@ -315,6 +324,9 @@ pub struct Window<'a> {
     pub slots: bool,
     /// How much height the slots take for a window this wide (the slim row's 28, the medium its own).
     pub strip_h: &'a dyn Fn(i32) -> i32,
+    /// The part of `picture` that is the game (x, y, w, h): pocket-core's rectangle in its picture of the whole screen
+    /// (`preview::Shot::game`), so the square's window shows the game without the screen's black bars. None: all of it.
+    pub crop: Option<crate::preview::GameRect>,
 }
 
 /// The main page.
@@ -333,6 +345,10 @@ pub struct MainPage<'a> {
     /// The line beside the rows for a row without the window.
     pub note: Option<String>,
     pub hints: &'a [(&'a str, &'a str)],
+    /// The game's shape (width, height) from the core's geometry, the same on every row: on the square
+    /// (`square_main`) the window takes it, with a picture or without (an empty slot keeps it, the window never
+    /// changes size between rows). None (a game whose shape isn't known): the screen's.
+    pub shape: Option<(u32, u32)>,
 }
 
 /// Where the slots go under the window: the slim row centred on `row`, the medium (`strip`: x, y, width).
@@ -430,10 +446,15 @@ pub fn paint_main(c: &mut Canvas, text: &mut Text, v: &MainPage) -> MainOut {
     } else {
         (type_scale::panel_factor(), 0)
     };
+    // The room under the square's window for its line, at the page's type (the rows' larger type is for the rows): three
+    // lines there (a save's name and age keeps its words on up to three, `finish_main`; Sol: a narrow DS window's ran
+    // into the hints with two).
+    let tail = note_tail() + if square { type_scale::line(SMALL, 8) } else { 0 };
     let rows_type = square.then(|| type_scale::panel(rows_k));
     let pill = if square { (PILL as f32 * rows_k / type_scale::SQUARE_PAGE).round() as i32 + type_scale::row(PILL, FONT) - (PILL as f32 * rows_k).round() as i32 } else { pill };
     let step = pill.min((c.h - band_top - band - below_title - 24 - frame_room) / v.rows.len().max(1) as i32);
     let top = below_title + 24;
+    let gap = if retro { RETRO_GAP } else { 40 };
     // Retro: the rows' window and the room its icons take before each name. The window is as wide as its longest
     // name with its value at rest needs (Load: the longest of its stops, so it doesn't jump while stepping), at
     // least half the screen less 80 and at most what leaves the preview window a third of the screen
@@ -462,6 +483,35 @@ pub fn paint_main(c: &mut Canvas, text: &mut Text, v: &MainPage) -> MainOut {
             retro_list_w(c.w, text_x + need + RETRO_ROW_END - pad)
         }
         (false, false) => 0,
+    };
+    // The square's window (`square_main`): beside the rows, its top on the first row's (Retro: on the rows' window's),
+    // in the game's shape (`MainPage::shape`), as large as the room at their right and above the line allows. The rows
+    // and the window are one block in the middle of the height between the title and the hints: at the top they left
+    // the square's lower ~45 % empty, and a GBA game stood between black bars in a square window (the owner's choice
+    // M1 of four, 02.12.2026). The block is as tall on every row (the shape is the game's, not the picture's), so
+    // nothing moves while stepping. Its place holds the line beside the rows and Quit's words while no window shows.
+    // Between 1:2 and 3:1 (a narrower window would leave the slots' row no room; a picture of another shape fits inside).
+    let (shape_w, shape_h) = v.shape.filter(|&(w, h)| w > 0 && h > 0).map_or((c.w, c.h), |(w, h)| {
+        let (w, h) = (w as i32, h as i32);
+        (w.clamp(h / 2, h * 3), h)
+    });
+    let (square_at, top) = match square {
+        true => {
+            let left = pad + list_w + gap;
+            let block_top = if retro { top - 4 * u } else { top };
+            let hint_top = kit::hint_bar_top(c.h);
+            let (iw, ih) = square_inside(c.w - pad - left, hint_top - block_top - tail, r, shape_w, shape_h);
+            let rows_h = v.rows.len() as i32 * step + if retro { 8 * u } else { 0 };
+            let block_h = rows_h.max(ih + 2 * r + tail);
+            let dy = ((hint_top - 24 - block_top - block_h) / 2).max(0);
+            // A window taller than the rows (a DS game's) has them in the middle of its height, and a window narrower
+            // than its room stands in the middle of it (Neon: the short rows at the top beside a DS window left a void
+            // under them, and a wide gap between them).
+            let rows_dy = ((ih + 2 * r - rows_h) / 2).max(0);
+            let x = left + (c.w - pad - left - iw - 2 * r) / 2;
+            (Some((x, block_top + dy, iw, ih)), top + dy + rows_dy)
+        }
+        false => (None, top),
     };
     let list_top = top - 4 * retro::U;
     // For tests/square_pause.rs: the rows' column (as wide as the widest row needs where it is measured, else half).
@@ -542,15 +592,6 @@ pub fn paint_main(c: &mut Canvas, text: &mut Text, v: &MainPage) -> MainOut {
     }
 
     drop(rows_type);
-    // The square's window (`square_main`): beside the rows, its top on the first row's (Retro: on the rows' window's),
-    // as large as the room at their right and above the line allows. Its place holds the line beside the rows and
-    // Quit's words while no window shows.
-    let square_at = square.then(|| {
-        let left = pad + list_w + if retro { RETRO_GAP } else { 40 };
-        let oy = if retro { list_top } else { top };
-        let (iw, ih) = square_inside(c.w - pad - left, kit::hint_bar_top(c.h) - oy - note_tail(), r, c.w, c.h);
-        (c.w - pad - iw - 2 * r, oy, iw, ih)
-    });
     out.square_at = square_at.map(|(x, y, iw, ih)| (x, y, iw + 2 * r, ih + 2 * r));
     // Right: a dark window, half the screen, with the save's preview or a message.
     if let Some(win) = &v.window {
@@ -573,7 +614,16 @@ pub fn paint_main(c: &mut Canvas, text: &mut Text, v: &MainPage) -> MainOut {
         let oy = centred.min(bottom - hh - 2 * r - note_tail).max(win_top);
         let (ox, oy, hw, hh) = square_at.unwrap_or((ox, oy, hw, hh));
         let strip_h = (win.strip_h)(hw + 2 * r);
+        let hh_full = hh;
         let hh = hh + 28 - strip_h;
+        // The square: a taller strip (the memory card's) takes its height from the window keeping the game's shape.
+        let (ox, hw) = match square_at {
+            Some(_) if strip_h > 28 && hh_full > 0 => {
+                let nw = (hw as i64 * hh.max(1) as i64 / hh_full as i64) as i32;
+                (ox + (hw - nw) / 2, nw)
+            }
+            _ => (ox, hw),
+        };
         if retro {
             retro::frame(c, ox, oy, hw + 2 * r, hh + 2 * r, pal().pill);
             retro::frame_lines_are_no_text(c, ox, oy, hw + 2 * r, hh + 2 * r);
@@ -584,6 +634,16 @@ pub fn paint_main(c: &mut Canvas, text: &mut Text, v: &MainPage) -> MainOut {
         crate::shares::mark("pause-preview", ox + r, oy + r, hw, hh);
         out.window = Some((ox + r, oy + r, hw, hh));
         match win.picture {
+            // The square: the game alone (`Window::crop`) filling the window in the game's shape; a picture of another
+            // shape (a DS game saved in another screen layout) keeps its own inside it.
+            Some(img) if square_at.is_some() => {
+                let part = win.crop.filter(|&(x, y, w, h)| w > 0 && h > 0 && x + w <= img.w && y + h <= img.h).unwrap_or((0, 0, img.w, img.h));
+                let (pw, ph) = (part.2 as f32, part.3 as f32);
+                let near = ((pw / ph) / (hw as f32 / hh.max(1) as f32) - 1.0).abs() <= SQUARE_RESHAPE;
+                let (iw, ih) = if near { (hw, hh) } else { let k = (hw as f32 / pw).min(hh as f32 / ph); ((pw * k).round() as i32, (ph * k).round() as i32) };
+                out.picture = Some((ox + r + (hw - iw) / 2, oy + r + (hh - ih) / 2, iw, ih));
+                c.blit_region(img, part, ox + r + (hw - iw) / 2, oy + r + (hh - ih) / 2, iw, ih);
+            }
             Some(img) => {
                 // The picture keeps its shape inside the window.
                 let (iw, ih) = img.fit(hw, hh);
@@ -1050,7 +1110,7 @@ mod tests {
                     let mut px = vec![0u32; (w * h) as usize];
                     let mut c = Canvas::new(&mut px, w as u32, h as u32);
                     c.clear(pal().void);
-                    let page = MainPage { title: "Kirby's Adventure", battery: None, trouble: None, rows: &rows, sel: 1, window: None, quitting: None, note: None, hints: &hints };
+                    let page = MainPage { title: "Kirby's Adventure", battery: None, trouble: None, rows: &rows, sel: 1, window: None, quitting: None, note: None, hints: &hints, shape: None };
                     let out = paint_main(&mut c, &mut text, &page);
                     let a = out.rows[1];
                     // Along the row's middle line, from the page left of the pill into it: the strongest step from the page.
@@ -1119,8 +1179,8 @@ mod tests {
                         let strip_h = |_: i32| 28;
                         for (empty, note) in [("From the start", "Starts over · Quit replaces it"), ("Empty", "Saves here"), ("No picture", "12 min ago"), ("None yet", "Kept while you play")] {
                             let page = MainPage { title: "Kirby's Adventure", battery: None, trouble: Some("Saves don't reach the card"), rows: &rows, sel: 2,
-                                window: Some(Window { picture: None, empty, note: note.into(), slots: false, strip_h: &strip_h }),
-                                quitting: None, note: None, hints: &hints };
+                                window: Some(Window { picture: None, empty, note: note.into(), slots: false, strip_h: &strip_h, crop: None }),
+                                quitting: None, note: None, hints: &hints, shape: None };
                             let (px, _, out) = paint(&mut text, &page);
                             let (x, y, ww, wh) = out.window.expect("the window");
                             check(format!("{look} \"{empty}\" in the window"), read(&px, (x, y, ww, wh), Some(0x000000)));
@@ -1143,7 +1203,7 @@ mod tests {
                         }
                         // The line beside the rows (a row without the window), and Quit's words: what finish_main adds.
                         for (quitting, note) in [(None, Some("Saved to slot 2".to_string())), (Some("Saving and quitting…"), None)] {
-                            let page = MainPage { title: "Kirby's Adventure", battery: None, trouble: None, rows: &rows, sel: 0, window: None, quitting, note, hints: &hints };
+                            let page = MainPage { title: "Kirby's Adventure", battery: None, trouble: None, rows: &rows, sel: 0, window: None, quitting, note, hints: &hints, shape: None };
                             let (px, before, _) = paint(&mut text, &page);
                             let top = kit::hint_bar_top(h) as usize * w as usize;
                             let new = (0..top).filter(|&i| px[i] != before[i]).map(|i| px[i])

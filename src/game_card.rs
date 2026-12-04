@@ -157,6 +157,8 @@ pub enum MoreRow {
     Hide,
     /// "Delete from the card": the page's delete sheet, which asks twice.
     Delete,
+    /// The game's console page, where START chooses the emulator (`console_page`): the way to it from the Cabinet.
+    Console,
 }
 
 impl MoreRow {
@@ -167,6 +169,7 @@ impl MoreRow {
             MoreRow::OlderSaves => "Older saves",
             MoreRow::Hide => "Hide from the shelf",
             MoreRow::Delete => "Delete from the card",
+            MoreRow::Console => "Console page",
         }
     }
 }
@@ -267,6 +270,8 @@ pub enum Out {
     Another,
     /// A on "Hide from the shelf" (`app_storage`).
     Hide,
+    /// A on More's "Console": the game's console page over the card; its last B comes back to the card (`app_console`).
+    Console,
     /// A on "Delete from the card": the sheet is open, the app works out what it takes ([`Card::delete_info`]).
     PlanDelete,
     /// The second A on Delete.
@@ -819,6 +824,9 @@ impl Card {
     /// written, not in Kids Mode: `app_storage::card_manage_rows`).
     pub fn more_rows(&self) -> Vec<MoreRow> {
         let mut rows = vec![MoreRow::Details, MoreRow::Note];
+        if self.data.console_page {
+            rows.push(MoreRow::Console);
+        }
         for (kind, row) in [
             (RowKind::OlderSaves, MoreRow::OlderSaves),
             (RowKind::Hide, MoreRow::Hide),
@@ -844,6 +852,7 @@ impl Card {
                 Out::None
             }
             MoreRow::OlderSaves => Out::Row(RowKind::OlderSaves),
+            MoreRow::Console => Out::Console,
             MoreRow::Hide => Out::Hide,
             // The page's sheet, over the case: two A presses, B keeps the game, saves stay unless chosen.
             MoreRow::Delete => {
@@ -868,8 +877,8 @@ impl Card {
                 // X More (Details, Note, Hide, Delete: Alex 28.11.) before SELECT, which the bar's four places then leave out
                 // (it still works, and Details in More does the same).
                 let mut h = vec![("A", a), ("B", "Back"), ("LEFT RIGHT", "Turn over"), ("X", "More"), ("SELECT", "Page")];
-                // START as on the page: the game's settings, a port's performance and fan.
-                if self.data.surprise.is_none() {
+                // START as on the page: the game's settings, a port's performance and fan (an Android app game has none).
+                if self.data.surprise.is_none() && !self.data.app_game {
                     h.push(("START", if self.data.port.is_some() { "Performance" } else { "This game" }));
                 }
                 if self.data.surprise.is_some() {
@@ -893,6 +902,18 @@ impl Card {
                     h.retain(|(k, _)| *k != "START");
                     let at = h.iter().position(|(_, v)| *v == "Turn over").map_or(h.len(), |i| i + 1);
                     h.insert(at, ("DOWN", "Photos"));
+                }
+                // START This game, the way to the game's emulator, among the four (Alex 02.12.2026: choosing the emulator was
+                // "extremely hidden", the case's bar left START out in Shelf and Cabinet): right after X More, and Turn over gives
+                // way (Left/Right still turn the case, which shows it can).
+                if let Some(s) = h.iter().position(|(k, _)| *k == "START") {
+                    let start = h.remove(s);
+                    let at = h.iter().position(|(k, _)| *k == "X").map_or(h.len(), |i| i + 1);
+                    h.insert(at, start);
+                    if let Some(t) = h.iter().position(|(_, v)| *v == "Turn over") {
+                        let turn = h.remove(t);
+                        h.push(turn);
+                    }
                 }
                 h
             }
@@ -1807,6 +1828,7 @@ mod tests {
         // (key, why it may stay out of a bar of four)
         const OUT: &[(&str, &str)] = &[
             ("START", "This game: the card's page (SELECT) shows it in its bar"),
+            ("LEFT RIGHT", "Turn over: START This game comes first (Alex 02.12.2026); Left/Right turn the case, which shows it can"),
             ("L1 R1", "scrolling a long back: the text shows it goes on"),
             ("SELECT", "the page: X More's first row, Details, opens it too (28.11.: More took its place for Delete)"),
             ("X", "Just Play's case only: Another and Turn over come first there; the pick is not the player's game yet"),
@@ -1821,7 +1843,7 @@ mod tests {
             assert!(shown.len() <= crate::kit::MAX_HINTS);
             if !surprise {
                 assert!(shown.contains(&("X", "More")), "{shown:?}");
-                assert!(shown.contains(&("LEFT RIGHT", "Turn over")), "{shown:?}");
+                assert!(shown.contains(&("START", "This game")), "the way to the game's emulator: {shown:?}");
             }
             for (key, label) in card.hints() {
                 assert!(shown.iter().any(|h| h.0 == key) || OUT.iter().any(|(k, _)| *k == key), "surprise {surprise}: {key} {label} is in no bar: {shown:?}");
@@ -1874,6 +1896,7 @@ mod tests {
             port: None,
             port_update: false,
             app_game: false,
+            console_page: false,
             keys: None,
             surprise: None,
             look_up: false,

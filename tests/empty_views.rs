@@ -518,3 +518,49 @@ fn development_build_explains_why_it_does_not_offer_a_release_as_newer() {
         }
     }
 }
+
+/// Settings › Games › Emulators (02.12.2026: choosing the emulator was "extremely hidden"): every console with games is a
+/// row with what plays it ("Default · …" until chosen), whole or cut with "…" but never running into anything, in English and
+/// in German at Large; A opens that console's Runs on and B there comes back to the list. Without games the page says why
+/// and where games go, instead of an empty list.
+#[test]
+fn settings_emulators_names_what_plays_each_console_and_says_why_it_is_empty() {
+    let card = Card::new();
+    for size in ["640x480", "1280x720", "720x720"] {
+        let (list, problems) = card.screen_in("emulators", size, "en", "");
+        assert!(list.contains("Emulators") && list.contains("Game Boy Advance") && list.contains("Default · "), "{size}: {list}");
+        assert!(problems.trim().is_empty(), "{size}: {problems}");
+    }
+    let (de, problems) = card.screen_in("emulators", "640x480", "de", "large");
+    assert!(de.contains("Emulatoren") && de.contains("Standard · "), "{de}");
+    assert!(problems.trim().is_empty(), "de large: {problems}");
+    let open = card.screen("emulators:1:open", "640x480");
+    assert!(open.contains("Runs on") && open.contains("Save changes"), "A opens the console's Runs on: {open}");
+    let back = card.screen("emulators:1:open:back", "640x480");
+    assert!(back.contains("Emulators") && back.contains("Default · ") && !back.contains("Save changes"), "B comes back to the list: {back}");
+    std::fs::write(card.dir.path().join("es_systems.cfg"), "<?xml version=\"1.0\"?>\n<systemList>\n</systemList>\n").unwrap();
+    let empty = card.screen("emulators", "640x480");
+    assert!(empty.contains("No games yet") && empty.contains("Add games"), "no games: a sentence, not an empty page: {empty}");
+}
+
+/// Sol 02.12.2026: a card with `megadrive` and `genesis` folders has one Mega Drive shelf (`region_pairs`), and the list
+/// had one row for it, the lead's: a `genesis` game plays with `genesis`'s own choice, which the list never offered. Each
+/// folder system with games is a row now, named with its folder, and A on `genesis` opens `genesis`'s Runs on. Red before:
+/// no "(genesis)" row.
+#[test]
+fn settings_emulators_lists_each_folder_of_a_merged_shelf() {
+    let card = Card::new();
+    let tmp = card.dir.path();
+    let mut xml = String::from("<systemList>");
+    for (id, name, game) in [("megadrive", "Sega Mega Drive", "Pocket Demo (Japan).md"), ("genesis", "Sega Genesis", "Pocket Demo (USA).md")] {
+        let roms = tmp.join("merged-roms").join(id);
+        std::fs::create_dir_all(&roms).unwrap();
+        std::fs::write(roms.join(game), b"x").unwrap();
+        xml += &format!("<system><name>{id}</name><fullname>{name}</fullname><path>{}</path><extension>.md .bin</extension><command>true</command></system>", roms.display());
+    }
+    std::fs::write(tmp.join("es_systems.cfg"), xml + "</systemList>").unwrap();
+    let list = card.screen("emulators", "640x480");
+    assert!(list.contains("(megadrive)") && list.contains("(genesis)"), "a row per folder system: {list}");
+    let genesis = card.screen("emulators:1:open", "640x480");
+    assert!(genesis.contains("Runs on") && genesis.contains("Sega Genesis"), "A on the genesis row: genesis's Runs on: {genesis}");
+}

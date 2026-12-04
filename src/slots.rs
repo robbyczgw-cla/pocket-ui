@@ -41,32 +41,53 @@ fn moved_from(value: Option<&str>) -> bool {
     value.map(str::trim).is_some_and(|v| !v.is_empty())
 }
 
-/// `<states>/<system>/<stem>`: the common start of every file of one game.
+/// `<states>/<system>/<stem>`: the common start of every file of one game. Prefer [`base_at`] where the ROM is known:
+/// on Android two files with one name in a system are two games (`android_handheld::StateKeys`).
 pub fn base(system: &str, stem: &str) -> PathBuf {
-    base_with(RESOLVER.get().map(|f| &**f as &dyn Fn(&str, &str) -> Option<PathBuf>), system, stem)
+    resolved(system, stem, None)
+}
+
+/// [`base`] of the ROM at `rom`: the same folder on Linux; on Android the game of exactly this file, so a second
+/// `Tetris.gb` on the card never shows the first one's moments (Sol review 03.12.2026 #14).
+pub fn base_at(system: &str, rom: &Path) -> PathBuf {
+    resolved(system, rom.file_stem().and_then(|s| s.to_str()).unwrap_or_default(), Some(rom))
 }
 
 /// Moments for the selected core; DSperate never overwrites melonDS moments, armGBA never another core's.
 pub fn base_for_core(system: &str, stem: &str, core: &str) -> PathBuf {
-    let base=base(system,stem);
+    for_core(base(system, stem), system, core)
+}
+
+/// [`base_for_core`] of the ROM at `rom` (see [`base_at`]).
+pub fn base_for_core_at(system: &str, rom: &Path, core: &str) -> PathBuf {
+    for_core(base_at(system, rom), system, core)
+}
+
+fn for_core(base: PathBuf, system: &str, core: &str) -> PathBuf {
     if system=="nds" { return crate::ds::state_base(&base,core); }
     #[cfg(not(all(target_os = "android", not(feature = "handheld"))))]
     if crate::armgba::is_system(system) { return crate::armgba::state_base(&base, core); }
     base
 }
 
-type Resolver = Box<dyn Fn(&str, &str) -> Option<PathBuf> + Send + Sync>;
+/// What a resolver is asked: the system, the file's stem, and the ROM itself when the caller knows it.
+pub type ResolverFn = dyn Fn(&str, &str, Option<&Path>) -> Option<PathBuf>;
+type Resolver = Box<dyn Fn(&str, &str, Option<&Path>) -> Option<PathBuf> + Send + Sync>;
 static RESOLVER: std::sync::OnceLock<Resolver> = std::sync::OnceLock::new();
+
+fn resolved(system: &str, stem: &str, rom: Option<&Path>) -> PathBuf {
+    base_with(RESOLVER.get().map(|f| &**f as &ResolverFn), system, stem, rom)
+}
 
 /// Before the first game is looked up: something else decides where a game's files are (Android's handheld view keeps them
 /// in the player's `states/<key>/`, `android_handheld::StateKeys`). It answers None for a game it doesn't know.
-pub fn set_resolver(resolver: impl Fn(&str, &str) -> Option<PathBuf> + Send + Sync + 'static) {
+pub fn set_resolver(resolver: impl Fn(&str, &str, Option<&Path>) -> Option<PathBuf> + Send + Sync + 'static) {
     let _ = RESOLVER.set(Box::new(resolver));
 }
 
 /// `base` with a resolver in front; None from it is Linux's folder.
-pub fn base_with(resolver: Option<&dyn Fn(&str, &str) -> Option<PathBuf>>, system: &str, stem: &str) -> PathBuf {
-    resolver.and_then(|f| f(system, stem)).unwrap_or_else(|| states_dir().join(system).join(stem))
+pub fn base_with(resolver: Option<&dyn Fn(&str, &str, Option<&Path>) -> Option<PathBuf>>, system: &str, stem: &str, rom: Option<&Path>) -> PathBuf {
+    resolver.and_then(|f| f(system, stem, rom)).unwrap_or_else(|| states_dir().join(system).join(stem))
 }
 
 fn with_suffix(base: &Path, suffix: &str) -> PathBuf {

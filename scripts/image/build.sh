@@ -255,6 +255,11 @@ assemble() {
     cp "$E/loader/entries/pocket-ui.conf" "$S/fat/loader/entries/"
   fi
   cp /repo/deploy/image/post-flash.sh /repo/deploy/image/mount-storage.sh "$S/fat/"
+  # The early picture (docs/BOOT-SPLASH.md "The early picture"): post-flash.sh draws it from pocket-ui-splash/, the card's handheld
+  # named under the logo (deploy/image/early-splash/cards.txt). A card without a line there is refused.
+  REPO=/repo
+  . /repo/scripts/image/early-splash.sh
+  early_splash_install "$FAMILY" "${MODEL:-rp-mini-v2}" "$S/fat/pocket-ui-splash" || die "the early picture's files for $FAMILY ${MODEL:-rp-mini-v2}"
   # The GAMES drive (docs/SD-IMAGE.md, "The GAMES drive"), only on the models pins.sh names: the first start's script, and at
   # every start the drive's mount. All other cards have neither: ROCKNIX's fs-resize, STORAGE over the whole card.
   # Every card: an ArkOS/dArkOS/R36S stock games card in the second slot is used as it is (docs/SD-IMAGE.md, the hooks).

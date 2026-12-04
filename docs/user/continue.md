@@ -117,6 +117,24 @@ out the total play time.
 A failed resume shows no reminder. In particular, a short old PSP moment opens **Recovery**
 with an explanation; the moment remains under Load and the in-game save is kept safe.
 
+### From your Android launcher
+
+pocket-ui for Android can put your last game right on your Android launcher, one tap from play:
+
+- **The Continue widget:** long-press an empty spot on your launcher, choose **Widgets**, find **pocket-ui** and drag
+  **Continue** out. It shows your last game in its case, its name and its console. Small (2×2) it shows the case and the name;
+  wider (4×2) it also says **Saved moment** when the game goes on where you left it, or **Last played** when it starts anew
+  (a game in another emulator app, or one without a saved moment yet). One tap starts it the way Continue on the shelf does,
+  in pocket-ui's player or in its emulator app. Before your first game it says **Nothing to continue yet**, and a tap opens
+  your shelf.
+- **Shortcuts on the icon:** long-press the pocket-ui icon for your last four games; tap one to start it, or drag it onto your
+  launcher.
+- **The Quick Settings tile:** pull down the quick settings, edit them and add **Continue**. A tap starts your last game. While
+  the device is locked the tile doesn't name the game and asks you to unlock first.
+
+They show what the shelf would continue, and they catch up each time you leave pocket-ui. A game that was hidden, deleted or is on a card that is out opens the shelf with a note instead. The widget is not offered
+on the lock screen.
+
 ## In-game saves
 
 In-game saves (the kind a cartridge keeps, "battery saves") on pocket-ui's own host are written

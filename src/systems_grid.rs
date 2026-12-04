@@ -4,7 +4,7 @@
 //! file types and BIOS needs show under the grid.
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::PathBuf;
 
 use crate::library::SysInfo;
 use crate::pad::Button;
@@ -107,16 +107,16 @@ pub enum Bios {
     Unknown,
 }
 
-/// The selected tile's details: its file types (".gba .zip .7z") and BIOS needs, looked up in `bios_dir`.
-pub fn details(info: &SysInfo, bios_dir: &Path) -> (String, Bios) {
+/// The selected tile's details: its file types (".gba .zip .7z") and BIOS needs, looked up in `bios_dirs` (`hostsys::bios_dirs`).
+pub fn details(info: &SysInfo, bios_dirs: &[PathBuf]) -> (String, Bios) {
     let exts = info.extensions.iter().map(|e| format!(".{e}")).collect::<Vec<_>>().join(" ");
-    (exts, bios(&info.id, bios_dir))
+    (exts, bios(&info.id, bios_dirs))
 }
 
 /// The handhelds pocket-core started with (main.rs `HOST_CORES`): their cores need no BIOS file.
 const OWN_CORES_WITHOUT_BIOS: [&str; 5] = ["gb", "gbc", "gba", "nes", "snes"];
 
-fn bios(id: &str, bios_dir: &Path) -> Bios {
+fn bios(id: &str, bios_dirs: &[PathBuf]) -> Bios {
     if let Some(sys) = crate::hostsys::find(id) {
         // "None needed" only for systems played through on the device; an unchecked one may still want one
         // (an arcade board's set, say).
@@ -133,14 +133,14 @@ fn bios(id: &str, bios_dir: &Path) -> Bios {
             })
             .collect::<Vec<_>>()
             .join("; ");
-        return Bios::Needed { missing: sys.missing_bios(bios_dir), what };
+        return Bios::Needed { missing: sys.missing_bios_in(bios_dirs), what };
     }
     if OWN_CORES_WITHOUT_BIOS.contains(&id) {
         return Bios::NotNeeded;
     }
     // ROCKNIX's PlayStation 2 emulator does not start without a BIOS dump; any name works (SCPH-…, ps2-…).
     if id == "ps2" {
-        let found = std::fs::read_dir(bios_dir).into_iter().flatten().flatten().any(|e| {
+        let found = bios_dirs.iter().flat_map(std::fs::read_dir).flatten().flatten().any(|e| {
             let name = e.file_name().to_string_lossy().to_ascii_lowercase();
             name.ends_with(".bin") && (name.starts_with("scph") || name.starts_with("ps2"))
         });
@@ -272,7 +272,9 @@ mod tests {
 
     #[test]
     fn details_name_file_types_and_bios() {
-        let bios = TestDir::new("grid-bios");
+        let bios_dir = TestDir::new("grid-bios");
+        let bios = [bios_dir.to_path_buf()];
+        let bios_dir = &bios[0];
 
         let gba = info("gba", "Game Boy Advance", &["gba", "zip", "7z"]);
         assert_eq!(details(&gba, &bios), (".gba .zip .7z".to_string(), Bios::NotNeeded), "mGBA skips the BIOS");
@@ -290,12 +292,12 @@ mod tests {
             },
             "hostsys::missing_bios names the files"
         );
-        std::fs::write(bios.join("bios_CD_E.bin"), b"x").unwrap();
+        std::fs::write(bios_dir.join("bios_CD_E.bin"), b"x").unwrap();
         assert!(matches!(details(&cd, &bios).1, Bios::Needed { missing: None, .. }), "one region's file is enough");
 
         let ps2 = info("ps2", "PlayStation 2", &["iso", "chd"]);
         assert!(matches!(details(&ps2, &bios).1, Bios::Needed { missing: Some(_), .. }), "PS2 never starts without one");
-        std::fs::write(bios.join("SCPH-70012.bin"), b"x").unwrap();
+        std::fs::write(bios_dir.join("SCPH-70012.bin"), b"x").unwrap();
         assert!(matches!(details(&ps2, &bios).1, Bios::Needed { missing: None, .. }));
 
         let msx = info("msx", "MSX", &["rom"]);

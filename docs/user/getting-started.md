@@ -115,9 +115,9 @@ Aa** at top right). You can re-run setup later in Settings → Help & tools → 
    **pocket-ui for Android** follows this with **Your handheld** (part of the same step, no extra dot): **Start on the
    shelf** makes pocket-ui your Home app, so the handheld starts on the shelf and Home in a game opens its pause menu.
    It is **Off** until you switch it on; Android then asks once with its own question. A line below points to
-   Settings → System → **Android extras** for more. **Next** goes on to the layouts. When you run the first start
-   again, this page opens on **Next**, and the emulator apps found on **Your games** are only taken when you switch
-   that row on.
+   Settings → System → **Android extras** for more. The page opens on **Next**, which goes on to the layouts, so
+   pressing A through the first start never brings up Android's question. When you run the first start again, the
+   emulator apps found on **Your games** are only taken when you switch that row on.
 4. **How your games stand.** Previews each shelf layout using your own library (or sample games on an empty card). Use
    Left/Right to compare layouts (Easy notes "One big game at a time, simple menus."). Down once reaches **Order**
    beside the layout's name (**By console**, the start, or **By series**: a shelf for each series, see

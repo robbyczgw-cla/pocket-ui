@@ -26,14 +26,15 @@ untouched ([Button layout](#button-layout)).
 | A | Launch the selected game, or open a console, Favourites, Search, Curator, smart shelf or label. |
 | B | Return from a console list, Favourites or Curator list. |
 | Y | Star/unstar the selected game for Favourites (or pin/unpin a smart shelf or label on Home). |
-| X | Open a game's [card](library.md) (facts, status, notes, related games), a system's [console page](console-pages.md), [Credits & links](console-pages.md#credits--links) from a console page, or options on a smart shelf/label. |
+| X | Open a game's [card](library.md) (facts, status, notes, related games), a system's [console page](console-pages.md) (START there: [Runs on](options.md#runs-on), the console's emulator), [Credits & links](console-pages.md#credits--links) from a console page, or options on a smart shelf/label. |
 | SELECT (tap) | Open [Recent games](playing.md#recent-games). |
 | START (tap) | Open [Settings](controls-settings.md#in-settings) from Home, any console or Favourites (L1/R1 switch categories; B returns where you left off). Holding START with SELECT or Volume triggers a combo instead. |
-| SELECT + START, held for 1 second | Opens recovery dialog: **Cancel**, **Restart pocket-ui**, **Report a problem** or **Open EmulationStation** (ROCKNIX's menu, with warning; see [Safe mode](safe-mode.md#opening-rocknixs-own-menu)). Escape on a keyboard does the same. |
+| SELECT + START, held for 1 second | Opens recovery dialog: **Cancel**, **Restart pocket-ui**, **Report a problem** or **Open EmulationStation** (ROCKNIX's menu, with warning; see [Safe mode](safe-mode.md#opening-rocknixs-own-menu)). Escape on a keyboard does the same. In Android's Handheld view it asks **Restart pocket-ui?** with **Cancel**, **Restart pocket-ui** and **Report a problem**. |
 
 In the **Cabinet** layout, Left/Right move along a shelf and Up/Down switch shelves (landing on the nearest case).
 Both L1/R1 and L2/R2 jump by starting letter. Pressing Up from the top shelf opens [search](playing.md#finding-a-game).
-B stays quiet since every shelf is already on screen (except returning from a Curator or Lens list).
+B stays quiet since every shelf is already on screen (except returning from a Curator or Lens list). To choose a console's
+emulator there: X on a game, then **X More** › **Console page** and START, or Settings › Games › [Emulators](settings-playing.md#emulators).
 
 ## In the search
 
@@ -230,6 +231,12 @@ top) to match their printed letters, while the original Odin 2 defaults to Ninte
 printed buttons; games stay positional, so screenshots are HOME + the right face button regardless of menu layout).
 
 ## On Android
+
+In the **Handheld view** (the default on handhelds with a pad) the buttons are in the [Quick manual for
+Android](android-quick-manual.md.inc): **HOME** opens Quick settings on the shelf and the pause menu in a game, and
+**SELECT + START** held for 1 second on the shelf asks to restart pocket-ui or send a report. On **Android TV and Google TV**, hold **OK** on the remote
+for **More actions** ([On a TV](device-android.md#on-a-tv)). The rest of this section is about the touch-first **Mobile
+view**.
 
 System **Back** (gesture or button) opens the pause sheet during gameplay and returns to it from subpages without
 quitting (use **Save & quit** to exit). Disconnecting a gamepad pauses the game and brings back touch controls. Android

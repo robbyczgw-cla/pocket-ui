@@ -1190,14 +1190,19 @@ impl<'a> Explorer<'a> {
     }
 
     /// The card on the shelf saying a newer pocket-ui is ready (its keys are in its words, "Press A for Settings › System ›
-    /// Updates, B to close."): A goes to the Updates page and B from there back, B on the card closes it.
+    /// Updates, B to close."): A goes to the Updates page and B from there back, B on the card closes it. On Android's
+    /// handheld view the card leaves A to the shelf (5a9285e81, 0.8.3: "A plays as usual, B closes the card"): A must not
+    /// open Updates there, only stay on the shelf.
     fn update_card(&mut self) {
         let Some(card) = self.replay(&[]) else { return };
         if !card.at.ends_with(" / notice") {
             self.fail(format!("the newer-version card is not on the shelf ({})", card.at));
             return;
         }
+        let android = self.profile.extra_env.iter().any(|(k, _)| *k == "POCKETUI_ANDROID_PROFILE");
         match self.press(&["a"]) {
+            Ok(f) if android && f.at.starts_with("shelf:") => {}
+            Ok(f) if android => self.fail(format!("A on the newer-version card goes to {} instead of staying on the shelf", f.at)),
             Ok(f) if f.at == "settings:Updates" => self.check_back(&card, &f, &["a".to_string()], true),
             Ok(f) => self.fail(format!("A on the newer-version card goes to {} instead of Settings › System › Updates", f.at)),
             Err(_) => self.fail("A on the newer-version card ended pocket-ui".to_string()),
@@ -1902,6 +1907,8 @@ fn every_category_by_r1_l1_and_every_row_by_the_dpad(profile: Profile) {
         assert!(rows.len() >= 2 || (android && name == "Connections" && rows == ["Pocket Sync"]), "{}: {name} has rows: {rows:?}", profile.name);
         match name.as_str() {
             "Screen & sound" => assert_eq!(rows[..2], ["Brightness", "Volume"], "{}: the levels first", profile.name),
+            // Android hides Controller setup (0.8.3: its layouts reach no Android menu or player, `device::ANDROID_HIDES`).
+            "Controls" if android => assert_eq!(rows, ["Buttons", "Game rumble"], "{}", profile.name),
             "Controls" => assert_eq!(rows[..2], ["Buttons", "Controller setup"], "{}", profile.name),
             "Look" => assert!(rows.iter().any(|r| r == "Game start animation"), "{}: {rows:?}", profile.name),
             _ => {}

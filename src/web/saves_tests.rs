@@ -539,3 +539,27 @@ fn the_saves_page_texts_are_translated_from_the_pockets_tables() {
     assert_eq!(r.req("GET", "/saves.js", &[], b"").status, 200);
     assert_eq!(r.req("GET", "/saves.css", &[], b"").status, 200);
 }
+
+/// dArkOS keeps the saves in `/storage/saves`, which the saves backup's list holds now too (`backup_saves::wanted`): the
+/// "all saves" ZIP has each of them once, not once from that list and once from the own-folder walk.
+#[test]
+fn a_save_in_the_own_saves_folder_is_in_the_zip_once() {
+    let d = crate::testutil::TestDir::new("web-own-saves-once");
+    let (roms, own) = (d.join("roms"), d.join("saves"));
+    std::fs::create_dir_all(roms.join("gba")).unwrap();
+    std::fs::create_dir_all(own.join("gba")).unwrap();
+    std::fs::write(own.join("gba/Game.srm"), "save").unwrap();
+    let mut roots = super::files::Roots::under(&roms);
+    roots.saves = Some(own.clone());
+    // dArkOS's PSP memory stick, seen read only below the games and writable in the saves folder (a hard link stands for
+    // the bind mount here): once, under the writable name.
+    let slot = "psp/PSP/SAVEDATA/ULUS10041000";
+    std::fs::create_dir_all(own.join(slot)).unwrap();
+    std::fs::write(own.join(slot).join("DATA.BIN"), "psp").unwrap();
+    std::fs::create_dir_all(roms.join("psp/ppsspp/PSP/SAVEDATA/ULUS10041000")).unwrap();
+    std::fs::hard_link(own.join(slot).join("DATA.BIN"), roms.join("psp/ppsspp/PSP/SAVEDATA/ULUS10041000/DATA.BIN")).unwrap();
+    let listed = saves::card_files(&roots, true);
+    let mut names: Vec<&str> = listed.iter().map(|(n, _, _, _)| n.as_str()).collect();
+    names.sort();
+    assert_eq!(names, ["saves/gba/Game.srm", "saves/psp/PSP/SAVEDATA/ULUS10041000/DATA.BIN"], "{listed:?}");
+}

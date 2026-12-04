@@ -154,7 +154,7 @@ impl Entry {
 
     #[allow(clippy::too_many_arguments)]
     pub fn new(system: &str, name: &str, path: &Path, label: String, meta: String, color: u32, favorite: bool, cover: Option<PathBuf>) -> Self {
-        let (auto, slots) = previews(&slots::base(crate::region_pairs::own_system(system, path), path.file_stem().and_then(|s| s.to_str()).unwrap_or_default()));
+        let (auto, slots) = previews(&slots::base_at(crate::region_pairs::own_system(system, path), path));
         Entry {
             system: system.to_string(),
             name: name.to_string(),
@@ -178,7 +178,7 @@ impl Entry {
 
     /// Select only moments the chosen core can load.
     pub fn with_core(mut self, core: &str) -> Self {
-        let base = slots::base_for_core(&self.system, self.path.file_stem().and_then(|s| s.to_str()).unwrap_or_default(), core);
+        let base = slots::base_for_core_at(&self.system, &self.path, core);
         let (auto, slots) = previews(&base);
         self.shots = auto.iter().cloned().chain(slots.iter().map(|(p, _)| p.clone())).collect();
         self.cands.auto = auto;
@@ -506,8 +506,7 @@ impl Drop for Loader {
 /// Save-state pictures of a game, best first: the auto-resume ones, then slot previews, newest first.
 pub fn screenshots(system: &str, rom: &Path) -> Vec<PathBuf> {
     let system = crate::region_pairs::own_system(system, rom);
-    let stem = rom.file_stem().and_then(|s| s.to_str()).unwrap_or_default();
-    let base = slots::base(system, stem);
+    let base = slots::base_at(system, rom);
     let mut pictures = screenshots_at(&base);
     if system == "nds" { pictures.extend(screenshots_at(&crate::ds::state_base(&base, "dsperate"))); }
     if crate::armgba::is_system(system) { pictures.extend(screenshots_at(&crate::armgba::state_base(&base, crate::armgba::CORE))); }
@@ -520,8 +519,7 @@ pub fn resume_preview_written(system: &str, rom: &Path) -> Option<SystemTime> {
 }
 
 pub fn resume_preview_written_for_core(system: &str, rom: &Path, core: &str) -> Option<SystemTime> {
-    let stem = rom.file_stem().and_then(|s| s.to_str()).unwrap_or_default();
-    let (auto, _) = previews(&slots::base_for_core(system, stem, core));
+    let (auto, _) = previews(&slots::base_for_core_at(system, rom, core));
     auto.iter().filter_map(|p| std::fs::metadata(p).and_then(|m| m.modified()).ok()).max()
 }
 

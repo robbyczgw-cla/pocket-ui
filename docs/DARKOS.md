@@ -339,7 +339,7 @@ the real console (the container checks the bytes written to tty1 and their layou
 
 Nothing has run on a real RK3566 or RK3326 yet. The GPU (Mali's GBM/KMS), Wi-Fi, Bluetooth, updates, HDMI and the screens
 other than 640×480 and the MiniLoong's turned 960×720 are out. The virtual power test covers input ownership and saving, not real suspend/wake or PMIC timing. What was checked
-where, and the tester's steps: `~/pocket-review/DARKOS-PROTO.md` (outside the repository).
+where, and the tester's steps: the maintainer's prototype notes (outside the repository).
 
 ## test-5: signed port updates
 

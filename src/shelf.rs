@@ -193,6 +193,11 @@ pub fn hints(selected: Option<Item>, home: bool, starred: bool, system_page: boo
     if let Some(Item::Series(_)) = selected {
         hints.push(("X", "Details"));
     }
+    if let (Some(Item::System(_)), true) = (selected, system_page) {
+        // X opens the console page (src/console_page.rs), where START chooses the emulator. Early, so it stays among the four
+        // the bar shows (Alex 02.12.2026: the way to the emulator was "extremely hidden"; last, it gave way to SELECT).
+        hints.push(("X", "Details"));
+    }
     if let Some(Item::JustPlay) = selected {
         // X shows the game A would start, with the reason, before it starts (`App::curator_just_play_card`).
         hints.push(("X", "Show the pick"));
@@ -210,10 +215,6 @@ pub fn hints(selected: Option<Item>, home: bool, starred: bool, system_page: boo
     hints.push(("SELECT", "Recent games"));
     // Settings is not an entry of the list: START opens it (as the menu button does in NextUI).
     hints.push(("START", "Settings"));
-    if let (Some(Item::System(_)), true) = (selected, system_page) {
-        // X opens the console page (src/console_page.rs); last, as in the approved mockup.
-        hints.push(("X", "Details"));
-    }
     hints
 }
 
@@ -472,6 +473,10 @@ mod tests {
             }
         }
         assert!(hints(Some(Item::System(0)), true, false, true).contains(&("X", "Details")), "a system with a fact sheet");
+        // Alex 02.12.2026 (the emulator choice was "extremely hidden"): the bar shows X Details on a console, the way to its page
+        // and its START Runs on; last in the list, it gave way to SELECT and START.
+        let shown = crate::kit::top_hints(&hints(Some(Item::System(0)), true, false, true), crate::kit::MAX_HINTS);
+        assert!(shown.contains(&("X", "Details")), "{shown:?}");
         assert!(!hints(Some(Item::System(0)), true, false, false).iter().any(|h| h.0 == "X"), "a system without one (Ports)");
         // Neon's review 26.11.2026: a series said "A Play" and had no X; it opens (its games) and X shows its card.
         for page in [false, true] {

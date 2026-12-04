@@ -34,6 +34,11 @@ reference is split by topic in [`docs/dev/`](dev/) and is read only when you wor
   (the closure, waiting for the window's buffer, the thread's CPU time and context switches); the handheld library writes them
   to logcat as `paint:` every 5 s and as `slow frame:` for a frame over 12 ms of CPU or held up in the wall clock
   (`android/handheld/app_android.rs`). Guards: `cargo test --profile gate --lib rgbx::` and `frame::`.
+- On Android TV the handheld view runs in TV mode (`src/tv_mode.rs`, [ANDROID-TV.md](ANDROID-TV.md)): the page is laid out
+  on the safe area (`tv_mode::safe_size`, `main.rs` `page_size`) and `native_surface.rs` centres it in the window's buffers
+  (`rgbx::canvas_to_rgbx_at`). A painter needs nothing for it; a new hint bar goes through `kit::paint_bar` as always, which
+  hands its keys to held OK's sheet. Snapshots as on a TV: `POCKETUI_TV=1`. Guards: `cargo test --profile gate --lib tv_mode::`
+  and `rgbx::`.
 - Panics end the process (`panic = "abort"`). Anything that can fail for a moment (a surface, a buffer, GL
   setup) returns an error value; see `src/frame.rs`. The panic hook writes `crash.log` and leaves a notice for the
   next screen (`src/crash.rs`).

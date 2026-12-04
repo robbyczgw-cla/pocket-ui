@@ -269,6 +269,8 @@ pub struct Rigged {
     pub over: Option<Pic>,
     pub top: Option<Pic>,
     pub under: Option<Pic>,
+    /// `top` and `under` without what of the lid lies behind its hinge (`ir::Lid::trimmed`), for a lid that is open.
+    pub hinged: Option<(Pic, Pic)>,
     /// Screen pixels per pixel of the rig's art.
     pub scale: f32,
     /// The handheld's display lit: its pixels taken to its light, nothing elsewhere, at the base's size (`Display`).
@@ -413,7 +415,15 @@ impl Rigged {
         let foot = std::iter::once(&base).chain(over.as_ref()).map(|p| clear_rows_below(&p.px, p.w as usize)).min().unwrap_or(0);
         let seen = std::cell::OnceCell::new();
         let _ = seen.set(seen_box(&base, over.as_ref()));
-        Some(Rigged { rig: f.rig, front, front_lit, base, over, top: f.top.and_then(|d| pic(&d)), under: f.under.and_then(|d| pic(&d)), scale: blocks, lit, lid_lit, edge: Default::default(), foot, seen })
+        let (top, under) = (f.top.and_then(|d| pic(&d)), f.under.and_then(|d| pic(&d)));
+        let hinged = match (f.rig.mech(), &top, &under) {
+            (ir::Mech::Lid(l), Some(t), Some(u)) => {
+                let cut = |p: &Pic| l.trimmed(&p.px, p.w as usize).map(|px| Pic::of(p.w, p.h, px));
+                cut(t).zip(cut(u))
+            }
+            _ => None,
+        };
+        Some(Rigged { rig: f.rig, front, front_lit, base, over, top, under, hinged, scale: blocks, lit, lid_lit, edge: Default::default(), foot, seen })
     }
 }
 
@@ -552,8 +562,13 @@ fn edge_of(p: &Pic) -> Pic {
 /// From how far on its way (`Pose::fly`) a medium for a slot at the console's back sinks behind the console's top.
 pub const REAR_SINK_FROM: f32 = 0.7;
 
-/// How far open a lid is (0 shut, 1 all the way) before it is drawn behind its console's rear wall instead of over it.
-const LID_BEHIND_OPEN: f32 = 0.35;
+/// How far open a lid hinged in from its rear edge (`Lid::tuck`) is when all that lies behind its hinge is left out
+/// (`Rigged::hinged`): up to there the cut moves from its rear edge to its hinge (`Lid::trimmed_to`), so the rear strip
+/// goes down gradually, never in one frame (Sol review 03.12.), and the lid's small bounce as it shuts hardly cuts it.
+const LID_TRIM_FROM: f32 = 0.15;
+
+/// A lid's picture is never drawn thinner than this, screen pixels across its hinge (`draw_lid_as`).
+const LID_MIN_PX: f32 = 3.0;
 
 /// How far a jewel or DVD case's cover swings open for its disc to be lifted out, degrees: short of edge-on, so it never
 /// thins to a line (the first version squeezed it flat to 90 degrees).
@@ -1510,12 +1525,6 @@ impl Scene {
         if rig.behind && flying && (!way_in_front || sink > 0.0) {
             draw_medium(c);
         }
-        // A lid hinged behind the console's rear wall (`Lid::tuck`) stands up out of it: while it is open it is drawn first,
-        // the console over it, so what of the lid has gone down behind the wall is hidden and it is plainly fixed there.
-        let lid_behind = matches!(rig.mech(), Mech::Lid(l) if l.tuck > 0.0) && pose.open > LID_BEHIND_OPEN;
-        if let (Mech::Lid(l), true) = (rig.mech(), lid_behind) {
-            draw_lid(c, l, &pics, (ox, oy), pose.open, shade);
-        }
         art::blit(c, &pics.base, ox.round() as i32, oy.round() as i32, shade, all);
         if let Mech::Door(door) = rig.mech() {
             // A front-loader (the NES): the door lifts, the cartridge slides in lying flat through the opening, is pressed
@@ -1556,7 +1565,7 @@ impl Scene {
         // A cover the medium slides in behind (the PSP's) is over it all the time.
         let lid_later = pose.landed >= 1.0 || matches!(rig.mech(), Mech::Lid(l) if l.medium_behind);
         match rig.mech() {
-            Mech::Lid(l) if !lid_later && !lid_behind => draw_lid(c, l, &pics, (ox, oy), pose.open, shade),
+            Mech::Lid(l) if !lid_later => draw_lid(c, l, &pics, (ox, oy), pose.open, shade),
             Mech::Tray(t) => {
                 if let Some(tray) = &pics.top {
                     art::blit_affine(c, tray, screen(rig.tray_at(t, pose.open)), (scale, 0.0), (0.0, scale), shade, all);
@@ -1608,7 +1617,7 @@ impl Scene {
             draw_medium(c);
         }
         if let Mech::Lid(l) = rig.mech() {
-            if lid_later && !lid_behind {
+            if lid_later {
                 draw_lid(c, l, &pics, (ox, oy), pose.open, shade);
             }
         }
@@ -1786,17 +1795,65 @@ fn lit_affine(c: &mut Canvas, lit: &Pic, o: (f32, f32), u: (f32, f32), v: (f32, 
 /// [`draw_lid`]; `slab`: with its thickness (a front-loader's door keeps its own look).
 fn draw_lid_as(c: &mut Canvas, l: ir::Lid, pics: &Rigged, o: (f32, f32), open: f32, shade: u32, slab: bool) {
     let m = l.map(open);
-    let Some(p) = (if m.under { pics.under.as_ref() } else { pics.top.as_ref() }) else { return };
+    // Open, a lid hinged in from its rear edge (`Lid::tuck`) has that edge down in the console: it stands on the console's
+    // top with what is in front of its hinge, drawn over the console (03.12.: drawn behind it, the strip behind the
+    // opening hid the PlayStation's lid's foot and it looked as if it stood behind the console).
+    let (top, under) = match &pics.hinged {
+        Some((t, u)) if open >= LID_TRIM_FROM => (Some(t), Some(u)),
+        _ => (pics.top.as_ref(), pics.under.as_ref()),
+    };
+    let Some(p) = (if m.under { under } else { top }) else { return };
+    // On its way to that, cut part of the way (a few frames only: a small picture made for the frame).
+    let partly = (pics.hinged.is_some() && open > 0.0 && open < LID_TRIM_FROM)
+        .then(|| l.trimmed_to(&p.px, p.w as usize, open / LID_TRIM_FROM).map(|px| Pic::of(p.w, p.h, px)))
+        .flatten();
+    let p = partly.as_ref().unwrap_or(p);
     let s = pics.scale;
     let at = (o.0 + m.o.0 * s, o.1 + m.o.1 * s);
-    let (u, v) = ((m.u.0 * s, m.u.1 * s), (m.v.0 * s, m.v.1 * s));
+    let (u, mut v) = ((m.u.0 * s, m.u.1 * s), (m.v.0 * s, m.v.1 * s));
+    // Edge-on to the eye (a PlayStation's lid at about a third open) its picture would be thinner than a pixel and each
+    // screen pixel would pick one point of a whole line of it: a dotted line (03.12.). Kept at least `LID_MIN_PX` thick
+    // across its hinge's direction, it is its solid edge for that moment.
+    // Its solid rows (the picture has see-through padding round the lid) and its mean colour, for its edge below.
+    let (mut rows, mut sum, mut n) = ((p.h, 0), [0u32; 3], 0u32);
+    for (i, q) in p.px.iter().enumerate().filter(|(_, q)| **q >> 24 != 0) {
+        let y = i as i32 / p.w.max(1);
+        rows = (rows.0.min(y), rows.1.max(y + 1));
+        sum = [sum[0] + (q >> 16 & 255), sum[1] + (q >> 8 & 255), sum[2] + (q & 255)];
+        n += 1;
+    }
+    let solid_h = (rows.1 - rows.0).max(1) as f32;
+    let ul = u.0.hypot(u.1);
+    let mut across = LID_MIN_PX;
+    if ul > 0.0 {
+        across = (u.0 * v.1 - u.1 * v.0) / ul * solid_h;
+        if across.abs() < LID_MIN_PX {
+            let side = if across < 0.0 { -1.0 } else { 1.0 };
+            let more = (LID_MIN_PX * side - across) / solid_h;
+            v = (v.0 - u.1 / ul * more, v.1 + u.0 / ul * more);
+        }
+    }
     // Turned away from the light above it, a little darker.
     let shade = shade * (256 - (m.turned * 50.0) as u32) / 256;
     // A slab, not a sheet: its other face first, in shadow, a lid's thickness behind it along its normal; what of it
     // shows round the face is its edge, in its own plastic. Open it never thins to a line.
     let off = l.thickness(open);
     if slab && off.0.abs() + off.1.abs() > 0.25 {
-        art::blit_affine(c, p, (at.0 + off.0 * s, at.1 + off.1 * s), u, v, shade * 140 / 256, (0, c.h));
+        // Solid between the two faces: the other face again every few pixels towards this one, so its edge is one piece,
+        // never two plates with the disc seen between them (03.12., Neon: nearly shut, the PlayStation's lid split in two).
+        // Wide, a step of 3 pixels leaves no gap (about 5 copies); edge-on (a few pixels across) the steps are closer than
+        // it is thick, and there each copy is a thin strip, cheap: a launch frame stays cheap on the H700.
+        let spacing = (across.abs() * 0.34).clamp(1.0, 3.0);
+        let steps = (((off.0 * s).abs().max((off.1 * s).abs()) / spacing).ceil() as i32).clamp(1, 16);
+        // The edge in one plain colour, the lid's own mean a little darker: copies of its picture stacked showed their
+        // outlines as stripes along it (Neon 03.12.).
+        let n = n.max(1);
+        let rgb = (sum[0] / n) << 16 | (sum[1] / n) << 8 | (sum[2] / n);
+        let edge = Pic::of(p.w, p.h, p.px.iter().map(|&q| if q >> 24 == 0 { 0 } else { (q & 0xff00_0000) | rgb }).collect());
+        for i in (1..=steps).rev() {
+            let k = i as f32 / steps as f32;
+            art::blit_affine(c, &edge, (at.0 + off.0 * s * k, at.1 + off.1 * s * k), u, v, shade * 140 / 256, (0, c.h));
+        }
     }
     art::blit_affine(c, p, at, u, v, shade, (0, c.h));
 }
@@ -1953,6 +2010,7 @@ mod tests {
                 over: rig.over.as_ref().map(clear),
                 top: rig.top.clone(),
                 under: rig.under.clone(),
+                hinged: rig.hinged.clone(),
                 scale: rig.scale,
                 lit: rig.lit.clone(),
                 lid_lit: rig.lid_lit.clone(),
@@ -1996,6 +2054,139 @@ mod tests {
             assert!(on_way > 5, "{system}: frames on its way");
         }
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    /// 03.12. (Alex on the 0.8.2 video): the PlayStation's open lid looked as if it stood behind the console, its foot
+    /// hidden by the strip of the console's top behind the opening (it was drawn first, the console over it). Open, a lid
+    /// stands on the console's top: all of it that is in front of its hinge is seen, nothing of the console hides it.
+    /// No test caught it: the rig tests checked the lid's place in the picture, not what is drawn over it.
+    #[test]
+    fn an_open_lid_stands_on_its_console_and_the_console_never_hides_its_foot() {
+        crate::cozy_extras::set(crate::cozy_extras::Extras::default());
+        crate::motion::set_cozy(true);
+        let mark = |p: &Pic| Pic::of(p.w, p.h, p.px.iter().map(|&q| if q >> 24 == 0 { 0 } else { (q & 0xff00_0000) | 0xff_00ff }).collect());
+        let marked = |b: &[u32]| b.iter().filter(|&&p| (p >> 16 & 255) > (p >> 8 & 255) + 60 && (p & 255) > (p >> 8 & 255) + 60).count();
+        let mut wrong = Vec::new();
+        for (w, h) in [(750usize, 560usize), (1240, 1080), (1024, 768)] {
+            for system in ["psx", "saturn", "dreamcast"] {
+                let mut s = scene(system, true);
+                s.front = Rc::new(Pic::new(120, 180, 0));
+                s.game = Some(Rc::new(Pic::new(90, 90, 0)));
+                let f = ir::files(system, s.kind).expect(system);
+                let base = {
+                    let dim = |at: usize| i32::from_be_bytes(f.base[at..at + 4].try_into().unwrap());
+                    (dim(16), dim(20))
+                };
+                let (whole, stage) = phone_stage(Some(&f.rig), base, (w as i32, h as i32));
+                drop(f);
+                s.load_rig(whole);
+                let rig = s.rig.clone().expect(system);
+                let mut lid = (*rig).clone();
+                lid.top = lid.top.as_ref().map(mark);
+                lid.under = lid.under.as_ref().map(mark);
+                lid.hinged = lid.hinged.as_ref().map(|(t, u)| (mark(t), mark(u)));
+                let mut alone = lid.clone();
+                alone.base = Pic::new(lid.base.w, lid.base.h, 0);
+                alone.over = lid.over.as_ref().map(|p| Pic::new(p.w, p.h, 0));
+                // The whole lid, nothing left out behind its hinge: what is left out must be a small strip only.
+                let mut untrimmed = alone.clone();
+                untrimmed.hinged = None;
+                let (lid, alone, untrimmed) = (Rc::new(lid), Rc::new(alone), Rc::new(untrimmed));
+                let mut frame = |r: &Rc<Rigged>, ms: u64| {
+                    s.rig = Some(r.clone());
+                    let mut buf = vec![0u32; w * h];
+                    s.paint(&mut Canvas::new(&mut buf, w as u32, h as u32), Duration::from_millis(ms), None, stage);
+                    buf
+                };
+                let mut open_frames = 0;
+                for ms in (0..4000u64).step_by(10) {
+                    let pose = ir::pose_of(rig.rig.kind(), Duration::from_millis(ms), false);
+                    // One slab: the lid alone has nothing empty between its two faces along its thickness (Neon 03.12.:
+                    // nearly shut, its faces stood apart as two plates and the disc showed between them). Its tapering tips edge-on leave a
+                    // few percent.
+                    if pose.open > 0.03 {
+                        let b = frame(&alone, ms);
+                        let ir::Mech::Lid(l) = rig.rig.mech() else { unreachable!() };
+                        let off = l.thickness(pose.open);
+                        let (dx, dy) = (off.0 * rig.scale, off.1 * rig.scale);
+                        let len = dx.hypot(dy);
+                        // The marked hue at any brightness (darker while the console rises, its far face darker still).
+                        let is = |x: i32, y: i32| {
+                            (0..w as i32).contains(&x) && (0..h as i32).contains(&y) && {
+                                let p = b[y as usize * w + x as usize];
+                                (p >> 16 & 255) > 2 * (p >> 8 & 255) + 12 && (p & 255) > 2 * (p >> 8 & 255) + 12
+                            }
+                        };
+                        let solid = (0..w as i32).flat_map(|x| (0..h as i32).map(move |y| (x, y))).filter(|&(x, y)| is(x, y)).count();
+                        if len >= 2.0 && solid > 0 {
+                            let (ux, uy) = (dx / len, dy / len);
+                            let reach = len.ceil() as i32 + 1;
+                            let hit = |x: i32, y: i32, sign: f32| (1..=reach).any(|t| is((x as f32 + sign * ux * t as f32).round() as i32, (y as f32 + sign * uy * t as f32).round() as i32));
+                            let between = (0..w as i32)
+                                .flat_map(|x| (0..h as i32).map(move |y| (x, y)))
+                                .filter(|&(x, y)| !is(x, y) && hit(x, y, 1.0) && hit(x, y, -1.0))
+                                .count();
+                            if between * 100 > solid * 6 {
+                                wrong.push(format!("{system} {w}x{h} {ms} ms (open {:.2}): {between} px empty between the lid's faces ({solid} px of lid)", pose.open));
+                            }
+                        }
+                    }
+                    if pose.open < 0.5 {
+                        continue;
+                    }
+                    let mut paint = |r: &Rc<Rigged>, ms: u64| marked(&frame(r, ms));
+                    open_frames += 1;
+                    let (seen, whole, full) = (paint(&lid, ms), paint(&alone, ms), paint(&untrimmed, ms));
+                    if whole < 1000 || (whole as f32) < full as f32 * 0.8 {
+                        wrong.push(format!("{system} {w}x{h} {ms} ms: only {whole} of the lid's {full} px are in front of its hinge"));
+                    }
+                    if (seen as f32) < whole as f32 * 0.97 {
+                        wrong.push(format!("{system} {w}x{h} {ms} ms (open {:.2}): {seen} of the lid's {whole} px seen", pose.open));
+                    }
+                }
+                assert!(open_frames > 5, "{system}: frames with the lid open");
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    /// The open lid's foot is at its hinge: what is left out behind it never cuts into the lid in front of it (Sol review
+    /// 03.12.: a cut too far forward would hide the foot in both renders of the test above), and the cut goes down
+    /// gradually as it opens, never more than a few of the lid's pixels from one frame to the next.
+    #[test]
+    fn an_open_lids_cut_is_at_its_hinge_and_goes_down_gradually() {
+        for system in ["psx", "saturn", "dreamcast"] {
+            let f = ir::files(system, Game::of(system, "x.rom")).expect(system);
+            let ir::Mech::Lid(l) = f.rig.mech() else { panic!("{system}: a lid") };
+            let top = crate::system_art::decode(f.top.as_deref().unwrap()).unwrap();
+            let w = top.w as usize;
+            let kept = |part: f32| l.trimmed_to(&top.px, w, part).unwrap();
+            // Every solid pixel whose middle is more than a pixel in front of the hinge line stays; every one more than a
+            // pixel behind it goes.
+            let (h0, a) = ((l.hinge.0 .0, l.hinge.0 .1 + l.tuck), (l.hinge.1 .0 - l.hinge.0 .0, l.hinge.1 .1 - l.hinge.0 .1));
+            let n = a.0.hypot(a.1);
+            let ahead = a.0 * l.front.1 - a.1 * l.front.0;
+            let all = kept(1.0);
+            for (i, (&p, &q)) in top.px.iter().zip(&all).enumerate() {
+                if p >> 24 == 0 {
+                    continue;
+                }
+                let at = (l.at.0 + (i % w) as f32 + 0.5 - h0.0, l.at.1 + (i / w) as f32 + 0.5 - h0.1);
+                let d = (a.0 * at.1 - a.1 * at.0) / n * ahead.signum();
+                if d > 1.0 {
+                    assert_eq!(q, p, "{system}: a pixel {d:.1} in front of the hinge was cut");
+                } else if d < -1.0 {
+                    assert_eq!(q, 0, "{system}: a pixel {:.1} behind the hinge was kept", -d);
+                }
+            }
+            let solid = |px: &[u32]| px.iter().filter(|p| **p >> 24 != 0).count();
+            let mut before = solid(&top.px);
+            for k in 0..=15 {
+                let now = solid(&kept(k as f32 / 15.0));
+                assert!(before - now <= solid(&top.px) / 40, "{system}: {} lid pixels cut at once at {k}/15", before - now);
+                before = now;
+            }
+        }
     }
 
     fn scene(system: &str, cozy: bool) -> Scene {

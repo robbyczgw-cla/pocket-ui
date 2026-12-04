@@ -1,5 +1,5 @@
 """pixellab_redo.py <mode> <in.png> <out.png> [opts]: one PixelLab v2 call for the cartridge redo. Budget line `carts-redo` in
-~/pocket-review/PIXELLAB-BUDGET.tsv, log to pixellab-log.jsonl next to out. Key from ~/.config/pixellab/api-key, never printed.
+the budget file ($PIXELLAB_BUDGET, default ~/.config/pixellab/budget.tsv), log to pixellab-log.jsonl next to out. Key from ~/.config/pixellab/api-key, never printed.
 modes: i2p (image-to-pixelart: --size WxH --strength N --fixer --seed N), flash (image-to-pixelart-pro-flash: --desc),
        pixflux (create-image-pixflux with init_image: --size WxH --strength N --desc --seed N)"""
 import base64, fcntl, json, os, sys, time, urllib.error, urllib.request
@@ -57,7 +57,7 @@ with open(os.path.join(os.path.dirname(os.path.abspath(out)), "pixellab-log.json
     f.write(json.dumps({"out": os.path.basename(out), "time": time.strftime("%Y-%m-%dT%H:%M:%S"), "endpoint": ep, "request": body, "usage": usage}) + "\n")
 cost = 6 if mode == "flash" else 1
 if isinstance(usage, dict): cost = usage.get("credits") or usage.get("generations") or cost
-with open(os.path.expanduser("~/pocket-review/PIXELLAB-BUDGET.tsv"), "r+") as f:
+with open(os.environ.get("PIXELLAB_BUDGET", os.path.expanduser("~/.config/pixellab/budget.tsv")), "r+") as f:
     fcntl.flock(f, fcntl.LOCK_EX); lines = f.read().splitlines()
     lines = [("\t".join(p[:2] + [str(int(p[2]) + int(cost))]) if (p := l.split("\t"))[0] == "carts-redo" else l) for l in lines]
     f.seek(0); f.truncate(); f.write("\n".join(lines) + "\n")

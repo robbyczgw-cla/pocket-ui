@@ -4,6 +4,9 @@
     scripts/check-changelog.py [CHANGELOG]                  the checks below; exit 0 ok, 1 findings, 2 could not run
     scripts/check-changelog.py --vetoed FILE [CHANGELOG]    also the vetoed patterns of FILE
     scripts/check-changelog.py --no-vetoed [CHANGELOG]      never the vetoed patterns (the gate: same verdict on every host)
+    scripts/check-changelog.py --tree DIR [CHANGELOG]       the conflict check over DIR's tracked files (default: this
+                                                            repository when CHANGELOG is its own, skipped with a note
+                                                            where it is no git tree; --no-tree skips it)
     scripts/check-changelog.py --diff X.Y.Z                 network: the section against the public tag, as a diff
     scripts/check-changelog.py --restore X.Y.Z              network: put the public tag's section back, byte for byte
     scripts/check-changelog.py --record vX.Y.Z              network, after a release is published: record every released
@@ -14,6 +17,10 @@
                                                             origin/main, main, HEAD); then the checks; exit 0 when clean
 
 The checks (findings as `FINDING<TAB>kind<TAB>CHANGELOG.md:line<TAB>what`):
+  conflict    no line may be a merge's conflict marker (`<<<<<<< label`, `>>>>>>> label` at the start of a line, and a
+              `=======` line between such a pair; a lone `=======` is a Markdown heading's underline), in CHANGELOG.md and
+              in every tracked text file of the repository (`git grep -I`; findings name that file).
+              Never repaired by --fix: resolve the conflict by hand.
   published   a section listed in scripts/changelog-published.txt ([0.5.1] ...) must stay byte-equal to the public tag
               it was recorded from (sha256 of its bytes, from its "## [" line up to the next one). Fix: --restore X.Y.Z.
   duplicate   a line of a section that is not published yet ([Unreleased], a release still being cut) must occur only
@@ -28,6 +35,9 @@ runs --fix after its union (one queue commit) and tools/fast-checks.sh after a r
 published section no git version can restore is still red. A line the restored section did not have moves to [Unreleased]
 under its heading instead of vanishing (01.12.2026: branches made before the 0.8.1 cut lost their lines that way); a copy of a
 line the file already has is then dropped as a duplicate.
+
+Why conflict (03.12.2026): a rebase loop git-added CHANGELOG.md with its markers still in; one stray `<<<<<<< HEAD`
+line reached main (6ce919bdd) and every check was green.
 
 Why (20.11.2026): the merge queue unions CHANGELOG.md on conflicts. One train put nine old lines back under the
 published [0.5.1] (copies of [Unreleased] lines) and a rejected feature's line back under [Unreleased]; the gate was green.
@@ -46,6 +56,49 @@ ROOT = Path(__file__).resolve().parent.parent
 PUBLISHED = ROOT / "scripts" / "changelog-published.txt"
 PUBLIC_REPO = os.environ.get("CHANGELOG_PUBLIC_REPO", "robbyczgw-cla/pocket-ui")
 HEADER = re.compile(rb"^## \[([^\]]+)\]")
+# A merge's conflict markers: 7 of < or > before a space and a label (git writes "<<<<<<< HEAD", ">>>>>>> abc123 (subject)").
+# A lone "=======" is a Markdown setext heading's underline too: it counts only between such a pair (03.12.2026, the lead).
+OPEN, CLOSE, MID = re.compile(rb"^<{7} "), re.compile(rb"^>{7} "), re.compile(rb"^={7}\r?$")
+MARKER_GREP = ["-e", "^<<<<<<< ", "-e", "^>>>>>>> "]
+
+
+def conflict_markers(data):
+    """(line number, line) of every conflict marker line of data, in file order: each <<<<<<< and >>>>>>> line, and a
+    ======= line only when a <<<<<<< line before it and a >>>>>>> line after it enclose it."""
+    lines = data.split(b"\n")
+    found, opened, mids = [], False, []
+    for number, line in enumerate(lines, 1):
+        if OPEN.match(line):
+            found.append(number)
+            opened, mids = True, []
+        elif CLOSE.match(line):
+            found += mids + [number]
+            opened, mids = False, []
+        elif opened and MID.match(line):
+            mids.append(number)
+    return [(n, lines[n - 1].decode("utf-8", "replace").rstrip("\r")) for n in sorted(found)]
+
+
+def tree_markers(root, skip=()):
+    """(path, line number, line) of every conflict marker line in the tracked text files of the git tree at root.
+    None when root is no git tree (the check could not run)."""
+    try:
+        run = subprocess.run(["git", "-C", str(root), "grep", "-lIE", "--no-color", *MARKER_GREP],
+                             capture_output=True, timeout=120)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if run.returncode not in (0, 1):
+        return None
+    found = []
+    for name in run.stdout.decode("utf-8", "replace").splitlines():
+        if name in skip:
+            continue
+        try:
+            data = (Path(root) / name).read_bytes()
+        except OSError:
+            continue
+        found += [(name, number, text) for number, text in conflict_markers(data)]
+    return found
 
 
 def sections(data):
@@ -117,7 +170,8 @@ def find_vetoed(args):
 
 def check(data, published, vetoed, label="CHANGELOG.md"):
     """The findings as (kind, line number, text), in file order."""
-    findings = []
+    findings = [("conflict", number, f"a merge's conflict marker {text[:40]!r}: resolve the conflict by hand")
+                for number, text in conflict_markers(data)]
     parts = sections(data)
     names = {name for name, _, _ in parts}
     for version, want in published.items():
@@ -291,6 +345,9 @@ def main(argv=None):
     ap.add_argument("--published", default=str(PUBLISHED), help="record file (default scripts/changelog-published.txt)")
     ap.add_argument("--vetoed")
     ap.add_argument("--no-vetoed", action="store_true")
+    ap.add_argument("--tree", help="git tree whose tracked text files get the conflict check (default: this repository "
+                    "when CHANGELOG is its own)")
+    ap.add_argument("--no-tree", action="store_true", help="the conflict check for CHANGELOG only")
     ap.add_argument("--diff", metavar="VERSION")
     ap.add_argument("--restore", metavar="VERSION")
     ap.add_argument("--record", metavar="TAG")
@@ -367,13 +424,27 @@ def main(argv=None):
     findings = check(data, published, vetoed)
     for kind, number, text in findings:
         print(f"FINDING\t{kind}\t{path.name}:{number}\t{text}")
+    tree = None if args.no_tree else Path(args.tree) if args.tree else ROOT if path.resolve() == ROOT / "CHANGELOG.md" else None
+    if tree is not None:
+        in_tree = tree_markers(tree, skip={path.resolve().relative_to(tree.resolve()).as_posix()}
+                               if path.resolve().is_relative_to(tree.resolve()) else set())
+        if in_tree is None and args.tree:
+            print(f"check-changelog: cannot search {tree} for conflict markers (git grep failed)", file=sys.stderr)
+            return 2
+        if in_tree is None:  # a copy without .git (a build host's synced tree): CHANGELOG.md is still checked above
+            print(f"check-changelog: note: {tree} is no git tree here, its other files were not searched for conflict markers")
+            tree, in_tree = None, []
+        for name, number, text in in_tree:
+            print(f"FINDING\tconflict\t{name}:{number}\ta merge's conflict marker {text[:40]!r}: resolve the conflict by hand")
+            findings.append(("conflict", number, text))
     veto_note = f"{len(vetoed)} vetoed patterns from {vetoed_path}" if vetoed_path else "vetoed patterns skipped (no list)"
     if findings:
         print(f"check-changelog: {len(findings)} findings in {path} ({len(published)} published sections, {veto_note}). "
               "Duplicates and a changed published section: --fix repairs them offline (else --restore X.Y.Z); "
-              "vetoed: take the line out.")
+              "vetoed: take the line out; conflict: a merge left its markers in, resolve that file by hand.")
         return 1
-    print(f"check-changelog: ok ({len(published)} published sections unchanged, no duplicate lines, {veto_note})")
+    tree_note = f", no conflict markers in {tree}'s tracked files" if tree is not None else ""
+    print(f"check-changelog: ok ({len(published)} published sections unchanged, no duplicate lines, {veto_note}{tree_note})")
     return 0
 
 

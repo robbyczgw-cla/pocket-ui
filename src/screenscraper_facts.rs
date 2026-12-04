@@ -190,6 +190,11 @@ fn file(data_dir: &Path, system: &str, rom: &Path) -> PathBuf {
     data_dir.join(crate::screenscraper::DIR).join("facts").join(system).join(format!("{stem}.json"))
 }
 
+/// "Look up again": the game's facts go with the match they came from (`screenscraper::forget_all`).
+pub fn forget(data_dir: &Path, system: &str, rom: &Path) {
+    let _ = std::fs::remove_file(file(data_dir, system, rom));
+}
+
 /// Keeps a game's facts (an empty answer keeps nothing). Failing to write costs only the facts.
 pub fn save(data_dir: &Path, system: &str, rom: &Path, facts: &Facts) {
     if facts.is_empty() {

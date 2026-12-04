@@ -44,9 +44,20 @@ public class PadWatch extends AccessibilityService {
     static final long PRESS_WINDOW_MS = 2500;
     /** Whether a delayed press may still go out (`PressGate`): every window in front and every menu moves it on. */
     private final PressGate gate = new PressGate();
-    /** The app in front, from the window changes. */
+    /** The app in front, from the window changes of activities only (`FrontApp`: not the Control Center's overlay). */
+    private final FrontApp frontApp = new FrontApp();
+    /** `frontApp`'s app, for the menu's rows, title and presses. */
     private volatile String front = "";
     private java.util.Map<String, String> texts = new java.util.HashMap<>();
+    /** Landscape for the emulator app while a game we started is in front (`OrientationHold`, Android idea 4). */
+    private OrientationHold hold;
+    /**
+     * The app whose ACTIVITY came in front last, for the hold. Not `front`: the RG556's Control Center (com.anbernic.control)
+     * puts a not-focusable overlay window up right after an emulator starts, its window change made it `front`, the hold went
+     * and NetherSX2 turned back to portrait (RG556, 03.12.2026). An overlay's event names a view class, not an activity.
+     */
+    private volatile String activityFront = "";
+    private final java.util.Map<String, Boolean> activities = new java.util.HashMap<>();
 
     @Override public void onAccessibilityEvent(AccessibilityEvent e) {
         if (e == null || e.getEventType() != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED || e.getPackageName() == null) return;
@@ -58,20 +69,77 @@ public class PadWatch extends AccessibilityService {
             if (cls.endsWith("Activity")) {
                 if (gate.window(pkg)) stale();
                 close();
+                activityFront = pkg;
+                if (hold != null) hold.update(false);
             }
             return;
         }
         // Any other window in front (an app, Android's panels and keyboards) stops a press that was on its way, and ends its
         // program if it already runs (the focus check and Android's binding stop it too; this is the earliest).
-        if (gate.window(pkg)) stale();
         // Android's bars, panels and keyboards don't change which app the pause menu is for.
-        if (pkg.equals("com.android.systemui") || pkg.equals("android") || pkg.contains("inputmethod")) return;
-        if (!pkg.equals(front)) {
+        if (pkg.equals("com.android.systemui") || pkg.equals("android") || pkg.contains("inputmethod")) {
+            if (gate.window(pkg)) stale();
+            // The lock screen is System UI's: the hold looks at the keyguard again (OrientationHold.update).
+            if (hold != null && pkg.equals("com.android.systemui")) holdTurn();
+            return;
+        }
+        // Only an activity's window changes the app in front: an overlay over the game (the RG556's Control Center right after
+        // an emulator starts) left the menu unarmed (`FrontApp`). Another app's overlay still stops a press on its way.
+        // Another app's window stops a press on its way before the (first, uncached) PackageManager lookup below: a BACK
+        // worker could pass the gate while it runs (Sol's review of the overlay fix).
+        if (!pkg.equals(front)) { gate.move(); stale(); }
+        boolean activity = isActivity(pkg, cls);
+        if (activity) activityFront = pkg;
+        else if (!pkg.equals(front)) android.util.Log.i(TAG, "not in front: a window of " + pkg + " (" + cls + "), no activity");
+        int r = frontApp.window(pkg, activity, gate);
+        if ((r & FrontApp.STALE) != 0) stale();
+        if ((r & FrontApp.CHANGED) != 0) {
             android.util.Log.i(TAG, "in front: " + pkg);
-            front = pkg;
+            front = frontApp.get();
             close();
             chord.reset();
         }
+        holdTurn();
+    }
+
+    /** The landscape hold follows `armed` (OrientationHold): on while our game's app is in front, off for anything else. */
+    private void holdTurn() {
+        if (hold == null) hold = new OrientationHold(this);
+        String app = activityFront;
+        hold.update(!app.isEmpty() && app.equals(Extras.playing(this)) && EmulatorKeys.watched(app) && OrientationHold.holds(app));
+    }
+
+    /** Whether a window change is an activity's (PackageManager knows the class), not an overlay's view; cached. A package
+     *  Android hides from us (package visibility, Android 11+) is judged by its class name, so an emulator outside our
+     *  `<queries>` is not left unarmed for good. */
+    private boolean isActivity(String pkg, String cls) {
+        if (cls.isEmpty()) return false;
+        String key = pkg + "/" + cls;
+        Boolean known = activities.get(key);
+        if (known != null) return known;
+        boolean yes;
+        try {
+            getPackageManager().getActivityInfo(new android.content.ComponentName(pkg, cls), 0);
+            yes = true;
+        } catch (android.content.pm.PackageManager.NameNotFoundException e) {
+            yes = !visible(pkg) && cls.endsWith("Activity");
+        }
+        activities.put(key, yes);
+        return yes;
+    }
+
+    private boolean visible(String pkg) {
+        try {
+            getPackageManager().getPackageInfo(pkg, 0);
+            return true;
+        } catch (android.content.pm.PackageManager.NameNotFoundException e) {
+            return false;
+        }
+    }
+
+    @Override public boolean onUnbind(Intent intent) {
+        if (hold != null) hold.close();
+        return super.onUnbind(intent);
     }
 
     @Override public void onInterrupt() {
@@ -81,7 +149,8 @@ public class PadWatch extends AccessibilityService {
 
     /** A game we started runs in the app in front. */
     private boolean armed() {
-        return !front.isEmpty() && front.equals(Extras.playing(this)) && EmulatorKeys.watched(front);
+        String app = front;
+        return frontApp.armed(Extras.playing(this), EmulatorKeys.watched(app));
     }
 
     @Override protected boolean onKeyEvent(KeyEvent k) {

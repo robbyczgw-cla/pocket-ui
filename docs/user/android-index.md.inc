@@ -50,6 +50,6 @@ time here: the shelf says when you last played it and how long in all, and your 
 
 ## Pages
 
-1. [Quick manual](quick-manual.md): games, buttons, saving, box art and updates in two minutes.
-2. [Playing](playing.md): starting a game, the pause menu, saving, Continue, which systems play where.
-3. [Settings](settings.md): what each category has on Android, and RetroAchievements.
+1. [Quick manual](quick-manual.md): games, buttons, saving, box art and updates in two minutes, and the TV remote.
+2. [Playing](playing.md): starting a game, emulator apps' setup cards, the pause menu, saving, Continue (also on your launcher), which systems play where.
+3. [Settings](settings.md): what each category has on Android, Save backup and RetroAchievements.

@@ -1,6 +1,11 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="xyz.pocketui.app" android:versionCode="30101" android:versionName="0.3.1-android.1">
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35" />
     <uses-feature android:glEsVersion="0x00030000" android:required="true" />
+    <!-- One APK for handhelds, phones and TVs (docs/ANDROID-TV.md): a TV has no touch screen, a phone no leanback, and a pad
+         is welcome everywhere but never needed to install. -->
+    <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
+    <uses-feature android:name="android.software.leanback" android:required="false" />
+    <uses-feature android:name="android.hardware.gamepad" android:required="false" />
     <uses-permission android:name="android.permission.INTERNET" />
     <!-- Game rumble in the player (Options › Speed, rumble, fan › Rumble), as on Linux. -->
     <uses-permission android:name="android.permission.VIBRATE" />
@@ -31,12 +36,14 @@
          Shizuku ask the player whether pocket-ui may use it. -->
     <uses-permission android:name="android.permission.WRITE_SECURE_SETTINGS" />
     <uses-permission android:name="moe.shizuku.manager.permission.API_V23" />
-    <application android:label="pocket-ui" android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round" android:theme="@style/PocketTheme" android:debuggable="false" android:extractNativeLibs="true" android:allowNativeHeapPointerTagging="false" android:allowBackup="false" android:hasFragileUserData="true" android:usesCleartextTraffic="false">
+    <application android:label="pocket-ui" android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round" android:banner="@drawable/tv_banner" android:theme="@style/PocketTheme" android:debuggable="false" android:extractNativeLibs="true" android:allowNativeHeapPointerTagging="false" android:allowBackup="false" android:hasFragileUserData="true" android:usesCleartextTraffic="false">
         <!-- The two NativeActivity views follow every configuration themselves (a pad paired, the language): Android can't take
              them down and make them again in their process (their native loop never ends; review of 12.11.2026, #2). -->
         <activity android:name=".PocketActivity" android:launchMode="singleTask" android:screenOrientation="fullSensor" android:configChanges="orientation|keyboard|keyboardHidden|navigation|screenSize|screenLayout|smallestScreenSize|density|uiMode|fontScale|locale|layoutDirection" android:exported="true" android:enableOnBackInvokedCallback="true">
             <meta-data android:name="android.app.lib_name" android:value="pocket_android" />
             <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
+            <!-- Android TV and Google TV list it in their apps row with the banner (320x180, the boot screen's mark). -->
+            <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LEANBACK_LAUNCHER" /></intent-filter>
             <!-- Offered as the home screen: Android asks the player at the Home button; nothing is set by the app. -->
             <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.HOME" /><category android:name="android.intent.category.DEFAULT" /></intent-filter>
         </activity>
@@ -50,6 +57,19 @@
         <provider android:name=".RomProvider" android:authorities="xyz.pocketui.app.roms" android:exported="false" android:grantUriPermissions="true" />
         <service android:name=".PlayerWarm" android:process=":player" android:exported="false" />
         <receiver android:name=".UpdateInstaller$ResultReceiver" android:exported="false" />
+        <!-- The home screen's Continue (docs/ANDROID-CONTINUE-WIDGET.md): the widget and the Quick Settings tile, drawn from the
+             list the handheld view writes (ContinueFeed); a tap opens HandheldActivity with the game, which checks it. -->
+        <receiver android:name=".ContinueWidget" android:label="@string/continue_widget" android:exported="true">
+            <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE" /></intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/continue_widget" />
+        </receiver>
+        <!-- A tap's first stop: checks the game against the list, then the view (or the running player) comes. No window. -->
+        <activity android:name=".ContinueStart" android:theme="@android:style/Theme.Translucent.NoTitleBar" android:exported="true" android:noHistory="true" android:excludeFromRecents="true" android:taskAffinity="" />
+        <!-- SELECT + START held in the handheld view, Restart pocket-ui: opens the view again once its process ended. No window. -->
+        <activity android:name=".RestartView" android:theme="@android:style/Theme.Translucent.NoTitleBar" android:exported="false" android:noHistory="true" android:excludeFromRecents="true" android:taskAffinity="" />
+        <service android:name=".ContinueTile" android:label="@string/continue_tile" android:icon="@drawable/continue_tile" android:exported="true" android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter><action android:name="android.service.quicksettings.action.QS_TILE" /></intent-filter>
+        </service>
         <!-- Android extras (docs/ANDROID-EXTRAS.md), in a process of their own: Shizuku's server hands its binder to this provider
              (it must be <package>.shizuku, exported, one process; the permission is the shell's, so other apps can't call it),
              and the pause menu over other emulator apps is this accessibility service, which the player turns on. -->

@@ -2,4 +2,18 @@
 <!-- Android extras: the pause menu's service as Android's accessibility page describes it (PadWatch). -->
 <resources>
     <string name="pad_watch_description">pocket-ui가 다른 에뮬레이터 앱에서 시작한 게임 위에 pocket-ui 일시정지 메뉴를 엽니다: HOME 또는 SELECT + START. 앞에 있는 앱과 패드 버튼만 읽고 그 외에는 아무것도 읽지 않으며, 그 게임 밖에서는 모든 버튼을 그대로 전달합니다.</string>
+    <!-- The home screen's Continue: widget, shortcuts, Quick Settings tile (docs/ANDROID-CONTINUE-WIDGET.md). -->
+    <string name="continue_widget">이어하기</string>
+    <string name="continue_widget_description">마지막 게임을 한 번에</string>
+    <string name="continue_empty_title">아직 이어할 게임이 없어요</string>
+    <string name="continue_empty_kids">아직 키즈 게임이 없어요</string>
+    <string name="continue_empty_line">선반 열기</string>
+    <string name="continue_eyebrow">저장됨</string>
+    <string name="continue_eyebrow_last">마지막으로 플레이</string>
+    <string name="continue_action_continue">이어하기</string>
+    <string name="continue_action_play">플레이</string>
+    <string name="continue_action_open">열기</string>
+    <string name="continue_tile">이어하기</string>
+    <string name="continue_tile_locked">잠금 해제 후 이어하기</string>
+    <string name="continue_shortcut_gone">이 게임은 지금 선반에 없어요</string>
 </resources>

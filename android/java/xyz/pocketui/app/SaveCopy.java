@@ -100,6 +100,23 @@ final class SaveCopy {
     private void put(String folderId, String name, byte[] bytes) throws IOException {
         try (OutputStream out = open(folderId, name)) { out.write(bytes); }
     }
+    /**
+     * A new file `name` in the folder, an old one of that name removed first: a provider whose "w" does not truncate never
+     * leaves the end of a longer old file. Only for names the game's current list does not need (src/save_copy.rs writes a
+     * file into the place its list does not name, and copy.json only while copy.next.json is whole).
+     */
+    private OutputStream fresh(String folderId, String name) throws IOException {
+        String[] found = child(folderId, name);
+        if (found != null) {
+            if (found[1].equals("dir")) throw new IOException(name + " is a folder");
+            boolean gone;
+            try { gone = DocumentsContract.deleteDocument(resolver, doc(found[0])); }
+            catch (SecurityException | IOException | UnsupportedOperationException | IllegalArgumentException e) { gone = false; }
+            // A folder that lets pocket-ui write but not delete: written over as before ("wt" truncates where it can).
+            if (!gone) android.util.Log.i(TAG, "save copy: " + name + " written over, the folder does not delete");
+        }
+        return open(folderId, name);
+    }
     /** An output stream that replaces the file `name` in the folder, made when there is none. */
     private OutputStream open(String folderId, String name) throws IOException {
         String[] found = child(folderId, name);
@@ -131,15 +148,25 @@ final class SaveCopy {
         } catch (Exception e) { return failure(e); }
     }
 
-    /** "ok\n<text>" or "ok" with nothing after it when the game has no list. */
-    String manifest(String dir) {
+    /** The game's two lists (src/save_copy.rs: copy.next.json is written first, copy.json after it). */
+    private static String listName(String name) throws IOException {
+        if (!name.equals("copy.json") && !name.equals("copy.next.json")) throw new IOException("Not a list: " + name);
+        return name;
+    }
+
+    /** "ok\n<text>" or "ok" with nothing after it when the game has no list `name`. */
+    String manifest(String dir, String name) {
         try {
             String folder = folder(new String[]{FOLDER, dir}, false);
-            String[] found = folder == null ? null : child(folder, "copy.json");
+            String[] found = folder == null ? null : child(folder, listName(name));
             if (found == null) return "ok";
             ByteArrayOutputStream out = new ByteArrayOutputStream();
-            try (InputStream in = resolver.openInputStream(doc(found[0]))) {
-                if (in == null) throw new FileNotFoundException("copy.json can't be opened");
+            // Listed but not readable is an error of that list ("error"), not a folder that is gone: the other list is
+            // read instead (src/save_copy.rs read_list).
+            InputStream opened;
+            try { opened = resolver.openInputStream(doc(found[0])); } catch (FileNotFoundException e) { throw new IOException(name + " can't be opened: " + e.getMessage()); }
+            try (InputStream in = opened) {
+                if (in == null) throw new IOException(name + " can't be opened");
                 byte[] block = new byte[1 << 14];
                 for (int n; (n = in.read(block)) > 0; ) {
                     if (out.size() + n > (8 << 20)) throw new IOException("The list is too long");
@@ -159,17 +186,37 @@ final class SaveCopy {
             System.arraycopy(parts, 0, path, 2, parts.length - 1);
             String folder = folder(path, true);
             byte[] block = new byte[1 << 16];
-            try (InputStream in = new FileInputStream(local); OutputStream out = open(folder, parts[parts.length - 1])) {
+            try (InputStream in = new FileInputStream(local); OutputStream out = fresh(folder, parts[parts.length - 1])) {
                 for (int n; (n = in.read(block)) > 0; ) out.write(block, 0, n);
             }
             return "ok";
         } catch (Exception e) { return failure(e); }
     }
 
-    String putManifest(String dir, String text) {
+    String putManifest(String dir, String name, String text) {
         try {
             String folder = folder(new String[]{FOLDER, dir}, true);
-            put(folder, "copy.json", text.getBytes(StandardCharsets.UTF_8));
+            // Made new each time; the other list is whole meanwhile (src/save_copy.rs: copy.next.json is written while
+            // copy.json is whole, copy.json while copy.next.json is).
+            try (OutputStream out = fresh(folder, listName(name))) { out.write(text.getBytes(StandardCharsets.UTF_8)); }
+            return "ok";
+        } catch (Exception e) { return failure(e); }
+    }
+
+    /** Removes `pocket-ui saves/<dir>/<rel>` (a file, or a folder with what is in it); "ok" also when it is not there. */
+    String remove(String dir, String rel) {
+        try {
+            String[] parts = rel.split("/");
+            for (String part : parts) if (part.isEmpty() || part.equals(".") || part.equals("..")) throw new IOException("Not a name in the copy: " + rel);
+            String[] path = new String[2 + parts.length - 1];
+            path[0] = FOLDER; path[1] = dir;
+            System.arraycopy(parts, 0, path, 2, parts.length - 1);
+            String folder = folder(path, false);
+            String[] found = folder == null ? null : child(folder, parts[parts.length - 1]);
+            if (found == null) return "ok";
+            if (!DocumentsContract.deleteDocument(resolver, doc(found[0]))) throw new IOException(rel + " could not be removed");
+            String gone = FOLDER + "/" + dir + "/" + rel;
+            ids.keySet().removeIf(known -> known.equals(gone) || known.startsWith(gone + "/"));
             return "ok";
         } catch (Exception e) { return failure(e); }
     }

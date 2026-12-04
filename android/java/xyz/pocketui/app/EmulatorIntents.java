@@ -159,7 +159,14 @@ final class EmulatorIntents {
             pkg = app[0];
             intent.setAction(app[2]);
             if (app[3] == null) intent.setDataAndType(uri, "application/octet-stream");
-            else intent.putExtra(app[3], uri.toString());
+            else {
+                // The game's own path where the app can read it: NetherSX2 boots no disc from a content URI, DuckStation finds
+                // no .bin beside a .cue's URI. Single-file games in DuckStation and Dolphin keep our URI (Sol).
+                String path = canonical(file);
+                String value = FileAccess.wantsPath(pkg, path) ? FileAccess.bootValue(path, uri.toString(), readsSharedFilesSurely(context, pkg)) : uri.toString();
+                intent.putExtra(app[3], value);
+                android.util.Log.i("PocketMvp", "launch " + pkg + " " + app[3] + "=" + (value.startsWith("content:") ? "content URI" : "path"));
+            }
         }
         if (context.getPackageManager().resolveActivity(intent, 0) == null)
             throw new IOException("Install and configure the emulator first: " + pkg);
@@ -176,18 +183,53 @@ final class EmulatorIntents {
      * True whenever Android doesn't say (the start goes on as before); false only when it clearly can't.
      */
     static boolean readsSharedFiles(Context context, String pkg) {
+        Boolean reads = readsShared(context, pkg);
+        return reads == null || reads;
+    }
+    private static String canonical(java.io.File file) {
+        try { return file.getCanonicalPath(); } catch (IOException e) { return file.getAbsolutePath(); }
+    }
+    /**
+     * Why the app would get our content URI for `file` although it needs the path (`FileAccess.wantsPath`: no sure path
+     * access, or a game outside shared storage), as `appStartFailed`'s word: "nethersx2" (no disc), "duckstation" (a .cue
+     * or .m3u without its other files). Null: the start goes on.
+     */
+    static String pathAppWouldGetUri(Context context, String pkg, java.io.File file) {
+        String path = canonical(file);
+        if (!FileAccess.wantsPath(pkg, path)) return null;
+        if (!FileAccess.bootValue(path, "content:", readsSharedFilesSurely(context, pkg)).equals("content:")) return null;
+        return FileAccess.isNetherSX2(pkg) ? "nethersx2" : "duckstation";
+    }
+    /** `readsSharedFiles`, but no when Android doesn't say: a path the app can't open is a game that never arrives. */
+    static boolean readsSharedFilesSurely(Context context, String pkg) {
+        // Android 10 has no All files access; legacy storage can't be read from outside, so its guess decides there (Sol).
+        if (android.os.Build.VERSION.SDK_INT == 29) return readsSharedFiles(context, pkg);
         try {
             android.content.pm.PackageManager pm = context.getPackageManager();
             android.content.pm.ApplicationInfo app = pm.getApplicationInfo(pkg, 0);
             boolean read = pm.checkPermission(android.Manifest.permission.READ_EXTERNAL_STORAGE, pkg) == android.content.pm.PackageManager.PERMISSION_GRANTED;
             android.app.AppOpsManager ops = (android.app.AppOpsManager) context.getSystemService(Context.APP_OPS_SERVICE);
-            if (ops == null) return true;
+            int all = ops != null && android.os.Build.VERSION.SDK_INT >= 30 ? ops.unsafeCheckOpNoThrow("android:manage_external_storage", app.uid, pkg) : -1;
+            boolean manage = android.os.Build.VERSION.SDK_INT >= 30 && pm.checkPermission("android.permission.MANAGE_EXTERNAL_STORAGE", pkg) == android.content.pm.PackageManager.PERMISSION_GRANTED;
+            return FileAccess.readsPathsSurely(android.os.Build.VERSION.SDK_INT, read, all, manage);
+        } catch (Exception e) {
+            android.util.Log.w("PocketMvp", "readsSharedFilesSurely " + pkg + ": " + e);
+            return false;
+        }
+    }
+    private static Boolean readsShared(Context context, String pkg) {
+        try {
+            android.content.pm.PackageManager pm = context.getPackageManager();
+            android.content.pm.ApplicationInfo app = pm.getApplicationInfo(pkg, 0);
+            boolean read = pm.checkPermission(android.Manifest.permission.READ_EXTERNAL_STORAGE, pkg) == android.content.pm.PackageManager.PERMISSION_GRANTED;
+            android.app.AppOpsManager ops = (android.app.AppOpsManager) context.getSystemService(Context.APP_OPS_SERVICE);
+            if (ops == null) return null;
             int all = android.os.Build.VERSION.SDK_INT >= 30 ? ops.unsafeCheckOpNoThrow("android:manage_external_storage", app.uid, pkg) : -1;
             boolean manage = android.os.Build.VERSION.SDK_INT >= 30 && pm.checkPermission("android.permission.MANAGE_EXTERNAL_STORAGE", pkg) == android.content.pm.PackageManager.PERMISSION_GRANTED;
             return FileAccess.readsPaths(android.os.Build.VERSION.SDK_INT, app.targetSdkVersion, read, all, manage);
         } catch (Exception e) {
             android.util.Log.w("PocketMvp", "readsSharedFiles " + pkg + ": " + e);
-            return true;
+            return null;
         }
     }
     private static String installed(Context context, String[][] candidates, Intent intent) throws IOException {

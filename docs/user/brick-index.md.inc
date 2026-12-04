@@ -23,7 +23,7 @@ Spanish, Brazilian Portuguese, French, Italian, Korean, Simplified Chinese, Viet
   the update file from pocketui.xyz/install copied onto the card does the same ([Updates](updates.md#no-wi-fi-update-from-the-card)).
 - **Wi-Fi is optional.** You need it for cover art, updates, Tailscale, Sync and copying games from your phone.
 - **The Brick's keys:** MENU opens the pause menu in a game and the quick settings on the shelf; F1 and F2 are quick save and
-  quick load unless you choose otherwise (Settings → Controls → **Lights & buttons**, with the lights and the mute slider).
+  quick load unless you choose otherwise (Settings → Controls → **Lights & buttons**, with the lights and, on the Brick, the mute slider).
 
 ## Pages
 
@@ -31,9 +31,9 @@ Spanish, Brazilian Portuguese, French, Italian, Korean, Simplified Chinese, Viet
 2. [How to](how-to.md): update over Wi-Fi, a game that won't start, pair a controller, back up saves, sync with a second device.
 3. [Playing](playing.md): Home, finding a game, the looks, Recent games; [Console pages](console-pages.md): a console's facts and its Credits & links; [Easy](easy.md): the look with one big game at a time; [Big text, Zoom and Hold to toggle](big-text.md): larger text in one switch, a magnifier for the pause menu, buttons that stay down. [Continue](continue.md): an open case means your moment is waiting, and A goes straight back.
 4. [The pause menu](pause-menu.md): what each emulator offers, quitting, Pixel Path; [Saving in the pause menu](pause-menu-saves.md): save slots, Where I quit and Before load, Earlier, when a save fails.
-5. [Options](options.md): picture, screen frames, controls, shortcuts, extras and run-ahead in a game, [Screen frame and Screen orientation](options-screen.md), and [Cheats](options-cheats.md); [their shorter list](options-big.md) for the big consoles of other handhelds.
+5. [Options](options.md): picture, screen frames, controls, shortcuts, extras and run-ahead in a game, [Screen frame and Screen orientation](options-screen.md), and [Cheats](options-cheats.md).
 6. [Controls](controls.md): every button, screen by screen; [in Settings, setup and on the touch screen](controls-settings.md), with the power and volume keys.
-7. [Settings](settings.md): the Settings categories and the entries of Look; [Playing and Games](settings-playing.md): the entries of those two categories; [Screen & sound, Controls](settings-sound.md): brightness, volume, the screen and sounds; the buttons and controllers; [Connections, System and Help & tools](settings-system.md): Wi-Fi, Bluetooth, Tailscale, SSH, Sync, PC streaming, the clock, sleep, backups, the Tour and this guide; [quick settings, sleep and power](quick-settings.md); [storage](storage.md): what takes up space on the SD card, clean-ups, hidden games; [Bluetooth](bluetooth.md): pairing controllers, headphones and speakers.
+7. [Settings](settings.md): the Settings categories and the entries of Look; [Playing and Games](settings-playing.md): the entries of those two categories; [Screen & sound, Controls](settings-sound.md): brightness, volume, the screen and sounds; the buttons and controllers; [Connections, System and Help & tools](settings-system.md): Wi-Fi, Bluetooth, Tailscale, SSH, Sync, the clock, sleep, backups, the Tour and this guide; [quick settings, sleep and power](quick-settings.md); [storage](storage.md): what takes up space on the SD card, clean-ups, hidden games; [Bluetooth](bluetooth.md): pairing controllers, headphones and speakers.
 8. [Language](language.md): English, German, Spanish, Brazilian Portuguese, French, Italian, Korean, Simplified Chinese, Vietnamese or Japanese menus, and what stays English.
 9. [Night light](night-light.md): warmer, less blue colours in the evening, on a schedule or all the time.
 10. [Colours and style](theme.md): the colour sets, fonts and the Retro style for every screen, switched in place.
@@ -43,7 +43,7 @@ Spanish, Brazilian Portuguese, French, Italian, Korean, Simplified Chinese, Viet
 14. [Achievements](achievements.md): RetroAchievements, signing in, unlocks, offline play.
 15. [Arcade games](arcade.md): which core plays them, matching romsets, parents, BIOS and CHD files, when a game does not start.
 16. [Patches, translations and MSU-1](patches-msu1.md): patching a game on a computer or with RetroArch, and one MSU-1 recipe (not checked on the device).
-17. [Box art & downloads](extras.md): box art, PortMaster games, tools.
+17. [Box art & downloads](extras.md): box art and PortMaster games.
 18. [Sync](sync.md): saves and states on all your devices, with Pocket Sync or Syncthing.
 19. [Tailscale](remote.md): reach the Brick from anywhere on your private network.
 20. [Web companion](web-companion.md): your library, uploads and play time in a browser, on your Wi-Fi or over Tailscale.

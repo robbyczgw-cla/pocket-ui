@@ -136,7 +136,7 @@ fn android_shared_gles_picture_holds_across_pause_rotation_continue_and_core_swi
             };
             hw.frontend_current();
             let source = GamePicture::Shared { texture: frame.texture, size: frame.size, texture_size: frame.texture_size, bottom_left: frame.bottom_left };
-            gfx.present_frame(&overlay, (32, 32), view, Some((source, rect)), true, &[], None, picture_plan);
+            gfx.present_frame(&overlay, (32, 32), view, Some((source, rect)), graphics::Upload::All, &[], None, picture_plan);
             hw.after_sampling();
         };
         let live = |gfx: &mut graphics::Graphics, frame, rect| {
@@ -514,4 +514,34 @@ fn the_pause_menu_shows_the_paused_game_full_size_behind_its_rows_on_a_square_72
     let menu = player.find("(`paint_game_behind`, 225)").expect("the list menu's game behind its rows");
     let block = &player[menu..menu + 900];
     assert!(block.contains("zip(game_area)") && !block.contains("zip(game_rect)"), "the list menu must paint the game in its own pixels (`game_area`)");
+}
+
+/// The touch pad's overlay after a press: only the band of rows the pressed controls cover goes to the GPU again
+/// (`Player::pad_changed`, `Upload::Rows`). On screen that band shows the new pixels; the rest keeps the uploaded overlay
+/// (it did not change), and a change outside the band is not uploaded.
+#[test]
+fn a_band_upload_changes_exactly_its_rows_of_the_overlay() {
+    let Some((mut gfx, context, _fbo)) = compositor() else {return};
+    let full = ((32, 32), (0, 0, 32, 32));
+    let (old, new) = (0x10_20_30u32, 0x60_a0_e0u32);
+    let row_of = |rgba: &[u8], y: usize| rgba[y * 32 * 4..(y + 1) * 32 * 4].to_vec();
+    gfx.present_frame(&vec![new; 32 * 32], (32, 32), full.1, None, graphics::Upload::All, &[], None, full);
+    let new_row = row_of(&read(), 0);
+    gfx.present_frame(&vec![old; 32 * 32], (32, 32), full.1, None, graphics::Upload::All, &[], None, full);
+    let old_row = row_of(&read(), 0);
+    assert_ne!(new_row, old_row);
+    // Rows 8..16 changed (the band) and row 0 too (outside it: must not reach the screen with a band upload).
+    let mut pixels = vec![old; 32 * 32];
+    pixels[8 * 32..16 * 32].fill(new);
+    pixels[..32].fill(new);
+    gfx.present_frame(&pixels, (32, 32), full.1, None, graphics::Upload::Rows(8, 16), &[], None, full);
+    let shown = read();
+    let changed: Vec<usize> = (0..32).filter(|&y| row_of(&shown, y) == new_row).collect();
+    assert!((0..32).all(|y| changed.contains(&y) || row_of(&shown, y) == old_row), "every row is old or new");
+    assert_eq!(changed.len(), 8, "exactly the band's 8 rows changed: {changed:?}");
+    assert!(changed == (8..16).collect::<Vec<_>>() || changed == (16..24).collect::<Vec<_>>(), "the band, in either row order: {changed:?}");
+    // Nothing to upload: the cached overlay stays.
+    gfx.present_frame(&vec![new; 32 * 32], (32, 32), full.1, None, graphics::Upload::None, &[], None, full);
+    assert_eq!(read(), shown);
+    drop(gfx); drop(context);
 }

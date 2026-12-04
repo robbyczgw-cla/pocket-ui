@@ -614,11 +614,11 @@ pub fn text(version: &str) -> String {
 /// The notice's last line: how it goes away, and the one press to the page.
 pub const ACTIONS: &str = "Press A for Settings › System › Updates, B to close.";
 
-/// [`ACTIONS`] in Android's handheld view: A installs at once, the one press the notice is for. It hands the APK of
-/// Android's own list (`updates/android/update.json`, the Mobile view's) to Android's installer, which asks before it
-/// installs and closes pocket-ui afterwards (`UpdateInstaller.java`). Settings › System › Updates has the same offer, a
-/// look by hand and the switch (since 0.5.0-android.9).
-pub const ANDROID_ACTIONS: &str = "Press A to install it, B to close. pocket-ui closes after the update; open it again.";
+/// [`ACTIONS`] in Android's handheld view: the card takes no press from the shelf (walk 03.12.2026: A back from a game
+/// installed at once and closed pocket-ui). A and B work on the shelf as always and close it; the install is on Settings ›
+/// System › Updates, which hands the APK of Android's own list (`updates/android/update.json`) to Android's installer; Android
+/// asks before it installs and closes pocket-ui afterwards (`UpdateInstaller.java`).
+pub const ANDROID_ACTIONS: &str = "Install it any time in Settings › System › Updates. pocket-ui closes after the update; open it again.";
 
 /// The notice's last line in this profile.
 pub fn actions(android: bool) -> &'static str {
@@ -806,12 +806,12 @@ mod tests {
         assert_eq!(due(&list(Some("0.4.0-android.3")), "0.4.0-android.3", &fresh), None);
     }
 
-    /// On Android the notice's A installs (one press); Settings › System › Updates is there as well (android.9).
+    /// On Android the notice names Settings › System › Updates and asks for no press (walk 03.12.2026: A is the shelf's).
     #[test]
-    fn the_android_notice_installs_with_a() {
+    fn the_android_notice_names_the_updates_page_and_takes_no_press() {
         assert!(!crate::device::ANDROID_HIDES.contains(&"updates"), "the handheld view has Settings › System › Updates");
-        assert!(actions(true).contains("install"), "{}", actions(true));
-        assert!(actions(true).contains("A ") && actions(true).contains("B "));
+        assert!(actions(true).contains("Settings › System › Updates"), "{}", actions(true));
+        assert!(!actions(true).contains("A ") && !actions(true).contains("B "), "{}", actions(true));
         assert_eq!(actions(false), ACTIONS);
     }
 

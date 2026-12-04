@@ -3,12 +3,18 @@
 //! around it: `/dev/fb0`, the console and the signals.
 //!
 //! The picture is pocket-ui's mark on black: the cartridge (`ui_art::Art::Logo`, whole pixels, two to four times its
-//! size by the screen's height) over the "pocket-ui" wordmark (Barlow Condensed, Title 50, 67 from 960 lines, Chalk),
+//! size by the screen's height) over the "pocket-ui" wordmark (Barlow Condensed, Title, Chalk; sizes in `Metrics`),
 //! and under the wordmark a short bar that crossfades through the consoles' colours, nothing else moving. It fades in
 //! (400 ms),
 //! and out (250 ms) when sway starts or the program is told to stop. Two states say something in words, never a blank:
 //! the first start after setting up a card ("Getting ready for the first start…") and a start that takes longer than
 //! a minute ("Still starting…").
+//!
+//! Under the bar a quiet line names the handheld ("for Anbernic RG35XX Plus", `device_label`), in Dust, when the device
+//! is known; without one the picture is as before. The ROCKNIX cards show the same picture earlier, from the initramfs
+//! (deploy/image/early-splash/, docs/BOOT-SPLASH.md "The early picture"): its art is this module's first frame
+//! (`early_art`), and when it was shown (`EARLY_MARKER`) this program starts at full strength instead of fading in, so
+//! the hand-over has no blink.
 //!
 //! Frames are painted in the screen's landscape size (`Scene`), only when something changes (`Timeline::next_change`:
 //! nothing during the 1.2 s each colour holds), at most 30 a second, and only the part that changed is turned into the
@@ -40,18 +46,56 @@ pub const STILL_AFTER: Duration = Duration::from_millis(120 * 1600);
 /// At most 30 frames a second.
 pub const FRAME: Duration = Duration::from_millis(33);
 
-const MARGIN: i32 = 72;
-/// The colour bar under the wordmark: its height and its gap below the wordmark's baseline.
-const BAR_H: i32 = 6;
-const BAR_GAP: i32 = 18;
-/// Between the cartridge's bottom and the wordmark's capitals.
-const MARK_GAP: i32 = 28;
+/// The picture's sizes at one screen height (`Metrics::for_height`): the cartridge takes whole pixels (two at 480 lines,
+/// three from 720, four from 960), and the wordmark, the bar, the gaps and both lines grow with the height from the 480-line
+/// design (the RG35XX Plus, the reference) by `h / 480` (at most 2), so the picture takes the same share of every screen
+/// (Neon's review, 02.12.2026: before, only the cartridge grew and the Brick's picture was 38 % of its height, the Plus's 49 %).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Metrics {
+    pub wordmark_px: u32,
+    pub bar_h: i32,
+    /// Between the cartridge's bottom and the wordmark's capitals, and from the wordmark's baseline to the bar.
+    pub mark_gap: i32,
+    pub bar_gap: i32,
+    /// The device line: its size and its gap below the bar.
+    pub sub_px: u32,
+    pub sub_gap: i32,
+    /// The first start's and the late line: centred, its baseline this far above the bottom edge.
+    pub note_px: u32,
+    pub note_from_bottom: i32,
+}
+
+/// The 480-line design: wordmark, bar, gaps, device line, note (px).
+const BASE: (f32, f32, f32, f32, f32, f32, f32) = (50.0, 6.0, 28.0, 18.0, 24.0, 22.0, 22.0);
+
+impl Metrics {
+    pub fn for_height(h: u32) -> Metrics {
+        let s = (h as f32 / 480.0).clamp(0.5, 2.0);
+        let r = |v: f32| (v * s).round();
+        let (wm, bar, mg, bg, sub, sg, note) = BASE;
+        Metrics {
+            wordmark_px: r(wm) as u32,
+            bar_h: r(bar) as i32,
+            mark_gap: r(mg) as i32,
+            bar_gap: r(bg) as i32,
+            sub_px: r(sub) as u32,
+            sub_gap: r(sg) as i32,
+            note_px: r(note) as u32,
+            note_from_bottom: (h as f32 * 0.10).round() as i32,
+        }
+    }
+
+    /// The sizes before 02.12.2026 (wordmark 50, 67 from 960 lines; bar 6): the Android app's start icon keeps them
+    /// (`android_icon`, the APK's file).
+    fn android(h: u32) -> Metrics {
+        Metrics { wordmark_px: if mark_scale(h as i32) >= 4 { 67 } else { 50 }, bar_h: 6, mark_gap: 28, bar_gap: 18, ..Metrics::for_height(h) }
+    }
+}
+
 const WORDMARK: &str = "pocket-ui";
-const WORDMARK_PX: u32 = 50;
-const WORDMARK_PX_LARGE: u32 = 67;
-const NOTE_PX: u32 = 28;
-/// The note's baseline above the bottom edge: where the hints sit.
-const NOTE_FROM_BOTTOM: i32 = 44;
+/// Written by the early picture (deploy/image/post-flash.sh, in the initramfs; /run moves into the system with it):
+/// the screen already shows this module's first frame, so the program starts at full strength.
+pub const EARLY_MARKER: &str = "/run/pocket-splash-early";
 
 pub const FIRST_START: &str = "Getting ready for the first start…";
 pub const STILL_STARTING: &str = "Still starting…";
@@ -107,11 +151,25 @@ pub struct Timeline {
     pub first_start: bool,
     /// When the fade to black began.
     pub stop_at: Option<Duration>,
+    /// The early picture is on the screen already (`EARLY_MARKER`): no fade in, the first frame is the full picture
+    /// (and the first start's note), exactly what the early picture shows.
+    pub after_early: bool,
 }
 
 impl Timeline {
     pub fn new(motion: Motion, first_start: bool) -> Self {
-        Self { motion, first_start, stop_at: None }
+        Self { motion, first_start, stop_at: None, after_early: false }
+    }
+
+    /// Takes over from the early picture: starts at full strength.
+    pub fn after_early(mut self) -> Self {
+        self.after_early = true;
+        self
+    }
+
+    /// The fade in from black is skipped: Motion Off, or the early picture already shows it.
+    fn starts_full(&self) -> bool {
+        self.still() || self.after_early
     }
 
     /// Fade to black from `t` on (only the first call counts).
@@ -134,7 +192,7 @@ impl Timeline {
     }
 
     pub fn look(&self, t: Duration) -> Look {
-        let up = if self.still() { 255 } else { strength(ratio(t, FADE_IN)) };
+        let up = if self.starts_full() { 255 } else { strength(ratio(t, FADE_IN)) };
         let left = self.remaining(t) as u32;
         let (note, since) = if t >= LATE {
             (Note::Late, LATE)
@@ -143,7 +201,11 @@ impl Timeline {
         } else {
             (Note::None, Duration::ZERO)
         };
-        let note_up = if self.still() || note == Note::None { 255 } else { strength(ratio(t - since, FADE_IN)) };
+        let note_up = if self.still() || note == Note::None || (self.after_early && note == Note::FirstStart) {
+            255
+        } else {
+            strength(ratio(t - since, FADE_IN))
+        };
         Look {
             shown: (up as u32 * left / 255) as u8,
             stripe: self.stripe(t),
@@ -183,7 +245,7 @@ impl Timeline {
         }
         let frame = t + FRAME;
         let fading = |from: Duration, d: Duration| !self.still() && t >= from && t < from + d;
-        if fading(Duration::ZERO, FADE_IN) || self.stop_at.is_some_and(|s| t >= s) || fading(LATE, FADE_IN) {
+        if (!self.after_early && fading(Duration::ZERO, FADE_IN)) || self.stop_at.is_some_and(|s| t >= s) || fading(LATE, FADE_IN) {
             return Some(frame);
         }
         let mut next: Option<Duration> = (t < LATE).then_some(LATE);
@@ -234,9 +296,12 @@ pub struct Scene {
     pub w: i32,
     pub h: i32,
     text: Text,
-    /// The wordmark's size (Title 50, 67 from 960 lines where the cartridge is four times its pixels) and width.
-    wordmark_px: u32,
+    /// Its sizes at this height (`Metrics`), and the wordmark's width.
+    pub m: Metrics,
     wordmark_w: i32,
+    /// The device line under the bar (`device_label`), and its width; None: no line.
+    subtitle: Option<String>,
+    sub_w: i32,
 }
 
 /// How many screen pixels a pixel of the cartridge takes: 2 at 480 lines, 3 at 720, 4 from 960 (whole numbers keep
@@ -248,10 +313,24 @@ pub fn mark_scale(h: i32) -> i32 {
 impl Scene {
     /// The embedded Barlow only: no theme fonts and no system font are opened during the boot.
     pub fn new(w: u32, h: u32) -> Self {
+        Self::with_subtitle(w, h, None)
+    }
+
+    /// The picture with the device line under the bar (an empty text is no line).
+    pub fn with_subtitle(w: u32, h: u32, subtitle: Option<&str>) -> Self {
+        Self::with_metrics(w, h, subtitle, Metrics::for_height(h))
+    }
+
+    fn with_metrics(w: u32, h: u32, subtitle: Option<&str>, m: Metrics) -> Self {
         let mut text = Text::builtin();
-        let wordmark_px = if mark_scale(h as i32) >= 4 { WORDMARK_PX_LARGE } else { WORDMARK_PX };
-        let wordmark_w = text.width(Face::Title, wordmark_px, WORDMARK);
-        Self { w: w as i32, h: h as i32, text, wordmark_px, wordmark_w }
+        let wordmark_w = text.width(Face::Title, m.wordmark_px, WORDMARK);
+        let subtitle = subtitle.map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+        let sub_w = subtitle.as_deref().map_or(0, |s| text.width(Face::Body, m.sub_px, s));
+        Self { w: w as i32, h: h as i32, text, m, wordmark_w, subtitle, sub_w }
+    }
+
+    pub fn subtitle(&self) -> Option<&str> {
+        self.subtitle.as_deref()
     }
 
     fn mark_size(&self) -> (i32, i32) {
@@ -260,31 +339,46 @@ impl Scene {
 
     /// The wordmark's capitals, about three quarters of its size.
     fn caps(&self) -> i32 {
-        self.wordmark_px as i32 * 3 / 4
+        self.m.wordmark_px as i32 * 3 / 4
     }
 
-    /// The whole picture: the cartridge, the wordmark and the bar, in the middle of the screen.
+    /// The device line's height in the picture: its capitals (three quarters of its size) and the gap above them; 0
+    /// without one. Descenders (the "y" of Powkiddy) hang below like the wordmark's.
+    fn sub_h(&self) -> i32 {
+        if self.subtitle.is_some() { self.m.sub_gap + self.m.sub_px as i32 * 3 / 4 } else { 0 }
+    }
+
+    /// The whole picture: the cartridge, the wordmark, the bar and the device line, in the middle of the screen.
     pub fn picture_rect(&self) -> Rect {
         let (mw, mh) = self.mark_size();
-        let h = mh + MARK_GAP + self.caps() + BAR_GAP + BAR_H;
-        let w = mw.max(self.wordmark_w);
+        let h = mh + self.m.mark_gap + self.caps() + self.m.bar_gap + self.m.bar_h + self.sub_h();
+        let w = mw.max(self.wordmark_w).max(self.sub_w);
         Rect { x: (self.w - w) / 2, y: (self.h - h) / 2, w, h }
     }
 
     fn baseline(&self) -> i32 {
         let r = self.picture_rect();
-        r.y + self.mark_size().1 + MARK_GAP + self.caps()
+        r.y + self.mark_size().1 + self.m.mark_gap + self.caps()
     }
 
     /// The colour bar under the wordmark, as wide as it.
     pub fn bar_rect(&self) -> Rect {
-        Rect { x: (self.w - self.wordmark_w) / 2, y: self.baseline() + BAR_GAP, w: self.wordmark_w, h: BAR_H }
+        Rect { x: (self.w - self.wordmark_w) / 2, y: self.baseline() + self.m.bar_gap, w: self.wordmark_w, h: self.m.bar_h }
     }
 
-    /// The note's line, from the left margin to the right one.
+    /// The device line's box (its baseline at the bottom, room for descenders below), None without one.
+    pub fn subtitle_rect(&self) -> Option<Rect> {
+        self.subtitle.as_ref()?;
+        let base = self.bar_rect().y + self.m.bar_h + self.sub_h();
+        let caps = self.m.sub_px as i32 * 3 / 4;
+        Some(Rect { x: (self.w - self.sub_w) / 2, y: base - caps, w: self.sub_w, h: caps + self.m.sub_px as i32 / 3 })
+    }
+
+    /// The note's band near the bottom, the whole width (the note itself is centred in it).
     pub fn note_rect(&self) -> Rect {
-        let base = self.h - NOTE_FROM_BOTTOM;
-        Rect { x: MARGIN, y: base - NOTE_PX as i32 - 8, w: self.w - 2 * MARGIN, h: NOTE_PX as i32 + 20 }
+        let base = self.h - self.m.note_from_bottom;
+        let px = self.m.note_px as i32;
+        Rect { x: 0, y: base - px - 8, w: self.w, h: px + 8 + px / 2 }
     }
 
     /// The whole frame.
@@ -296,12 +390,24 @@ impl Scene {
             let r = self.picture_rect();
             paint_mark(c, (self.w - mw) / 2, r.y, mark_scale(self.h), a);
             let x = (self.w - self.wordmark_w) / 2;
-            self.text.draw(c, Face::Title, self.wordmark_px, x, self.baseline(), mix(VOID, CHALK, a), WORDMARK);
+            self.text.draw(c, Face::Title, self.m.wordmark_px, x, self.baseline(), mix(VOID, CHALK, a), WORDMARK);
             self.paint_bar(c, look);
+            if let (Some(sub), Some(sr)) = (self.subtitle.clone(), self.subtitle_rect()) {
+                let base = self.bar_rect().y + self.m.bar_h + self.sub_h();
+                self.text.draw(c, Face::Body, self.m.sub_px, sr.x, base, mix(VOID, DUST, a), &sub);
+            }
         }
         if look.note_a > 0 {
-            let r = self.note_rect();
-            self.text.draw(c, Face::Body, NOTE_PX, r.x, self.h - NOTE_FROM_BOTTOM, mix(VOID, DUST, look.note_a as u32), look.note.text());
+            let t = look.note.text();
+            // Smaller where the line would not fit the width (a portrait frame buffer shown unturned: 544 wide).
+            let room = self.w - 2 * (self.m.note_px as i32).max(16);
+            let mut px = self.m.note_px;
+            let mut nw = self.text.width(Face::Body, px, t);
+            while nw > room && px > 12 {
+                px -= 1;
+                nw = self.text.width(Face::Body, px, t);
+            }
+            self.text.draw(c, Face::Body, px, (self.w - nw) / 2, self.h - self.m.note_from_bottom, mix(VOID, DUST, look.note_a as u32), t);
         }
     }
 
@@ -320,7 +426,10 @@ impl Scene {
                 self.paint_bar(c, look);
                 return Some(self.bar_rect().clip(self.w, self.h));
             }
-            Some(_) => self.picture_rect().union(self.note_rect()),
+            Some(_) => {
+                let r = self.picture_rect().union(self.note_rect());
+                self.subtitle_rect().map_or(r, |s| r.union(s))
+            }
         };
         self.paint(c, look);
         Some(changed.clip(self.w, self.h))
@@ -335,7 +444,8 @@ impl Scene {
 /// 240 dp are about the square's own size. Returns the side and the pixels (0xRRGGBB, rows top down).
 pub fn android_icon() -> (u32, Vec<u32>) {
     let (w, h) = ANDROID_ICON_FROM;
-    let mut scene = Scene::new(w, h);
+    // Its own sizes, as before 02.12.2026 (the picture on Android did not change with the boot screen's).
+    let mut scene = Scene::with_metrics(w, h, None, Metrics::android(h));
     let mut buf = vec![VOID; (w * h) as usize];
     scene.paint(&mut Canvas::new(&mut buf, w, h), &Timeline::new(Motion::Off, false).look(Duration::ZERO));
     let r = scene.picture_rect();
@@ -357,6 +467,168 @@ pub fn android_icon() -> (u32, Vec<u32>) {
 
 /// The screen the Android start picture is cut from: the Mini V2's.
 pub const ANDROID_ICON_FROM: (u32, u32) = (1240, 1080);
+
+/// The device line under the bar: "for " and the name people know the handheld by (`Model::name`), with the one
+/// name that is not the one players use shortened (ROCKNIX's "Game Console R36S" is the R36S). Stays English in every
+/// language, as the name does on the About page.
+pub fn device_label(model: crate::device::Model) -> String {
+    let name = match model.name() {
+        "Game Console R36S" => "R36S",
+        n => n,
+    };
+    format!("for {name}")
+}
+
+/// The device line for a `POCKETUI_DEVICE` short name (`Model::key`, the image kit's art list), None for an unknown one.
+pub fn device_label_for_key(key: &str) -> Option<String> {
+    crate::device::from_override(key).model.filter(|m| m.key() == key.trim()).map(device_label)
+}
+
+/// One piece of the early picture (deploy/image/early-splash/): a part of the first frame at one screen size, kept
+/// as runs of one colour. The program in the initramfs draws it where it was on a screen of exactly that size (in
+/// the middle of any other), turned by fbcon's rotate as `convert` turns.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EarlyArt {
+    pub ref_w: u32,
+    pub ref_h: u32,
+    pub rect: Rect,
+    /// (count 1..=255, r, g, b) runs, rows top down.
+    pub rle: Vec<u8>,
+}
+
+/// The early art file's first 8 bytes (then ref_w, ref_h, x, y, w, h as u16 and the runs' length as u32, little endian).
+pub const EARLY_ART_MAGIC: &[u8; 8] = b"PUSPLSH1";
+
+impl EarlyArt {
+    pub fn to_file(&self) -> Vec<u8> {
+        let mut out = EARLY_ART_MAGIC.to_vec();
+        for v in [self.ref_w, self.ref_h, self.rect.x as u32, self.rect.y as u32, self.rect.w as u32, self.rect.h as u32] {
+            out.extend_from_slice(&(v as u16).to_le_bytes());
+        }
+        out.extend_from_slice(&(self.rle.len() as u32).to_le_bytes());
+        out.extend_from_slice(&self.rle);
+        out
+    }
+
+    /// The pixels again (0RGB, `rect.w` x `rect.h`), for the tests.
+    pub fn decode(&self) -> Vec<u32> {
+        let mut px = Vec::with_capacity((self.rect.w * self.rect.h) as usize);
+        for run in self.rle.chunks(4) {
+            let rgb = (run[1] as u32) << 16 | (run[2] as u32) << 8 | run[3] as u32;
+            px.extend(std::iter::repeat_n(rgb, run[0] as usize));
+        }
+        px
+    }
+}
+
+fn rle(px: &[u32], w: u32, r: Rect) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut run: Option<(u32, u8)> = None;
+    for y in r.y..r.y + r.h {
+        for x in r.x..r.x + r.w {
+            let p = px[(y as u32 * w + x as u32) as usize] & 0xff_ffff;
+            run = match run {
+                Some((c, n)) if c == p && n < 255 => Some((c, n + 1)),
+                Some((c, n)) => {
+                    out.extend_from_slice(&[n, (c >> 16) as u8, (c >> 8) as u8, c as u8]);
+                    Some((p, 1))
+                }
+                None => Some((p, 1)),
+            };
+        }
+    }
+    if let Some((c, n)) = run {
+        out.extend_from_slice(&[n, (c >> 16) as u8, (c >> 8) as u8, c as u8]);
+    }
+    out
+}
+
+/// The smallest rectangle inside `within` holding every pixel that is not black.
+fn lit_rect(px: &[u32], w: u32, within: Rect) -> Rect {
+    let (mut x0, mut y0, mut x1, mut y1) = (i32::MAX, i32::MAX, i32::MIN, i32::MIN);
+    for y in within.y..within.y + within.h {
+        for x in within.x..within.x + within.w {
+            if px[(y as u32 * w + x as u32) as usize] & 0xff_ffff != VOID {
+                (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x + 1), y1.max(y + 1));
+            }
+        }
+    }
+    if x0 > x1 { Rect { x: 0, y: 0, w: 0, h: 0 } } else { Rect { x: x0, y: y0, w: x1 - x0, h: y1 - y0 } }
+}
+
+/// The first frame this program shows at `w` x `h` (the full picture, the bar in its first colour; with the first
+/// start's note when `first_start`): what the early picture must match pixel for pixel.
+pub fn first_frame(w: u32, h: u32, subtitle: Option<&str>, first_start: bool) -> Vec<u32> {
+    let mut scene = Scene::with_subtitle(w, h, subtitle);
+    let mut buf = vec![VOID; (w * h) as usize];
+    let look = Timeline::new(Motion::Full, first_start).after_early().look(Duration::ZERO);
+    scene.paint(&mut Canvas::new(&mut buf, w, h), &look);
+    buf
+}
+
+/// The early picture at `w` x `h`: the lit part of the first frame (without the note; the program clears the rest of
+/// the screen to black).
+pub fn early_art(w: u32, h: u32, subtitle: Option<&str>) -> EarlyArt {
+    let px = first_frame(w, h, subtitle, false);
+    let rect = lit_rect(&px, w, Rect { x: 0, y: 0, w: w as i32, h: h as i32 });
+    EarlyArt { ref_w: w, ref_h: h, rect, rle: rle(&px, w, rect) }
+}
+
+/// The first start's note at `w` x `h` alone ("Getting ready for the first start…"), drawn over the early picture once
+/// STORAGE shows a card that is not set up yet (ROCKNIX's /storage/.configured missing, as `pocket-splash` decides).
+pub fn early_note(w: u32, h: u32) -> EarlyArt {
+    // The note alone (the picture not shown), painted as the program paints it: nothing of the picture comes into its art.
+    let mut scene = Scene::new(w, h);
+    let mut px = vec![VOID; (w * h) as usize];
+    let look = Look { shown: 0, ..Timeline::new(Motion::Full, true).after_early().look(Duration::ZERO) };
+    scene.paint(&mut Canvas::new(&mut px, w, h), &look);
+    let rect = lit_rect(&px, w, scene.note_rect().clip(w as i32, h as i32));
+    EarlyArt { ref_w: w, ref_h: h, rect, rle: rle(&px, w, rect) }
+}
+
+/// Every art file of the early picture for the image kit's cards (deploy/image/early-splash/cards.txt, the manifest's
+/// text): `<key>.rle` per handheld the cards name (its line, at its screen size), for a "generic" card every row of its
+/// family's table and `index-<family>` (the device tree's model and compatible entries per row, for the program to pick
+/// by), `plain.rle` (no line, 640x480: a generic card's art for a handheld not in its table) and `note-<W>x<H>.rle` per
+/// size. Sorted by name; an unknown family, key or generic family is an error.
+pub fn early_art_files(manifest: &str) -> Result<Vec<(String, Vec<u8>)>, String> {
+    use crate::device::{rk3566_tree_model, Model, RK3566_BOARDS};
+    use std::collections::BTreeMap;
+    let mut files: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+    let mut sizes = std::collections::BTreeSet::new();
+    let add = |files: &mut BTreeMap<String, Vec<u8>>, sizes: &mut std::collections::BTreeSet<(u32, u32)>, key: &str, model: Model| {
+        let (w, h) = model.screen();
+        sizes.insert((w, h));
+        files.entry(format!("{key}.rle")).or_insert_with(|| early_art(w, h, Some(&device_label(model))).to_file());
+    };
+    for line in manifest.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
+        let f: Vec<&str> = line.split_whitespace().collect();
+        let [family, _kit_model, key] = f[..] else { return Err(format!("cards.txt: '{line}' is not 'FAMILY MODEL KEY'")) };
+        if key == "generic" {
+            if family != "RK3566" {
+                return Err(format!("cards.txt: no generic table for {family}"));
+            }
+            let mut index = String::new();
+            for b in RK3566_BOARDS {
+                add(&mut files, &mut sizes, b.key, Model::Rk3566(b));
+                index.push_str(&format!("model {} {}\n", b.key, rk3566_tree_model(b)));
+                for c in b.compatible {
+                    index.push_str(&format!("compatible {} {c}\n", b.key));
+                }
+            }
+            files.insert(format!("index-{}", family.to_ascii_lowercase()), index.into_bytes());
+            files.insert("plain.rle".into(), early_art(640, 480, None).to_file());
+            sizes.insert((640, 480));
+            continue;
+        }
+        let model = crate::device::from_override(key).model.filter(|m| m.key() == key).ok_or_else(|| format!("cards.txt: unknown handheld '{key}'"))?;
+        add(&mut files, &mut sizes, key, model);
+    }
+    for (w, h) in sizes {
+        files.insert(format!("note-{w}x{h}.rle"), early_note(w, h).to_file());
+    }
+    Ok(files.into_iter().collect())
+}
 
 /// The cartridge at (x, y), `k` screen pixels a pixel, faded towards black by `a` (0..=255).
 fn paint_mark(c: &mut Canvas, x: i32, y: i32, k: i32, a: u32) {
@@ -390,6 +662,22 @@ impl Turn {
             "2" => Turn::Ud,
             "3" => Turn::Ccw,
             _ => Turn::None,
+        }
+    }
+
+    /// The turn on a handheld whose swivel turns the screen (the RG Rotate, `Device::lid_turns_screen`): its
+    /// `fbcon/rotate` stays 0, sway's output turns with the swivel (ROCKNIX's `lid-rotate`, the transforms
+    /// `system.lid.transform_open` / `transform_closed` of `cfg`, as `touch::SwivelTurns` reads them), and U-Boot's picture
+    /// turns the same way. `turned`: the swivel's level at the start (None: unknown, the frame buffer's turn stays).
+    /// Every other handheld, and a set `fbcon/rotate`, keep `self`.
+    pub fn with_swivel(self, swivel_screen: bool, turned: Option<bool>, cfg: &str) -> Turn {
+        let (true, Turn::None, Some(turned)) = (swivel_screen, self, turned) else { return self };
+        match crate::touch::SwivelTurns::from_cfg(cfg).for_level(turned) {
+            // `Rotation::from_fbcon`: fbcon 1 is Deg270, 3 is Deg90.
+            crate::touch::Rotation::Deg270 => Turn::Cw,
+            crate::touch::Rotation::Deg180 => Turn::Ud,
+            crate::touch::Rotation::Deg90 => Turn::Ccw,
+            crate::touch::Rotation::Deg0 => Turn::None,
         }
     }
 
@@ -836,7 +1124,7 @@ mod tests {
     }
 
     #[test]
-    fn the_notes_are_painted_in_dust_bottom_left() {
+    fn the_notes_are_painted_in_dust_centred_near_the_bottom() {
         let mut s = scene();
         let buf = picture(&mut s, &Timeline::new(Motion::Full, true).look(ms(1000)));
         let r = s.note_rect();
@@ -848,6 +1136,74 @@ mod tests {
         assert!(!lit.is_empty(), "the first start says so");
         assert!(lit.iter().all(|&(x, y)| x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h), "inside the note's line");
         assert!(lit.iter().all(|&(x, y)| red(buf[(y * s.w + x) as usize]) <= red(DUST)), "Dust, never brighter");
+        // Centred under the centred picture, its baseline a tenth of the height above the bottom (Neon, 02.12.2026).
+        let (x0, x1) = (lit.iter().map(|p| p.0).min().unwrap(), lit.iter().map(|p| p.0).max().unwrap());
+        assert!(((x0 + x1) / 2 - s.w / 2).abs() <= 3, "centred: {x0}..{x1} on {}", s.w);
+        assert_eq!(s.m.note_from_bottom, (s.h as f32 * 0.1).round() as i32);
+    }
+
+    /// The note never runs off a narrow screen (a portrait frame buffer shown unturned, as with HDMI at boot), and the
+    /// loader's rules hold for every art file (a file it refuses is a boot without the picture).
+    #[test]
+    fn the_note_fits_narrow_screens_and_every_art_file_is_one_the_program_takes() {
+        for (w, h) in [(544, 960), (480, 640), (720, 1280), (1080, 1240)] {
+            let mut s = Scene::new(w, h);
+            let buf = picture(&mut s, &Timeline::new(Motion::Full, true).look(ms(1000)));
+            let band = s.note_rect();
+            let lit: Vec<i32> = (band.y.max(0)..(band.y + band.h).min(h as i32)).flat_map(|y| (0..w as i32).map(move |x| (x, y))).filter(|&(x, y)| buf[(y * w as i32 + x) as usize] != VOID).map(|(x, _)| x).collect();
+            assert!(!lit.is_empty(), "{w}x{h}: the note is there");
+            let (x0, x1) = (*lit.iter().min().unwrap(), *lit.iter().max().unwrap());
+            assert!(x0 >= 8 && x1 < w as i32 - 8, "{w}x{h}: the note {x0}..{x1} runs off the screen");
+        }
+        let dir = early_dir().join("art");
+        for e in std::fs::read_dir(&dir).unwrap().flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if name.ends_with(".rle") {
+                assert!(art_from_file(&std::fs::read(e.path()).unwrap()).is_some(), "art/{name}: the program would refuse it");
+            }
+        }
+        // A file with an empty run (the loader refuses it) is caught, even though its pixels decode the same.
+        let mut bad = early_art(640, 480, None).to_file();
+        bad.extend_from_slice(&[0, 0, 0, 0]);
+        let n = (bad.len() - 24) as u32;
+        bad[20..24].copy_from_slice(&n.to_le_bytes());
+        assert!(art_from_file(&bad).is_none());
+    }
+
+    /// The picture takes about the share of the screen's height it takes on the RG35XX Plus (640x480, the reference) on
+    /// every handheld: before 02.12.2026 only the cartridge grew with the height, and the Brick's picture was 38 % of its
+    /// height against the Plus's 49 % (Neon's review). The tolerance per height: the cartridge keeps whole pixels (3x from
+    /// 720, 4x from 960) and the type grows at most 2x, so the tallest screens stay a little under the Plus.
+    #[test]
+    fn the_picture_takes_the_pluss_share_of_every_screen() {
+        let share = |w: u32, h: u32, label: &str| {
+            let s = Scene::with_subtitle(w, h, Some(label));
+            s.picture_rect().h as f32 / h as f32 * 100.0
+        };
+        let plus = share(640, 480, "for Anbernic RG35XX Plus");
+        assert!((45.0..53.0).contains(&plus), "the Plus's own share {plus:.1}");
+        // (screen, line, allowed points under the Plus, allowed points over it)
+        for (w, h, label, under, over) in [
+            (720, 480, "for Anbernic RG34XX-SP", 1.0, 1.0),
+            (960, 544, "for Anbernic RG503", 4.0, 2.0),
+            (720, 720, "for Anbernic RG CubeXX", 2.5, 2.5),
+            (1280, 720, "for TrimUI Smart Pro", 2.5, 2.5),
+            (960, 720, "for MiniLoong Pocket 1", 2.5, 2.5),
+            (1024, 768, "for TrimUI Brick", 2.5, 2.5),
+            (1024, 768, "for Anbernic RG DS Plus", 2.5, 2.5),
+            (1280, 960, "for Retroid Pocket Nova", 2.5, 2.5),
+            (1240, 1080, "for Retroid Pocket Mini V2", 7.0, 2.5),
+            (1920, 1080, "for Retroid Pocket 5", 7.0, 2.5),
+        ] {
+            let got = share(w, h, label);
+            assert!(got >= plus - under && got <= plus + over, "{w}x{h}: {got:.1} % of the height, the Plus {plus:.1} %");
+        }
+        // The wordmark stays wider than the cartridge as on the Plus (it was only 1.1x on the Brick).
+        for (w, h) in [(640, 480), (1024, 768), (1280, 720), (1920, 1080)] {
+            let s = Scene::new(w, h);
+            let ratio = s.wordmark_w as f32 / s.mark_size().0 as f32;
+            assert!(ratio > 1.45, "{w}x{h}: wordmark {ratio:.2}x the cartridge");
+        }
     }
 
     #[test]
@@ -957,6 +1313,23 @@ mod tests {
         let mut frame = vec![0u8; fmt.frame_len()];
         convert(&src, 1240, 1080, Rect { x: 0, y: 1079, w: 1, h: 1 }, Turn::Cw, &fmt, &mut frame);
         assert_eq!(&frame[0..4], &[0x56, 0x34, 0x12, 0]);
+    }
+
+    #[test]
+    fn the_rg_rotates_swivel_turns_the_picture_as_sway_does() {
+        // Closed (turned): lid-rotate's default transform 90 = fbcon 1 = Cw (U-Boot's picture turns the same way).
+        assert_eq!(Turn::None.with_swivel(true, Some(true), ""), Turn::Cw);
+        assert_eq!(Turn::None.with_swivel(true, Some(false), ""), Turn::None, "open: as the panel");
+        assert_eq!(Turn::None.with_swivel(true, None, ""), Turn::None, "level unknown: as before");
+        // The player's transforms in system.cfg, as touch::SwivelTurns reads them.
+        let cfg = "system.lid.transform_closed=270\nsystem.lid.transform_open=180\n";
+        assert_eq!(Turn::None.with_swivel(true, Some(true), cfg), Turn::Ccw);
+        assert_eq!(Turn::None.with_swivel(true, Some(false), cfg), Turn::Ud);
+        assert_eq!(Turn::None.with_swivel(true, Some(true), "system.lid.transform_closed=flipped-90\n"), Turn::Cw, "mirrored: the default");
+        // Other handhelds (the Flip 2's lid is a lid) and a set fbcon/rotate keep their turn.
+        assert_eq!(Turn::None.with_swivel(false, Some(true), ""), Turn::None);
+        assert_eq!(Turn::Ccw.with_swivel(false, Some(true), ""), Turn::Ccw);
+        assert_eq!(Turn::Ud.with_swivel(true, Some(true), ""), Turn::Ud);
     }
 
     #[test]
@@ -1268,5 +1641,228 @@ mod tests {
         assert_eq!(motion(&d), Motion::Full, "an unknown value");
         std::fs::write(d.join("settings.json"), b"{not json").unwrap();
         assert_eq!(motion(&d), Motion::Full);
+    }
+
+    // ---- the device line and the early picture (docs/BOOT-SPLASH.md "The early picture") ----
+
+    fn lit_box(px: &[u32], w: i32, h: i32) -> Rect {
+        lit_rect(px, w as u32, Rect { x: 0, y: 0, w, h })
+    }
+
+    /// Every handheld pocket-ui knows, at its own screen size: the line under the bar names it, sits under the bar in Dust,
+    /// in the middle, inside the screen with a margin, clear of the first start's note, and the whole picture stays in the
+    /// middle. A long name on the smallest screen (640x480) still fits.
+    #[test]
+    fn the_device_line_names_the_handheld_under_the_bar_on_every_screen() {
+        use crate::device::{from_override, Model, H700_BOARDS, RK3326_BOARDS, RK3566_BOARDS};
+        let mut models: Vec<Model> = ["miniv2", "mini", "rp5", "flip2", "rp6", "nova", "odin2", "odin2mini", "odin2portal", "rp-classic", "rgdsplus", "rgrotate", "rg556"]
+            .iter()
+            .map(|k| from_override(k).model.unwrap_or_else(|| panic!("{k}")))
+            .collect();
+        models.extend(H700_BOARDS.iter().map(Model::H700).chain(RK3566_BOARDS.iter().map(Model::Rk3566)).chain(RK3326_BOARDS.iter().map(Model::Rk3326)));
+        for m in models {
+            let (w, h) = m.screen();
+            let label = device_label(m);
+            assert!(label.starts_with("for ") && label.len() > 6, "{label}");
+            assert!(!label.contains('\u{2014}') && !label.contains('\u{2013}'), "no dashes: {label}");
+            let mut s = Scene::with_subtitle(w, h, Some(&label));
+            let px = first_frame(w, h, Some(&label), true);
+            let (sr, bar, note, pic) = (s.subtitle_rect().unwrap(), s.bar_rect(), s.note_rect(), s.picture_rect());
+            assert!(sr.y >= bar.y + bar.h + 8, "{label} at {w}x{h}: the line is under the bar ({sr:?}, bar {bar:?})");
+            assert!(sr.x >= 24 && sr.x + sr.w <= w as i32 - 24, "{label} at {w}x{h}: inside the screen ({sr:?})");
+            assert!((sr.x + sr.w / 2 - w as i32 / 2).abs() <= 1, "{label}: in the middle");
+            assert!(sr.y + sr.h < note.y, "{label} at {w}x{h}: clear of the note ({sr:?}, note {note:?})");
+            assert!((pic.y + pic.h / 2 - h as i32 / 2).abs() <= 1, "{label} at {w}x{h}: the picture in the middle ({pic:?})");
+            // Painted: Dust in the line's box, as much as the text needs.
+            let dust = (sr.y..sr.y + sr.h).flat_map(|y| (sr.x..sr.x + sr.w).map(move |x| (x, y))).filter(|&(x, y)| px[(y * w as i32 + x) as usize] == DUST).count();
+            assert!(dust > 50, "{label} at {w}x{h}: the line is painted ({dust} px of Dust)");
+            // Everything lit is the picture, the line and the note.
+            let lit = lit_box(&first_frame(w, h, Some(&label), false), w as i32, h as i32);
+            let all = pic.union(sr);
+            assert!(lit.x >= all.x && lit.y >= all.y && lit.x + lit.w <= all.x + all.w && lit.y + lit.h <= all.y + all.h, "{label}: lit {lit:?} outside {all:?}");
+            s.paint(&mut Canvas::new(&mut vec![VOID; (w * h) as usize], w, h), &Timeline::new(Motion::Full, false).look(ms(1000)));
+        }
+        // No device (an unknown handheld, a computer): the picture as before, no line.
+        assert_eq!(first_frame(1240, 1080, None, false), first_frame(1240, 1080, Some("  "), false));
+        assert!(Scene::new(640, 480).subtitle_rect().is_none());
+        assert_eq!(device_label(crate::device::Model::Rk3326(&RK3326_BOARDS[0])), "for R36S");
+        assert_eq!(device_label_for_key("miniv2").as_deref(), Some("for Retroid Pocket Mini V2"));
+        assert_eq!(device_label_for_key("no-such-handheld"), None);
+    }
+
+    /// After the early picture the program starts at full strength (and with the first start's note) and holds the first
+    /// colour as usual: its first frame is the early picture's, so the screen does not blink.
+    #[test]
+    fn after_the_early_picture_there_is_no_fade_in() {
+        for first in [false, true] {
+            let t = Timeline::new(Motion::Full, first).after_early();
+            let l = t.look(ms(0));
+            assert_eq!((l.shown, l.stripe), (255, STRIPES[0]));
+            assert_eq!(l.note_a, if first { 255 } else { 0 });
+            assert_eq!(t.look(ms(1199)).stripe, STRIPES[0], "the first colour holds");
+            assert_ne!(t.look(ms(1400)).stripe, STRIPES[0], "then the bar moves as always");
+            assert_eq!(t.next_change(ms(0)), Some(HOLD), "nothing to paint until the hold ends");
+            // The late note still fades in, and the stop still fades out.
+            assert!(t.look(LATE + ms(100)).note_a < 255);
+            let mut t = t;
+            t.stop(ms(5000));
+            assert_eq!(t.look(ms(5250)).shown, 0);
+        }
+        // Without it: from black, as before.
+        assert_eq!(Timeline::new(Motion::Full, false).look(ms(0)).shown, 0);
+    }
+
+    /// The early art is the first frame: decoded and put back at its place it gives the frame pixel for pixel (the note
+    /// art too, over the frame without it).
+    #[test]
+    fn the_early_art_is_the_first_frame_exactly() {
+        for (w, h, label) in [(640, 480, Some("for Anbernic RG35XX Plus")), (720, 720, Some("for Anbernic RG CubeXX")), (1920, 1080, Some("for AYN Odin 2 Mini")), (960, 544, None)] {
+            let frame = first_frame(w, h, label, false);
+            let art = early_art(w, h, label);
+            assert_eq!((art.ref_w, art.ref_h), (w, h));
+            let mut back = vec![VOID; (w * h) as usize];
+            let px = art.decode();
+            assert_eq!(px.len(), (art.rect.w * art.rect.h) as usize);
+            for y in 0..art.rect.h {
+                for x in 0..art.rect.w {
+                    back[((art.rect.y + y) as u32 * w + (art.rect.x + x) as u32) as usize] = px[(y * art.rect.w + x) as usize];
+                }
+            }
+            assert!(back == frame, "{w}x{h}: art and frame differ");
+            let file = art.to_file();
+            assert_eq!(&file[..8], EARLY_ART_MAGIC);
+            assert_eq!(file.len(), 24 + art.rle.len());
+            assert!(art.rle.chunks(4).all(|r| r[0] > 0), "no empty runs");
+            // The note over it gives the first start's frame.
+            let note = early_note(w, h);
+            let npx = note.decode();
+            for y in 0..note.rect.h {
+                for x in 0..note.rect.w {
+                    back[((note.rect.y + y) as u32 * w + (note.rect.x + x) as u32) as usize] = npx[(y * note.rect.w + x) as usize];
+                }
+            }
+            assert!(back == first_frame(w, h, label, true), "{w}x{h}: with the note");
+            assert!(!note.rect.is_empty() && note.rect.y > art.rect.y + art.rect.h, "{w}x{h}: the note is below the picture");
+        }
+    }
+
+    /// An art file read back (`EarlyArt::to_file`'s layout).
+    fn art_from_file(b: &[u8]) -> Option<EarlyArt> {
+        if b.len() < 24 || &b[..8] != EARLY_ART_MAGIC {
+            return None;
+        }
+        let u = |i: usize| u16::from_le_bytes([b[i], b[i + 1]]) as u32;
+        let n = u32::from_le_bytes([b[20], b[21], b[22], b[23]]) as usize;
+        // The loader's own rules (deploy/image/early-splash/early_splash.c load_art): whole runs, none empty, exactly the
+        // rectangle's pixels, the rectangle on its screen. A file that breaks one is refused there, so it fails here too.
+        let a = EarlyArt { ref_w: u(8), ref_h: u(10), rect: Rect { x: u(12) as i32, y: u(14) as i32, w: u(16) as i32, h: u(18) as i32 }, rle: b[24..].to_vec() };
+        let runs_ok = n % 4 == 0 && a.rle.chunks(4).all(|r| r[0] > 0);
+        let fits = a.rect.w > 0 && a.rect.h > 0 && (a.rect.x + a.rect.w) as u32 <= a.ref_w && (a.rect.y + a.rect.h) as u32 <= a.ref_h;
+        let count: usize = a.rle.chunks(4).map(|r| r[0] as usize).sum();
+        (b.len() == 24 + n && runs_ok && fits && count == (a.rect.w * a.rect.h) as usize).then_some(a)
+    }
+
+    /// The same picture up to what another CPU's text drawing changes: at most one pixel in a thousand, each at most four
+    /// shades apart (measured 02.12.2026: one pixel, one shade, x86 against aarch64).
+    fn nearly_same(a: &[u32], b: &[u32], what: &str) {
+        assert_eq!(a.len(), b.len(), "{what}: another size (regenerate it)");
+        let ch = |p: u32, s: u32| ((p >> s) & 0xff) as i32;
+        let mut differ = 0;
+        for (p, q) in a.iter().zip(b) {
+            if p != q {
+                differ += 1;
+                let far = [16, 8, 0].iter().map(|s| (ch(*p, *s) - ch(*q, *s)).abs()).max().unwrap();
+                assert!(far <= 4, "{what}: a pixel {far} shades off: not the current picture (regenerate it)");
+            }
+        }
+        assert!(differ * 1000 <= a.len(), "{what}: {differ} of {} pixels differ: not the current picture (regenerate it)", a.len());
+    }
+
+    fn early_dir() -> std::path::PathBuf {
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("deploy/image/early-splash")
+    }
+
+    /// The art on the cards is what this module paints: deploy/image/early-splash/art is exactly what cards.txt makes
+    /// (`cargo run --bin pocket-splash -- --early-art-all deploy/image/early-splash` after a change to the picture).
+    #[test]
+    fn the_committed_early_art_is_the_current_picture() {
+        let dir = early_dir();
+        let files = early_art_files(&std::fs::read_to_string(dir.join("cards.txt")).unwrap()).unwrap();
+        let mut on_disk: Vec<String> = std::fs::read_dir(dir.join("art")).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        on_disk.sort();
+        assert_eq!(on_disk, files.iter().map(|(n, _)| n.clone()).collect::<Vec<_>>(), "the art files (regenerate: --early-art-all)");
+        for (name, bytes) in &files {
+            let disk = std::fs::read(dir.join("art").join(name)).unwrap();
+            if disk == *bytes {
+                continue;
+            }
+            // Text drawn on another kind of CPU can come out a shade apart on a pixel or two (the art is made on one, the
+            // tests run on x86 and aarch64): the place and size exactly, the pixels within a shade or two.
+            let (a, b) = (art_from_file(&disk), art_from_file(bytes));
+            assert!(a.is_some() && b.is_some() && name.ends_with(".rle"), "art/{name} is not the current picture or not art the program takes (regenerate: --early-art-all)");
+            let (a, b) = (a.unwrap(), b.unwrap());
+            assert_eq!((a.ref_w, a.ref_h, a.rect), (b.ref_w, b.ref_h, b.rect), "art/{name}: another place or size (regenerate: --early-art-all)");
+            nearly_same(&a.decode(), &b.decode(), &format!("art/{name}"));
+        }
+        // The generic RK3566 card picks every row by its tree: each row's model and compatible entries are in its index.
+        let index = String::from_utf8(files.iter().find(|(n, _)| n == "index-rk3566").unwrap().1.clone()).unwrap();
+        for b in crate::device::RK3566_BOARDS {
+            assert!(index.contains(&format!("model {} {}\n", b.key, crate::device::rk3566_tree_model(b))), "{}", b.key);
+            assert!(files.iter().any(|(n, _)| *n == format!("{}.rle", b.key)));
+        }
+    }
+
+    /// Every card the image kit builds (scripts/image/pins*.sh <FAMILY>_MODELS) has its line in cards.txt, and every line
+    /// is a card of the kit: a new model without art would boot without the early picture.
+    #[test]
+    fn every_kit_card_has_its_early_art() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut kit = std::collections::BTreeSet::new();
+        for (file, families) in [("scripts/image/pins.sh", &["SM8250", "H700", "SM8550", "SM4450"][..]), ("scripts/image/pins-rk3566.sh", &["RK3566"][..]), ("scripts/image/pins-rk3326.sh", &["RK3326"][..])] {
+            let text = std::fs::read_to_string(root.join(file)).unwrap();
+            for fam in families {
+                let start = text.find(&format!("\n{fam}_MODELS=\"")).unwrap_or_else(|| panic!("{fam}_MODELS in {file}")) + fam.len() + 10;
+                let block = &text[start..start + text[start..].find('"').unwrap()];
+                for line in block.lines().filter(|l| !l.trim().is_empty()) {
+                    kit.insert((fam.to_string(), line.split(['|', ' ']).next().unwrap().to_string()));
+                }
+            }
+        }
+        let cards: std::collections::BTreeSet<(String, String)> = std::fs::read_to_string(early_dir().join("cards.txt"))
+            .unwrap()
+            .lines()
+            .filter(|l| !l.trim().is_empty() && !l.starts_with('#'))
+            .map(|l| {
+                let f: Vec<&str> = l.split_whitespace().collect();
+                (f[0].to_string(), f[1].to_string())
+            })
+            .collect();
+        assert!(kit.len() > 25, "{kit:?}");
+        assert_eq!(cards, kit, "cards.txt and the kit's models");
+    }
+
+    /// The Brick card's start pictures are this picture with the handheld's name (docs/BOOT-SPLASH.md "On the TrimUI card"):
+    /// regenerate with `pocket-splash --snapshot deploy/brick/msg/<file> --size WxH --subtitle "<line>" --after-early --at 0`.
+    #[test]
+    fn the_brick_start_pictures_are_the_current_picture() {
+        let msg = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("deploy/brick/msg");
+        for (file, (w, h), name) in [("starting.png", (1024, 768), "TrimUI Brick"), ("starting-brickpro.png", (1024, 768), "TrimUI Brick Pro"), ("starting-wide.png", (1280, 720), "TrimUI Smart Pro")] {
+            let px = first_frame(w, h, Some(&format!("for {name}")), false);
+            let rgb: Vec<u8> = px.iter().flat_map(|p| [(p >> 16) as u8, (p >> 8) as u8, *p as u8]).collect();
+            let disk = std::fs::read(msg.join(file)).unwrap();
+            if disk == crate::screenshot::encode_rgb(w, h, &rgb).unwrap() {
+                continue;
+            }
+            let mut reader = png::Decoder::new(std::io::Cursor::new(&disk[..])).read_info().expect("a PNG");
+            let mut data = vec![0; reader.output_buffer_size()];
+            let info = reader.next_frame(&mut data).expect("its pixels");
+            assert_eq!((info.width, info.height, info.color_type), (w, h, png::ColorType::Rgb), "{file}: regenerate it");
+            let shipped: Vec<u32> = data.chunks(3).map(|c| (c[0] as u32) << 16 | (c[1] as u32) << 8 | c[2] as u32).collect();
+            nearly_same(&shipped, &px, &format!("{file} with \"for {name}\""));
+        }
+        #[cfg(feature = "brick")]
+        for b in crate::brick_profile::Board::ALL {
+            assert!(["TrimUI Brick", "TrimUI Brick Pro", "TrimUI Smart Pro"].contains(&b.name()), "{}", b.name());
+        }
     }
 }

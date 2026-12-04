@@ -23,7 +23,7 @@ Your last game sits first on Home, followed by Favourites and your consoles. The
 | **B** | Go back. |
 | **X** | **Details**: open a game's card or console page (on a game's box, **X** opens **More**). |
 | **Y** | Star or unstar a game for **Favourites**. |
-| **START** | Open **Settings** on the shelf, or **Quick settings** in the pause menu. |
+| **START** | Open **Settings** on the shelf, or **Quick settings** in the pause menu (not in Android's player). |
 | **SELECT** | Open **Recent games** to hop between games. |
 | **HOME** | **Quick settings** on the shelf (brightness and volume, plus Wi-Fi, Bluetooth and power on pocket-ui OS) and the **pause menu** in a game. |
 | **L1 / R1** | Jump 5 entries (by letter in Cabinet), or change Settings categories. |
@@ -43,6 +43,8 @@ Press **A** on any game to play. Tap **HOME** (**MENU** on Brick and H700, **FN*
 - **Save & quit:** keeps your spot and returns to the shelf (for emulators without save states, save inside the game first).
 
 Back on Home, your last game stands at **Continue**. Press **A** to pick up where you left off (where save states are supported).
+
+**Which emulator plays a console:** Settings › Games › [Emulators](settings-playing.md#emulators), then **A** on the console. The same page also opens with START on a console page; for one game: X on it, then START.
 
 ![The pause menu: Continue, Save, Load, Options and Save & quit](pictures/pause-menu.webp)
 

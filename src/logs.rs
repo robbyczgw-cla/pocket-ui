@@ -276,6 +276,14 @@ pub struct Unclean {
 /// `clean-exit`, writes the report to `crash.log` and leaves the crash notice (`crash::record_unclean`). Safe to call
 /// from the logger and from pocket-ui at the same time: one waits for the other.
 pub fn begin_boot(data_dir: &Path, boot_id: &str, now: u64) -> Option<Unclean> {
+    begin_boot_with(data_dir, boot_id, now, true)
+}
+
+/// [`begin_boot`]; `notice` false leaves no crash notice and no `crash.log` line for a boot without `clean-exit`
+/// (Android: the system powers the phone off and on, never pocket-ui, so no boot there ends with the mark, and every
+/// start after a restart said "The device shut down unexpectedly last time."; RG556 release check, 02.12.2026). The
+/// logs move into their boot folder all the same, and the old boot is still returned.
+pub fn begin_boot_with(data_dir: &Path, boot_id: &str, now: u64, notice: bool) -> Option<Unclean> {
     let logs = data_dir.join(DIR_NAME);
     fs::create_dir_all(&logs).ok()?;
     let _lock = lock(&logs.join(LOCK_FILE), true);
@@ -306,7 +314,7 @@ pub fn begin_boot(data_dir: &Path, boot_id: &str, now: u64) -> Option<Unclean> {
             started: now,
         },
     );
-    if let Some(u) = &unclean {
+    if let Some(u) = unclean.as_ref().filter(|_| notice) {
         crate::crash::record_unclean(data_dir, now, u.last_alive, &u.kernel_tail, u.sensors_last.as_deref());
     }
     unclean
@@ -410,7 +418,8 @@ pub fn save_portal_page(data_dir: &Path, html: &str) -> std::io::Result<()> {
 /// For pocket-ui's start: the same as the logger's, so the notice is there even where no logger runs. Does
 /// nothing where there is no boot id.
 pub fn begin_boot_now(data_dir: &Path) -> Option<Unclean> {
-    begin_boot(data_dir, &boot_id()?, crate::recents::now_secs())
+    // Android: pocket-ui is an app there; a restart of the phone is no unexpected end (`begin_boot_with`).
+    begin_boot_with(data_dir, &boot_id()?, crate::recents::now_secs(), !cfg!(target_os = "android"))
 }
 
 // ---- kernel messages ----------------------------------------------------------------------------------
@@ -945,6 +954,28 @@ mod tests {
             fs::write(logs.join(CLEAN_FILE), "bye").unwrap();
         }
         u
+    }
+
+    /// Android: a restart of the phone (the release check's RG556, 02.12.2026) is no unexpected end. The old boot's logs
+    /// still move into their folder and the old boot is returned, but no notice waits for the shelf and crash.log stays
+    /// as it was. On the handhelds the same boot says it, as before.
+    #[test]
+    fn on_android_a_restart_of_the_phone_leaves_no_crash_notice() {
+        for notice in [false, true] {
+            let root = tmp(&format!("android-restart-{notice}"));
+            let data = root.to_path_buf();
+            live_through_a_boot(&data, "boot-a", 1_791_900_000, false);
+            let u = begin_boot_with(&data, "boot-b", 1_791_990_000, notice);
+            assert!(u.is_some(), "the old boot ended without its mark either way");
+            assert_eq!(crate::crash::take_marker(&data).is_some(), notice, "notice {notice}");
+            assert_eq!(data.join(crate::crash::LOG_FILE).exists(), notice, "crash.log line only with the notice");
+            assert!(fs::read_dir(logs_of(&data)).unwrap().flatten().any(|e| e.file_name().to_string_lossy().starts_with("boot-")), "logs archived");
+        }
+        // begin_boot_now's own code (comments left out) asks for no notice on Android (Sol).
+        let src = include_str!("logs.rs");
+        let body = &src[src.find("pub fn begin_boot_now(").unwrap()..];
+        let body: String = body[..body.find("\n}\n").unwrap()].lines().filter(|l| !l.trim_start().starts_with("//")).collect::<Vec<_>>().join("\n");
+        assert!(body.contains("begin_boot_with(data_dir, &boot_id()?, crate::recents::now_secs(), !cfg!(target_os = \"android\"))"), "{body}");
     }
 
     #[test]

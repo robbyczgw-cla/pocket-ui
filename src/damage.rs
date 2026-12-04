@@ -262,3 +262,29 @@ mod tests {
         assert_eq!(hashes.changed(&frame, w, h), Rows::All);
     }
 }
+
+/// The rows `spans` (y, height) cover, widened by `margin` and cut to `0..height`, as one band `(y0, y1)`; None for no span.
+/// Android's player uploads only this band of its touch-pad overlay when only a pressed button changed (its glow and
+/// shadow reach `margin` beyond the button's area).
+pub fn band(spans: impl IntoIterator<Item = (i32, i32)>, margin: i32, height: i32) -> Option<(i32, i32)> {
+    let (mut y0, mut y1) = (i32::MAX, i32::MIN);
+    for (y, h) in spans {
+        y0 = y0.min(y - margin);
+        y1 = y1.max(y + h + margin);
+    }
+    let (y0, y1) = (y0.max(0), y1.min(height));
+    (y0 < y1).then_some((y0, y1))
+}
+
+#[cfg(test)]
+mod band_tests {
+    /// One button, two apart, a span past either edge, none at all.
+    #[test]
+    fn a_band_covers_its_spans_with_their_margin_inside_the_picture() {
+        assert_eq!(super::band([(100, 50)], 8, 1000), Some((92, 158)));
+        assert_eq!(super::band([(100, 50), (600, 40)], 0, 1000), Some((100, 640)));
+        assert_eq!(super::band([(-20, 30), (990, 40)], 4, 1000), Some((0, 1000)));
+        assert_eq!(super::band([], 8, 1000), None);
+        assert_eq!(super::band([(2000, 10)], 0, 1000), None);
+    }
+}

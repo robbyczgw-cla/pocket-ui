@@ -283,7 +283,7 @@ impl App {
             .chain(self.game_card_manual_row(system, path))
             .chain(self.card_save_history_row(system, path))
             .chain(self.card_crate_row(path))
-            .chain(self.card_dolphin_row(system, path))
+            .chain(self.card_setup_row(system, path))
             .chain(self.card_cover_rows(system, path))
             .chain(self.card_manage_rows(path))
             .collect()
@@ -324,6 +324,7 @@ impl App {
             // A port: its performance and fan, and the busy-core hint (`app_port_perf`).
             port: self.port_card_line(system, path),
             app_game: system == pocket_ui::android_games::SYSTEM_ID && pocket_ui::device::android_profile(),
+            console_page: pocket_ui::consoles::for_system(system).is_some() && self.systems.iter().any(|s| pocket_ui::region_pairs::same_shelf(&s.name, system)),
             port_update: system == pocket_ui::port_perf::SYSTEM && path.file_name().and_then(|n| n.to_str()).is_some_and(pocket_ui::ports::update_waiting),
             // Just Play's card sets the reason after the card is made (`app_curator`).
             surprise: None,
@@ -493,6 +494,7 @@ impl App {
             }
             // Delete from the card, Hide from the shelf (`app_storage`).
             Out::Hide => self.card_hide(),
+            Out::Console => self.open_console_from_card(),
             Out::PlanDelete => self.card_plan_delete(),
             Out::Delete { with_saves } => self.card_delete(with_saves),
             Out::SetNote(note) => {

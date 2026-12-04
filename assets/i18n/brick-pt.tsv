@@ -75,8 +75,6 @@ The emulator choice couldn't be saved on the card. Nothing was changed.	Não foi
 Wireless pads and headphones. Connected headphones take all audio and hand it back to the speaker on disconnect.	Controles e fones. Os fones conectados recebem o som dos jogos e menus; ele volta ao alto-falante quando são desconectados.
 
 # Settings walk 06.11.: the leave dialog on the Brick's own card
-Restart pocket-ui?	Reiniciar o pocket-ui?
-Restarts pocket-ui in seconds. Your games, saves and settings stay untouched.	Só o pocket-ui inicia de novo, em segundos. Seus jogos, saves e ajustes ficam como estão.
 User	Usuário
 (unchanged)	(sem alteração)
 CPU speed limits for games and menus.	Quão rápido o processador pode rodar, em jogos e em menus.

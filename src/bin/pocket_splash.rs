@@ -4,8 +4,17 @@
 //!   pocket-splash              draws on /dev/fb0 until sway starts or SIGTERM/SIGINT, then fades to black and ends
 //!   pocket-splash --version
 //!   pocket-splash --snapshot OUT.png [--size WxH] [--at SECONDS] [--stop-at SECONDS] [--first-start]
-//!                [--motion full|reduced|off]
+//!                [--motion full|reduced|off] [--device KEY | --subtitle TEXT] [--after-early]
 //!                            one frame as a PNG, without a screen (the size is the picture's, landscape)
+//!   pocket-splash --early-art OUT.rle --size WxH [--device KEY]
+//!   pocket-splash --early-note OUT.rle --size WxH
+//!                            the early picture's art (deploy/image/early-splash/, scripts/early-splash-art.sh)
+//!   pocket-splash --early-art-all deploy/image/early-splash   every art file the image kit's cards need (its cards.txt)
+//!   pocket-splash --label KEY  the device line for a POCKETUI_DEVICE short name
+//!
+//! The device line under the bar names the handheld (`splash::device_label`, from the device tree as everywhere in
+//! pocket-ui); none on an unknown one. When the early picture already shows (`splash::EARLY_MARKER`), the first frame is
+//! the full picture instead of a fade in from black.
 //!
 //! It draws through the frame buffer (`/dev/fb0`, the kernel's emulation on top of the msm DRM driver), never through
 //! `/dev/dri`: opening the DRM device first would make this program DRM master and sway could not start. The frame
@@ -34,8 +43,69 @@ fn main() {
         return;
     }
     if args.iter().any(|a| a == "-h" || a == "--help") {
-        println!("pocket-splash [--version | --android-icon OUT.png | --snapshot OUT.png [--size WxH] [--at S] [--stop-at S] [--first-start] [--motion full|reduced|off]]");
+        println!("pocket-splash [--version | --android-icon OUT.png | --snapshot OUT.png [--size WxH] [--at S] [--stop-at S] [--first-start] [--motion full|reduced|off] [--device KEY | --subtitle TEXT] [--after-early] | --early-art OUT.rle --size WxH [--device KEY] | --early-note OUT.rle --size WxH | --label KEY]");
         return;
+    }
+    let size = || arg("--size").and_then(|s| s.split_once('x')).and_then(|(w, h)| Some((w.parse::<u32>().ok()?, h.parse::<u32>().ok()?)));
+    // The device line: --subtitle as given, --device as the handheld with that short name would show it.
+    let subtitle = || -> Option<String> {
+        if let Some(t) = arg("--subtitle") {
+            return Some(t.to_string());
+        }
+        let key = arg("--device")?;
+        match splash::device_label_for_key(key) {
+            Some(l) => Some(l),
+            None => {
+                eprintln!("pocket-splash: unknown device '{key}' (a POCKETUI_DEVICE short name)");
+                std::process::exit(2);
+            }
+        }
+    };
+    if let Some(key) = arg("--label") {
+        match splash::device_label_for_key(key) {
+            Some(l) => println!("{l}"),
+            None => {
+                eprintln!("pocket-splash: unknown device '{key}'");
+                std::process::exit(2);
+            }
+        }
+        return;
+    }
+    // Every art file of deploy/image/early-splash/art from its cards.txt (src/splash.rs tests that the committed ones match).
+    if let Some(dir) = arg("--early-art-all") {
+        let dir = Path::new(dir);
+        let manifest = std::fs::read_to_string(dir.join("cards.txt")).expect("read cards.txt");
+        let files = splash::early_art_files(&manifest).unwrap_or_else(|e| {
+            eprintln!("pocket-splash: {e}");
+            std::process::exit(2);
+        });
+        let art = dir.join("art");
+        if art.is_dir() {
+            for e in std::fs::read_dir(&art).expect("list art/").flatten() {
+                if !files.iter().any(|(n, _)| e.file_name().to_str() == Some(n.as_str())) {
+                    std::fs::remove_file(e.path()).expect("remove an old art file");
+                    println!("removed {}", e.path().display());
+                }
+            }
+        }
+        std::fs::create_dir_all(&art).expect("make art/");
+        for (name, bytes) in &files {
+            std::fs::write(art.join(name), bytes).expect("write an art file");
+        }
+        println!("wrote {} files to {}", files.len(), art.display());
+        return;
+    }
+    for (flag, note) in [("--early-art", false), ("--early-note", true)] {
+        if let Some(out) = arg(flag) {
+            let Some((w, h)) = size() else {
+                eprintln!("pocket-splash: {flag} needs --size WxH");
+                std::process::exit(2);
+            };
+            let art = if note { splash::early_note(w, h) } else { splash::early_art(w, h, subtitle().as_deref()) };
+            std::fs::write(out, art.to_file()).expect("write the art");
+            println!("wrote {out} ({w}x{h}, {}x{} at {},{}, {} bytes of runs)", art.rect.w, art.rect.h, art.rect.x, art.rect.y, art.rle.len());
+            return;
+        }
     }
     let dir = data_dir();
     pocket_ui::i18n::set(pocket_ui::settings::language(&dir));
@@ -49,7 +119,7 @@ fn main() {
         return;
     }
     if let Some(out) = arg("--snapshot") {
-        let (w, h) = arg("--size").and_then(|s| s.split_once('x')).and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?))).unwrap_or((1240, 1080));
+        let (w, h) = size().unwrap_or((1240, 1080));
         let secs = |name| arg(name).and_then(|s| s.parse::<f32>().ok()).map(Duration::from_secs_f32);
         let motion = match arg("--motion") {
             Some("off") => Motion::Off,
@@ -57,12 +127,15 @@ fn main() {
             _ => Motion::Full,
         };
         let mut timeline = Timeline::new(motion, args.iter().any(|a| a == "--first-start"));
+        if args.iter().any(|a| a == "--after-early") {
+            timeline = timeline.after_early();
+        }
         if let Some(s) = secs("--stop-at") {
             timeline.stop(s);
         }
         let look = timeline.look(secs("--at").unwrap_or(Duration::from_secs(2)));
         let mut buf = vec![0u32; (w * h) as usize];
-        Scene::new(w, h).paint(&mut pocket_ui::gfx::Canvas::new(&mut buf, w, h), &look);
+        Scene::with_subtitle(w, h, subtitle().as_deref()).paint(&mut pocket_ui::gfx::Canvas::new(&mut buf, w, h), &look);
         let rgb: Vec<u8> = buf.iter().flat_map(|p| [(p >> 16) as u8, (p >> 8) as u8, *p as u8]).collect();
         let png = pocket_ui::screenshot::encode_rgb(w, h, &rgb).expect("encode");
         std::fs::write(out, png).expect("write the snapshot");
@@ -207,9 +280,23 @@ mod fb {
         fn write_rows(&mut self, frame: &[u8], y0: usize, y1: usize) -> std::io::Result<()> {
             let line = frame.len() / self.var.yres as usize;
             let (from, to) = (y0 * line, (y1 * line).min(frame.len()));
-            let at = self.base + from as u64;
-            let n = (to - from).min(self.limit.saturating_sub(at) as usize);
-            self.file.write_all_at(&frame[from..from + n], at)
+            if self.var.xoffset == 0 {
+                let at = self.base + from as u64;
+                let n = (to - from).min(self.limit.saturating_sub(at) as usize);
+                return self.file.write_all_at(&frame[from..from + n], at);
+            }
+            // A page beside the visible one (xoffset): only the visible bytes of each row, as the early program
+            // writes, so the rest of the stride (the other page) is left alone.
+            let visible = (self.var.xres as usize * (self.var.bits_per_pixel as usize).div_ceil(8)).min(line);
+            for row in (from..to).step_by(line.max(1)) {
+                let at = self.base + row as u64;
+                let n = visible.min(self.limit.saturating_sub(at) as usize);
+                if n == 0 {
+                    break;
+                }
+                self.file.write_all_at(&frame[row..row + n], at)?;
+            }
+            Ok(())
         }
 
         /// The frame buffer refuses to pan (EBUSY) while another program is DRM master: sway shows its own picture
@@ -314,6 +401,10 @@ mod fb {
     pub fn show(dir: &Path) -> i32 {
         let started = Instant::now();
         catch_signals();
+        // The early picture's marker (deploy/image/post-flash.sh) is claimed first, on every way through: a later start of
+        // this program never takes it for its own.
+        let early_at = std::fs::read_to_string(splash::EARLY_MARKER).ok().and_then(|s| s.split_whitespace().next().map(str::to_string));
+        let after_early = std::fs::remove_file(splash::EARLY_MARKER).is_ok();
         let mut watch = RealWatch;
         if watch.sway_starting() {
             println!("pocket-splash: sway is starting or running already; nothing to show");
@@ -324,7 +415,13 @@ mod fb {
         // buffer and would be painted the moment the frame buffer console binds — before any frame of
         // ours could cover it. In graphics mode that text is never painted. Every way out below that
         // shows no picture puts the text mode back first, so a boot that ends on the console still shows it.
-        let console = Console::graphics();
+        // The early picture (the initramfs, deploy/image/post-flash.sh) is on the screen: claimed once (the marker goes, so a
+        // later start of this program fades in as before). The console was in text mode before that program, so a picture
+        // that cannot be shown from here puts text mode back.
+        let mut console = Console::graphics();
+        if after_early {
+            console.was = KD_TEXT;
+        }
         let mut wait_clock = RealClock(started);
         let (mut fb, fmt) = match splash::wait_for_fb(WAIT_FOR_FB, FB_POLL, &mut wait_clock, &mut watch, &mut open_fb) {
             Ok(found) => found,
@@ -349,22 +446,41 @@ mod fb {
             eprintln!("pocket-splash: no picture: {e}");
             return 0;
         }
-        let turn = Turn::from_fbcon(&std::fs::read_to_string(FBCON_ROTATE).unwrap_or_default());
+        // The handheld's name under the bar, from the device tree (none on an unknown one).
+        // The device tree only (`device::read`, POCKETUI_DEVICE as everywhere): nothing else is asked this early.
+        let device = match std::env::var("POCKETUI_DEVICE") {
+            Ok(v) if !v.trim().is_empty() => pocket_ui::device::from_override(&v),
+            _ => pocket_ui::device::read(Path::new("/")),
+        };
+        // The RG Rotate's swivel turns the picture as sway will (`Turn::with_swivel`); its level is read once, here.
+        let swivel = device.lid_turns_screen();
+        let turn = Turn::from_fbcon(&std::fs::read_to_string(FBCON_ROTATE).unwrap_or_default()).with_swivel(
+            swivel,
+            if swivel { pocket_ui::pad::linux::lid_level_now() } else { None },
+            &if swivel { std::fs::read_to_string(pocket_ui::emu_settings::SYSTEM_CFG).unwrap_or_default() } else { String::new() },
+        );
         let (w, h) = turn.picture_size(fmt.xres, fmt.yres);
         let motion = splash::motion(dir);
         let first_start = !Path::new(CONFIGURED).exists();
-        let mut scene = Scene::new(w, h);
+        let label = device.model.map(splash::device_label);
+        let mut scene = Scene::with_subtitle(w, h, label.as_deref());
         println!(
-            "pocket-splash: {}x{} frame buffer ({} bytes a row, {} bit), turned {turn:?}, picture {w}x{h}, motion {motion:?}{}",
+            "pocket-splash: {}x{} frame buffer ({} bytes a row, {} bit), turned {turn:?}, picture {w}x{h}, motion {motion:?}{}{}, line {:?}",
             fmt.xres,
             fmt.yres,
             fmt.line_length,
             fb.var.bits_per_pixel,
-            if first_start { ", first start" } else { "" }
+            if first_start { ", first start" } else { "" },
+            if after_early { format!(", after the early picture (drawn at {} s)", early_at.as_deref().unwrap_or("?")) } else { String::new() },
+            label.as_deref().unwrap_or("")
         );
         // The picture's time starts now, not at the program's start: the frame buffer may have kept it waiting.
         let mut clock = RealClock(Instant::now());
-        let report = splash::run(&mut scene, &mut fb, &fmt, turn, Timeline::new(motion, first_start), &mut clock, &mut watch);
+        let mut timeline = Timeline::new(motion, first_start);
+        if after_early {
+            timeline = timeline.after_early();
+        }
+        let report = splash::run(&mut scene, &mut fb, &fmt, turn, timeline, &mut clock, &mut watch);
         let why = match &report.ended {
             Ended::Stopped => "told to stop".to_string(),
             Ended::Sway => "sway is starting".to_string(),
@@ -407,6 +523,29 @@ mod fb {
                 assert_eq!(std::mem::offset_of!(VarScreeninfo, red), 32);
                 assert_eq!(std::mem::offset_of!(VarScreeninfo, rotate), 136);
             }
+        }
+
+        /// A page beside the visible one (xoffset 4 of a 2x2 page, two pages a row): the rows are written at the
+        /// visible page only, the other page's bytes stay as they were.
+        #[test]
+        fn a_page_beside_the_visible_one_is_left_alone() {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("fb");
+            // 2 rows of 4 pixels (two 2x2 pages side by side), 4 bytes each: 16 bytes a row, all 0xEE.
+            std::fs::write(&path, vec![0xEE; 32]).unwrap();
+            let file = std::fs::OpenOptions::new().read(true).write(true).open(&path).unwrap();
+            let var = VarScreeninfo { xres: 2, yres: 2, xoffset: 2, bits_per_pixel: 32, ..Default::default() };
+            let mut fb = Fb { file, var, base: 2 * 4, limit: 32, can_pan: false, checks: 0 };
+            // The frame as `convert` makes it: rows of the line length (16 bytes), the visible 8 bytes first.
+            let mut frame = vec![0u8; 32];
+            frame[..8].copy_from_slice(&[1; 8]);
+            frame[16..24].copy_from_slice(&[2; 8]);
+            fb.write_rows(&frame, 0, 2).unwrap();
+            let got = std::fs::read(&path).unwrap();
+            assert_eq!(&got[..8], &[0xEE; 8], "the left page");
+            assert_eq!(&got[8..16], &[1; 8], "row 0 at the visible page");
+            assert_eq!(&got[16..24], &[0xEE; 8], "row 1 of the left page");
+            assert_eq!(&got[24..32], &[2; 8], "row 1 at the visible page");
         }
     }
 }

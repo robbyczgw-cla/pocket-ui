@@ -2,7 +2,7 @@
 # Placeholders: {n} {m} {k} {n2}... a number, {s} {s2}... text kept as it is, {t} {t2}... text translated in turn.
 # How to add lines: docs/dev/translations.md "Translations". Terms: docs/i18n-glossary.md. Lines of a description that the
 # code draws line by line are separate entries.
-# Translated by Neon (24.11.2026), checked by a blind back-translation (Sol); Lang::Zh stays `complete: false` until
+# Translated (24.11.2026), checked by a blind back-translation; Lang::Zh stays `complete: false` until
 # Chinese is switched on. The Chinese letters come from
 # the font files pocket-ui ships (src/text_fallback.rs: Fusion Pixel 12px for Retro, Noto Sans SC for Barlow), the 6,763
 # hanzi of GB 2312: a hanzi outside them falls back to the system's CJK font or is left out. Chinese has no spaces: a line
@@ -181,6 +181,7 @@ No facts for this game	暂无此游戏资料
 Now: {t}	当前：{t}
 None of these	都不是
 Could not save: is the SD card full?	无法保存：SD 卡满了吗？
+Could not save: is this device full?	无法保存：本设备满了吗？
 
 # --- Curator
 # pocket-ui's own names keep their word (docs/i18n-glossary.md); as lines, so a list of them is translated whole.
@@ -1260,6 +1261,22 @@ Fan	风扇
 Cuts 1–2 frames of input lag by predicting ahead.	通过提前预测减少 1~2 帧输入延迟。
 Auto-disables if a game can't keep full speed.	如果游戏无法维持满速，会自动关闭。
 Which emulator plays this console's games.	选择运行此主机游戏的模拟器。
+Which emulator plays each console's games. For one game: X on it, then START.	每个主机的游戏用哪个模拟器运行。单个游戏：在游戏上按 X，再按 START。
+Pick a console to choose what plays all its games. For one game: X on the game, then START.	选择一个主机，决定其所有游戏用什么运行。单个游戏：在游戏上按 X，再按 START。
+No games yet, so no emulators to choose. Put games on the card: Settings › Games › Add games.	还没有游戏，所以没有可选的模拟器。请把游戏放到存储卡：设置 › 游戏 › 添加游戏。
+No emulator on this handheld plays this console yet.	此掌机上暂无可运行此主机的模拟器。
+No games yet, so no emulators to choose. Settings › Games › Add games shows where they go.	还没有游戏，所以没有可选的模拟器。设置 › 游戏 › 添加游戏 会告诉你游戏放在哪里。
+All default	全部默认
+Default · {t}	默认 · {t}
+Console page	主机页面
+Leave unchanged	保持不变
+Your change goes: games start with what was saved before.	你的更改将被丢弃：游戏按之前保存的设置启动。
+Keep your change? · {s}	保留你的更改？ · {s}
+Pause menu in emulator apps	模拟器应用中的暂停菜单
+First row: pocket-ui's pause menu over the emulator apps too. Then pick a console to choose what plays all its games.	第一行：在模拟器应用上也使用 pocket-ui 的暂停菜单。然后选择一个主机，决定其所有游戏用什么运行。
+On · no Save/Load	开 · 无存档/读档
+{n} chosen	已选 {n} 个
+No emulator yet	暂无模拟器
 Save states don't carry over to another one.	不同模拟器之间的即时存档不互通。
 Achievement unlocked · {n} points	成就已解锁 · {n} 分
 First lap	首圈完成
@@ -3684,6 +3701,7 @@ Back on the built-in screen	已切回机身屏幕
 # --- Storage, hide and delete (Settings > System > Storage, the game card's Hide or delete, app_storage.rs)
 Storage	存储空间
 What takes up space on the SD card, and what can go.	查看 SD 卡空间占用及可清理内容。
+Games you hid from your shelf, and how to bring them back.	已从书架隐藏的游戏，以及如何恢复显示。
 Time, updates, storage, backup and reset, the Tour, the manual, about.	时间、更新、存储空间、备份与重置、功能导览、手册、关于。
 Free on the SD card	SD 卡可用空间
 What takes the room on the card, and what can go.	查看存储卡空间占用及可清理内容。
@@ -3738,6 +3756,7 @@ Delete 1 old backup?	要删除 1 份旧备份吗？
 Shown again: {s}	已重新显示：{s}
 Taken off the list: {s}	已从列表移除：{s}
 {s} · not on the SD card	{s} · 不在 SD 卡上
+{s} · file not found	{s} · 找不到文件
 No hidden games	没有已隐藏的游戏
 Hide one from its card: X on a game, then Hide from the shelf.	可在游戏卡片中隐藏：在游戏上按 X，然后选择“从书架隐藏”。
 No games on the SD card	SD 卡上没有游戏
@@ -3746,6 +3765,7 @@ Largest first. To delete a game, open its card (X on the game), then Delete from
 Hidden games vanish from the shelf, lists, search, Curator and web companion.	隐藏的游戏不会出现在书架、列表、搜索、Curator 和网页助手中。
 Press A to restore it to the shelf, lists, search, Curator and web companion.	按 A 将其恢复显示到书架、列表、搜索、Curator 和网页助手。
 The SD card is nearly full: {s} left. Settings › System › Storage shows what takes up space.	SD 卡即将写满，仅剩 {s}。请在“设置 › 系统 › 存储空间”中查看占用情况。
+This device is nearly full: {s} left. Android's storage settings show what takes up space.	本设备即将写满，仅剩 {s}。请在 Android 的存储设置中查看占用情况。
 {n} could not be deleted. Is the SD card read-only?	有 {n} 项无法删除，请检查 SD 卡是否处于只读状态。
 Hide from the shelf	从书架隐藏
 Delete from the card	从存储卡删除
@@ -3984,6 +4004,9 @@ Hide	隐藏
 pocket-ui hasn't been tested on a {s} yet. Most things should work; if something doesn't, Settings › Help & tools › Report a problem.	pocket-ui 尚未在 {s} 上测试过。大部分功能应可正常运行；如遇异常，请前往“设置 › 帮助与工具 › 反馈问题”。
 pocket-ui hasn't been tested on an {s} yet. Most things should work; if something doesn't, Settings › Help & tools › Report a problem.	pocket-ui 尚未在 {s} 上测试过。大部分功能应可正常运行；如遇异常，请前往“设置 › 帮助与工具 › 反馈问题”。
 pocket-ui on the {s} is a beta. Most things work; if something doesn't, Settings › Help & tools › Report a problem.	pocket-ui 在 {s} 上目前为 Beta 测试版。大部分功能已可正常运行；如遇异常，请前往“设置 › 帮助与工具 › 反馈问题”。
+pocket-ui hasn't been tested on an {s} yet. Most things should work; if something doesn't, tell us on GitHub or in #help on Discord.	pocket-ui 尚未在 {s} 上测试过。大部分功能应可正常运行；如遇异常，请在 GitHub 或 Discord 的 #help 频道告诉我们。
+pocket-ui hasn't been tested on a {s} yet. Most things should work; if something doesn't, tell us on GitHub or in #help on Discord.	pocket-ui 尚未在 {s} 上测试过。大部分功能应可正常运行；如遇异常，请在 GitHub 或 Discord 的 #help 频道告诉我们。
+pocket-ui on the {s} is in beta. Most things work; if something doesn't, tell us on GitHub or in #help on Discord.	pocket-ui 在 {s} 上目前为 Beta 测试版。大部分功能已可正常运行；如遇异常，请在 GitHub 或 Discord 的 #help 频道告诉我们。
 
 # --- The boot screen (pocket-splash, src/splash.rs; docs/BOOT-SPLASH.md)
 Getting ready for the first start…	正在准备首次启动…
@@ -5096,6 +5119,7 @@ Of these, already with saves on this phone: {n}	其中本机已有存档的游�
 This file is not a pocket-ui save backup.	此文件不是 pocket-ui 存档备份。
 This backup was made by a newer pocket-ui. Update the app first.	此备份由更新版本的 pocket-ui 创建，请先更新应用。
 This backup holds no saves.	此备份中不包含任何存档。
+This backup is incomplete and was not used. Nothing was changed.	此备份不完整，未被使用。没有任何更改。
 No saves yet. They appear here after you have played.	还没有存档，游玩后就会显示在这里。
 1 game has its saves back.	已恢复 1 款游戏的存档。
 {n} games have their saves back.	已恢复 {n} 款游戏的存档。
@@ -5124,6 +5148,7 @@ Show the pick	查看推荐
 Experimental	实验性
 Experimental: compatibility, sound and saves are still being tested.	实验性功能：兼容性、音效与存档仍在测试中。
 The emulator's files could not be prepared.	无法准备模拟器文件。
+Your saves for this game are still coming back from your folder. Try again in a moment.	这个游戏的存档仍在从你的文件夹中恢复。请稍后再试。
 This game plays in RetroArch, which isn't installed. Get it from retroarch.com or Google Play, then start the game again.	此游戏通过 RetroArch 运行，但尚未安装。请从 retroarch.com 或 Google Play 下载安装后重新启动游戏。
 PlayStation 2 games play in ARMSX2, which isn't installed. Get it from github.com/ARMSX2/ARMSX2 (Releases), add your console's BIOS in it once, then start the game again.	PlayStation 2 游戏通过 ARMSX2 运行，但尚未安装。请从 github.com/ARMSX2/ARMSX2（Releases）下载安装并添加一次主机 BIOS，然后重新启动游戏。
 GameCube and Wii games play in Dolphin, which isn't installed. Get it from F-Droid, Google Play or dolphin-emu.org, then start the game again.	GameCube 与 Wii 游戏通过 Dolphin 运行，但尚未安装。请从 F-Droid、Google Play 或 dolphin-emu.org 下载安装后重新启动游戏。
@@ -5368,7 +5393,7 @@ Left stick: the D-pad moves the left stick, for games that need one. Automatic d
 Screen size	屏幕尺寸
 The phone screen the game was made for. Automatic reads it from the game.	该游戏所适配的手机屏幕尺寸，“自动”会从游戏中读取。
 Java phone games (J2ME)	Java 手机游戏（J2ME）
-Press A to install it, B to close. pocket-ui closes after the update; open it again.	按 A 安装，按 B 关闭。更新后 pocket-ui 会自动关闭，请重新打开。
+Install it any time in Settings › System › Updates. pocket-ui closes after the update; open it again.	随时可在“设置 › 系统 › 更新”中安装。更新后 pocket-ui 会自动关闭，请重新打开。
 Press B to cancel.	按 B 取消。
 Downloading the update… {n}%	正在下载更新… {n}%
 Step {n} of {m}: Downloading the update… {n2}%	第 {n} / {m} 步：正在下载更新… {n2}%
@@ -5694,6 +5719,22 @@ GameCube and Wii games play in the Dolphin app. Set it up once, there:	GameCube 
 2. Touch buttons off: in a game, press Back, then Overlay Controls › Toggle Controls › Toggle All.	2. 关闭触控按键：游戏中按返回键，选择 Overlay Controls › Toggle Controls › Toggle All。
 3. Picture: Screen Orientation During Emulation: Landscape, and Graphics Settings, Aspect Ratio: Auto.	3. 画面：将 Screen Orientation During Emulation 设为 Landscape，Graphics Settings 中的 Aspect Ratio 设为 Auto。
 4. Back to the shelf: hold Back, or press Back and choose Exit Emulation.	4. 返回书架：长按返回键，或按返回键后选择 Exit Emulation。
+Setting up NetherSX2	设置 NetherSX2
+PS2 games play in the NetherSX2 app. Set it up once, there:	PS2 游戏在 NetherSX2 应用里玩。在那里设置一次即可:
+1. Pad: in a game, press Back, then the controller icon › Port 1 › Automatic Mapping, and choose your pad.	1. 手柄:游戏中按返回,再点手柄图标 › Port 1 › Automatic Mapping,选你的手柄。
+2. Touch buttons off: on the same page, Touchscreen, and turn on Hide With External Controller.	2. 关闭触屏按键:同一页的 Touchscreen,打开 Hide With External Controller。
+3. Picture: the gear icon › General › Emulation Screen Orientation: Landscape.	3. 画面:齿轮图标 › General › Emulation Screen Orientation:Landscape。
+4. Back to the shelf: press Back and choose Exit Game.	4. 回到书架:按返回,选 Exit Game。
+Setting up DuckStation	设置 DuckStation
+PlayStation games play in the DuckStation app. Set it up once, there:	PlayStation 游戏在 DuckStation 应用里玩。在那里设置一次即可:
+1. Pad: in a game, press Back, then the controller icon › Port 1, and let it map your pad automatically.	1. 手柄:游戏中按返回,再点手柄图标 › Port 1,让它自动映射你的手柄。
+2. Touch buttons off: on the same page, Touchscreen, and turn on Auto-Hide Touchscreen Controller.	2. 关闭触屏按键:同一页的 Touchscreen,打开 Auto-Hide Touchscreen Controller。
+Setting up Azahar	设置 Azahar
+3DS games play in the Azahar app. Open it once to choose its folder, then set it up there:	3DS 游戏在 Azahar 应用里玩。先打开一次选好文件夹,再在那里设置:
+1. Pad: Settings, Gamepad › Auto-Map Controller, then press each button it asks for.	1. 手柄:Settings,Gamepad › Auto-Map Controller,然后按它要求的每个键。
+2. Touch buttons off: in a game, press Back, then Overlay Options and turn off Show Controller Overlay.	2. 关闭触屏按键:游戏中按返回,再进 Overlay Options,关闭 Show Controller Overlay。
+3. Picture: Settings, Layout › Screen Orientation: Landscape.	3. 画面:Settings,Layout › Screen Orientation:Landscape。
+4. Back to the shelf: press Back and choose Close Game.	4. 回到书架:按返回,选 Close Game。
 Start the game	开始游戏
 # --- Web companion: saves and Pocket Sync (src/web/page/saves.js)
 Cartridge clock	卡带时钟
@@ -5932,7 +5973,7 @@ Loads your last save state.	读取你最近的即时存档。
 Turns fast-forward on and off.	开启或关闭快进。
 Hold HOME + L2	按住 HOME + L2
 Rewinds gameplay while held.	按住期间倒带回放游戏画面。
-A picture of the game, in Settings › Games › Screenshots.	截取当前游戏画面，保存在“设置 › 游戏 › 截图”。
+A picture of the game, in Settings › Screen & sound › Screenshots.	截取当前游戏画面，保存在“设置 › 屏幕与声音 › 截图”。
 Shows RetroArch's frame rate in the corner, or hides it.	在角落显示或隐藏 RetroArch 的帧率。
 RetroArch's menu	RetroArch 菜单
 RetroArch's own settings.	RetroArch 自带设置界面。
@@ -6014,6 +6055,10 @@ Name the Nintendo console: NES or Famicom. One shelf holds the games of all its 
 Name the NEC console: PC Engine or TurboGrafx-16. One shelf holds the games of all its folders; the CD follows. Saves and pictures stay with each game.	选择 NEC 主机的名称：PC Engine 或 TurboGrafx-16。它所有文件夹里的游戏都放在同一个架子上，CD 也随之改名。存档和图片仍跟着各自的游戏。
 Battery low ({n}%). At {m}% the game is saved and closed.	电量低（{n}%）。降至 {m}% 时将保存并关闭游戏。
 Battery empty. Saving…	电量耗尽。正在保存…
+Battery empty	电量耗尽
+Battery empty. Connect the charger.	电量耗尽。请连接充电器。
+Battery empty ({n}%). Connect the charger.	电量耗尽（{n}%）。请连接充电器。
+The game didn't quit. Save it, then switch off again.	游戏未退出。请先保存，再重新关机。
 Read your games	读取你的游戏
 The Handheld view reads your games straight from the ROMs folder (for example ROMs/gba, ROMs/snes). For that, Android asks for access to all files. pocket-ui only reads games and pictures there.	掌机视图直接从 ROMs 文件夹读取游戏（例如 ROMs/gba、ROMs/snes）。为此 Android 需要访问所有文件的权限。pocket-ui 在那里只读取游戏和图片。
 Your saves live in the app's own folder; if the Mobile view has a games folder, a copy of them goes into its folder "pocket-ui saves" when a game ends.	存档保存在应用自己的文件夹中；如果手机视图有游戏文件夹，每次游戏结束时会把一份副本放进它的“pocket-ui saves”文件夹。
@@ -6382,3 +6427,24 @@ Your other saved moments of this game are for another emulator: choose it in Run
 pocket-ui's own host with armGBA: continues where you left off, eight save slots, Options and achievements. Saved moments stay with the emulator that made them; in-game saves are shared.	使用 armGBA 的 pocket-ui 自带运行核心：可从上次进度继续，支持 8 个即时存档槽位、选项和成就。即时存档仅与创建它的模拟器兼容；游戏内存档是共用的。
 # --- armGBA on Android: Settings → Plays with (android/src/plays_with_page.rs)
 armGBA is an optional emulator for the Game Boys in pocket-ui's player. Saved moments stay with their emulator; in-game saves are shared.	armGBA 是 pocket-ui 播放器中可选的 Game Boy 模拟器。即时存档各自独立，游戏内存档共用。
+# --- Android: the home screen's Continue asked for a game that can't start now (android/handheld/app_android.rs)
+{s} isn't on your shelf right now.	{s} 现在不在你的游戏架上。
+{s} didn't start: NetherSX2 can't open games from your folders. Allow it All files access in Android's settings, or choose ARMSX2 on the game's Runs on page.	{s} 未能启动：NetherSX2 无法打开你文件夹中的游戏。请在 Android 设置中允许它访问所有文件，或在游戏的“运行核心”页面选择 ARMSX2。
+{s} didn't start: DuckStation can't open games made of several files (.cue, .m3u) from your folders. Allow it All files access in Android's settings, or choose another emulator on the game's Runs on page.	{s} 未能启动：DuckStation 无法打开你文件夹中由多个文件组成的游戏（.cue、.m3u）。请在 Android 设置中允许它访问所有文件，或在游戏的“运行核心”页面选择其他模拟器。
+# TV mode (src/tv_mode.rs, src/app_tv.rs): the sheet behind a held OK on a TV remote.
+More actions	更多操作
+Hold OK	按住 OK
+# SELECT + START's dialog in Android's handheld view and on the Brick's own card (src/rescue.rs `DialogKind::AndroidLeave`).
+Restart pocket-ui?	重启 pocket-ui？
+Restarts pocket-ui in seconds. Your games, saves and settings stay untouched.	几秒内重启 pocket-ui。你的游戏、存档和设置不受影响。
+Not enough room on this device for the backup's saves. Nothing was changed.	本机空间不足以导入备份中的存档，未做任何更改。
+Keep the saves here	保留本机存档
+Back up your saves and save states to one file, or bring them back. Removing the app deletes them.	把存档和即时存档备份到一个文件，或从中还原。删除应用会一并删除它们。
+Choose the backup file when Android asks.	Android 询问时，请选择备份文件。
+Putting the backup's saves in place.	正在放入备份中的存档。
+No saves here yet. Play a game first, or import a backup.	这里还没有存档。先玩一款游戏，或导入备份。
+{n} of the {m} games in this backup already have saves here.	此备份的 {m} 款游戏中，有 {n} 款在本机已有存档。
+Keep those saves, or use the backup's? Games without saves here get the backup's either way.	保留这些存档，还是使用备份中的？本机没有存档的游戏都会获得备份中的存档。
+1 game kept its existing saves.	1 款游戏保留了已有存档。
+{n} games kept their existing saves.	{n} 款游戏保留了已有存档。
+Finish the save import first: Settings › System › Save backup.	请先完成存档导入：设置 › 系统 › 存档备份。

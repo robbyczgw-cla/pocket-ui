@@ -120,15 +120,18 @@ impl Store for AndroidStore {
         let listed: Vec<String> = serde_json::from_str(&self.call("copyGames", &[])?).map_err(|e| Trouble::Failed(e.to_string()))?;
         Ok(listed)
     }
-    fn manifest(&self, dir: &str) -> Result<Option<String>, Trouble> {
-        let text = self.call("copyManifest", &[dir])?;
+    fn manifest(&self, dir: &str, name: &str) -> Result<Option<String>, Trouble> {
+        let text = self.call("copyManifest", &[dir, name])?;
         Ok((!text.is_empty()).then_some(text))
     }
     fn put(&self, dir: &str, rel: &str, from: &Path) -> Result<(), Trouble> {
         self.call("copyPut", &[dir, rel, &from.to_string_lossy()]).map(|_| ())
     }
-    fn put_manifest(&self, dir: &str, text: &str) -> Result<(), Trouble> {
-        self.call("copyPutManifest", &[dir, text]).map(|_| ())
+    fn put_manifest(&self, dir: &str, name: &str, text: &str) -> Result<(), Trouble> {
+        self.call("copyPutManifest", &[dir, name, text]).map(|_| ())
+    }
+    fn remove(&self, dir: &str, rel: &str) -> Result<(), Trouble> {
+        self.call("copyRemove", &[dir, rel]).map(|_| ())
     }
     fn get(&self, dir: &str, rel: &str, to: &Path) -> Result<(), Trouble> {
         self.call("copyGet", &[dir, rel, &to.to_string_lossy()]).map(|_| ())

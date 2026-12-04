@@ -217,17 +217,18 @@ impl Graphics {
         // `size` on `view`.
         picture: ((i32, i32), (i32, i32, i32, i32)),
     ) {
-        self.present_frame(pixels, size, view, game.map(|(image, rect)| (GamePicture::Software(image), rect)), dirty, crt, frame, picture);
+        self.present_frame(pixels, size, view, game.map(|(image, rect)| (GamePicture::Software(image), rect)), if dirty { Upload::All } else { Upload::None }, crt, frame, picture);
     }
 
     #[allow(clippy::too_many_arguments)]
+    /// `upload`: what of the overlay `pixels` changed since the last frame (nothing, everything, or a band of rows).
     pub(super) fn present_frame(
         &mut self,
         pixels: &[u32],
         size: (i32, i32),
         view: (i32, i32, i32, i32),
         game: Option<(GamePicture<'_>, Area)>,
-        dirty: bool,
+        upload: Upload,
         crt: &[pocket_ui::crt_on::Quad],
         frame: Option<&pocket_ui::bezel::Placed>,
         picture: ((i32, i32), (i32, i32, i32, i32)),
@@ -238,8 +239,16 @@ impl Graphics {
             let gl = &self.gl;
             let overlay = gl.get_uniform_location(self.program, "overlay");
             gl.bind_texture(glow::TEXTURE_2D, Some(self.texture));
-            if dirty || self.size != size {
-                Self::upload(gl, pixels, size, &mut self.size);
+            match upload {
+                Upload::Rows(y0, y1) if self.size == size && 0 <= y0 && y0 < y1 && y1 <= size.1 => {
+                    // Only the band of rows the pressed touch controls changed (`Player::pad_changed`).
+                    // SAFETY: tightly packed u32 rows y0..y1 of the overlay already uploaded at this size; GLES consumes them at once.
+                    let rows = &pixels[(y0 * size.0) as usize..(y1 * size.0) as usize];
+                    let bytes = std::slice::from_raw_parts(rows.as_ptr().cast::<u8>(), rows.len() * 4);
+                    gl.tex_sub_image_2d(glow::TEXTURE_2D, 0, 0, y0, size.0, y1 - y0, glow::RGBA, glow::UNSIGNED_BYTE, glow::PixelUnpackData::Slice(bytes));
+                }
+                Upload::None if self.size == size => {}
+                _ => Self::upload(gl, pixels, size, &mut self.size),
             }
             gl.uniform_1_i32(overlay.as_ref(), i32::from(game.is_some()));
             gl.viewport(view.0, view.1, view.2, view.3);
@@ -426,4 +435,14 @@ impl Drop for Graphics {
             self.gl.delete_vertex_array(self.vao);
         }
     }
+}
+
+/// What of the overlay goes to the GPU again for a frame (`present_frame`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Upload {
+    /// The cached overlay as it is.
+    None,
+    All,
+    /// Rows `y0..y1` (pressed touch controls changed, nothing else).
+    Rows(i32, i32),
 }

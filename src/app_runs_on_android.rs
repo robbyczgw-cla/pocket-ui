@@ -159,32 +159,37 @@ impl App {
                 self.request_redraw();
                 true
             }
-            // The Dolphin app takes no start options for its pad or its touch buttons: before the first GameCube or Wii
-            // game, a card says how to set it up there (19.11.2026, the Mini V2), once; the game's card keeps it.
-            Way::App(app) if pocket_ui::rescue::is_dolphin(&app.package) && pocket_ui::first_game::tell_dolphin_once(&self.data_dir) => {
-                self.open_dolphin_card(Some((system.to_string(), name.to_string(), path.to_path_buf())));
+            // Dolphin, NetherSX2, DuckStation and Azahar take no start options for their pad, touch buttons or picture: before
+            // the first game in one, a card says how to set it up there (Dolphin 19.11.2026 on the Mini V2; the others
+            // 02.12.2026, `rescue::SetupApp`), once per app; the game's card keeps it.
+            Way::App(app) if pocket_ui::rescue::SetupApp::of_package(&app.package).is_some_and(|a| pocket_ui::first_game::tell_setup_once(&self.data_dir, a)) => {
+                let setup = pocket_ui::rescue::SetupApp::of_package(&app.package).unwrap_or(pocket_ui::rescue::SetupApp::Dolphin);
+                self.open_setup_card(setup, Some((system.to_string(), name.to_string(), path.to_path_buf())));
                 true
             }
             Way::Own { .. } | Way::App(_) => false,
         }
     }
 
-    /// Dolphin's card (`rescue::DialogKind::Dolphin`): before `launch` (Start the game is selected), or from the game's card.
-    pub(crate) fn open_dolphin_card(&mut self, launch: Option<(String, String, PathBuf)>) {
+    /// An emulator app's setup card (`rescue::DialogKind::AppSetup`): before `launch` (Start the game is selected), or from
+    /// the game's card.
+    pub(crate) fn open_setup_card(&mut self, app: pocket_ui::rescue::SetupApp, launch: Option<(String, String, PathBuf)>) {
         let start = launch.is_some();
-        self.dolphin_launch = launch;
-        self.leave = Some(pocket_ui::rescue::Dialog { sel: usize::from(start), ..pocket_ui::rescue::Dialog::new(pocket_ui::rescue::DialogKind::Dolphin { start }) });
+        self.setup_launch = launch;
+        self.leave = Some(pocket_ui::rescue::Dialog { sel: usize::from(start), ..pocket_ui::rescue::Dialog::new(pocket_ui::rescue::DialogKind::AppSetup { app, start }) });
         self.request_redraw();
     }
 
-    /// The game card's "Setting up Dolphin" row: a game that plays in the Dolphin app here.
-    pub(crate) fn card_dolphin_row(&self, system: &str, path: &Path) -> Option<pocket_ui::game_card_model::CuratorRow> {
+    /// The game card's "Setting up <app>" row: a game that plays here in an app with a setup card.
+    pub(crate) fn card_setup_row(&self, system: &str, path: &Path) -> Option<pocket_ui::game_card_model::CuratorRow> {
         let sys = self.systems.iter().find(|s| pocket_ui::region_pairs::same_shelf(&s.name, &system))?;
         let (way, _) = self.phone_way(sys, Some(path))?;
-        matches!(way, Way::App(app) if pocket_ui::rescue::is_dolphin(&app.package)).then(|| pocket_ui::game_card_model::CuratorRow {
-            kind: pocket_ui::game_card_model::RowKind::Dolphin,
-            title: pocket_ui::rescue::DOLPHIN_TITLE.into(),
-            line: pocket_ui::rescue::DOLPHIN_ROW_LINE.into(),
+        let Way::App(app) = way else { return None };
+        let setup = pocket_ui::rescue::SetupApp::of_package(&app.package)?;
+        Some(pocket_ui::game_card_model::CuratorRow {
+            kind: pocket_ui::game_card_model::RowKind::AppSetup(setup.key()),
+            title: setup.title().into(),
+            line: pocket_ui::rescue::SETUP_ROW_LINE.into(),
         })
     }
 
@@ -263,7 +268,8 @@ impl App {
         #[cfg(all(target_os = "android", feature = "handheld"))]
         {
             match super::app_android::start_core_download(core, self.proxy.clone()) {
-                Ok(()) => {}
+                // Its news goes to a page about this core only (`EmuChoiceUi::download_news`).
+                Ok(()) => self.emu.download = Some(core.to_string()),
                 Err(why) => failed(self, &why),
             }
         }
@@ -280,13 +286,14 @@ impl App {
         {
             use super::app_android::CoreDownload;
             let Some(state) = super::app_android::core_download_poll() else { return };
-            let Some((page, _)) = self.emu.page.as_mut() else { return };
-            match state {
-                CoreDownload::Running(line) => page.download_state(Download::Busy(line), None),
-                CoreDownload::Done => page.download_state(Download::Idle, Some(true)),
-                CoreDownload::Failed(why) => page.download_state(Download::Failed(pocket_ui::i18n::tr(&why)), None),
+            let (state, installed) = match state {
+                CoreDownload::Running(line) => (Download::Busy(line), None),
+                CoreDownload::Done => (Download::Idle, Some(true)),
+                CoreDownload::Failed(why) => (Download::Failed(pocket_ui::i18n::tr(&why)), None),
+            };
+            if self.emu.download_news(state, installed) {
+                self.request_redraw();
             }
-            self.request_redraw();
         }
     }
 }

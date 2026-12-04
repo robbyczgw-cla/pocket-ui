@@ -23,6 +23,13 @@ pub const EVERY: Duration = Duration::from_secs(5);
 /// The most a value may take of the row (36 px type); longer ones are cut with "…".
 pub const MAX_W: i32 = 440;
 
+/// The most a value may take beside a row's name with `room` pixels to the right of it: [`MAX_W`], or half that room
+/// on a wide screen (walk 03.12.2026, RG556 at 1920 px: "0.8.1-android.1 av…" cut with most of the row empty). Up to
+/// 880 px of room, the Brick's 1024 px and every smaller screen, it is [`MAX_W`] as before.
+pub fn max_w(room: i32) -> i32 {
+    room.min(MAX_W.max(room / 2))
+}
+
 /// Wi-Fi as its row says it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Wifi {
@@ -398,6 +405,8 @@ mod tests {
         assert_eq!(zone("Etc/UTC"), "UTC");
         assert_eq!(updates("0.42.0", None), "0.42.0");
         assert_eq!(updates("0.42.0", Some("0.43.0")), "0.43.0 available");
+        // A wide screen gives a value room (RG556, 1920 px); 880 px of room and less keep the old cap.
+        assert_eq!([max_w(300), max_w(600), max_w(880), max_w(1500)], [300, MAX_W, MAX_W, 750]);
         // 17.11.2026 (Android, German): the Updates row said "0.5.0-android.10 available" in English in every language.
         use crate::i18n::{tr_in, Lang};
         for (lang, word) in [(Lang::De, "verfügbar"), (Lang::Es, "disponible"), (Lang::Fr, "disponible"), (Lang::It, "disponibile"), (Lang::Pt, "disponível")] {

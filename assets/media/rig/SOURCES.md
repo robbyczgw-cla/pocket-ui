@@ -183,3 +183,25 @@ Their consoles at the start are their pictures in `assets/systems/` (`neogeo.png
 the top (its big cartridge goes straight down, label to the front), the Lynx's card slot and the WonderSwan's cartridge
 slot at the back, behind the top edge (label to the back, as their manuals show), the displays' glass for their light.
 Before, these three had no rig: a stand-in cartridge landed on the console with a white glow (ritual inventory 19.11.).
+
+## neogeo, atarilynx, wonderswan, ngpc, gbc, gamegear again from their photos (03.12.2026)
+Their `base.png` is converted anew, in the look of the other rigs (the first four were the shelf's outlined pictures, in navy
+instead of their real black, grey and lavender; GBC and Game Gear had a grey patch, glare and leftover lettering). Same
+public-domain photos by Evan-Amos (Commons API, licence "Public domain", checked 2026-12-03):
+- neogeo: https://commons.wikimedia.org/wiki/File:Neo-Geo-AES-FL.jpg
+- atarilynx: https://commons.wikimedia.org/wiki/File:Atari-Lynx-Handheld-Angled.jpg
+- wonderswan: https://commons.wikimedia.org/wiki/File:WonderSwan-Black-Left.jpg
+- ngpc: https://commons.wikimedia.org/wiki/File:Neo-Geo-Pocket-Color-Blue-Left.jpg
+- gbc: https://commons.wikimedia.org/wiki/File:Nintendo-Game-Boy-Color-FL.jpg
+- gamegear: https://commons.wikimedia.org/wiki/File:Game-Gear-Handheld.jpg
+Lettering, logos and button labels painted out with the plastic around them (SNK, NEO-GEO, LYNX, ATARI, WonderSwan,
+NEOGEO POCKET COLOR, SNK emboss, Nintendo, GAME BOY COLOR, SEGA, GAME GEAR, POWER/START/SELECT/OPTION/A/B/1/2),
+the Game Gear's D-pad glare toned down, cut out and stretched onto the old picture's box (at most 4 % in one direction) so
+`rig.json` (slot, display, LED) fits unchanged; PixelLab image-to-pixelart v2 (strength 300, three seeds each, the cleanest
+kept), hue and saturation taken back from the photo with PixelLab's value kept, its background and light rim removed.
+`neogeo/over.png` is new: the console in front of its slot's front edge, so the cartridge goes into the slot. After
+conversion: the GBC's glass 15 % darker (an unlit screen; the photo's studio-lit one left no room for its light), a few light
+specks left of the lettering on the Lynx's and the NGPC's bezel given the plastic's colour round them. The DS was converted
+too and not kept (Neon: no better). Game Gear's and DS's `display.fuzz` 16: at 24 their light ran onto the bezel.
+PixelLab: 23 credits (3 of them for the DS not kept). The conversion script and its lettering boxes are kept with the
+working files, outside the repository.

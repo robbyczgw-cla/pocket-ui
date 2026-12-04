@@ -19,6 +19,8 @@
   emulator; pocket-ui ships its v2.1.1 core (see [NOTICE.md](NOTICE.md)).
 - [RetroAchievements](https://retroachievements.org) and its rcheevos library (MIT), in `vendor/rcheevos`.
 - Retroid's [u-boot for the Pocket devices](https://github.com/RetroidPocket/u-boot), used by the dual-boot setup.
+- [plorpOS](https://github.com/thwonp/plorpOS) and [base618](https://github.com/thwonp/base618) by Thwonp (MIT) for the
+  RG Rotate's findings and the low-battery levels (warn at 10 %, save and switch off at 5 %); pocket-ui's code is its own.
 - [NextUI](https://github.com/LoveRetro/NextUI) and MinUI for the ideas behind the interface.
 - Barlow, by Jeremy Tribby, for the interface font, and Titillium Web for the test store's font package.
 - [Galmuri](https://github.com/quiple/galmuri), by Lee Minseo, and [Noto Sans KR](https://github.com/notofonts/noto-cjk)

@@ -1391,7 +1391,7 @@ dependencies = [
 
 [[package]]
 name = "pocket-ui"
-version = "0.8.2"
+version = "0.8.3"
 dependencies = [
  "base64",
  "cc",
@@ -1408,6 +1408,7 @@ dependencies = [
  "jpeg-encoder",
  "libc",
  "libloading",
+ "lzma-rust2",
  "memmap2",
  "miniz_oxide 0.8.9",
  "ndk",

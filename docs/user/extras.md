@@ -23,7 +23,11 @@ can get spines, backs and labels too. For photos of the back, switch **Real box 
 A game you start pauses the run and it picks up afterwards. Games identified by the local No-Intro list go first.
 ScreenScraper loads pictures in the background and one after another, as a guest within a daily share. With a large
 collection this takes longer. Pictures already loaded stay on your card.
-ROM hacks and homebrew may have no match, and disc games (PlayStation, Saturn and friends) aren't looked up yet.
+ROM hacks and homebrew may have no match. Disc games (PlayStation 1 and 2, PSP, Saturn, Sega CD, Dreamcast, GameCube,
+Wii and more) are looked up by the serial read straight off the disc, or by file name when there is no serial. Pictures
+are kept only when ScreenScraper's match is certain, so any disc it can't place keeps its painted spine. Spot the wrong
+pictures on a game? **Look up again** on the game's card
+([Wrong pictures? Look up again](library.md#wrong-pictures-look-up-again)) clears them and fetches a fresh set.
 
 - **On the shelf:** in Shelf and Cabinet each game with a real spine stands with it, whole, just as printed on the box.
   Games without one keep their painted spine with the name on it.
@@ -40,9 +44,9 @@ ROM hacks and homebrew may have no match, and disc games (PlayStation, Saturn an
   ScreenScraper Off and On to go on as a guest instead.
 - **What it sends:** only while it is on, and only to screenscraper.fr: each game's checksum (CRC-32), file size and
   file name, and which console it is for. Without an account it asks as a guest; signed in, your account name and
-  password go along for your higher daily limit. Disc games aren't looked up, so nothing is sent for them. Arcade games
+  password go along for your higher daily limit. For a disc game, it sends the serial read off the disc and the file name, plus the file size for a plain `.iso` or `.bin`. Arcade games
   are asked for by their set's file name alone (`sf2ce.zip`). Games ScreenScraper doesn't know count against a
-  separate daily allowance, so an arcade folder whose names keep missing stops after a few misses and never uses more
+  separate daily allowance, so an arcade folder (or discs without a serial) whose names keep missing stops after a few misses and never uses more
   than half of it: the rest of your consoles still get their pictures that day.
 - **While it works**, the shelf shows progress through the spine pass ("Getting spines 34 of 120") where the small dot by the
   clock usually is. Without an account it looks up to 1000 games a day; when the day's share is used, the shelf says

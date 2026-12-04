@@ -15,6 +15,7 @@ scripts/check-image.sh build/image/pocket-ui-<version>-rp-mini-v2.img.xz
 sh deploy/image/test-mount-storage.sh # tests of the boot hook: seed and update guard (part of the gate)
 bash scripts/image/test-first-boot-sim.sh # tests of the first-start simulation every image check runs (part of the gate)
 sh deploy/image/test-hooks.sh         # tests of post-flash.sh (Docker, the virtual device's base image)
+sh deploy/image/test-early-splash.sh  # the early picture: its program against the art, the kit's files, post-flash.sh under bash/dash/BusyBox
 ```
 
 `make-image.sh` takes `--version` (default: Cargo.toml), `--bin-dir` (prebuilt binaries instead of `cargo zigbuild`),
@@ -104,7 +105,7 @@ in the SM8250 SYSTEM (only two sleep scripts of the Anbernic RG DS name it).
 
 | Partition | Added | Removed |
 |---|---|---|
-| FAT, label `ROCKNIX` (`/flash`) | `EFI/BOOT/BOOTAA64.EFI`, `boot/grub/grub.cfg`, `boot/grub/grub-efi-arm64-bin.version`, `boot/pocket/{Image,miniv2-noufs.dtb,KERNEL.source.md5}`, `loader/entries/pocket-ui.conf`, `post-flash.sh`, `mount-storage.sh`, `pocket-ui-info/` (`README.txt`, `SOURCE-OFFER.txt`, `LICENSE`, `NOTICE.md`, `licences/`, `rocknix-licenses/`, `firmware-licences/`) | `rocknix_abl/`: ROCKNIX's replacement for Retroid's bootloader and the scripts that flash it. This boot path never uses it, and flashing it is what this setup avoids. `SYSTEM` and `SYSTEM.md5` are replaced by the repacked SYSTEM (above) |
+| FAT, label `ROCKNIX` (`/flash`) | `EFI/BOOT/BOOTAA64.EFI`, `boot/grub/grub.cfg`, `boot/grub/grub-efi-arm64-bin.version`, `boot/pocket/{Image,miniv2-noufs.dtb,KERNEL.source.md5}`, `loader/entries/pocket-ui.conf`, `post-flash.sh`, `pocket-ui-splash/` (the early picture: program, art), `mount-storage.sh`, `pocket-ui-info/` (`README.txt`, `SOURCE-OFFER.txt`, `LICENSE`, `NOTICE.md`, `licences/`, `rocknix-licenses/`, `firmware-licences/`) | `rocknix_abl/`: ROCKNIX's replacement for Retroid's bootloader and the scripts that flash it. This boot path never uses it, and flashing it is what this setup avoids. `SYSTEM` and `SYSTEM.md5` are replaced by the repacked SYSTEM (above) |
 | STORAGE, ext4 | `pocket-ui/` (launcher, `releases/<version>/` with pocket-ui, pocket-core and pocket-splash, `current` and the three links, as `dev.sh` and the updater lay it out; `games-card.sh`), `.pocket-seed/.config/system.d/`: `essway.service.d/10-pocket-ui.conf`, the masks of ROCKNIX's stats report, rpcbind and wsdd2 (`rocknix-report-stats.{timer,service}`, `rpcbind.{socket,service}`, `wsdd2.service` → `/dev/null`, [SECURITY-HARDENING.md](SECURITY-HARDENING.md#pocket-ui-os-stats-report-rpcbind-and-wsdd2-off)), `rocknix-automount.service.d/20-pocket-games-card.conf` (an ArkOS card in the second slot, below), and the boot screen `pocket-splash.service` with its link `sysinit.target.wants/pocket-splash.service` ([BOOT-SPLASH.md](BOOT-SPLASH.md)) | nothing (`.please_resize_me` and `lost+found` stay) |
 
 Partition table (but p2's size), p1 and KERNEL are unchanged; SYSTEM only lost the paths above. p2 is 128 MiB instead of ROCKNIX's 32 MiB (see
@@ -204,9 +205,12 @@ own mount of `/storage` (`mount_flash`, `mount_sysroot`, `mount_storage`). [V]
   either of the guarded entry points, the hook uses the games folder on STORAGE. H700 and RK keep the stock delegate.
   This filter applies to games storage. Selection of `/flash` and `/storage` by the initramfs still uses the boot
   arguments, so an internal ROCKNIX installation with matching labels can take precedence when its storage is visible.
-- `deploy/image/post-flash.sh` replaces `init`'s `load_splash` with the same function minus the call to
-  `/usr/bin/rocknix-splash`, which draws the ROCKNIX logo. It prints "pocket-ui, based on ROCKNIX" and ROCKNIX's
-  version line instead. It stays on the card and runs at every boot.
+- `deploy/image/post-flash.sh` draws pocket-ui's start picture with the handheld's name right away
+  (`pocket-ui-splash/pocket-splash-early`, docs/BOOT-SPLASH.md "The early picture") and replaces `init`'s `load_splash`
+  with the same function minus the call to `/usr/bin/rocknix-splash`, which draws the ROCKNIX logo: with the picture up
+  it adds only the first start's line; without one (no frame buffer yet, as on the SM8250 cards) it prints "pocket-ui,
+  based on ROCKNIX" and ROCKNIX's version line as before. Before an update ROCKNIX installs, init's debug shell and its
+  power off, the console goes back to text. It stays on the card and runs at every boot.
 - Both run in the initramfs's BusyBox (1.36.1; its `busybox-init.conf` has `cp`, `mv`, `sha256sum`, `basename`, `ls`,
   `cut`, no `date` and no `test` applet). `deploy/image/test-mount-storage.sh` (in the gate, about 1 s) runs
   `mount-storage.sh` under BusyBox with a PATH of only those applets and fake `mount_part`/`mount`/`progress`:
@@ -550,8 +554,8 @@ it. The licence texts on the card stay as they are.
 The scripts that made the bundles stay in the repository for the day an offer is taken up, or a bundle is wanted again:
 
 ```sh
-scripts/image/rocknix-source.sh ~/pocket-review/rocknix-source-20261001      # once per ROCKNIX tag
-scripts/image/source-bundle.sh OUT --version 0.1.1 --rocknix-source ~/pocket-review/rocknix-source-20261001 \
+scripts/image/rocknix-source.sh ../rocknix-source-20261001      # once per ROCKNIX tag
+scripts/image/source-bundle.sh OUT --version 0.1.1 --rocknix-source ../rocknix-source-20261001 \
   --pocket-ui ../public-011 <public release commit>
 ```
 

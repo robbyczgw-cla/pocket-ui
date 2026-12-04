@@ -2,4 +2,18 @@
 <!-- Android extras: the pause menu's service as Android's accessibility page describes it (PadWatch). -->
 <resources>
     <string name="pad_watch_description">Mở menu tạm dừng của pocket-ui trên các game mà pocket-ui đã chạy trong ứng dụng giả lập khác: HOME hoặc SELECT + START. Dịch vụ chỉ đọc ứng dụng nào đang ở trước và các nút của tay cầm, không gì khác, và ngoài các game đó thì mọi nút đều đi qua bình thường.</string>
+    <!-- The home screen's Continue: widget, shortcuts, Quick Settings tile (docs/ANDROID-CONTINUE-WIDGET.md). -->
+    <string name="continue_widget">Chơi tiếp</string>
+    <string name="continue_widget_description">Trò chơi gần nhất, chỉ một chạm</string>
+    <string name="continue_empty_title">Chưa có gì để chơi tiếp</string>
+    <string name="continue_empty_kids">Chưa có trò chơi trẻ em</string>
+    <string name="continue_empty_line">Mở kệ của bạn</string>
+    <string name="continue_eyebrow">Đã lưu</string>
+    <string name="continue_eyebrow_last">Chơi gần đây</string>
+    <string name="continue_action_continue">Chơi tiếp</string>
+    <string name="continue_action_play">Chơi</string>
+    <string name="continue_action_open">Mở</string>
+    <string name="continue_tile">Chơi tiếp</string>
+    <string name="continue_tile_locked">Mở khóa để chơi tiếp</string>
+    <string name="continue_shortcut_gone">Trò chơi này hiện không có trên kệ của bạn</string>
 </resources>

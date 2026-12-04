@@ -36,6 +36,8 @@ const BARE: &str = r#"{"apps": {}, "cores": ["mgba"], "offers": [{"core": "ppssp
 const PSP_GAME: &str = "Burnout Legends (USA).iso";
 const PS2_GAME: &str = "Burnout Revenge (USA).iso";
 const GBA_GAME: &str = "Golden Sun (USA, Europe).gba";
+const PSX_GAME: &str = "Crash Team Racing (USA).chd";
+const N3DS_GAME: &str = "Legend of Zelda, The - Ocarina of Time 3D (USA) (En,Fr,Es).3ds";
 
 impl Card {
     fn new() -> Card {
@@ -324,6 +326,85 @@ fn dolphin_s_card_fits_in_every_language() {
                     assert!(seen.contains(title), "{name}: {seen}");
                     if lang != "en" {
                         for english in ["Set it up once", "Touch buttons off", "Back to the shelf"] {
+                            assert!(!seen.contains(english), "{name}: English left: {english}: {seen}");
+                        }
+                    }
+                    let bad: Vec<String> = std::fs::read_to_string(&boxes).unwrap_or_default().lines()
+                        .filter(|l| l.starts_with(['E', 'O', 'V', 'W', 'T'])).map(str::to_string).collect();
+                    assert!(bad.is_empty(), "{name}: {}", bad.join("\n"));
+                }
+            }
+        }
+    }
+}
+
+/// Android idea 4 (02.12.2026): NetherSX2 on the RG556 came up turned, with its touch buttons over the game and the pad
+/// unmapped. Like Dolphin's, NetherSX2's, DuckStation's and Azahar's own settings can't be set from a start (they live in the
+/// app's private storage), so A on the first game in each shows a card with the app's own setting names, once per app; the
+/// game's card keeps it. ARMSX2 hides its touch buttons by itself with a pad and starts straight away.
+#[test]
+fn the_first_game_in_nethersx2_duckstation_or_azahar_says_how_to_set_the_app_up_once_each() {
+    let phone = r#"{"apps": {"ps2": [{"p": "xyz.aethersx2.android", "l": "NetherSX2"}],
+        "psx": [{"p": "com.github.stenzek.duckstation", "l": "DuckStation"}],
+        "3ds": [{"p": "org.azahar_emu.azahar", "l": "Azahar"}]},
+        "cores": ["mgba"], "offers": [], "channel_open": true}"#;
+    let card = Card::new();
+    // PlayStation plays in our own player by default; this player chose DuckStation for it.
+    card.mobile_chose(r#"{"theme": "Big", "plays_with": {"psx": "com.github.stenzek.duckstation"}}"#);
+    for (state, title, steps) in [
+        (format!("emu:ps2:{PS2_GAME}:play"), "Setting up NetherSX2", ["Automatic Mapping", "Hide With External Controller", "Emulation Screen Orientation", "Exit Game"]),
+        (format!("emu:psx:{PSX_GAME}:play"), "Setting up DuckStation", ["controller icon › Port 1", "Auto-Hide Touchscreen Controller", "Emulation Screen Orientation", "Exit Game"]),
+        (format!("emu:3ds:{N3DS_GAME}:play"), "Setting up Azahar", ["Auto-Map Controller", "Show Controller Overlay", "Screen Orientation", "Close Game"]),
+    ] {
+        let (words, hints, _, _) = card.look(&state, "en", phone);
+        assert!(words.contains(title), "{state}: {words}");
+        for step in steps.iter().chain(&["Start the game", "Cancel"]) {
+            assert!(words.contains(step), "{state}: {step}: {words}");
+        }
+        assert!(hints.iter().any(|(k, _)| k == "A"), "{state}: A does something on the card: {hints:?}");
+        let again = card.words(&state, "en", phone);
+        assert!(!again.contains(title), "{state}: only the first time: {again}");
+    }
+    // ARMSX2 (and our own player) start the game at once.
+    let fresh = Card::new();
+    let words = fresh.words(&format!("emu:ps2:{PS2_GAME}:play"), "en", ODIN);
+    assert!(!words.contains("Setting up"), "ARMSX2: {words}");
+    // From a game's card at any time, with OK.
+    for (state, title) in [("setup-nethersx2", "Setting up NetherSX2"), ("setup-duckstation", "Setting up DuckStation"), ("setup-azahar", "Setting up Azahar")] {
+        let words = card.words(state, "en", phone);
+        assert!(words.contains(title) && words.contains("OK") && !words.contains("Start the game"), "{state}: {words}");
+    }
+}
+
+/// The three new cards in every language Dolphin's is checked in: translated (no English left in the steps), nothing out of
+/// the screen or into something else, on the Mini V2 and a 20:9 phone, Normal and Large text.
+#[test]
+fn every_emulator_setup_card_fits_in_every_language() {
+    let card = Card::new();
+    let tmp = card.dir.path();
+    for lang in ["en", "de", "es", "pt", "fr", "it"] {
+        for size in ["1240x1080", "2400x1080"] {
+            for text in ["normal", "large"] {
+                for (state, app) in [("setup-nethersx2-start:1", "NetherSX2"), ("setup-duckstation", "DuckStation"), ("setup-azahar-start:1", "Azahar")] {
+                    let (png, words, boxes, phone) = (tmp.join("fit.png"), tmp.join("fit.tsv"), tmp.join("fit.boxes"), tmp.join("phone.json"));
+                    std::fs::write(&phone, ODIN).unwrap();
+                    let _ = std::fs::remove_file(&boxes);
+                    let mut cmd = Command::new(env!("CARGO_BIN_EXE_pocket-ui"));
+                    if tmp.join("wl").exists() {
+                        cmd.env("WAYLAND_DISPLAY", tmp.join("wl"));
+                    }
+                    let out = cmd.args(["--snapshot", state, png.to_str().unwrap()])
+                        .env("POCKETUI_MOCK", "1").env("POCKETUI_MOCK_NOW", FIXTURE_NOW).env("POCKETUI_ANDROID_PROFILE", "1")
+                        .env("POCKETUI_LANG", lang).env("POCKETUI_TEXT_SIZE", text).env("POCKETUI_SNAPSHOT_SIZE", size)
+                        .env("POCKETUI_VISIBLE_TEXT", &words).env("POCKETUI_TEXT_BOXES", &boxes).env("POCKETUI_PHONE", &phone)
+                        .env("POCKETUI_DATA", tmp.join("data")).env("POCKETUI_ES_SYSTEMS", tmp.join("es_systems.cfg"))
+                        .output().unwrap();
+                    let name = format!("{state} {lang} {size} {text}");
+                    assert!(out.status.success(), "{name}: {}", String::from_utf8_lossy(&out.stderr));
+                    let seen = std::fs::read_to_string(&words).unwrap_or_default().split_whitespace().collect::<Vec<_>>().join(" ");
+                    assert!(seen.contains(app), "{name}: {seen}");
+                    if lang != "en" {
+                        for english in ["Setting up", "Set it up once", "Touch buttons off", "Back to the shelf"] {
                             assert!(!seen.contains(english), "{name}: English left: {english}: {seen}");
                         }
                     }

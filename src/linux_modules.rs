@@ -284,6 +284,8 @@ pub mod rescue;
 pub mod charge_screen;
 pub mod display;
 pub mod display_out;
+/// TV mode: the handheld view on Android TV (safe area, remote keys, held OK's sheet; docs/ANDROID-TV.md).
+pub mod tv_mode;
 /// Which handheld this is: the Mini V2 (tested) or one of its experimental SM8250 siblings (docs/DEVICES.md).
 pub mod device;
 #[cfg(target_os = "linux")]
@@ -360,6 +362,10 @@ pub mod case_knows_art;
 /// (`disc_serial`, the disc half of `rom_id`).
 pub mod arcade_names;
 pub mod disc_serial;
+/// A few sectors out of a CHD disc image (`chd`): the serial `disc_serial` reads.
+pub mod chd;
+/// Opening a disc image of any format far enough to read its header (`disc_image`).
+pub mod disc_image;
 pub mod library_meta;
 pub mod library_sync;
 pub mod game_box;

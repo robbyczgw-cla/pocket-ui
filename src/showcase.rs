@@ -55,7 +55,8 @@ pub fn enabled() -> bool {
     match std::env::var("POCKETUI_SHOWCASE").as_deref() {
         Ok("0") => false,
         Ok("1") => true,
-        _ => crate::cozy_extras::on(crate::cozy_extras::Extra::TvPlaysGame),
+        // Android has no pocket-core to run (`cozy_extras::Extra::built`): a switch set before stays unread there.
+        _ => crate::cozy_extras::Extra::TvPlaysGame.built() && crate::cozy_extras::on(crate::cozy_extras::Extra::TvPlaysGame),
     }
 }
 
@@ -166,7 +167,7 @@ pub fn may_continue(system: &str, rom: &Path) -> bool {
     if crate::game_files::SAVE_EXTS.iter().any(|e| dir.join(format!("{stem}.{e}")).exists()) {
         return false;
     }
-    let auto = crate::slots::auto_path(&crate::slots::base(system, stem));
+    let auto = crate::slots::auto_path(&crate::slots::base_at(system, rom));
     !auto.exists() && crate::state_file::legacy_path(&auto).is_none_or(|p| !p.exists())
 }
 

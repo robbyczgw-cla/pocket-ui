@@ -9,6 +9,7 @@
 //!   saves and moments in the player, whichever view started it.
 use std::path::{Path, PathBuf};
 
+pub mod continue_feed;
 pub mod files;
 
 /// Android's external storage provider: the authority of every document id of shared storage and cards.
@@ -30,13 +31,28 @@ pub const APP_START_ERROR: &str = "app-start-error";
 /// that start only went to the log). `storage`: pocket-ui couldn't write its note of the game that plays (`LaunchNote`
 /// FAILED), also when even the word couldn't be kept; `open`: Android refused to open the app; `files`: the RetroArch on the
 /// device can't open a game by its path (`EmulatorIntents.readsSharedFiles`: the Google Play build uses Android's Storage
-/// Access Framework since 2026), so it would only have shown a black screen.
+/// Access Framework since 2026), so it would only have shown a black screen; `nethersx2`: NetherSX2 without All files
+/// access, which boots no disc from our content URI ("Please insert a … disc", RG556 02.12.2026); `duckstation`: DuckStation
+/// without All files access and a game of several files (.cue with its .bin tracks, .m3u), which it can't put together from a
+/// content URI (`FileAccess.wantsPath`).
 pub fn app_start_failed(name: &str, why: Option<&str>) -> String {
     match why.map(str::trim) {
         Some("open") => format!("{name} didn't start: Android couldn't open the emulator app. Open it once from Android, then try again."),
         Some("files") => format!("{name} didn't start: this RetroArch can't open games from your folders. Allow it All files access in Android's settings, or install RetroArch from retroarch.com."),
+        Some("nethersx2") => format!("{name} didn't start: NetherSX2 can't open games from your folders. Allow it All files access in Android's settings, or choose ARMSX2 on the game's Runs on page."),
+        Some("duckstation") => format!("{name} didn't start: DuckStation can't open games made of several files (.cue, .m3u) from your folders. Allow it All files access in Android's settings, or choose another emulator on the game's Runs on page."),
         _ => format!("{name} didn't start: pocket-ui couldn't write to the device's storage. Make some room and try again."),
     }
+}
+
+/// Whether this window coming into focus is the way back from a game handed to another emulator app: the start that handed
+/// it (`handed`, the start's number) is the current one (`turn`), a game is still out (`playing`), and the window lost the
+/// focus to it since that start (`left`: `Focused(false)` or a suspend). Without `left`, the first focus of a window just
+/// made counted (RG556 03.12.2026: a cold tap on the Continue widget for a Dolphin game started Dolphin from the first
+/// `resumed`, the hand-over was noted 25 ms later and the fresh window's first focus 66 ms after the start ended the game
+/// "after 0 s": no play time, no way back).
+pub fn back_from_app(handed: u64, turn: u64, playing: bool, left: bool) -> bool {
+    handed != 0 && handed == turn && playing && left
 }
 
 /// Azahar (and Lime3DS, the same app under its old name) closes at once when a game comes before its first-start setup
@@ -54,6 +70,27 @@ pub fn quick_return_hint(package: &str, played: std::time::Duration) -> Option<&
 }
 
 #[cfg(test)]
+mod back_from_app_tests {
+    use super::back_from_app;
+
+    /// The cold tap on the device: the hand-over is noted, then the new window gets its first focus without ever having lost
+    /// it: no way back. The rule before (handed, current, playing) said yes here.
+    #[test]
+    fn a_new_window_s_first_focus_is_no_way_back_from_the_emulator_app() {
+        let (turn, playing) = (1, true);
+        assert!(!back_from_app(turn, turn, playing, false), "first focus of a fresh window, the app not yet in front");
+        assert!(back_from_app(turn, turn, playing, true), "the app had the focus, this window has it again: the way back");
+    }
+
+    #[test]
+    fn only_the_current_hand_over_of_a_game_still_out_counts() {
+        assert!(!back_from_app(0, 0, true, true), "nothing handed");
+        assert!(!back_from_app(1, 2, true, true), "an older start's hand-over");
+        assert!(!back_from_app(2, 2, false, true), "no game out any more (its end was taken)");
+    }
+}
+
+#[cfg(test)]
 mod app_start_tests {
     use super::*;
     use std::time::Duration;
@@ -63,13 +100,17 @@ mod app_start_tests {
         let storage = app_start_failed("Mars3D", Some("storage"));
         let open = app_start_failed("Mars3D", Some("open\n"));
         let files = app_start_failed("Mars3D", Some("files"));
+        let nether = app_start_failed("Mars3D", Some("nethersx2"));
+        let duck = app_start_failed("Mars3D", Some("duckstation"));
+        assert!(duck.starts_with("Mars3D didn't start") && duck.contains("DuckStation") && duck.contains(".cue") && duck.contains("All files access"), "{duck}");
+        assert!(nether.contains("NetherSX2") && nether.contains("ARMSX2") && nether.contains("All files access"), "{nether}");
         assert!(files.starts_with("Mars3D didn't start") && files.contains("All files access") && files.contains("retroarch.com"), "{files}");
         assert!(storage.starts_with("Mars3D didn't start") && storage.contains("storage"));
         assert!(open.contains("Android couldn't open the emulator app"));
         assert_eq!(app_start_failed("Mars3D", None), storage, "even the word not kept: storage");
         for lang in crate::i18n::Lang::ALL.iter().copied().filter(|l| *l != crate::i18n::Lang::En) {
             let _l = crate::i18n::for_this_thread(lang);
-            for line in [storage.as_str(), open.as_str(), files.as_str(), AZAHAR_SETUP] {
+            for line in [storage.as_str(), open.as_str(), files.as_str(), nether.as_str(), duck.as_str(), AZAHAR_SETUP] {
                 let said = crate::i18n::tr(line);
                 assert_ne!(said, line, "{lang:?} has no line for {line}");
                 if line != AZAHAR_SETUP { assert!(said.contains("Mars3D"), "{lang:?}: the game's name stays in {said}"); }
@@ -196,22 +237,27 @@ fn fnv(start: u64, s: &str) -> u64 {
 
 
 /// A game's moments in the player: `states/<key>/<stem>` under the app's data (`frozen_phone::base`). The Linux pages ask
-/// for `<states>/<system>/<stem>` (`slots::base`); this answers with the player's folder of that game, by the games the
-/// shelf has, so the open case, Continue and the card's slots read what the player wrote, and the other way round.
+/// for `<states>/<system>/<stem>` (`slots::base_at`); this answers with the player's folder of that game, so the open case,
+/// Continue and the card's slots read what the player wrote, and the other way round. The key is the player's own
+/// ([`game_key`] of the file): asked with the ROM, two files with one name in a system (internal storage and the card) are
+/// two games (Sol review 03.12.2026 #14: the shelf kept the first one's key for both). Asked by name only, a name two
+/// files share answers None: no moment is better than the other game's.
 #[derive(Debug, Default)]
 pub struct StateKeys {
     gambatte: bool,
-    keys: std::collections::HashMap<(String, String), String>,
+    /// (system, stem) → the key of the one file with that name; None when two files share it.
+    keys: std::collections::HashMap<(String, String), Option<String>>,
 }
 
 impl StateKeys {
-    /// The keys of `games` (system id, file); the first of two files with one name in a system keeps it, as the shelf's
-    /// states have always been by that name.
+    /// The keys of `games` (system id, file), for lookups by name only.
     pub fn of(games: &[(String, PathBuf)], gambatte: bool) -> Self {
-        let mut keys = std::collections::HashMap::new();
+        let mut keys: std::collections::HashMap<(String, String), Option<String>> = std::collections::HashMap::new();
         for (system, path) in games {
             let (Some(stem), Some(key)) = (path.file_stem().and_then(|s| s.to_str()), game_key(path, system, gambatte)) else { continue };
-            keys.entry((system.clone(), stem.to_string())).or_insert(key);
+            keys.entry((system.clone(), stem.to_string()))
+                .and_modify(|known| if known.as_deref() != Some(key.as_str()) { *known = None })
+                .or_insert(Some(key));
         }
         StateKeys { gambatte, keys }
     }
@@ -221,9 +267,18 @@ impl StateKeys {
         self.gambatte
     }
 
-    /// `states/<key>/<stem>` under the player's data, None for a game this list doesn't have.
-    pub fn base(&self, player_data: &Path, system: &str, stem: &str) -> Option<PathBuf> {
-        let key = self.keys.get(&(system.to_string(), stem.to_string()))?;
+    /// Whether this list knows the name at all (a game copied meanwhile makes the list again).
+    pub fn knows(&self, system: &str, stem: &str) -> bool {
+        self.keys.contains_key(&(system.to_string(), stem.to_string()))
+    }
+
+    /// `states/<key>/<stem>` under the player's data: by the file itself when `rom` is a shared-storage path (the key the
+    /// player uses at launch), else by the name when exactly one game has it; None otherwise.
+    pub fn base(&self, player_data: &Path, system: &str, stem: &str, rom: Option<&Path>) -> Option<PathBuf> {
+        let key = match rom.and_then(|rom| game_key(rom, system, self.gambatte)) {
+            Some(key) => key,
+            None => self.keys.get(&(system.to_string(), stem.to_string()))?.clone()?,
+        };
         Some(player_data.join("states").join(key).join(stem))
     }
 }
@@ -554,20 +609,20 @@ mod tests {
         let data = TestDir::new("handheld-states");
         let keys = StateKeys::of(&games(), false);
         let key = game_key(Path::new("/storage/emulated/0/ROMs/gba/Ace Combat Advance.gba"), "gba", false).unwrap();
-        let base = keys.base(&data, "gba", "Ace Combat Advance").expect("a game of the shelf has its folder");
+        let base = keys.base(&data, "gba", "Ace Combat Advance", None).expect("a game of the shelf has its folder");
         assert_eq!(base, crate::frozen_phone::base(&data, &key, "Ace Combat Advance.gba"), "the player's own layout, states/<key>/<stem>");
         // The player quit: its auto moment and a slot it saved are on the card.
         std::fs::create_dir_all(base.parent().unwrap()).unwrap();
         std::fs::write(crate::slots::auto_path(&base), b"moment").unwrap();
         std::fs::write(crate::slots::state_path(&base, 2), b"slot").unwrap();
-        let resolver = |system: &str, stem: &str| keys.base(&data, system, stem);
-        let seen = crate::slots::base_with(Some(&resolver), "gba", "Ace Combat Advance");
+        let resolver = |system: &str, stem: &str, rom: Option<&Path>| keys.base(&data, system, stem, rom);
+        let seen = crate::slots::base_with(Some(&resolver), "gba", "Ace Combat Advance", None);
         assert!(crate::slots::auto_candidates(&crate::slots::auto_path(&seen), false).iter().any(|f| f.is_file()), "the open case: the moment is found");
         let set = crate::states::StateSet::pocket_core(&seen);
         assert!(set.path(crate::states::Target::Auto).is_some(), "Continue and Load find the auto moment");
         assert!(set.filled()[2], "the card's third slot is filled");
         // A game the shelf doesn't have keeps Linux's folder.
-        let other = crate::slots::base_with(Some(&resolver), "gba", "Unknown");
+        let other = crate::slots::base_with(Some(&resolver), "gba", "Unknown", None);
         assert_eq!(other, crate::slots::base("gba", "Unknown"));
     }
 
@@ -582,7 +637,7 @@ mod tests {
         let data = TestDir::new("handheld-states-armgba");
         let tetris = Path::new("/storage/1234-ABCD/roms/GB/Tetris.gb");
         for setting in [false, true] {
-            let shelf = StateKeys::of(&games(), setting).base(&data, "gb", "Tetris").unwrap();
+            let shelf = StateKeys::of(&games(), setting).base(&data, "gb", "Tetris", Some(tetris)).unwrap();
             let key = game_key(tetris, "gb", gambatte_key("armgba", setting)).unwrap();
             let player = crate::frozen_phone::base_for_core(&data, &key, "Tetris.gb", "armgba");
             assert_eq!(crate::frozen_phone::namespace(&shelf, "armgba"), player, "Gambatte setting {setting}");
@@ -598,8 +653,40 @@ mod tests {
         let data = TestDir::new("handheld-states-gb");
         let (plain, gambatte) = (StateKeys::of(&games(), false), StateKeys::of(&games(), true));
         assert!(!plain.gambatte() && gambatte.gambatte());
-        assert_ne!(plain.base(&data, "gb", "Tetris"), gambatte.base(&data, "gb", "Tetris"));
-        assert!(plain.base(&data, "gb", "Tetris").is_some() && gambatte.base(&data, "gba", "Ace Combat Advance") == plain.base(&data, "gba", "Ace Combat Advance"));
+        assert_ne!(plain.base(&data, "gb", "Tetris", None), gambatte.base(&data, "gb", "Tetris", None));
+        assert!(plain.base(&data, "gb", "Tetris", None).is_some() && gambatte.base(&data, "gba", "Ace Combat Advance", None) == plain.base(&data, "gba", "Ace Combat Advance", None));
+    }
+
+    /// Sol review 03.12.2026 #14: `Tetris.gb` in the Game Boy folder of internal storage and of the card are two games
+    /// with two keys in the player. The shelf kept the first one's key for both, so the card's copy showed the other's
+    /// moment (and Continue then opened a fresh game). Each file finds its own moments; by name only, a shared name
+    /// finds none rather than the wrong one. The keys are the player's as before: nothing on disk moves.
+    #[test]
+    fn two_files_with_one_name_show_their_own_moments() {
+        let data = TestDir::new("handheld-states-same-name");
+        let inside = PathBuf::from("/storage/emulated/0/ROMs/gb/Tetris.gb");
+        let card = PathBuf::from("/storage/1234-ABCD/roms/GB/Tetris.gb");
+        let games = vec![("gb".to_string(), inside.clone()), ("gb".to_string(), card.clone())];
+        let keys = StateKeys::of(&games, false);
+        let resolver = |system: &str, stem: &str, rom: Option<&Path>| keys.base(&data, system, stem, rom);
+        let base_inside = crate::slots::base_with(Some(&resolver), "gb", "Tetris", Some(&inside));
+        let base_card = crate::slots::base_with(Some(&resolver), "gb", "Tetris", Some(&card));
+        // Where the player writes each one (`frozen_phone::base` with the launch's key).
+        let player = |rom: &Path| crate::frozen_phone::base(&data, &game_key(rom, "gb", false).unwrap(), "Tetris.gb");
+        assert_eq!(base_inside, player(&inside));
+        assert_eq!(base_card, player(&card));
+        assert_ne!(base_inside, base_card, "two files, two games");
+        // Only the internal copy was played: the card's copy has no Continue.
+        std::fs::create_dir_all(base_inside.parent().unwrap()).unwrap();
+        std::fs::write(crate::slots::auto_path(&base_inside), b"moment").unwrap();
+        let has_auto = |base: &Path| crate::slots::auto_candidates(&crate::slots::auto_path(base), false).iter().any(|f| f.is_file());
+        assert!(has_auto(&base_inside));
+        assert!(!has_auto(&base_card), "the card's Tetris shows no moment of the other one");
+        // Asked by name only, a name two files share answers no folder of either.
+        assert_eq!(keys.base(&data, "gb", "Tetris", None), None);
+        // The same file listed twice (a rescan) is still one game.
+        let twice = StateKeys::of(&[("gb".to_string(), card.clone()), ("gb".to_string(), card.clone())], false);
+        assert_eq!(twice.base(&data, "gb", "Tetris", None), Some(player(&card)));
     }
 
     fn view(json: &str) -> serde_json::Value {

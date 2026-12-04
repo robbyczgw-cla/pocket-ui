@@ -25,11 +25,24 @@ Your last game sits first on Home, followed by Favourites and your consoles. The
 | **Y** | Star or unstar a game for **Favourites**. |
 | **START** | Open **Settings** on the shelf. |
 | **SELECT** | Open **Recent games** to hop between games. |
+| **SELECT + START**, held 1 second | On the shelf: asks what to do: **Cancel**, **Restart pocket-ui** or **Report a problem**. |
 | **HOME** | **Quick settings** on the shelf (brightness and volume) and the **pause menu** in a game. |
 | **L1 / R1** | Jump 5 entries (by letter in Cabinet), or change Settings categories. |
 | **L2 / R2** | Jump by starting letter. |
 
 **Buttons and touch:** A and B follow your handheld's controller style (change how button hints look under Settings → Controls → **Buttons**). **HOME** or **Back** opens the pause menu. Volume buttons show pocket-ui's own level bar; hold **START** or **HOME** with a volume button to change brightness on the shelf and in a game. Touch works across menus too, and Settings → System → **View** switches to the touch-first **Mobile view** on phones.
+
+## On a TV
+
+On Android TV and Google TV, pocket-ui opens on your shelf from the TV's apps row.
+
+- **The remote:** the arrows move, **OK** is A, **Back** is B. **Hold OK** for **More actions**: the buttons a remote
+  doesn't have, like **Settings**, **Details** and **Quick settings**. Menu or Info is X, Play/Pause is START, the
+  channel keys page through the shelf.
+- **A controller** works as on a handheld: pair it in the TV's settings. Play games with a controller; the remote moves
+  through the shelf and the menus.
+- **Picture:** pages keep a small margin from the TV's edges, and small text is a little larger for the sofa. The TV's
+  remote sets the volume. Settings has no View, Home app or Run in background on a TV.
 
 ## Playing, saving and Continue
 
@@ -38,10 +51,12 @@ Press **A** on any game to play. Tap **HOME** or **Back** to pause:
 - **Continue:** back to the game (**B** or **Back** too).
 - **Save** and **Load:** eight visual save slots on pocket-ui's own player (pick with Left/Right).
 - **Earlier:** step back to automatic moments saved along the way.
-- **Options:** picture scaling and look, screen frames, controls, **Zoom**, **Screenshot** (saved to Settings → Games → **Screenshots** and the game's card), rumble and cheats.
+- **Options:** picture scaling and look, screen frames, controls, **Zoom**, **Screenshot** (saved to Settings → Screen & sound → **Screenshots** and the game's card), rumble and cheats.
 - **Save & quit:** keeps your spot and returns to the shelf (for separate emulator apps, save inside that app or set up Settings → System → **Android extras** for pocket-ui's pause menu over them).
 
 Back on Home, your last game stands at **Continue**. Press **A** to pick up where you left off (for games played in pocket-ui's own player).
+
+**Which emulator plays a console:** Settings › Games › **Emulators**, then **A** on the console (pocket-ui's own player or an emulator app you have installed). For one game: X on it, then START.
 
 ## Box art and ScreenScraper
 

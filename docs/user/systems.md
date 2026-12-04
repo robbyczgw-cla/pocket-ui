@@ -208,8 +208,8 @@ on exit.
 
 **armGBA** is a fast Game Boy Advance, Game Boy and Game Boy Color core with a recompiler built for handheld chips.
 pocket-ui brings it along on pocket-ui OS, the TrimUI Brick and Smart Pro, dArkOS and pocket-ui for Android, and you can
-pick **pocket-core · armGBA** under [Runs on](options.md#runs-on) for a whole console or for one game (on Android also under
-Plays with in the phone layout's Settings). The usual cores stay
+pick **pocket-core · armGBA** under [Runs on](options.md#runs-on) for a whole console or for one game (on Android's Handheld view it is **pocket-ui · armGBA**, in the Mobile view
+**armGBA** under Plays with in its Settings). The usual cores stay
 the default (gpSP or mGBA for Game Boy Advance, Gambatte for Game Boy and Game Boy Color).
 
 - **Everything in the pause menu works:** Continue, eight save slots with pictures, Earlier, screen frames, rumble,

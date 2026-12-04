@@ -177,6 +177,7 @@ No facts for this game	이 게임의 정보가 없어요
 Now: {t}	현재: {t}
 None of these	해당 없음
 Could not save: is the SD card full?	저장하지 못했어요: SD 카드가 가득 찼나요?
+Could not save: is this device full?	저장하지 못했어요: 이 기기가 가득 찼나요?
 
 # --- Curator
 # pocket-ui's own names keep their word (docs/i18n-glossary.md); as lines, so a list of them is translated whole.
@@ -1255,6 +1256,22 @@ Fan	팬
 Cuts 1–2 frames of input lag by predicting ahead.	게임이 버튼 입력에 1~2프레임 더 빨리 반응해요.
 Auto-disables if a game can't keep full speed.	게임 속도가 따라가지 못하면 자동으로 꺼져요.
 Which emulator plays this console's games.	이 콘솔의 게임을 실행할 에뮬레이터예요.
+Which emulator plays each console's games. For one game: X on it, then START.	콘솔마다 게임을 실행할 에뮬레이터예요. 게임 하나만: 그 게임에서 X, 그다음 START.
+Pick a console to choose what plays all its games. For one game: X on the game, then START.	콘솔을 골라 모든 게임을 실행할 방식을 정해요. 게임 하나만: 그 게임에서 X, 그다음 START.
+No games yet, so no emulators to choose. Put games on the card: Settings › Games › Add games.	아직 게임이 없어서 고를 에뮬레이터가 없어요. 카드에 게임을 넣으세요: 설정 › 게임 › 게임 추가.
+No emulator on this handheld plays this console yet.	이 기기에는 아직 이 콘솔을 실행할 에뮬레이터가 없어요.
+No games yet, so no emulators to choose. Settings › Games › Add games shows where they go.	아직 게임이 없어서 고를 에뮬레이터가 없어요. 설정 › 게임 › 게임 추가에서 어디에 넣는지 볼 수 있어요.
+All default	모두 기본값
+Default · {t}	기본값 · {t}
+Console page	콘솔 페이지
+Leave unchanged	바꾸지 않기
+Your change goes: games start with what was saved before.	변경 사항은 버려지고, 게임은 전에 저장한 설정으로 시작해요.
+Keep your change? · {s}	변경 사항을 유지할까요? · {s}
+Pause menu in emulator apps	에뮬레이터 앱의 일시정지 메뉴
+First row: pocket-ui's pause menu over the emulator apps too. Then pick a console to choose what plays all its games.	첫 줄: 에뮬레이터 앱 위에서도 pocket-ui 일시정지 메뉴를 써요. 그다음 콘솔을 골라 모든 게임을 실행할 방식을 정해요.
+On · no Save/Load	켬 · 저장/불러오기 없음
+{n} chosen	{n}개 선택함
+No emulator yet	아직 에뮬레이터 없음
 Save states don't carry over to another one.	스테이트는 다른 에뮬레이터로 이어지지 않아요.
 Achievement unlocked · {n} points	업적 달성 · {n}점
 First lap	첫 번째 랩
@@ -3665,6 +3682,7 @@ Back on the built-in screen	내장 화면으로 돌아옴
 # --- Storage, hide and delete (Settings > System > Storage, the game card's Hide or delete, app_storage.rs)
 Storage	저장 공간
 What takes up space on the SD card, and what can go.	SD 카드 용량 사용 현황과 정리할 수 있는 항목이에요.
+Games you hid from your shelf, and how to bring them back.	선반에서 숨긴 게임과 다시 표시하는 방법이에요.
 Time, updates, storage, backup and reset, the Tour, the manual, about.	시간, 업데이트, 저장 공간, 백업 및 초기화, 둘러보기, 설명서, 정보.
 Free on the SD card	SD 카드 여유 공간
 What takes the room on the card, and what can go.	SD 카드 용량 사용 현황과 정리할 수 있는 항목이에요.
@@ -3719,6 +3737,7 @@ Delete 1 old backup?	오래된 백업 1개를 삭제할까요?
 Shown again: {s}	다시 표시됨: {s}
 Taken off the list: {s}	목록에서 제거됨: {s}
 {s} · not on the SD card	{s} · SD 카드에 없음
+{s} · file not found	{s} · 파일 없음
 No hidden games	숨긴 게임 없음
 Hide one from its card: X on a game, then Hide from the shelf.	게임 카드에서 숨길 수 있어요: 게임에서 X › 선반에서 숨기기.
 No games on the SD card	SD 카드에 게임 없음
@@ -3727,6 +3746,7 @@ Largest first. To delete a game, open its card (X on the game), then Delete from
 Hidden games vanish from the shelf, lists, search, Curator and web companion.	숨긴 게임은 선반, 목록, 검색, Curator, 웹 컴패니언에서 표시되지 않아요.
 Press A to restore it to the shelf, lists, search, Curator and web companion.	A를 누르면 선반, 목록, 검색, Curator, 웹 컴패니언에 게임이 다시 표시돼요.
 The SD card is nearly full: {s} left. Settings › System › Storage shows what takes up space.	SD 카드가 거의 가득 찼어요: {s} 남음. 설정 › 시스템 › 저장 공간에서 사용량을 확인하세요.
+This device is nearly full: {s} left. Android's storage settings show what takes up space.	이 기기가 거의 가득 찼어요: {s} 남음. Android 저장 공간 설정에서 사용량을 확인하세요.
 {n} could not be deleted. Is the SD card read-only?	{n}개 항목을 삭제하지 못했어요. SD 카드가 읽기 전용인지 확인해 보세요.
 Hide from the shelf	선반에서 숨기기
 Delete from the card	SD 카드에서 삭제
@@ -3964,6 +3984,9 @@ Hide	숨기기
 pocket-ui hasn't been tested on a {s} yet. Most things should work; if something doesn't, Settings › Help & tools › Report a problem.	pocket-ui는 아직 {s}에서 테스트되지 않았어요. 대부분 잘 작동하겠지만 문제가 있으면 설정 › 도움말 및 도구 › 문제 신고를 이용해 주세요.
 pocket-ui hasn't been tested on an {s} yet. Most things should work; if something doesn't, Settings › Help & tools › Report a problem.	pocket-ui는 아직 {s}에서 테스트되지 않았어요. 대부분 잘 작동하겠지만 문제가 있으면 설정 › 도움말 및 도구 › 문제 신고를 이용해 주세요.
 pocket-ui on the {s} is a beta. Most things work; if something doesn't, Settings › Help & tools › Report a problem.	{s}용 pocket-ui는 베타 버전이에요. 대부분 잘 작동하지만 문제가 있으면 설정 › 도움말 및 도구 › 문제 신고를 이용해 주세요.
+pocket-ui hasn't been tested on an {s} yet. Most things should work; if something doesn't, tell us on GitHub or in #help on Discord.	pocket-ui는 아직 {s}에서 테스트되지 않았어요. 대부분 잘 작동하겠지만 문제가 있으면 GitHub나 Discord의 #help에서 알려 주세요.
+pocket-ui hasn't been tested on a {s} yet. Most things should work; if something doesn't, tell us on GitHub or in #help on Discord.	pocket-ui는 아직 {s}에서 테스트되지 않았어요. 대부분 잘 작동하겠지만 문제가 있으면 GitHub나 Discord의 #help에서 알려 주세요.
+pocket-ui on the {s} is in beta. Most things work; if something doesn't, tell us on GitHub or in #help on Discord.	{s}용 pocket-ui는 베타 버전이에요. 대부분 잘 작동하지만 문제가 있으면 GitHub나 Discord의 #help에서 알려 주세요.
 
 # --- The boot screen (pocket-splash, src/splash.rs; docs/BOOT-SPLASH.md)
 Getting ready for the first start…	첫 시작 준비 중…
@@ -5074,6 +5097,7 @@ Of these, already with saves on this phone: {n}	이 중 휴대폰에 세이브�
 This file is not a pocket-ui save backup.	이 파일은 pocket-ui 세이브 백업이 아니에요.
 This backup was made by a newer pocket-ui. Update the app first.	더 최신 버전의 pocket-ui에서 만든 백업이에요. 먼저 앱을 업데이트하세요.
 This backup holds no saves.	이 백업에는 세이브가 없어요.
+This backup is incomplete and was not used. Nothing was changed.	이 백업은 불완전해서 사용하지 않았어요. 아무것도 바뀌지 않았어요.
 No saves yet. They appear here after you have played.	아직 세이브가 없어요. 플레이한 뒤에 여기에 표시돼요.
 1 game has its saves back.	게임 1개의 세이브를 복원했어요.
 {n} games have their saves back.	게임 {n}개의 세이브를 복원했어요.
@@ -5102,6 +5126,7 @@ Show the pick	선택한 게임 보기
 Experimental	실험적
 Experimental: compatibility, sound and saves are still being tested.	실험적: 호환성, 소리, 세이브를 아직 테스트 중이에요.
 The emulator's files could not be prepared.	에뮬레이터 파일을 준비하지 못했어요.
+Your saves for this game are still coming back from your folder. Try again in a moment.	이 게임의 저장 데이터를 아직 폴더에서 가져오는 중이에요. 잠시 후 다시 시도해 주세요.
 This game plays in RetroArch, which isn't installed. Get it from retroarch.com or Google Play, then start the game again.	이 게임은 RetroArch에서 실행되지만 설치되어 있지 않아요. retroarch.com 또는 Google Play에서 설치한 뒤 게임을 다시 실행하세요.
 PlayStation 2 games play in ARMSX2, which isn't installed. Get it from github.com/ARMSX2/ARMSX2 (Releases), add your console's BIOS in it once, then start the game again.	PlayStation 2 게임은 ARMSX2에서 실행되지만 설치되어 있지 않아요. github.com/ARMSX2/ARMSX2 (Releases)에서 설치하고 콘솔 BIOS를 한 번 추가한 뒤 게임을 다시 실행하세요.
 GameCube and Wii games play in Dolphin, which isn't installed. Get it from F-Droid, Google Play or dolphin-emu.org, then start the game again.	GameCube 및 Wii 게임은 Dolphin에서 실행되지만 설치되어 있지 않아요. F-Droid, Google Play 또는 dolphin-emu.org에서 설치한 뒤 게임을 다시 실행하세요.
@@ -5345,7 +5370,7 @@ Left stick: the D-pad moves the left stick, for games that need one. Automatic d
 Screen size	화면 크기
 The phone screen the game was made for. Automatic reads it from the game.	게임이 기준으로 삼은 휴대폰 화면 크기예요. 자동은 게임에서 읽어 와요.
 Java phone games (J2ME)	Java 휴대폰 게임 (J2ME)
-Press A to install it, B to close. pocket-ui closes after the update; open it again.	A로 설치, B로 닫기. 업데이트 후 pocket-ui가 닫히니 다시 여세요.
+Install it any time in Settings › System › Updates. pocket-ui closes after the update; open it again.	설정 › 시스템 › 업데이트에서 언제든 설치할 수 있어요. 업데이트 후 pocket-ui가 닫히니 다시 여세요.
 Press B to cancel.	B를 눌러 취소하세요.
 Downloading the update… {n}%	업데이트 다운로드 중… {n}%
 Step {n} of {m}: Downloading the update… {n2}%	{n}/{m}단계: 업데이트 다운로드 중… {n2}%
@@ -5671,6 +5696,22 @@ GameCube and Wii games play in the Dolphin app. Set it up once, there:	GameCube�
 2. Touch buttons off: in a game, press Back, then Overlay Controls › Toggle Controls › Toggle All.	2. 터치 버튼 끄기: 게임 중 뒤로를 누르고 Overlay Controls › Toggle Controls › Toggle All.
 3. Picture: Screen Orientation During Emulation: Landscape, and Graphics Settings, Aspect Ratio: Auto.	3. 화면: Screen Orientation During Emulation을 Landscape로, Graphics Settings의 Aspect Ratio를 Auto로 설정.
 4. Back to the shelf: hold Back, or press Back and choose Exit Emulation.	4. 선반으로 돌아가기: 뒤로를 길게 누르거나, 뒤로를 누르고 Exit Emulation을 선택하세요.
+Setting up NetherSX2	NetherSX2 설정
+PS2 games play in the NetherSX2 app. Set it up once, there:	PS2 게임은 NetherSX2 앱에서 플레이합니다. 그곳에서 한 번만 설정하세요:
+1. Pad: in a game, press Back, then the controller icon › Port 1 › Automatic Mapping, and choose your pad.	1. 패드: 게임 중 뒤로를 누르고 컨트롤러 아이콘 › Port 1 › Automatic Mapping에서 패드를 고르세요.
+2. Touch buttons off: on the same page, Touchscreen, and turn on Hide With External Controller.	2. 터치 버튼 끄기: 같은 페이지의 Touchscreen에서 Hide With External Controller를 켜세요.
+3. Picture: the gear icon › General › Emulation Screen Orientation: Landscape.	3. 화면: 톱니바퀴 › General › Emulation Screen Orientation: Landscape.
+4. Back to the shelf: press Back and choose Exit Game.	4. 선반으로 돌아가기: 뒤로를 누르고 Exit Game을 고르세요.
+Setting up DuckStation	DuckStation 설정
+PlayStation games play in the DuckStation app. Set it up once, there:	PlayStation 게임은 DuckStation 앱에서 플레이합니다. 그곳에서 한 번만 설정하세요:
+1. Pad: in a game, press Back, then the controller icon › Port 1, and let it map your pad automatically.	1. 패드: 게임 중 뒤로를 누르고 컨트롤러 아이콘 › Port 1에서 패드를 자동으로 연결하세요.
+2. Touch buttons off: on the same page, Touchscreen, and turn on Auto-Hide Touchscreen Controller.	2. 터치 버튼 끄기: 같은 페이지의 Touchscreen에서 Auto-Hide Touchscreen Controller를 켜세요.
+Setting up Azahar	Azahar 설정
+3DS games play in the Azahar app. Open it once to choose its folder, then set it up there:	3DS 게임은 Azahar 앱에서 플레이합니다. 한 번 열어 폴더를 고른 뒤 그곳에서 설정하세요:
+1. Pad: Settings, Gamepad › Auto-Map Controller, then press each button it asks for.	1. 패드: Settings, Gamepad › Auto-Map Controller 후 묻는 버튼을 차례로 누르세요.
+2. Touch buttons off: in a game, press Back, then Overlay Options and turn off Show Controller Overlay.	2. 터치 버튼 끄기: 게임 중 뒤로를 누르고 Overlay Options에서 Show Controller Overlay를 끄세요.
+3. Picture: Settings, Layout › Screen Orientation: Landscape.	3. 화면: Settings, Layout › Screen Orientation: Landscape.
+4. Back to the shelf: press Back and choose Close Game.	4. 선반으로 돌아가기: 뒤로를 누르고 Close Game을 고르세요.
 Start the game	게임 시작
 # --- Web companion: saves and Pocket Sync (src/web/page/saves.js)
 Cartridge clock	카트리지 시계
@@ -5909,7 +5950,7 @@ Loads your last save state.	마지막 저장 지점으로 돌아가요.
 Turns fast-forward on and off.	빨리감기를 켜거나 꺼요.
 Hold HOME + L2	HOME + L2 길게 누르기
 Rewinds gameplay while held.	누르고 있는 동안 거꾸로 재생해요.
-A picture of the game, in Settings › Games › Screenshots.	게임 스크린샷을 찍어 설정 › 게임 › 스크린샷에 저장해요.
+A picture of the game, in Settings › Screen & sound › Screenshots.	게임 스크린샷을 찍어 설정 › 화면 및 소리 › 스크린샷에 저장해요.
 Shows RetroArch's frame rate in the corner, or hides it.	구석에 RetroArch 프레임률을 표시하거나 숨겨요.
 RetroArch's menu	RetroArch 메뉴
 RetroArch's own settings.	RetroArch 자체 설정이에요.
@@ -5999,6 +6040,10 @@ Name the Nintendo console: NES or Famicom. One shelf holds the games of all its 
 Name the NEC console: PC Engine or TurboGrafx-16. One shelf holds the games of all its folders; the CD follows. Saves and pictures stay with each game.	NEC 콘솔의 이름을 고르세요: PC Engine 또는 TurboGrafx-16. 모든 폴더의 게임이 한 선반에 모이고, CD도 함께 바뀌어요. 세이브와 이미지는 각 게임에 그대로 남아요.
 Battery low ({n}%). At {m}% the game is saved and closed.	배터리 부족 ({n}%). {m}%가 되면 게임을 저장하고 닫아요.
 Battery empty. Saving…	배터리가 다 됐어요. 저장 중…
+Battery empty	배터리 방전
+Battery empty. Connect the charger.	배터리가 다 됐어요. 충전기를 연결하세요.
+Battery empty ({n}%). Connect the charger.	배터리가 다 됐어요 ({n}%). 충전기를 연결하세요.
+The game didn't quit. Save it, then switch off again.	게임이 종료되지 않았어요. 저장한 뒤 다시 꺼 주세요.
 Read your games	게임 읽기
 The Handheld view reads your games straight from the ROMs folder (for example ROMs/gba, ROMs/snes). For that, Android asks for access to all files. pocket-ui only reads games and pictures there.	핸드헬드 화면은 ROMs 폴더(예: ROMs/gba, ROMs/snes)에서 게임을 바로 읽어요. 그래서 Android가 모든 파일에 대한 접근 권한을 요청해요. pocket-ui는 거기서 게임과 그림만 읽어요.
 Your saves live in the app's own folder; if the Mobile view has a games folder, a copy of them goes into its folder "pocket-ui saves" when a game ends.	세이브는 앱 전용 폴더에 있어요. 모바일 화면에 게임 폴더가 있으면 게임이 끝날 때 그 복사본이 "pocket-ui saves" 폴더에 들어가요.
@@ -6367,3 +6412,24 @@ Your other saved moments of this game are for another emulator: choose it in Run
 pocket-ui's own host with armGBA: continues where you left off, eight save slots, Options and achievements. Saved moments stay with the emulator that made them; in-game saves are shared.	armGBA를 쓰는 pocket-ui 자체 호스트예요. 멈춘 곳에서 계속하기, 저장 슬롯 8개, 옵션, 업적을 지원해요. 저장된 순간은 만든 에뮬레이터에 묶여 있고, 게임 내 세이브는 공유돼요.
 # --- armGBA on Android: Settings → Plays with (android/src/plays_with_page.rs)
 armGBA is an optional emulator for the Game Boys in pocket-ui's player. Saved moments stay with their emulator; in-game saves are shared.	armGBA는 pocket-ui 플레이어에서 쓸 수 있는 Game Boy용 추가 에뮬레이터예요. 저장된 순간은 각 에뮬레이터에 묶여 있고, 게임 내 세이브는 공유돼요.
+# --- Android: the home screen's Continue asked for a game that can't start now (android/handheld/app_android.rs)
+{s} isn't on your shelf right now.	{s}은(는) 지금 선반에 없어요.
+{s} didn't start: NetherSX2 can't open games from your folders. Allow it All files access in Android's settings, or choose ARMSX2 on the game's Runs on page.	{s}을(를) 시작하지 못했습니다: NetherSX2는 폴더의 게임을 열 수 없습니다. Android 설정에서 모든 파일 액세스를 허용하거나 게임의 실행 방식 페이지에서 ARMSX2를 선택하세요.
+{s} didn't start: DuckStation can't open games made of several files (.cue, .m3u) from your folders. Allow it All files access in Android's settings, or choose another emulator on the game's Runs on page.	{s}을(를) 시작하지 못했습니다: DuckStation은 폴더에 있는 여러 파일로 된 게임(.cue, .m3u)을 열 수 없습니다. Android 설정에서 모든 파일 액세스를 허용하거나 게임의 실행 방식 페이지에서 다른 에뮬레이터를 선택하세요.
+# TV mode (src/tv_mode.rs, src/app_tv.rs): the sheet behind a held OK on a TV remote.
+More actions	더 많은 동작
+Hold OK	OK 길게
+# SELECT + START's dialog in Android's handheld view and on the Brick's own card (src/rescue.rs `DialogKind::AndroidLeave`).
+Restart pocket-ui?	pocket-ui를 재시작할까요?
+Restarts pocket-ui in seconds. Your games, saves and settings stay untouched.	pocket-ui만 몇 초 만에 다시 시작돼요. 게임, 세이브, 설정은 그대로 유지돼요.
+Not enough room on this device for the backup's saves. Nothing was changed.	백업의 세이브를 넣을 공간이 이 기기에 부족해요. 변경된 내용은 없어요.
+Keep the saves here	이 기기의 세이브 유지
+Back up your saves and save states to one file, or bring them back. Removing the app deletes them.	세이브와 세이브 스테이트를 파일 하나로 백업하거나 다시 가져와요. 앱을 지우면 함께 지워져요.
+Choose the backup file when Android asks.	Android가 물으면 백업 파일을 고르세요.
+Putting the backup's saves in place.	백업의 세이브를 넣고 있어요.
+No saves here yet. Play a game first, or import a backup.	아직 세이브가 없어요. 먼저 게임을 하거나 백업을 가져오세요.
+{n} of the {m} games in this backup already have saves here.	이 백업의 게임 {m}개 중 {n}개는 이미 이 기기에 세이브가 있어요.
+Keep those saves, or use the backup's? Games without saves here get the backup's either way.	그 세이브를 유지할까요, 백업의 것을 쓸까요? 여기에 세이브가 없는 게임은 어느 쪽이든 백업의 세이브를 받아요.
+1 game kept its existing saves.	게임 1개는 기존 세이브를 유지했어요.
+{n} games kept their existing saves.	게임 {n}개는 기존 세이브를 유지했어요.
+Finish the save import first: Settings › System › Save backup.	먼저 세이브 가져오기를 마치세요: 설정 › 시스템 › 세이브 백업.

@@ -16,12 +16,15 @@ use super::{app_rescue, App, SettingsPage, UserEvent, CANCEL, CONFIRM, NU_PAD, N
 
 /// About's rows, in order.
 const ROW_LIST: [&str; 2] = [report::ROW, "Open EmulationStation\u{2026}"];
+/// Android's handheld view: the report as one text, through Android's share sheet or the clipboard, as the Mobile view sends
+/// it (`report_phone`). Most Android players start in this view; until 0.8.3 it had no way to send a report at all.
+const ANDROID_ROWS: [&str; 2] = ["Share the report", "Copy the report"];
 /// EmulationStation is absent on the TrimUI Brick; its About page keeps the report row.
 fn rows() -> &'static [&'static str] {
-    // Android's handheld view: neither is there (the report goes to a Linux card's folder, EmulationStation is ROCKNIX's);
-    // the Mobile view has Report a problem (review of 12.11.2026, #12).
+    // Android's handheld view: the report goes to Android's share sheet or clipboard (`android_report`), not a card's folder;
+    // EmulationStation is ROCKNIX's.
     if pocket_ui::device::android_profile() {
-        return &[];
+        return &ANDROID_ROWS;
     }
     let brick = { #[cfg(feature = "brick")] { pocket_ui::device::brick() } #[cfg(not(feature = "brick"))] { false } };
     if brick { &ROW_LIST[..1] } else { &ROW_LIST }
@@ -35,6 +38,8 @@ pub(crate) enum Sheet {
     Writing,
     Saved(Saved),
     Failed(Failure),
+    /// Android: what became of the shared or copied report (`report_phone::SHARED` and the others).
+    Said(&'static str),
 }
 
 /// The About page's state: the selected row, the sheet, and where the thread leaves its result.
@@ -43,6 +48,9 @@ pub(crate) struct AboutUi {
     sel: usize,
     sheet: Option<Sheet>,
     done: Arc<Mutex<Option<Result<Saved, Failure>>>>,
+    /// Android's result (`android_report`), with the run it belongs to: only the latest run's answer is shown (Sol).
+    said: Arc<Mutex<Option<(u64, &'static str)>>>,
+    run: u64,
     /// The Settings row B goes back to: About, or "Report a problem" when that row opened the page.
     back_to: Option<&'static str>,
 }
@@ -69,6 +77,8 @@ impl App {
         self.about.sheet = None;
         self.about.back_to = None;
         self.about.done.lock().map(|mut d| d.take()).ok();
+        // An answer from an earlier visit stays out (Sol).
+        self.about.said.lock().map(|mut d| d.take()).ok();
         Some(SettingsPage::About)
     }
 
@@ -98,6 +108,7 @@ impl App {
             b if rows().is_empty() && b != CANCEL => {}
             Button::Up => self.about.sel = (self.about.sel + rows().len() - 1) % rows().len(),
             Button::Down => self.about.sel = (self.about.sel + 1) % rows().len(),
+            b if b == CONFIRM && pocket_ui::device::android_profile() => self.android_report(self.about.sel == 0),
             b if b == CONFIRM && self.about.sel == 0 => self.write_report(),
             // "Open EmulationStation…", behind the warning (`app_rescue`).
             b if b == CONFIRM => self.open_leave(pocket_ui::rescue::DialogKind::OpenEs),
@@ -133,9 +144,51 @@ impl App {
         }
     }
 
+    /// Android's handheld view: the report as the Mobile view builds it (`report_phone::build`: the device, the systems, the end
+    /// of the log, names taken out), handed to Android's share sheet (`share`) or clipboard on a thread of its own.
+    pub(crate) fn android_report(&mut self, share: bool) {
+        use pocket_ui::report_phone as phone;
+        let mut games: Vec<GameName> = self.systems.iter().flat_map(|s| s.games.iter().map(|g| GameName { system: s.name.clone(), name: g.name.clone(), path: g.path.clone() })).collect();
+        games.extend(self.recents.list.iter().map(|r| GameName { system: r.system.clone(), name: r.name.clone(), path: r.path.clone() }));
+        let systems: Vec<phone::SystemLine> = self.systems.iter().filter(|s| !s.games.is_empty())
+            .map(|s| phone::SystemLine { system: s.name.clone(), games: s.games.len(), core: String::new() }).collect();
+        let settings = vec![
+            ("Look".to_string(), format!("{:?}", self.theme)),
+            ("Language".to_string(), pocket_ui::i18n::current().name().to_string()),
+            ("View".to_string(), "Handheld".to_string()),
+        ];
+        self.about.run += 1;
+        let (said, proxy, run) = (self.about.said.clone(), self.proxy.clone(), self.about.run);
+        self.about.sheet = Some(Sheet::Writing);
+        let spawned = std::thread::Builder::new().name("report".into()).spawn(move || {
+            let facts = phone::Facts { device: bridge("deviceReport", &[]), settings, systems, downloads: Vec::new(), downloads_unknown: true, log: bridge("recentLog", &[]) };
+            let text = phone::build(&facts, &games);
+            let title = pocket_ui::i18n::tr("Share the report");
+            let outcome = bridge(if share { "shareReport" } else { "copyReport" }, &[&text, &title]);
+            println!("report: {} bytes, {}: {outcome}", text.len(), if share { "share" } else { "copy" });
+            if let Ok(mut d) = said.lock() {
+                *d = Some((run, match (outcome.as_str(), share) {
+                    ("ok", true) => phone::SHARED,
+                    ("ok", false) => phone::COPIED,
+                    (_, true) => phone::NO_SHARE,
+                    (_, false) => phone::NO_COPY,
+                }));
+            }
+            let _ = proxy.send_event(UserEvent::SettingsValues);
+        });
+        if spawned.is_err() {
+            self.about.sheet = Some(Sheet::Said(phone::FAILED));
+        }
+    }
+
     /// The rows under the About page's facts, from `y`, the explanation of the selected one, the hints, and the sheet.
     pub(crate) fn paint_about_rows(&mut self, c: &mut Canvas, y: i32, row: i32, font: u32) {
         // A result that came in since the last frame.
+        if let Some((run, said)) = self.about.said.lock().ok().and_then(|mut d| d.take()) {
+            if run == self.about.run {
+                self.about.sheet = Some(Sheet::Said(said));
+            }
+        }
         if let Some(result) = self.about.done.lock().ok().and_then(|mut d| d.take()) {
             self.about.sheet = Some(match result {
                 Ok(s) => Sheet::Saved(s),
@@ -152,20 +205,19 @@ impl App {
         // What the selected row does: the Settings family's footer, beside the hint pill and above it where it needs more
         // lines (`kit::footer`); the handheld stands in the room left above that.
         let hints: &[(&str, &str)] = if rows().is_empty() { &[("B", "Back")] } else { &[("A", "Choose"), ("B", "Back")] };
-        let help = if rows().is_empty() { "" } else if self.about.sel == 0 { report::ROW_HELP }
+        let help = if rows().is_empty() { "" } else if pocket_ui::device::android_profile() { pocket_ui::report_phone::ABOUT } else if self.about.sel == 0 { report::ROW_HELP }
             else if { #[cfg(feature = "brick")] { pocket_ui::darkos::host() } #[cfg(not(feature = "brick"))] { false } } { pocket_ui::rescue::BACK_ROW_HELP } else { ES_HELP };
         // As many lines as the room under the two rows leaves (the last cut with "…"), at most three.
         let rows_end = y + rows().len() as i32 * row;
         let step = pocket_ui::type_scale::line(NU_SMALL, 10);
         let lines = (((pocket_ui::kit::footer_baseline(c.h) - rows_end - 8) / step) + 1).clamp(1, 3) as usize;
         let foot = pocket_ui::kit::footer(c, &mut self.text, &mut self.hits, hints, help, lines, pal().quiet);
-        // The handheld in the room left above the footer (`ui_art`; the Mini V2 where the device isn't known): twice
-        // its pixels where that fits, once where only that does, none on a page with no room left.
-        let model = pocket_ui::device::current().model.unwrap_or(pocket_ui::device::Model::MiniV2);
-        let art = pocket_ui::ui_art::Art::Device(model);
+        // The handheld in the room left above the footer (`ui_art::this_device`; on an Android device we have no picture of,
+        // pocket-ui's mark): twice its pixels where that fits, once where only that does, none on a page with no room left.
+        let art = pocket_ui::ui_art::this_device().or_else(|| pocket_ui::device::android_profile().then_some(pocket_ui::ui_art::Art::Logo));
         let below = y + rows().len() as i32 * row + 12;
         let free = foot - 8 - below;
-        if let Some(k) = [2, 1].into_iter().find(|k| pocket_ui::ui_art::size(art, *k).1 <= free) {
+        if let Some((art, k)) = art.and_then(|art| [2, 1].into_iter().find(|k| pocket_ui::ui_art::size(art, *k).1 <= free).map(|k| (art, k))) {
             let (aw, ah) = pocket_ui::ui_art::size(art, k);
             pocket_ui::ui_art::paint(c, art, (c.w - aw) / 2, below + (free - ah) / 2, k);
         }
@@ -191,6 +243,7 @@ impl App {
             Sheet::Writing => (report::WRITING, vec![]),
             Sheet::Saved(s) => (report::SAVED_TITLE, vec![(s.name.clone(), pal().chalk), (s.where_text().into(), pal().text), (report::ATTACH.into(), pal().text), (report::LEFT_OUT.into(), pal().quiet)]),
             Sheet::Failed(f) => (report::FAILED_TITLE, vec![(f.message(), pal().text)]),
+            Sheet::Said(said) => (report::ROW, vec![(pocket_ui::i18n::tr(said), pal().text), (pocket_ui::i18n::tr(pocket_ui::report_phone::LEFT_OUT), pal().quiet)]),
         };
         let gap = scale(14);
         let fixed = inset + scale(58) + scale(26) + scale(16) + row + scale(36);
@@ -291,5 +344,46 @@ mod tests {
         assert!(matches!(super::super::SETTINGS[about].1, super::super::Opens::About));
         assert!(matches!(super::super::SETTINGS[report_row].1, super::super::Opens::Report), "Report a problem, not About");
         assert_ne!(about, report_row);
+    }
+}
+
+/// An Activity method's answer on Android (`PocketBase`: deviceReport, recentLog, shareReport, copyReport; `HandheldActivity`:
+/// restartView for `app_rescue`); elsewhere (the
+/// Linux build in Android's profile, tests) there is none.
+pub(crate) fn bridge(name: &str, args: &[&str]) -> String {
+    #[cfg(target_os = "android")]
+    {
+        pocket_ui::platform::android::strings(name, args).unwrap_or_default()
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = (name, args);
+        String::new()
+    }
+}
+
+#[cfg(test)]
+mod android_report_tests {
+    /// Android's handheld view is where most Android players start; until 0.8.3 its Report a problem row was hidden and the
+    /// page had no rows, so a player there could send no report at all (the welcome page even pointed to it). The row is
+    /// shown now and its page shares or copies the report as the Mobile view does; the rescue's Report goes the same way.
+    #[test]
+    fn android_s_handheld_view_can_send_a_report() {
+        assert!(!pocket_ui::device::ANDROID_HIDES.contains(&"report"), "Settings › Help & tools › Report a problem is shown on Android");
+        assert_eq!(super::ANDROID_ROWS, ["Share the report", "Copy the report"]);
+        let src = include_str!("app_report.rs");
+        let rows = &src[src.find("fn rows()").unwrap()..];
+        assert!(rows[..rows.find("\n}\n").unwrap()].contains("return &ANDROID_ROWS;"), "the page's rows on Android");
+        assert!(src.contains("b if b == CONFIRM && pocket_ui::device::android_profile() => self.android_report(self.about.sel == 0),"));
+        for call in ["\"shareReport\"", "\"copyReport\"", "\"deviceReport\"", "\"recentLog\""] {
+            assert!(src.contains(call), "the Activity's {call}");
+        }
+        let rescue = include_str!("app_rescue.rs");
+        assert!(rescue.contains("if pocket_ui::device::android_profile() { self.android_report(true) } else { self.write_report() }"), "SELECT + START's Report on Android");
+        // The Activity behind the handheld view has them (HandheldActivity extends PocketBase).
+        let java = include_str!("../android/java/xyz/pocketui/app/PocketActivity.java");
+        for m in ["public String shareReport(", "public String copyReport(", "public String recentLog(", "public String deviceReport("] {
+            assert!(java.contains(m), "PocketBase has {m}");
+        }
     }
 }

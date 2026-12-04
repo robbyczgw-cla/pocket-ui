@@ -68,7 +68,15 @@ impl App {
             return;
         }
         // The preview shows the new picture, which flies into its slot; the slot holds a save from now on.
-        menu.saved = Some((menu.frame.as_ref().map(|f| Image { w: f.w, h: f.h, px: f.px.clone() }), std::time::SystemTime::now()));
+        // On the 720x720 square the game alone (pocket-core's rectangle of it, `pause_page::square_main`): the window has the
+        // game's shape there, and the copy flies into its slot without the screen's black bars.
+        let square = pocket_ui::type_scale::square_720(pocket_ui::device::current().model);
+        let game = menu.game_rect.filter(|_| square);
+        let copy = |f: &Image| match game {
+            Some(r) => f.part(r).unwrap_or_else(|| Image { w: f.w, h: f.h, px: f.px.clone() }),
+            None => Image { w: f.w, h: f.h, px: f.px.clone() },
+        };
+        menu.saved = Some((menu.frame.as_ref().map(copy), std::time::SystemTime::now()));
         if let Some(f) = menu.filled.get_mut(slot) {
             *f = true;
         }

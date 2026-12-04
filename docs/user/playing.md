@@ -11,7 +11,8 @@ Home lays everything out along one shelf from left to right (or top to bottom as
    Favourites).
 2. **Search**, to find any game as you type ([Finding a game](#finding-a-game)). Home opens right below it so Continue is
    one tap away, Search is one press up, and Curator two. In Cabinet, press Up from the top shelf to open Search.
-   **Just Play** sits right above Continue (or one box left of your last game in Cabinet): hit A to jump straight into a
+   **Just Play** sits right above Continue (or one box left of your last game in Cabinet, where Up or Down onto the
+   Continue shelf always lands on your last game): hit A to jump straight into a
    picked game, or X to see what it chose and why ([Just Play](curator.md#just-play)). Toggle it in Settings → Games →
    Curator (hidden in Kids Mode).
 3. **Your recent games**, up to six. The first is your last-played game, labelled **Continue** on the Shelf so you can
@@ -100,6 +101,17 @@ by itself: after you stay on a game for a moment it fades from the box art to th
 screen, when you have them ([Pictures](extras.md#pictures)); with Motion Off it stays on the box art. In Split, Curator,
 Favourites and the pinned rows show their covers in the panel, as on the Shelf look (below).
 
+In the **Shelf** look, the one pocket-ui starts with, everything stands on one shelf, seen from the spine: each game
+in its system's real case (the same cases as in the Cabinet below), its spine in its cover's colour with its name
+on it; a long name gets a little smaller or a second line before anything is left off ("…" is the last resort). Your systems, Curator, Favourites and Search stand there as plain boxes in their
+colours, a system with its short name ("SNES"). Left and Right (or Up and Down) move along the shelf, L1 and R1 five at a
+time. The one you pick rises out of the row and is shown large above the shelf, turned to its front with the cover
+(at once with Motion Off); beside it are its name and what is known about it: when you last played it, a system's facts,
+the covers of Curator's pick or your Favourites. A game without a cover shows its home-made front.
+Where a shelf has room left, a bookend holds the games up and a plant or a lamp stands beside them, with what your
+play has earned (the growing plant, the trophy, the framed "100 %", the system's figurine), and the light follows the
+time of day, as in the Cabinet.
+
 In the Cabinet, **Up/Down** moves between shelves and **Left/Right** between games. Only the shelves that fit
 below the preview are shown. The position beside the game details (for example **2 / 6**) counts all shelves,
 including Continue, Favourites and Curator when present; arrows show when another shelf is above or below.
@@ -127,7 +139,15 @@ come Curator's shelves, then one shelf per system. A starts the game: its cartri
 
 ![A game with no box art: masking tape with its name in marker on a plain box, and a blank cartridge beside it](pictures/tape-label.webp)
 
-### Starting a game
+Curator in the Cabinet ([Curator](curator.md#curator)): the **Curator** shelf holds a box for the Lens and one for
+each smart shelf and label (Y pins one to Home, X opens its options, as in the Curator list). A on a box opens
+its games as a shelf of their own, right under the Curator shelf, with the list's name on the plate; B goes back to
+the Curator shelf. A smart shelf or label pinned to Home is a shelf of its own all the time, under the Curator
+shelf; a label's shelf has the label itself on the board's edge. START in the Lens shows its games the same
+way. A list with no games stays closed and says so. Your Favourites are real cases on their own shelf, with their covers, as in every
+system's shelf.
+
+### Cozy launch animations
 
 In Shelf and Cabinet, A starts the emulator while the case opens and its cartridge or disc goes into the console,
 with a quiet click and glow. **Quick** shows the game as soon as it is ready. Any button skips the animation.
@@ -141,36 +161,18 @@ and Saturn's lid opens, the disc's case opens too, the disc is lifted out and lo
 takes the disc in; a SNES, N64 or Mega Drive cartridge is pushed down behind the slot's lip and clicks; a Game Boy or GBA
 cartridge turns its label away and goes in behind the top edge (also on Game Boy Color); a DS card turns its label away before going behind the upper screen, and the Wii pulls its disc in through the slot. It takes about 1.6 seconds, and any button skips it at once.
 
+On the other systems each game still goes in its own way (Settings → Look → Cozy extras → Playful cases, on with Cozy): a
+cartridge is pushed into its slot and seats with a little squash as it clicks; a game card clicks all the way in; a disc
+console's tray slides out, the disc drops in and the tray shuts with the sound's clunk; the Mega-CD opens its lid instead.
+The PSP turns round and its UMD slides into the door at its back.
+
+A case you pick springs out of the shelf and wiggles once, the disc beside an open box turns slowly for a few seconds,
+and holding Left or Right on the Shelf tips the spines a little until they swing back.
+
 For GBA you can choose **Game Boy Advance SP** in Settings → Look → [Cozy extras](settings.md#cozy-extras)
 → **GBA console**. Its clamshell opens and stays open while the cartridge enters the bottom/front slot,
 contacts first and label facing the underside. Quick keeps that slot and orientation on its shorter timeline.
 The console pictures throughout the menus follow the choice; it starts with the original Game Boy Advance.
-
-On the other systems each game still goes in its own way (Settings → Look → Cozy extras → Playful cases, on with Cozy): a
-cartridge is pushed into its slot and seats with a little squash as it clicks; a game card clicks all the way in; a disc
-console's tray slides out, the disc drops in and the tray shuts with the sound's clunk; the GameCube, PlayStation,
-Dreamcast and Mega-CD open their lid instead; the Wii takes the disc in through the slot. The PSP turns round and its UMD slides into the door at its back. A case you
-pick springs out of the shelf and wiggles once, the disc beside an open box turns slowly for a few seconds, and holding
-Left or Right on the Shelf tips the spines a little until they swing back.
-
-In the **Shelf** look, the one pocket-ui starts with, everything stands on one shelf, seen from the spine: each game
-in its system's real case (the same cases as in the Cabinet below), its spine in its cover's colour with its name
-on it; a long name gets a little smaller or a second line before anything is left off ("…" is the last resort). Your systems, Curator, Favourites and Search stand there as plain boxes in their
-colours, a system with its short name ("SNES"). Left and Right (or Up and Down) move along the shelf, L1 and R1 five at a
-time. The one you pick rises out of the row and is shown large above the shelf, turned to its front with the cover
-(at once with Motion Off); beside it are its name and what is known about it: when you last played it, a system's facts,
-the covers of Curator's pick or your Favourites. A game without a cover shows its home-made front.
-Where a shelf has room left, a bookend holds the games up and a plant or a lamp stands beside them, with what your
-play has earned (the growing plant, the trophy, the framed "100 %", the system's figurine), and the light follows the
-time of day, as in the Cabinet.
-
-Curator in the Cabinet ([Curator](curator.md#curator)): the **Curator** shelf holds a box for the Lens and one for
-each smart shelf and label (Y pins one to Home, X opens its options, as in the Curator list). A on a box opens
-its games as a shelf of their own, right under the Curator shelf, with the list's name on the plate; B goes back to
-the Curator shelf. A smart shelf or label pinned to Home is a shelf of its own all the time, under the Curator
-shelf; a label's shelf has the label itself on the board's edge. START in the Lens shows its games the same
-way. A list with no games stays closed and says so. Your Favourites are real cases on their own shelf, with their covers, as in every
-system's shelf.
 
 ### The TV on the cabinet
 
@@ -256,7 +258,7 @@ a line and a dot when **Old-TV switch-off** is enabled; a handheld's display sim
 open when Continue is available. This also works in Easy and Kids Mode when Cozy is selected.
 
 The shelf accepts input immediately. Any button or touch ends the effect and acts on the shelf in the same press.
-Quick, Reduced and Off return directly to the shelf. Case sounds use the existing Sounds and Case sounds switches. With Playful on, the PSP door has its own click as it opens or closes.
+Quick, Reduced and Off return directly to the shelf. Case sounds follow the Menu sounds and Case sounds switches. With Playful on, the PSP door has its own click as it opens or closes.
 
 ## Recent games
 
@@ -304,7 +306,7 @@ and the pause menu does not open.
 
 ### Looking at your screenshots
 
-You do not need a computer to see them. Settings → Games → **Screenshots** lists every screenshot, newest first, in
+You do not need a computer to see them. Settings → Screen & sound → **Screenshots** lists every screenshot, newest first, in
 groups by day ("Today", "Yesterday", then the date). Each has a small picture, the game, its console and the time; the
 value of the row in Settings is how many there are. A game's [card](library.md#what-the-card-shows) has a row
 **Screenshots (3)** as soon as the game has one, which opens the same page with only that game's screenshots; B
@@ -338,6 +340,9 @@ comes back to the card.
   read again when you come back.
 
 ## Playing on a TV
+
+This section is about pocket-ui OS with a cable. pocket-ui for Android runs on Android TV and Google TV boxes too:
+[On a TV](device-android.md#on-a-tv).
 
 > **Not tried yet.** This has not been tested on a Mini V2 with a TV. Save your game before you plug in or unplug.
 
@@ -400,6 +405,6 @@ Settings → Screen & sound → **Menu sounds** controls them:
 
 - **A** switches the sounds on or off. They start on, and quiet.
 - **Left** and **Right** set how loud they are, in ten steps (30% by default). This is separate from
-  the console's volume, which games use; the clicks follow both, so with the volume at 50% and Sounds at
+  the console's volume, which games use; the clicks follow both, so with the volume at 50% and Menu sounds at
   30% they are quieter still. Turning them up or down also switches them on, and each step plays a tick
   so you can hear the new level.

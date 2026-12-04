@@ -208,7 +208,7 @@ RetroArch games on pocket-ui OS get the same HOME combos automatically (respecti
 | HOME + L1 | Quick-load. |
 | HOME + R2 | Toggle fast-forward. |
 | Hold HOME + L2 | Rewind (when **Rewind** is On under Runs on). |
-| HOME + A | Capture a screenshot into Settings → Games → Screenshots. |
+| HOME + A | Capture a screenshot into Settings → Screen & sound → Screenshots. |
 | HOME + Y | Toggle RetroArch's FPS counter (follows Over the game switch). |
 | HOME + X | Open RetroArch's own menu. |
 | HOME + START, twice | Quit RetroArch and save Continue state (double-tap prevents accidents). |
@@ -223,7 +223,7 @@ key, or SELECT if it has none). In pocket-ui for Android and pocket-ui beta for 
 ## Speed, rumble, fan
 
 Pause menu → Options → **Speed, rumble, fan** (**Speed & rumble** on handhelds without a fan of ours: H700, Rockchip,
-RG Rotate, TrimUI Brick and Android's Handheld view; bold values are defaults):
+RG Rotate (pre-alpha, at your own risk), TrimUI Brick and Android's Handheld view; bold values are defaults):
 
 | Setting | Choices | What it does |
 |---|---|---|
@@ -275,9 +275,19 @@ or A; starts on **This console** if the console already has custom settings, els
 On ROCKNIX, if an emulator or its core is missing, the game stays on the shelf and tells you what to install.
 You can choose a different emulator here.
 
-Choose which emulator runs a game or console, opened via **START** on a console page, START on a game card → **Runs on**,
-or Pause → Options → **Runs on** (or Pause → **Options** on RetroArch/standalone; use card START for PS2/GameCube/Wii/3DS).
-Android's Mobile view picks it under Settings → **Plays with**.
+Choose which emulator runs a game or console. The ways to this page:
+
+- **Every platform (pocket-ui OS, TrimUI Brick, pocket-ui for Android's handheld view):** Settings › Games ›
+  [Emulators](settings-playing.md#emulators), every console in one list; A on a console opens its Runs on. This is the
+  main way.
+- **A whole console, from the shelf:** X on the console opens its console page, then **START** (its hint bar says
+  **START Runs on**). In the Cabinet, which has no console to select: X on a game, **X More** › **Console page**, then START.
+- **One game:** X on the game opens its card, **START** (**This game**), then **Runs on**.
+- **In a running game (pocket-ui OS and TrimUI Brick):** Pause → Options → **Runs on**; for a game in RetroArch or a
+  standalone emulator, Pause → **Options** opens this page straight away. PS2, GameCube, Wii and 3DS games: use the card's
+  START instead.
+- **pocket-ui for Android:** the pause menu has no Runs on; the emulator is chosen before the game starts, in one of the
+  ways above. **Plays with** in the Mobile view's Settings holds the same choices.
 
 The top row shows the active emulator (e.g. `pocket-core · mGBA` or `RetroArch · gpSP`), starting with **Default (…)**
 followed by pocket-core and every working ROCKNIX emulator for that console:
@@ -289,6 +299,10 @@ followed by pocket-core and every working ROCKNIX emulator for that console:
   (PlayStation), Mupen64Plus and Gopher64 (N64), Flycast (Dreamcast), melonDS and DSperate (DS), xemu (Xbox) and Supermodel (Model 3) have pocket-ui's
   Options, applied at the next start, and in-game
   saving; others use in-game saving only.
+
+Nothing is kept until **Save changes**. Press B with a change still on screen and pocket-ui asks **Keep your change?**:
+**For this console**, **For this game** (on a game's page) or **Leave unchanged**; each one closes the page, and B again
+means Leave unchanged.
 
 Save states never cross emulators; switching emulators boots from your in-game save. For Game Boy, Game Boy Color and
 Game Boy Advance you can also pick **pocket-core · armGBA** where it is on your handheld: it keeps its own saved
@@ -313,7 +327,8 @@ special characters (`[`, `*`, `$`) save at the console level.
 
 ## This game
 
-Press **START** on any game card or box to configure it right from the shelf before launching:
+Press **START** on any game card or box to configure it right from the shelf before launching (on Android's Handheld
+view the page has the picture rows and **Runs on**, the settings Android's player uses):
 
 | Row | What it holds |
 |---|---|

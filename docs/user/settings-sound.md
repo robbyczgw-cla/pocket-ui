@@ -1,7 +1,5 @@
 # Settings: Screen & sound, Controls
 
-On the RG556's Linux card, Brightness appears when the system has a backlight driver.
-
 The **Screen & sound** and **Controls** categories from [Settings](settings.md). *(In earlier versions these lived under
 Controls & sound; Brightness and Volume were only in [quick settings](quick-settings.md), Screen colour and Night light
 were under Look, and Zoom in the pause menu has moved to [Playing](settings-playing.md#zoom-in-the-pause-menu).)*
@@ -12,13 +10,14 @@ Settings → **Screen & sound** covers display output, audio levels, colour warm
 
 | Entry | What it holds |
 |---|---|
-| **Brightness** | Screen brightness, always synced with [quick settings](quick-settings.md) and START + Vol. Adjust step-by-step with Left/Right; going past the lowest hardware backlight drops into extra-dim software dimming |
+| **Brightness** | Screen brightness, always synced with [quick settings](quick-settings.md) and START + Vol. Adjust step-by-step with Left/Right; going past the lowest hardware backlight drops into extra-dim software dimming. On the RG556's Linux card (pre-alpha, at your own risk) it appears when the system has a backlight driver |
 | **Volume** | Master volume for games and menus, synced with quick settings and the hardware volume keys. Adjust with Left/Right |
 | **Screen colour** | White balance from **Cooler 10** through **Neutral** to **Warmer 10**. Adjust live with Left/Right; press A to snap back to Neutral. Synced with [SELECT + Vol](controls-settings.md#volume-and-brightness-keys) |
 | **Night light** | Warmer, low-blue evening screen colours in menus and games: **Off** (default), **On** or **Scheduled** with adjustable strength. See [Night light](#night-light) |
 | **Menu sounds** | Subtle UI clicks (separate from game **Volume**). Press A to toggle On/Off, Left/Right to set click volume. See [Playing](playing.md#menu-sounds) |
 | **Case sounds** | Tactile case clicks, cartridge/disc insertion sounds and CRT switch-on hum (Shelf and Cabinet layouts only; requires Menu sounds On). Starts **On**; toggle with A or Left/Right |
 | **Photos of big moments** | Starts Off. When **On**, pocket-ui quietly snaps a little instant photo whenever your save hits a milestone (a new badge, a beaten boss, every 10 levels) and slides it into the game's case when you quit. **Also in play** (third option) shows a gentle shutter flash and developing photo right in-game (Linux handhelds only; TrimUI Brick and pocket-ui for Android offer Off and On). Turning it Off stops new snaps without deleting existing ones. See [Photos of big moments](library.md#photos-of-big-moments) |
+| **Screenshots** | Browse screenshots taken with HOME + A grouped by day (A views full screen, X deletes). Top row **My shelf as a picture** renders a shareable 1440×1440 square portrait of up to 20 games (favourites, stickered and boxed titles first) with trophy, plant and a small pocket-ui mark. See [Looking at your screenshots](playing.md#looking-at-your-screenshots) |
 
 Case sounds sits right beneath Menu sounds because it depends on it; if Menu sounds is Off, the footer reminds you.
 
@@ -42,7 +41,7 @@ Settings → **Controls** puts button layouts, controller remapping, diagnostics
 | **Test buttons** | Live button, trigger and analogue stick tester showing what each input does in menus and games. See [Test buttons](#test-buttons) |
 | **Haptics** | Crisp, subtle tick as you move through menus (on every screen that clicks). Toggle with A; starts Off |
 | **Game rumble** | Rumble in every game, On or Off. Toggle with A; starts On. See [Game rumble](#game-rumble) |
-| **LEDs** | Analogue stick ring lights: Off, solid colour or battery colour (shown only on handhelds with sticks). On the TrimUI Brick this row is **Lights & buttons** for the Brick's LEDs, F1/F2 keys and mute slider. See [LEDs](#leds) |
+| **LEDs** | Analogue stick ring lights: Off, solid colour or battery colour (shown only on handhelds with sticks). On the TrimUI Brick this row is **Lights & buttons** for the Brick's LEDs, F1/F2 keys and mute slider (on the Brick Pro: its lights and F1/F2 keys). See [LEDs](#leds) |
 
 ### Buttons
 
@@ -137,5 +136,7 @@ them **Off** automatically on first boot until you enable them here:
 Adjust with Left/Right or step forward with A. Changes apply immediately, persist across reboots (including at ROCKNIX
 boot) and switch off cleanly during sleep.
 
-On the experimental TrimUI Brick Pro, **Lights & buttons** exposes separate F1/F2 assignments only; L3/R3 map to stick
-clicks while the side switch and LED controls stay disabled.
+On the experimental TrimUI Brick Pro, **Lights & buttons** has **Lights** (Off by default, Colour, or Battery & charging),
+**Colour** and **Brightness** for all its lights together (stick rings, shoulders, top bar, F1 and F2 keys), and the F1/F2
+assignments. Off puts every light out, also after a restart or waking up. **Each light** and the mute slider are on the Brick
+only; L3/R3 map to stick clicks.

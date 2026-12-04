@@ -64,6 +64,14 @@ warn() {
 }
 md5() { md5sum "$1" 2>/dev/null | cut -d' ' -f1; }
 same() { cmp -s "$1" "$2"; }
+# Every file of the early picture on the card is the repository's.
+early_same() {
+  [ -s "$W/lists/early" ] || return 1
+  while read -r n src; do
+    mcopy -n -i "$FAT" "::/pocket-ui-splash/$n" "$W/early-file" 2>/dev/null && same "$W/early-file" "$src" || { echo "     pocket-ui-splash/$n differs"; return 1; }
+  done <"$W/lists/early"
+  [ "$(sha256sum /repo/deploy/image/early-splash/pocket-splash-early | cut -d' ' -f1)" = "$(early_splash_pin)" ]
+}
 
 rm -rf "$W/fat" "$W/releases" "$W/p2.ext4" "$W/lists"
 mkdir -p "$W/fat" "$W/lists"
@@ -116,6 +124,11 @@ echo "== FAT partition (/flash)"
 check "label ROCKNIX (boot=LABEL=ROCKNIX)" 'mlabel -i "$FAT" -s :: 2>/dev/null | grep -q "Volume label is ROCKNIX"'
 # Bare recursive listing: one path per line, directories with a trailing slash.
 mdir -/ -b -i "$FAT" ::/ 2>/dev/null | sed 's#^::/##' | sort >"$W/lists/fat"
+# The early picture's files (scripts/image/early-splash.sh): exactly the card's, byte for byte as in the repository.
+REPO=/repo
+. /repo/scripts/image/early-splash.sh
+ES_MODEL=$MODEL
+early_splash_files "$FAMILY" "$ES_MODEL" >"$W/lists/early" 2>/dev/null || : >"$W/lists/early"
 cat >"$W/lists/fat.expected" <<EOF
 KERNEL
 KERNEL.md5
@@ -173,6 +186,8 @@ for f in LICENSE NOTICE.md; do [ ! -f "/repo/$f" ] || echo "pocket-ui-info/$f" >
 echo "pocket-ui-info/licences/" >>"$W/lists/fat.expected"
 for f in LICENSE NOTICE.md FONTS-OFL.txt THIRD-PARTY-CRATES.md THIRD-PARTY-LICENSES.txt; do echo "pocket-ui-info/licences/$f" >>"$W/lists/fat.expected"; done
 [ $GAMES = 0 ] || echo games-first-start.sh >>"$W/lists/fat.expected"
+echo "pocket-ui-splash/" >>"$W/lists/fat.expected"
+while read -r n _; do echo "pocket-ui-splash/$n" >>"$W/lists/fat.expected"; done <"$W/lists/early"
 sort -o "$W/lists/fat.expected" "$W/lists/fat.expected"
 # ROCKNIX's LICENSE.md and licenses folder come from the tag at build time; counted and spot-checked below.
 grep -v '^pocket-ui-info/rocknix-licenses/' "$W/lists/fat" >"$W/lists/fat.own"
@@ -415,6 +430,8 @@ case $FAMILY in H700) boot_h700 ;; SM8550) boot_sm8550 ;; SM4450) boot_sm4450 ;;
 check "KERNEL.md5 is KERNEL's" '[ "$(cut -d" " -f1 "$W/fat/KERNEL.md5")" = "$(md5 "$W/fat/KERNEL")" ]'
 check "initramfs hook mount-storage.sh is deploy/image/mount-storage.sh" 'same "$W/fat/mount-storage.sh" /repo/deploy/image/mount-storage.sh'
 check "initramfs hook post-flash.sh is deploy/image/post-flash.sh" 'same "$W/fat/post-flash.sh" /repo/deploy/image/post-flash.sh'
+check "early picture: a line in cards.txt for this card ($(early_splash_key "$FAMILY" "$ES_MODEL" 2>/dev/null))" '[ -s "$W/lists/early" ]'
+check "early picture: its files are the repository's (the pinned program, the card's art)" 'early_same'
 if [ $GAMES = 1 ]; then
   check "first start's games-first-start.sh is deploy/image/games-first-start.sh, a shell script" \
     'same "$W/fat/games-first-start.sh" /repo/deploy/image/games-first-start.sh && [ "$(head -c 9 "$W/fat/games-first-start.sh")" = "#!/bin/sh" ]'

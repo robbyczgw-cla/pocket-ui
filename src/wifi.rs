@@ -1650,9 +1650,61 @@ esac
     }
 }
 
+/// This device's IPv4 addresses by interface (`getifaddrs`): up, not loopback.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub fn interface_ipv4s() -> Vec<(String, std::net::Ipv4Addr)> {
+    let mut out = Vec::new();
+    let mut list: *mut libc::ifaddrs = std::ptr::null_mut();
+    // SAFETY: getifaddrs fills `list` with a list it owns until freeifaddrs; each entry is read before that, and a name or
+    // address pointer is used only when it isn't null.
+    unsafe {
+        if libc::getifaddrs(&mut list) != 0 {
+            return out;
+        }
+        let mut at = list;
+        while !at.is_null() {
+            let e = &*at;
+            at = e.ifa_next;
+            let up = e.ifa_flags & libc::IFF_UP as u32 != 0 && e.ifa_flags & libc::IFF_LOOPBACK as u32 == 0;
+            if !up || e.ifa_addr.is_null() || e.ifa_name.is_null() || i32::from((*e.ifa_addr).sa_family) != libc::AF_INET {
+                continue;
+            }
+            let addr = &*(e.ifa_addr as *const libc::sockaddr_in);
+            let name = std::ffi::CStr::from_ptr(e.ifa_name).to_string_lossy().into_owned();
+            out.push((name, std::net::Ipv4Addr::from(u32::from_be(addr.sin_addr.s_addr))));
+        }
+        libc::freeifaddrs(list);
+    }
+    out
+}
+
+/// The address on the local network among `addrs` (by interface): Wi-Fi's (`wlan…`) first, then Ethernet's (`eth…`). Mobile
+/// data (`rmnet…`, `ccmni…`), a VPN's tunnel (Tailscale's `tun0`) and a self-assigned 169.254 address are no local network.
+pub fn lan_ip(addrs: &[(String, std::net::Ipv4Addr)]) -> Option<String> {
+    ["wlan", "eth"].iter().find_map(|kind| {
+        addrs.iter().find(|(name, ip)| name.starts_with(kind) && !ip.is_link_local() && !ip.is_unspecified()).map(|(_, ip)| ip.to_string())
+    })
+}
+
+/// [`lan_ip`] of this device, looked at again at most every second (the status corner and the cover downloads ask often).
+#[cfg(target_os = "android")]
+fn lan_ip_kept() -> Option<String> {
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
+    static KEPT: Mutex<Option<(Instant, Option<String>)>> = Mutex::new(None);
+    let mut kept = KEPT.lock().unwrap_or_else(|p| p.into_inner());
+    if let Some((_, ip)) = kept.as_ref().filter(|(at, _)| at.elapsed() < Duration::from_secs(1)) {
+        return ip.clone();
+    }
+    let ip = lan_ip(&interface_ipv4s());
+    *kept = Some((Instant::now(), ip.clone()));
+    ip
+}
+
 #[cfg(not(target_os = "linux"))]
 mod imp {
-    //! Desktop preview with a fake neighbourhood.
+    //! Desktop preview with a fake neighbourhood (the macOS preview, the web demo). Android's handheld view takes its address
+    //! from [`super::lan_ip`]; nothing else of this module is reached there (Settings → Connections is hidden on Android).
     use super::{demo_saved, parse_scan, Network, Saved, Saving};
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::Duration;
@@ -1708,7 +1760,12 @@ mod imp {
         if code.is_some_and(|c| !super::valid_country(c)) { Err("That is not a country code.".into()) } else { Ok(()) }
     }
 
+    /// Android: the real address on Wi-Fi or Ethernet ([`super::lan_ip`]), None when offline (0.8.3: the desktop's made-up
+    /// 192.0.2.23 said "online" there with no network at all). The desktop preview keeps its pretend address.
     pub fn ip() -> Option<String> {
+        #[cfg(target_os = "android")]
+        return super::lan_ip_kept();
+        #[cfg(not(target_os = "android"))]
         Some("192.0.2.23".into())
     }
 
@@ -1780,6 +1837,22 @@ mod connman_only_tests {
 
 #[cfg(test)]
 mod tests {
+    /// 0.8.3: Android's handheld view took the desktop preview's made-up 192.0.2.23, so it was "online" with no network. Its
+    /// address is now Wi-Fi's or Ethernet's; mobile data, a VPN's tunnel and a self-assigned address are no local network.
+    #[test]
+    fn the_local_address_is_wifis_or_ethernets_and_none_without_them() {
+        let ip = |s: &str| s.parse::<std::net::Ipv4Addr>().unwrap();
+        let a = |list: &[(&str, &str)]| super::lan_ip(&list.iter().map(|(n, i)| (n.to_string(), ip(i))).collect::<Vec<_>>());
+        assert_eq!(a(&[("tun0", "198.51.100.2"), ("rmnet_data0", "203.0.113.3"), ("wlan0", "192.0.2.42")]).as_deref(), Some("192.0.2.42"));
+        assert_eq!(a(&[("eth0", "192.0.2.5"), ("wlan0", "192.0.2.42")]).as_deref(), Some("192.0.2.42"), "Wi-Fi first");
+        assert_eq!(a(&[("eth0", "192.0.2.5")]).as_deref(), Some("192.0.2.5"));
+        assert_eq!(a(&[("wlan0", "169.254.3.4")]), None, "no address from a router yet");
+        assert_eq!(a(&[("rmnet_data0", "203.0.113.3"), ("tun0", "198.51.100.2")]), None, "mobile data and a VPN are no local network");
+        assert_eq!(a(&[]), None, "offline");
+        // The list comes from the device itself: never the loopback.
+        assert!(super::interface_ipv4s().iter().all(|(n, i)| !i.is_loopback() && n != "lo"));
+    }
+
     use super::*;
     use crate::testutil::TestDir;
 

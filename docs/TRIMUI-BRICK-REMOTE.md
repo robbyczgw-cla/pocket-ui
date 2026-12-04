@@ -122,9 +122,14 @@ starts again. A start script that is not even valid sh ends the same way. A powe
 next start when `app.new` is complete (`.ready`), else `app.previous` comes back. An `update-pending` that names another version than
 `app/RELEASE` is stale and dropped. A version that confirmed itself and then keeps ending (three crashes, or three quick ends)
 before it ever ran 120 s on this card goes back the same way: `app/start.sh` writes `update-pending` for it again and ends with 76,
-so even a card whose `boot.sh` is older than this rule takes `app.previous` back. A version that did run 120 s is the card's known
-good one (`storage/pocket-ui/known-good`, as ROCKNIX's `known-good` link) and keeps its place: its crashes end on the failure
-picture as before. A restart pocket-ui asks for (exit 0) is no crash. Roms, Saves, covers (`Roms/<system>/.media`), `storage/`, `logs/` and `authorized_keys` are
+so even a card whose `boot.sh` is older than this rule takes `app.previous` back. A version that did run 120 s with a picture on screen is the
+card's known good one (`storage/pocket-ui/known-good`, as ROCKNIX's `known-good` link) and keeps its place: its crashes end on the failure
+picture as before. A restart pocket-ui asks for (exit 0) is no crash. The black screen guard (as ROCKNIX's): pocket-ui notes its first picture in
+`POCKETUI_FRAME_FILE` (one file per launcher and run under `$RUN`, also in Safe mode); one with no picture 300 s after its
+start (`BRICK_FIRST_FRAME_SECS`; generous, as a Brick without a cache scans the library and the save evidence before its
+first picture) is ended (TERM, KILL after `BRICK_STOP_SECS`, 3 s). With the GPU on, the first such black screen switches to
+the CPU copy without counting; otherwise it counts as a crash, so the crash count, Safe mode and the way back follow. The
+watcher ends with its launcher. The bridge gets the same TERM then KILL when it is stopped. Roms, Saves, covers (`Roms/<system>/.media`), `storage/`, `logs/` and `authorized_keys` are
 never touched. Not covered: a new `start.sh` that hangs before pocket-ui starts (it is checked with `sh -n` and comes from a build
 that ran its tests).
 
@@ -210,7 +215,7 @@ Nothing of NextUI or MinUI is used or copied.
 |---|---|---|
 | Updates on the card | `src/update.rs` `brick_card_tests` | a good update switches folders, keeps `app.previous`, writes `update-pending`, leaves Roms/covers/saves/settings/Tailscale login/keys byte for byte; a wrong signature, a changed list, a wrong sha256, **network loss mid-download** (a server that dies after 40 %: the old version keeps running, the part is kept and the next try resumes with a range), **a full card** (before the download, and while unpacking), **bad builds** (programs that do not run or are another version, a broken start script, a missing part, a version that does not match) each leave `app` as it was; the tailnet proxy is used for `.ts.net` only |
 | Streaming unpack | `src/untar.rs` | modes, several gzip members, links/escapes/cut-short/not-an-archive/over-limit refused with nothing left behind, ENOSPC told apart |
-| Start scripts | `scripts/test-brick-card.sh` (dash and BusyBox ash) | install → exit 75 → the new folder starts and confirms; a crashing update, one missing a part, one with a broken start script, one that crashes right after its first picture go back to the previous version by themselves (no failure picture), a version that ran 120 s stays; a power cut mid-switch is finished or undone; a stale `update-pending` is dropped; the zip's layout |
+| Start scripts | `scripts/test-brick-card.sh` (dash and BusyBox ash) | install → exit 75 → the new folder starts and confirms; a crashing update, one missing a part, one with a broken start script, one that crashes right after its first picture go back to the previous version by themselves (no failure picture), a version that ran 120 s with a picture stays; a pocket-ui with sockets but no picture is ended and goes the crash way, never known good; a bridge that ignores TERM is killed; a power cut mid-switch is finished or undone; a stale `update-pending` is dropped; the zip's layout |
 | Remote access | `scripts/test-brick-card.sh` (a host build of the same dropbear and patch) | no password file: keys only; the device's password logs in, another does not; home in RAM; host key kept; a key from `authorized_keys`; switching off ends open sessions |
 | Tailscale | `scripts/test-brick-card.sh` (a stand-in tailscaled) | userspace without a tunnel device, tunnel with one, fallback when the tunnel fails, `tailscale-mode` forces; the login reaches the card and comes back after a restart; the CLI uses the card's socket |
 | Publishing | `scripts/test-brick-card.sh` (a throwaway key, `file://`) | list, signature and tarball; same bytes twice; refusals; three tarballs kept; the key never printed |

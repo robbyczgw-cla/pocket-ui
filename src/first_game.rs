@@ -21,9 +21,18 @@ const CURATOR_MARK: &str = "curator-told";
 const JUST_PLAY_MARK: &str = "just-play-told";
 const DOLPHIN_MARK: &str = "dolphin-told";
 
-/// Whether Dolphin's card is due before a GameCube or Wii game (`rescue::DialogKind::Dolphin`): once ever, never to a child.
+/// Whether Dolphin's card is due before a GameCube or Wii game (`rescue::DialogKind::AppSetup`): once ever, never to a child.
 pub fn tell_dolphin_once(data_dir: &Path) -> bool {
     tell_mark(data_dir, DOLPHIN_MARK)
+}
+
+/// Whether an emulator app's setup card is due before the first game in it (`rescue::SetupApp`): once per app, never to a
+/// child. Dolphin keeps the mark it had before the other apps got cards.
+pub fn tell_setup_once(data_dir: &Path, app: crate::rescue::SetupApp) -> bool {
+    match app {
+        crate::rescue::SetupApp::Dolphin => tell_dolphin_once(data_dir),
+        other => tell_mark(data_dir, &format!("{}-told", other.key())),
+    }
 }
 
 /// Whether the Curator row's line is due (once ever, never to a child). Written here, like the others.
@@ -99,6 +108,11 @@ mod tests {
         assert!(!tell_just_play_once(&dir));
         assert!(tell_dolphin_once(&dir), "Dolphin's card has its own mark");
         assert!(!tell_dolphin_once(&dir));
+        // Each app with a setup card has its own once; Dolphin's is the mark it always had.
+        use crate::rescue::SetupApp;
+        assert!(!tell_setup_once(&dir, SetupApp::Dolphin), "Dolphin's mark is the old one");
+        assert!(tell_setup_once(&dir, SetupApp::NetherSx2) && !tell_setup_once(&dir, SetupApp::NetherSx2));
+        assert!(tell_setup_once(&dir, SetupApp::Azahar), "NetherSX2's card doesn't count for Azahar");
         let kids = crate::testutil::TestDir::new("curator-told-kids");
         crate::kids::Config { on: true, ..Default::default() }.save(&kids);
         assert!(!tell_curator_once(&kids) && !tell_just_play_once(&kids), "Kids Mode");

@@ -1,14 +1,15 @@
 # Contributing
 
-Thanks for looking. pocket-ui is a small project: one maintainer, one device (the Retroid Pocket Mini V2) and a
-virtual device in Docker. That shapes what helps most.
+Thanks for looking. pocket-ui is a small project with one maintainer. It runs as pocket-ui OS on many Anbernic,
+Retroid, AYN and R36S handhelds, from its own card on TrimUI handhelds and on dArkOS, and as pocket-ui for Android.
+Most work is tested on a few of those devices and a virtual device in Docker. That shapes what helps most.
 
 ## Reports from real devices are the most useful thing
 
-Most of the code was tested in the virtual device or in unit tests only; [docs/STATUS.md](docs/STATUS.md) says which.
-If you run pocket-ui on a Mini V2, an issue that says "I tried X on ROCKNIX <version>, and this happened" is worth
-more than a feature idea. Use the bug form; it asks for the details that matter (device, ROCKNIX version, pocket-ui
-version, how you installed it). No GitHub account? Write to robby@robbyczesany.com.
+Unit tests and the virtual device cover a lot, but not every handheld; [docs/STATUS.md](docs/STATUS.md) says what is
+proven where. An issue that says "I tried X on my <handheld> with pocket-ui <version>, and this happened" is worth more
+than a feature idea. Use the bug form; it asks for the details that matter (device, system, pocket-ui version, how you
+installed it). No GitHub account? Write to robby@robbyczesany.com.
 
 Questions, ideas, or a handheld you would like to test on? Join the Discord: https://discord.gg/sDqUV4M49g (#help, #ideas, and
 #testers for device testers).
@@ -23,7 +24,8 @@ Questions, ideas, or a handheld you would like to test on? Join the Discord: htt
 - If your change makes a feature work better or worse on the device, update its row in
   [docs/STATUS.md](docs/STATUS.md) in the same pull request, and say what you ran it on.
 - A change people see goes into the manual (`docs/user/`) in the same pull request. New interface text needs its
-  German line in `assets/i18n/de.tsv` (the tests tell you which).
+  German line in `assets/i18n/de.tsv` (the tests tell you which); the other languages in `assets/i18n/` are welcome
+  and get filled in before a release.
 - Keep speed in mind: the shelf has a speed guard (`scripts/latency.sh`, [docs/LATENCY.md](docs/LATENCY.md)).
 
 ## Ground rules

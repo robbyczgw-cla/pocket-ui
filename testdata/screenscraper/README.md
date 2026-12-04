@@ -10,3 +10,8 @@ Used by `src/screenscraper_tests.rs`.
   password in it (`examples/screenscraper_live.rs --record` leaves `commandRequested` out). Data: ScreenScraper.fr,
   CC BY-NC-SA 4.0.
 - `jeuInfos-facts.json`: a made-up game with every fact the card reads (`screenscraper_facts`): descriptions in three languages and one unknown, the main genre second, players with spaces, entities, dates in four regions.
+- `jeuInfos-disc-psx.json`, `jeuInfos-disc-gamecube.json`: live guest answers of 03.12.2026 to `serialnum` alone
+  (`SCUS-94163`, Final Fantasy VII; `GALE01`, Super Smash Bros. Melee) for header-only test discs named by their serial,
+  cut to the fields the client reads (`noms`, `systeme`, `rom`, one English `synopsis`, one media per type and region,
+  `ssuser` limits); no id or password in them. `rom.romserial` is empty as ScreenScraper sent it. Data: ScreenScraper.fr,
+  CC BY-NC-SA 4.0.

@@ -360,7 +360,7 @@ function libraryView() {
   const list = h("ul", { class: "shelf" },
     lib.systems.map((s) => h("li", {}, h("a", { class: "spine", href: "#/system/" + encodeURIComponent(s.id), stripe: s.stripe },
       h("span", { class: "name" }, s.name), h("span", { class: "side" }, String(s.games))))));
-  // The pictures made of your shelf (Settings › Games › Screenshots on the Pocket): view, download, or delete.
+  // The pictures made of your shelf (Settings › Screen & sound › Screenshots on the Pocket): view, download, or delete.
   const pics = window.PocketMediaUpdate
     ? window.PocketMediaUpdate.shelfPictures(lib.shelfPictures, async () => { S.lib = await api("/api/library"); libraryView(); })
     : (lib.shelfPictures && lib.shelfPictures.length ? [h("h3", {}, t("Your shelf as a picture")),

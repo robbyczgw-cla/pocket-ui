@@ -49,8 +49,8 @@ manuals. No account needed; a free screenscraper.fr account gives you a higher d
     <td align="center"><img src="docs/media/readme-manual-gba.webp" width="380" alt="The cover of the real Metroid Fusion instruction booklet for Game Boy Advance, page 1 of 44, with L1/R1 to turn pages and A to zoom"><br><sub>The original manual, page by page</sub></td>
   </tr>
   <tr>
-    <td align="center"><img src="docs/media/readme-series.webp" width="380" alt="Home ordered by series: The Legend of Zelda, 4 games, Nintendo, since 1986, with a stack of its Game Boy and Super Nintendo boxes above a row of series spines from Banjo-Kazooie to Super Mario"><br><sub>Shelves by series: every Zelda together, each in its own case</sub></td>
-    <td align="center"><img src="docs/media/readme-screenscraper.webp" width="380" alt="The Real box pictures card in pocket-ui 0.8.0: Real spines, Real labels, Real box backs and Real manuals to tick one by one, with the free game Tobu Tobu Girl as an example"><br><sub>Pick what you want: spines, labels, backs, manuals</sub></td>
+    <td align="center"><img src="docs/media/readme-series.webp" width="380" alt="Home ordered by series: The Legend of Zelda, 4 games, Nintendo, since 1986, with a stack of its Game Boy and Super Nintendo boxes above a row of series spines from Banjo-Kazooie to Super Mario and the console shelves"><br><sub>Shelves by series: every Zelda together, each in its own case</sub></td>
+    <td align="center"><img src="docs/media/readme-screenscraper.webp" width="380" alt="The Real box pictures card: Real spines, Real labels, Real box backs and Real manuals to tick one by one, with the free game Tobu Tobu Girl as an example"><br><sub>Pick what you want: spines, labels, backs, manuals</sub></td>
   </tr>
 </table>
 
@@ -98,7 +98,7 @@ All the details: [CHANGELOG.md](CHANGELOG.md) and the [Releases page](../../rele
   and BIOS files, and see your play history.
 - **Your own RomM server** right on the shelf.
 
-[See everything it does](https://pocketui.xyz/features). Free and open source, with no account and no tracking. Menus in
+[See everything it does](https://pocketui.xyz/features). Free and open source, with no account and no ads, only an anonymous device count you can switch off ([details](https://pocketui.xyz/legal#app-online)). Menus in
 English, German, Spanish, Brazilian Portuguese, French, Italian, Korean, Simplified Chinese, Vietnamese and Japanese.
 
 **Supported systems:** Game Boy, GBC, GBA, NES, SNES, Mega Drive, Master System, Game Gear, PC Engine, PlayStation, N64,
@@ -153,7 +153,8 @@ your computer. Running it again after flashing overwrites the original backup on
   sets do: drop yours in `roms/bios` and run Settings → Games → Game check to see what's missing.
 - **Are any games included?** No, bring your own. An empty shelf offers a [starter pack](docs/STARTER-PACK.md) of free
   homebrew games.
-- **Is it free?** Yes. Free and open source, with no account, no ads and no tracking.
+- **Is it free?** Yes. Free and open source, with no account and no ads. An anonymous count of device models and versions
+  is on by default and switches off under Settings → System → Updates ([details](https://pocketui.xyz/legal#app-online)).
 
 More answers in the [FAQ](https://pocketui.xyz/faq).
 

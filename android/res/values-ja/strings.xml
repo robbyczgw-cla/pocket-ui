@@ -2,4 +2,18 @@
 <!-- Android extras: the pause menu's service as Android's accessibility page describes it (PadWatch). -->
 <resources>
     <string name="pad_watch_description">pocket-ui がほかのエミュレーターアプリで起動したゲームの上に pocket-ui のポーズメニューを開きます：HOME または SELECT + START。前面のアプリとパッドのボタンだけを読み取り、それ以外は読みません。それらのゲーム以外では、すべてのボタンをそのまま通します。</string>
+    <!-- The home screen's Continue: widget, shortcuts, Quick Settings tile (docs/ANDROID-CONTINUE-WIDGET.md). -->
+    <string name="continue_widget">続きから</string>
+    <string name="continue_widget_description">最後のゲームをワンタップで</string>
+    <string name="continue_empty_title">続きから遊べるゲームはまだありません</string>
+    <string name="continue_empty_kids">キッズ用のゲームはまだありません</string>
+    <string name="continue_empty_line">棚を開く</string>
+    <string name="continue_eyebrow">保存済み</string>
+    <string name="continue_eyebrow_last">最後に遊んだゲーム</string>
+    <string name="continue_action_continue">続きから</string>
+    <string name="continue_action_play">プレイ</string>
+    <string name="continue_action_open">開く</string>
+    <string name="continue_tile">続きから</string>
+    <string name="continue_tile_locked">ロックを解除して続ける</string>
+    <string name="continue_shortcut_gone">このゲームは今、棚にありません</string>
 </resources>

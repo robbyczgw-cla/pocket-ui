@@ -35,13 +35,14 @@ case ${1:-} in
   check "$2" || die "$2 lacks the verified armGBA, its licences or its source (scripts/build-armgba.sh, then --armgba BUILD_DIR)"
   exit 0 ;;
 --expected)
-  # The image check's expected STORAGE lines for a staged armGBA (scripts/image/check-h700.sh): the core, its folder, SHA256SUMS
+  # The image checks' expected STORAGE lines for a staged armGBA (scripts/image/check.sh, check-h700.sh): cores/, the core, its folder, SHA256SUMS
   # and exactly the files SHA256SUMS names in that folder ("./NAME"; "../armgba_libretro.so" is the core). An extra file that
   # SHA256SUMS does not name is then a difference in the list; --check proves the named ones.
   [ $# -eq 3 ] || { echo 'usage: armgba-files.sh --expected VERSION CORES_DIR' >&2; exit 2; }
   [ -f "$3/armgba/SHA256SUMS" ] || die "$3/armgba/SHA256SUMS missing"
   P=./pocket-ui/releases/$2/cores
-  printf '755 0:0 f %s/armgba_libretro.so\n755 0:0 d %s/armgba\n644 0:0 f %s/armgba/SHA256SUMS\n' "$P" "$P" "$P"
+  # cores/ itself too: on a card where armGBA is the only bundled core no other list names it (the checks sort -u the list).
+  printf '755 0:0 d %s\n755 0:0 f %s/armgba_libretro.so\n755 0:0 d %s/armgba\n644 0:0 f %s/armgba/SHA256SUMS\n' "$P" "$P" "$P" "$P"
   awk -v p="$P" '{ n = $2; sub(/^\*/, "", n); sub(/^\.\//, "", n) } n !~ /\// { print "644 0:0 f " p "/armgba/" n }' "$3/armgba/SHA256SUMS"
   exit 0 ;;
 --verify)

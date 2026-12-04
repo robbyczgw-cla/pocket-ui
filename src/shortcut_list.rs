@@ -50,7 +50,7 @@ pub fn retroarch(g: Game) -> Vec<Line> {
         (on.load, line("Load state", "HOME + L1", "Loads your last save state.")),
         (on.fast_forward, line("Fast-forward", "HOME + R2", "Turns fast-forward on and off.")),
         (on.rewind && g.rewind, line("Rewind", "Hold HOME + L2", "Rewinds gameplay while held.")),
-        (on.screenshot, line("Screenshot", "HOME + A", "A picture of the game, in Settings › Games › Screenshots.")),
+        (on.screenshot, line("Screenshot", "HOME + A", "A picture of the game, in Settings › Screen & sound › Screenshots.")),
         (on.over_game, line("Show FPS", "HOME + Y", "Shows RetroArch's frame rate in the corner, or hides it.")),
     ];
     v.extend(rows.into_iter().filter(|(on, _)| *on).map(|(_, l)| l));

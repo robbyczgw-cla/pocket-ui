@@ -21,7 +21,11 @@ impl Ui {
     /// The steps of the first start, in order. With a pad in the hands (a handheld, 18.11.2026) four: the welcome is the
     /// language's page, the controls need no page (the pad's hint bar says them) and the covers come on their own on
     /// unmetered Wi-Fi (Settings has the switch). With touch all of them.
-    pub(super) fn setup_steps(&self) -> Vec<usize> {
+    /// Coming from the handheld view (`setup_carried`) only the games folder: language and look came with it.
+    pub fn setup_steps(&self) -> Vec<usize> {
+        if self.prefs.setup_carried {
+            return vec![2];
+        }
         if self.controller_connected {
             return vec![1, 2, 3, 7];
         }
@@ -208,6 +212,7 @@ impl Ui {
                             self.prefs.download_media = Some(self.controller_connected);
                         }
                         self.prefs.onboarding_done = true;
+                        self.prefs.setup_carried = false;
                         self.navigate(Screen::Library);
                     }
                 }

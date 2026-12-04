@@ -635,7 +635,7 @@ fn library_overview(ctx: &Ctx) -> Response {
             "stickers": stickers,
             "shelves": shelves,
             "shelvesReady": have_index,
-            // The pictures of the player's own shelf (Settings → Games → Screenshots → "My shelf as a picture"), newest
+            // The pictures of the player's own shelf (Settings → Screen & sound → Screenshots → "My shelf as a picture"), newest
             // first: only the time of each, served by `/api/shot?shelf=1&at=`.
             "shelfPictures": crate::screenshot::list(&ctx.roots.screenshots, crate::share_shelf::FOLDER, crate::share_shelf::NAME).into_iter().take(SHOTS_MAX).map(|e| e.at).collect::<Vec<_>>(),
             "noteMax": crate::library_meta::NOTE_MAX,

@@ -16,8 +16,9 @@ top); landscape lays the shelf beside the highlighted game. Connect a gamepad an
 (Settings), SELECT (Quick settings) and R2 ([your other apps](#your-other-apps)) take over automatically, showing button
 hints until you touch the screen again.
 
-On phones, touch controls appear automatically and hide the moment you press a controller button (tap the screen once to
-bring them back). Back, Pause or controller Menu opens the pause menu (Continue, Save, Load, Earlier, Options, Screenshot,
+On phones, touch controls appear automatically and hide the moment you press a controller button (double-tap the screen
+to bring them back; a single touch while you play with buttons changes nothing, and on DS it is the stylus). Back, Pause
+or controller Menu opens the pause menu (Continue, Save, Load, Earlier, Options, Screenshot,
 Controls, Zoom, Save & quit, and Achievements when signed in; launching from Handheld view opens the classic side-by-side handheld pause menu instead).
 **Save & quit** writes a dedicated auto-state safely before closing (Android Home suspends and saves too), keeping
 separate states even when two games share a filename in different folders, and keeping multi-disc CUE/BIN and M3U games
@@ -90,8 +91,8 @@ installed external emulator apps (linking to official pages for missing ones, ne
 missing BIOS files with their folders. An app you already chose for a system stays chosen, even when it isn't installed
 right now: the games page says so instead of switching to another app. Supports English, German, Spanish, Brazilian Portuguese, French, Italian, Korean, Simplified Chinese, Vietnamese and Japanese;
 choose Shelf, Easy, Split or Cabinet, Cozy or Quick animations, and Dark or Light mode. Re-run anytime via Settings →
-First start. Run again, the emulator apps found are only taken when you switch that row on, and Your handheld opens on
-Next, so A doesn't bring up Android's Home app question.
+First start. Run again, the emulator apps found are only taken when you switch that row on. Your handheld opens on
+Next, on the first start too, so A never brings up Android's Home app question; Up picks **Start on the shelf**.
 
 **Covers and pictures:** choosing "Download on Wi-Fi" loads box art, screenshots and Wikipedia descriptions on demand as
 you browse over unmetered Wi-Fi (never bulk-scraping your whole card in the background; cached art works offline).
@@ -154,6 +155,8 @@ PlayStation runs inside pocket-ui's built-in player on **PCSX ReARMed**:
 - **BIOS:** optional. Built-in HLE works out of the box, though dropping a real `scph5501.bin` into a chosen `bios`
   folder improves compatibility for tricky titles (auto-imported on next PS1 launch; noted once if missing).
 - **Multi-disc:** open Pause → **Options → Disc** when a game prompts for the next disc.
+- **In DuckStation:** pick it on a game's **Runs on** page if you like. Games made of several files (`.cue` with its
+  `.bin` tracks, `.m3u`) open there from their folder, so allow DuckStation All files access in Android's settings.
 
 ## Games in other emulator apps
 
@@ -162,17 +165,25 @@ Exit the game there and you're right back on your shelf (Continue covers pocket-
 
 | System | Folder and files | App | Where to get it | Once in the app |
 |---|---|---|---|---|
-| PlayStation 2 | `ps2`: `.iso`, `.chd`, `.cso` | ARMSX2 | Google Play ("ARMSX2 (PS2 Emulator)") or github.com/ARMSX2/ARMSX2, Releases | Add your console's BIOS |
+| PlayStation 2 | `ps2`: `.iso`, `.chd`, `.cso` | ARMSX2 (or NetherSX2) | Google Play ("ARMSX2 (PS2 Emulator)") or github.com/ARMSX2/ARMSX2, Releases | Add your console's BIOS |
 | GameCube and Wii | `gamecube`, `wii`: `.rvz`, `.iso`, `.gcm` | Dolphin | F-Droid, Google Play or dolphin-emu.org | Set up its pad, touch buttons and picture once (below) |
 | 3DS | `3ds`: `.3ds`, `.cci`, `.cxi`, `.3dsx` | Azahar | azahar-emu.org or Google Play | Complete first-start data folder setup |
 | Xbox | `xbox`: `.iso` (also `.xiso.iso`) | hakuX | github.com/rfandango/hakuX, Releases | Pick your Xbox games folder |
 
-**Setting up Dolphin.** Because Dolphin doesn't take settings from pocket-ui, Handheld view shows a quick one-time setup
-card before your first GameCube or Wii game (matching Dolphin's English menus): Settings › GameCube Input › GameCube
-Controller 1: Standard Controller → Device: your built-in pad (same under Wii Input for Wii); hide touch controls with
-Back → Overlay Controls › Toggle Controls › Toggle All; set Screen Orientation During Emulation: Landscape and Graphics
-Settings › Aspect Ratio: Auto. Hit **Start the game** when ready. The card stays handy on the game card as **Setting up
-Dolphin**.
+**Setting up an emulator app.** Dolphin, NetherSX2, DuckStation and Azahar don't take settings from pocket-ui, so
+Handheld view shows a quick one-time setup card before your first game in each of them, with the app's own English menu
+names: how to map your pad, hide the touch buttons, turn the picture to landscape and get back to the shelf. For example
+Dolphin: Settings › GameCube Input › GameCube Controller 1: Standard Controller → Device: your built-in pad (same under
+Wii Input for Wii); hide touch controls with Back → Overlay Controls › Toggle Controls › Toggle All; set Screen Orientation
+During Emulation: Landscape and Graphics Settings › Aspect Ratio: Auto. NetherSX2: in a game Back, then the controller icon › Port 1 ›
+Automatic Mapping and Touchscreen › Hide With External Controller. Hit **Start the game** when ready. The card stays handy on
+the game card as **Setting up Dolphin** (or NetherSX2, DuckStation, Azahar). ARMSX2 needs no card: it hides its touch
+buttons by itself while your pad is there.
+
+**Landscape by itself:** with the [pause menu in other emulators](#pause-menu-in-other-emulators) on, pocket-ui also keeps
+NetherSX2, ARMSX2 and DuckStation in landscape while your game plays (either way up), even when the app would follow the
+way the screen is held. Azahar keeps its own choice (some like the 3DS screens stacked), so set it on its card. On a
+square screen the app follows the system's turn, as pocket-ui does, and the lock screen is never turned.
 
 **Leaving a game:** close via each app's own menu to return straight to pocket-ui: ARMSX2 Back → **Close**, Dolphin
 Back → **Exit Emulation**, hakuX Back → **Exit**, Azahar Back → side menu → **Close Game → OK** (Azahar launches in a
@@ -243,7 +254,7 @@ pocket-ui writes down Android's previous values first, so **Off** puts back what
 
 **After a restart:** Android stops Shizuku whenever the handheld restarts (it can start by itself on a rooted device). Your grant and switches keep working. Start Shizuku again when you want to take the grant back or send the whole system log: Wireless debugging on, **A** on **Shizuku** (**Open Shizuku**), **Start**. You do not pair again. From Android 13, Shizuku 13.6.0 and newer can also start by itself after a restart when the handheld is on a trusted Wi-Fi (see Shizuku's own settings).
 
-Shizuku also lets pocket-ui add the whole Android system log to a [problem report](#report-a-problem) (Mobile view: Settings → **Report a problem**), which helps a lot when another emulator app misbehaves.
+Shizuku also lets pocket-ui add the whole Android system log to a [problem report](#report-a-problem) (Handheld view: Settings → Help & tools → **Report a problem**; Mobile view: Settings → **Report a problem**), which helps a lot when another emulator app misbehaves.
 
 ### Level 4: Root
 
@@ -261,7 +272,7 @@ On Android 13 and newer the switch can be greyed out for an app installed outsid
 
 Some handhelds (for example Retroid's Android 13) have no **⋮** menu there, so **Allow restricted settings** is missing. This line does the same, from a computer as `adb shell appops set xyz.pocketui.app ACCESS_RESTRICTED_SETTINGS allow`, or without `adb shell` in a Shizuku or root shell. Then turn the service on. An update of pocket-ui through its own update can grey the switch out again; the same line helps then too.
 
-Start a game from the shelf in ARMSX2, Dolphin, Azahar, PPSSPP, DuckStation, hakuX or RetroArch, then press **HOME** or **SELECT + START**: pocket-ui's pause menu opens over it with **Continue**, **Back to the shelf** (the game keeps running behind it; in Dolphin, Play on the same game brings it back where you left it) and **Emulator's own menu** (where you save and quit; pocket-ui sends Android's Back a moment after its menu closes, so if another window comes in front in that very moment, Back goes there). Games not started by pocket-ui are left alone.
+Start a game from the shelf in ARMSX2, NetherSX2, Dolphin, Azahar, PPSSPP, DuckStation, hakuX or RetroArch, then press **HOME** or **SELECT + START**: pocket-ui's pause menu opens over it with **Continue**, **Back to the shelf** (the game keeps running behind it; in Dolphin, Play on the same game brings it back where you left it) and **Emulator's own menu** (where you save and quit; pocket-ui sends Android's Back a moment after its menu closes, so if another window comes in front in that very moment, Back goes there). Games not started by pocket-ui are left alone. While a game you started in NetherSX2, ARMSX2 or DuckStation is in front, the same service also keeps that app in landscape (either way up; a square screen follows the system's turn), so they never come up turned on a handheld whose screen is upright by nature.
 
 **Save and load from the menu** (with Shizuku or root, Android 13 and newer): the menu also has **Save state** and **Load
 state**. pocket-ui presses the emulator's save key (**F2**) or load key (**F4**) for you. RetroArch knows these keys from
@@ -306,15 +317,18 @@ own saved moments and the in-game save is shared; a game that has moments from t
 
 ## Save backup
 
+In the Handheld view it is Settings → System → **Save backup**, with **Export saves** and **Import saves** (Up and Down
+choose, **A** starts, **B** goes back; while Android's file picker is open the page waits for it). In the Mobile view,
 Settings → **Save backup** gives you three ways to protect your progress:
 
 - **Export saves:** packs all in-game saves, save states, slots and thumbnails into a single
   `pocket-ui-saves-<date>.zip` wherever you choose (internal storage, SD card or cloud folder; aborts cleanly if any
   file disappears mid-export).
 - **Import saves:** restores from any pocket-ui backup ZIP. Games without local saves restore straight away; if local
-  saves already exist, you choose **Keep this phone's saves** (fill missing only) or **Use the backup's saves**
-  (overwrite). Nothing is overwritten without asking.
-- **Saved copies:** shows live status of automatic folder backups (On, Off, Folder missing) and triggers an immediate
+  saves already exist, you choose **Keep this phone's saves** (**Keep the saves here** in the Handheld view; fill
+  missing only) or **Use the backup's saves** (overwrite). Nothing is overwritten without asking.
+  A backup that was cut off while it was written (for example the app was closed during the export) is not used at all.
+- **Saved copies** (Mobile view): shows live status of automatic folder backups (On, Off, Folder missing) and triggers an immediate
   sync on A (or reopens folder permissions if Off/missing).
 
 Reinstalling or moving phones? Pick the same ROM folder and import, and games reconnect by console and filename (games not on
@@ -331,11 +345,13 @@ Reinstall pocket-ui, point it at the same ROM folder, and missing saves restore 
 device are never overwritten blindly: identical files skip, newer saves win over older copies, and conflicts are flagged
 without losing either version, and failed reads never touch your phone's save. Requires write permission to your ROM
 folder (grant when picking the folder; if denied or missing, **Saved copies** reads **Off** or **Folder missing**).
+A game's saves are never brought back while that game plays: starting a game whose saves are just coming back waits
+a moment for them, and a game you are playing gets its copy checked again after you quit it.
 Don't manually rename files inside `pocket-ui saves`.
 
 ## Help
 
-Settings → **Help** offers quick built-in answers on picking folders, extra systems, pause menu, saves, **Plays with**,
+Settings → **Help** offers quick built-in answers on picking folders, pause menu, saves, **Plays with**,
 exiting external emulators and reporting bugs (A opens a topic, B returns).
 
 ## RetroAchievements
@@ -357,7 +373,8 @@ handle their own).
 
 ## Report a problem
 
-Settings → **Report a problem** builds one clean diagnostic text (app version/build, Android device/display/controllers
+Settings → **Report a problem** (in the Handheld view: Settings → Help & tools → **Report a problem**, or hold **SELECT + START** on the shelf for one second, which also offers **Restart pocket-ui**) builds one clean
+diagnostic text (app version/build, Android device/display/controllers
 by USB ID, look/language, per-system game counts and cores, last audio stats and log tail, capped at 60,000 chars) with
 **Share the report**, **Copy the report** (for GitHub Issues or email to robby@robbyczesany.com) and **Back**. Nothing
 is uploaded automatically, and private details (IPs, emails, passwords, tokens, folder paths, phone/controller names and
@@ -413,5 +430,6 @@ only, Android asks permission to install updates from pocket-ui, then asks to co
 once done; games, folder permissions, settings and saves stay untouched. *(Never uninstall to update; if you ever do
 uninstall, tick Android's **Keep app data** or back up saves first.)*
 
-In Handheld view, idle daily Wi-Fi checks show a one-time shelf card when a new release drops (**A** installs, **B**
-dismisses; turning off auto-check in Mobile view disables both).
+In Handheld view, idle daily Wi-Fi checks show a one-time shelf card when a new release drops. It takes no button
+from the shelf: **A** and **B** do what they always do and close the card, and Settings → System → **Updates** installs
+it when you're ready (turning off auto-check in Mobile view disables both).

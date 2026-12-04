@@ -71,8 +71,6 @@ How fast it breathes, fades, pulses or cycles.	呼吸、フェード、点滅、
 Not saved.	保存されませんでした。
 The emulator choice couldn't be saved on the card. Nothing was changed.	エミュレーターの選択をカードに保存できませんでした。変更は行っていません。
 Wireless pads and headphones. Connected headphones take all audio and hand it back to the speaker on disconnect.	ワイヤレスコントローラーやヘッドホン。ヘッドホン接続中はすべての音声が出力され、切断するとスピーカーに戻ります。
-Restart pocket-ui?	pocket-ui を再起動しますか？
-Restarts pocket-ui in seconds. Your games, saves and settings stay untouched.	数秒で pocket-ui を再起動します。ゲーム、セーブ、設定はそのまま残ります。
 User	ユーザー
 (unchanged)	（変更なし）
 CPU speed limits for games and menus.	ゲームやメニューでの CPU 速度上限を設定します。

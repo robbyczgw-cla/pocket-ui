@@ -1757,7 +1757,8 @@ pub mod linux {
     pub fn lid_level_now() -> Option<bool> {
         let mut nodes: Vec<_> = std::fs::read_dir("/sys/class/input").ok()?.flatten().map(|e| e.file_name().to_string_lossy().into_owned())
             .filter(|n| n.starts_with("event")).collect();
-        nodes.sort();
+        // In number order (event2 before event10), as the early picture's program searches: both pick the same node.
+        nodes.sort_by_key(|n| (n["event".len()..].parse::<u32>().unwrap_or(u32::MAX), n.clone()));
         nodes.into_iter().find_map(|n| {
             let caps = std::fs::read_to_string(format!("/sys/class/input/{n}/device/capabilities/sw")).ok()?;
             // The lowest word is the last one; SW_LID is bit 0.

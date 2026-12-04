@@ -221,6 +221,75 @@ impl Pads {
     }
 }
 
+/// What a finger's press on the running game does while a gamepad plays (the touch controls hidden).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HiddenTouch {
+    /// On the DS's touch screen: the stylus, straight to the core.
+    Stylus,
+    /// The second tap of a double tap: the touch controls come back.
+    Reveal,
+    /// Nothing: the pad's held buttons stay held, the picture stays as it is.
+    Nothing,
+}
+
+/// The touch controls come back only on purpose while a gamepad plays: a double tap (two presses within `DOUBLE_TAP`, no
+/// further apart than `DOUBLE_TAP_REACH`, each with no other finger on the screen). A single stray touch on a handheld with
+/// its own buttons (a palm, a thumb resting on the screen's edge, the DS stylus) used to bring them up and let go of every
+/// held button (Neon's Android analysis 02.12.2026). On the DS's touch screen a press is the stylus's and never counts
+/// towards a double tap. Two fingers down together are no double tap: the controls coming up under a finger that is still
+/// down could press a button it never pressed (Sol 03.12.2026).
+#[derive(Clone, Debug, Default)]
+pub struct TouchReveal {
+    last: Option<(std::time::Instant, f32, f32)>,
+    /// The fingers on the screen now (Android's pointer ids), whatever they press: the player tells every press (`down`)
+    /// and every lift (`lift`), with the controls shown, hidden or a menu open.
+    down: Vec<i32>,
+}
+
+pub const DOUBLE_TAP: std::time::Duration = std::time::Duration::from_millis(400);
+/// In the overlay's logical pixels (the player's 1080-line canvas): about a fingertip.
+pub const DOUBLE_TAP_REACH: f32 = 90.0;
+
+impl TouchReveal {
+    /// Finger `id` went down (any press, before `press` decides about it).
+    pub fn down(&mut self, id: i32) {
+        if !self.down.contains(&id) {
+            self.down.push(id);
+        }
+    }
+    /// Finger `id` (already `down`) pressed at (x, y) while a gamepad plays; `on_ds_screen`: the DS's touch screen is under it.
+    pub fn press(&mut self, now: std::time::Instant, id: i32, x: f32, y: f32, on_ds_screen: bool) -> HiddenTouch {
+        self.down(id);
+        let alone = self.down.iter().all(|&d| d == id);
+        if on_ds_screen {
+            self.last = None;
+            return HiddenTouch::Stylus;
+        }
+        if !alone {
+            self.last = None;
+            return HiddenTouch::Nothing;
+        }
+        let second = self.last.take().is_some_and(|(at, lx, ly)| {
+            now.saturating_duration_since(at) <= DOUBLE_TAP && (x - lx).abs().max((y - ly).abs()) <= DOUBLE_TAP_REACH
+        });
+        if second {
+            HiddenTouch::Reveal
+        } else {
+            self.last = Some((now, x, y));
+            HiddenTouch::Nothing
+        }
+    }
+    /// Finger `id` lifted (wherever it went meanwhile).
+    pub fn lift(&mut self, id: i32) {
+        self.down.retain(|&d| d != id);
+    }
+    /// Android cancelled the touches: no finger is down, and what came before is no first tap.
+    pub fn cancel(&mut self) {
+        self.down.clear();
+        self.last = None;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -507,6 +576,120 @@ mod tests {
         assert_eq!(mini.rumble_targets()[0], Target::Motor, "the Mini V2's pad");
         pads.set_multiplayer(false);
         assert_eq!(pads.rumble_targets()[1], Target::None, "one port: only player 1 rumbles");
+    }
+
+    /// A gamepad plays (the touch controls hidden): a single touch does nothing, a double tap brings the controls back, a
+    /// press on the DS's touch screen is the stylus's and never half of a double tap.
+    #[test]
+    fn with_a_gamepad_only_a_double_tap_brings_the_touch_controls_back() {
+        use std::time::{Duration, Instant};
+        let t0 = Instant::now();
+        let at = |ms: u64| t0 + Duration::from_millis(ms);
+        // One finger's tap: down, then up.
+        let tap = |r: &mut TouchReveal, ms: u64, x: f32, y: f32, ds: bool| {
+            let out = r.press(at(ms), 0, x, y, ds);
+            r.lift(0);
+            out
+        };
+        let mut reveal = TouchReveal::default();
+        assert_eq!(tap(&mut reveal, 0, 500.0, 500.0, false), HiddenTouch::Nothing, "a single stray touch");
+        assert_eq!(tap(&mut reveal, 250, 520.0, 490.0, false), HiddenTouch::Reveal, "a double tap");
+        // Too slow, too far apart: two single touches.
+        assert_eq!(tap(&mut reveal, 1000, 500.0, 500.0, false), HiddenTouch::Nothing);
+        assert_eq!(tap(&mut reveal, 1500, 500.0, 500.0, false), HiddenTouch::Nothing, "500 ms later");
+        assert_eq!(tap(&mut reveal, 1600, 900.0, 500.0, false), HiddenTouch::Nothing, "a hand's width away");
+        // A third tap after a reveal starts over.
+        let mut reveal = TouchReveal::default();
+        tap(&mut reveal, 0, 10.0, 10.0, false);
+        assert_eq!(tap(&mut reveal, 100, 10.0, 10.0, false), HiddenTouch::Reveal);
+        assert_eq!(tap(&mut reveal, 200, 10.0, 10.0, false), HiddenTouch::Nothing);
+        // The DS stylus taps away and never reveals, however fast.
+        let mut ds = TouchReveal::default();
+        for i in 0..6 {
+            assert_eq!(tap(&mut ds, i * 80, 700.0, 800.0, true), HiddenTouch::Stylus);
+        }
+        tap(&mut ds, 1000, 700.0, 200.0, false);
+        assert_eq!(tap(&mut ds, 1100, 700.0, 800.0, true), HiddenTouch::Stylus, "a tap off the touch screen then a stylus tap");
+        assert_eq!(tap(&mut ds, 1200, 700.0, 200.0, false), HiddenTouch::Nothing);
+        // Two fingers down together (a palm, a grip) are no double tap, nor is a second finger while the first rests (Sol),
+        // also one that went down while the controls were still shown (`down` without `press`).
+        let mut resting = TouchReveal::default();
+        resting.down(7);
+        assert_eq!(tap(&mut resting, 0, 500.0, 500.0, false), HiddenTouch::Nothing);
+        assert_eq!(tap(&mut resting, 100, 500.0, 500.0, false), HiddenTouch::Nothing, "finger 7 rests on the screen");
+        resting.lift(7);
+        tap(&mut resting, 200, 500.0, 500.0, false);
+        assert_eq!(tap(&mut resting, 300, 500.0, 500.0, false), HiddenTouch::Reveal, "alone again");
+        let mut two = TouchReveal::default();
+        assert_eq!(two.press(at(0), 1, 500.0, 500.0, false), HiddenTouch::Nothing);
+        assert_eq!(two.press(at(100), 2, 510.0, 500.0, false), HiddenTouch::Nothing, "the first finger is still down");
+        two.lift(2);
+        assert_eq!(two.press(at(200), 3, 505.0, 500.0, false), HiddenTouch::Nothing, "finger 1 still rests");
+        two.lift(1);
+        two.lift(3);
+        // A cancelled touch is no first tap.
+        let mut cancelled = TouchReveal::default();
+        cancelled.press(at(0), 1, 500.0, 500.0, false);
+        cancelled.cancel();
+        assert_eq!(tap(&mut cancelled, 100, 500.0, 500.0, false), HiddenTouch::Nothing);
+    }
+
+    /// The player (`android/src/player.rs`) holds to it: with the touch controls hidden a press asks `TouchReveal`, and only
+    /// its Reveal changes the input mode; the DS's stylus is reached without the controls coming up; bringing the touch
+    /// controls back (or Android cancelling the touches) never lets go of the gamepad's held buttons. On 0.8.2 any touch
+    /// called `input_mode(true)`, which cleared `buttons`, `held` and the sticks and swallowed the DS stylus's first tap.
+    #[test]
+    fn a_touch_never_lets_go_of_the_gamepads_held_buttons() {
+        let player = include_str!("../android/src/player.rs");
+        let body = |start: &str| {
+            let at = player.find(start).unwrap_or_else(|| panic!("{start}"));
+            let rest = &player[at..];
+            rest[..rest.find("\n    }\n").expect("its end")].to_string()
+        };
+        let touch = body("    fn touch(&mut self, id: i32, x: f32, y: f32, phase: i32) -> bool {");
+        let hidden = touch.find("if phase == 0 && !self.touch_visible").expect("the hidden-controls branch");
+        let branch = &touch[hidden..];
+        let branch = &branch[..branch.find("\n        }\n").unwrap()];
+        assert!(branch.contains(".touch_reveal.press("), "a press with hidden controls asks TouchReveal:\n{branch}");
+        // Every lift and cancel reaches TouchReveal before anything can return (a swallowed finger's lift too).
+        // Every press, lift and cancel reaches TouchReveal before anything can return (shown controls and menus too).
+        let first_return = touch.find("return").unwrap();
+        for counted in ["self.touch_reveal.down(id)", "self.touch_reveal.lift(id)"] {
+            assert!(touch.find(counted).expect(counted) < first_return, "{counted} before the first return");
+        }
+        assert!(touch[touch.find("if phase == 3 {").unwrap()..].contains("self.touch_reveal.cancel()"));
+        assert_eq!(branch.matches("self.input_mode(true)").count(), 1, "only the Reveal shows the controls:\n{branch}");
+        let reveal = branch.find("HiddenTouch::Reveal").unwrap();
+        assert!(branch[reveal..].find("self.input_mode(true)").unwrap() < branch[reveal..].find("HiddenTouch::Nothing").unwrap(), "inside Reveal's arm");
+        assert!(branch.contains("HiddenTouch::Stylus => {}"), "the DS stylus goes on to the stylus below");
+        assert!(touch[hidden..].find("self.stylus.event(").is_some(), "the stylus comes after the hidden-controls branch");
+        // Hidden controls press nothing, whatever their last paint left in `controls` and `dpad`.
+        assert!(touch.contains("let control_bits = if self.touch_visible { self.bits_at(x, y) } else { 0 };"));
+        // What a touch path clears: the fingers' state, never the pad's.
+        let pad_state = ["self.buttons = 0", "self.stick_buttons = 0", "self.held = Default::default()", "self.pulses = 0"];
+        let release = body("    fn release_touch(&mut self) {");
+        let cancel = &touch[touch.find("if phase == 3 {").unwrap()..];
+        let cancel = &cancel[..cancel.find("return ").unwrap()];
+        for state in pad_state {
+            assert!(!release.contains(state), "release_touch clears {state}");
+            assert!(!cancel.contains(state), "a cancelled touch clears {state}");
+        }
+        let mode = body("    fn input_mode(&mut self, touch: bool) {");
+        let to_pad = &mode[mode.find("if !touch {").expect("pad state cleared only when the pad takes over")..];
+        for state in pad_state {
+            assert!(to_pad.contains(state), "the pad taking over starts from nothing held ({state})");
+            assert_eq!(mode.matches(state).count(), 1, "{state} cleared only when the pad takes over");
+        }
+    }
+
+    /// The player says "a gamepad plays" only for a real one: a virtual device (the system's key injector) would hide the
+    /// touch controls on a phone without buttons.
+    #[test]
+    fn the_player_counts_no_virtual_device_as_a_gamepad() {
+        let java = include_str!("../android/java/xyz/pocketui/app/PlayerActivity.java");
+        let has = &java[java.find("public String hasGamepad(){").expect("hasGamepad")..];
+        let has = &has[..has.find("return \"false\";").unwrap()];
+        assert!(has.contains("device.isVirtual()"), "hasGamepad skips virtual devices:\n{has}");
     }
 
     /// The player sends the rumble the Linux way (`rumble::environment` for the cores, the strength from Rumble's row, the

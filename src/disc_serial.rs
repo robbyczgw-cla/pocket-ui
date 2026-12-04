@@ -51,16 +51,141 @@ pub fn dat_url(dat: &str) -> String {
     format!("{SOURCE}/{}.dat", crate::covers::percent_encode(dat))
 }
 
+/// How a system's discs say their serial.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Family {
+    /// PlayStation 1 and 2: `SYSTEM.CNF`'s boot line (a `.pbp`: its `DISC_ID`).
+    PlayStation,
+    /// PSP: `UMD_DATA.BIN` in the root ("ULUS-10041|…"), a `.pbp`'s `DISC_ID`.
+    Psp,
+    /// Sega Saturn: the product number at 0x20 of sector 0 ("SEGA SEGASATURN ").
+    Saturn,
+    /// Sega CD / Mega-CD: the product code at 0x183 of sector 0 ("SEGADISCSYSTEM  ", "GM T-93175 -00").
+    SegaCd,
+    /// Dreamcast: the product number at 0x40 of `IP.BIN`, sector 0 of track 3 ("SEGA SEGAKATANA ").
+    Dreamcast,
+    /// GameCube and Wii: the disc's six-letter id at 0 ("GALE01"), checked by the disc's magic word.
+    Nintendo,
+}
+
+/// The family of a system whose discs this reader reads a serial off; None for one it doesn't (PC Engine CD, Neo Geo
+/// CD, 3DO: no serial on the disc; such games are looked up by their name).
+pub fn family(system: &str) -> Option<Family> {
+    Some(match system {
+        "psx" | "ps1" | "playstation" | "ps2" => Family::PlayStation,
+        "psp" => Family::Psp,
+        "saturn" => Family::Saturn,
+        "segacd" | "megacd" | "megacdjp" => Family::SegaCd,
+        "dreamcast" => Family::Dreamcast,
+        "gamecube" | "gc" | "wii" => Family::Nintendo,
+        _ => return None,
+    })
+}
+
+/// A product code off a Sega or Nintendo disc: uppercase letters, digits and dashes, 4 to 16 of them, with a digit.
+fn product_code(raw: &[u8]) -> Option<String> {
+    let text: String = String::from_utf8_lossy(raw).trim_matches(|c: char| c == '\0' || c.is_whitespace()).to_ascii_uppercase();
+    let code: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+    let fine = (4..=16).contains(&code.len()) && code.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') && code.chars().any(|c| c.is_ascii_digit());
+    fine.then_some(code)
+}
+
+/// The serial as ScreenScraper's `serialnum` is sent: a PlayStation or PSP serial with its dash back ("SLUS20946" →
+/// "SLUS-20946", the way Redump and the boxes write it); the Sega and Nintendo codes as the disc has them.
+pub fn api_serial(system: &str, serial: &str) -> String {
+    match family(system) {
+        Some(Family::PlayStation | Family::Psp) => {
+            let letters = serial.bytes().take_while(u8::is_ascii_alphabetic).count();
+            if letters > 0 && letters < serial.len() {
+                format!("{}-{}", &serial[..letters], &serial[letters..])
+            } else {
+                serial.to_string()
+            }
+        }
+        _ => serial.to_string(),
+    }
+}
+
+/// Sector 0's user data of a Sega disc's data track: by its ISO 9660 layout, or (no file system at sector 16, as on
+/// some Sega CD and Dreamcast discs) by the magic words at the start of each layout's first sector.
+fn sega_header(f: &mut (impl Read + Seek), magics: &[&[u8]]) -> io::Result<Option<Vec<u8>>> {
+    let layouts: Vec<Layout> = match Layout::detect(f)? {
+        Some(l) => vec![l],
+        None => Layout::ALL.to_vec(),
+    };
+    for l in layouts {
+        let s0 = l.read(f, 0, SECTOR_DATA)?;
+        if magics.iter().any(|m| s0.starts_with(m)) {
+            return Ok(Some(s0));
+        }
+    }
+    Ok(None)
+}
+
+/// The serial a family's disc says, from what [`crate::disc_image::open`] opened.
+fn serial_in(family: Family, opened: crate::disc_image::Opened) -> io::Result<Option<String>> {
+    use crate::disc_image::Opened;
+    Ok(match (family, opened) {
+        (Family::PlayStation, Opened::Track(mut f)) => serial_on(&mut f)?,
+        (Family::PlayStation | Family::Psp, Opened::Sfo(sfo)) => crate::disc_image::sfo_value(&sfo, "DISC_ID").as_deref().and_then(normalize),
+        (Family::Psp, Opened::Track(mut f)) => {
+            let Some(layout) = Layout::detect(&mut f)? else { return Ok(None) };
+            let umd = root_file(&mut f, layout, b"UMD_DATA.BIN", 256)?.unwrap_or_default();
+            let text = String::from_utf8_lossy(&umd);
+            text.split('|').next().and_then(normalize)
+        }
+        (Family::Saturn, Opened::Track(mut f)) => sega_header(&mut f, &[b"SEGA SEGASATURN".as_slice()])?.and_then(|h| product_code(&h[0x20..0x2A])),
+        (Family::Dreamcast, Opened::Track(mut f)) => sega_header(&mut f, &[b"SEGA SEGAKATANA".as_slice()])?.and_then(|h| product_code(&h[0x40..0x4A])),
+        (Family::SegaCd, Opened::Track(mut f)) => sega_header(&mut f, &[b"SEGADISCSYSTEM".as_slice(), b"SEGABOOTDISC", b"SEGADISC", b"SEGADATADISC"])?
+            // "GM T-93175 -00": the code after the kind ("GM", "AI"), without its version.
+            .and_then(|h| product_code(h[0x183..0x18E].split(|b| *b == b' ').next().unwrap_or_default())),
+        (Family::Nintendo, Opened::Header(h)) => nintendo_id(&h),
+        (Family::Nintendo, Opened::Track(mut f)) => {
+            let mut h = [0u8; 0x80];
+            let n = read_at(&mut f, 0, &mut h)?;
+            nintendo_id(&h[..n])
+        }
+        _ => None,
+    })
+}
+
+/// A GameCube or Wii disc's id ("GALE01"), when the disc's magic word is where it belongs.
+fn nintendo_id(h: &[u8]) -> Option<String> {
+    let magic = |at: usize, word: u32| h.get(at..at + 4) == Some(word.to_be_bytes().as_slice());
+    if !(magic(0x1C, 0xC233_9F3D) || magic(0x18, 0x5D1C_9EA3)) {
+        return None;
+    }
+    let id = h.get(..6)?;
+    id.iter().all(u8::is_ascii_alphanumeric).then(|| String::from_utf8_lossy(id).to_ascii_uppercase())
+}
+
+/// The serial of a game file of `system`: its sheets followed, its image opened, its header read. `Ok(None)`: a system
+/// or format this reader doesn't read, or a disc without a serial; an error: a file that could not be read now.
+pub fn serial_for(system: &str, rom: &Path, stop: &impl Fn() -> bool) -> io::Result<Option<String>> {
+    let Some(family) = family(system) else { return Ok(None) };
+    let Some(source) = crate::disc_image::source_of(rom, family == Family::Dreamcast, stop) else { return Ok(None) };
+    serial_from(family, rom, &source, stop)
+}
+
+fn serial_from(family: Family, rom: &Path, source: &crate::disc_image::Source, stop: &impl Fn() -> bool) -> io::Result<Option<String>> {
+    let opened = match crate::disc_image::open(source, family == Family::Dreamcast, stop) {
+        Ok(o) => o,
+        // The sheet is there but its track file is not (yet): not this game's serial, no error either.
+        Err(e) if e.kind() == io::ErrorKind::NotFound && source.path != rom => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    match opened {
+        Some(o) => serial_in(family, o).or_else(|e| if e.kind() == io::ErrorKind::Unsupported { Ok(None) } else { Err(e) }),
+        None => Ok(None),
+    }
+}
+
 /// The 2048 bytes of a sector that hold the file system.
 const SECTOR_DATA: usize = 2048;
 /// The root directory is read up to here (a real one is a few sectors; a thousand games fit).
 const DIR_MAX: usize = 64 << 10;
 /// SYSTEM.CNF is a few hundred bytes; this is the most that is read of it.
 const CNF_MAX: usize = 8 << 10;
-/// A `.cue` or `.m3u` is a few hundred bytes; one bigger than this is not a sheet.
-const SHEET_MAX_BYTES: u64 = 1 << 20;
-/// How many sheets deep an `.m3u` → `.cue` → `.bin` chain is followed.
-const SHEETS_MAX: u8 = 3;
 
 // ---- reading the serial off a disc image -------------------------------------------------------------------------
 
@@ -72,18 +197,22 @@ struct Layout {
 }
 
 impl Layout {
+    /// A plain ISO (2048-byte sectors), a PlayStation MODE2/2352 dump, MODE1/2352 (Sega), and MODE2/2336 (a `.cue`'s
+    /// `MODE2/2336` track: the 2048 bytes after an 8-byte subheader).
+    const ALL: [Layout; 4] = [Layout { sector: 2048, data: 0 }, Layout { sector: 2352, data: 24 }, Layout { sector: 2352, data: 16 }, Layout { sector: 2336, data: 8 }];
+
     /// The layout of the image, told by where the file system's first volume descriptor stands (`CD001` at sector
     /// 16); None for a file that is no ISO 9660 image at all.
     fn detect(f: &mut (impl Read + Seek)) -> io::Result<Option<Layout>> {
-        // Enough for sector 16 in every layout, with its descriptor a whole sector in.
-        let mut buf = vec![0u8; 17 * 2352 + 64];
-        let n = read_at(f, 0, &mut buf)?;
-        let buf = &buf[..n];
-        // A plain ISO (2048-byte sectors), a PlayStation MODE2/2352 dump, and MODE1/2352 for completeness.
-        for layout in [Layout { sector: 2048, data: 0 }, Layout { sector: 2352, data: 24 }, Layout { sector: 2352, data: 16 }] {
-            let at = (16 * layout.sector + layout.data + 1) as usize;
-            if buf.get(at..at + 5) == Some(b"CD001".as_slice()) {
-                return Ok(Some(layout));
+        // Only the five bytes where each layout has its "CD001", never the disc's empty start: a CHD may keep those zeros
+        // in a codec this reader doesn't have (chdman packs an all-zero hunk with FLAC, chdman 0.264).
+        for layout in Layout::ALL {
+            let mut magic = [0u8; 5];
+            match read_at(f, 16 * layout.sector + layout.data + 1, &mut magic) {
+                Ok(5) if &magic == b"CD001" => return Ok(Some(layout)),
+                Ok(_) => {}
+                Err(e) if e.kind() == io::ErrorKind::Unsupported => {}
+                Err(e) => return Err(e),
             }
         }
         Ok(None)
@@ -134,6 +263,16 @@ fn boot_text(f: &mut (impl Read + Seek), l: Layout) -> io::Result<(String, Strin
         return Ok((String::new(), String::new()));
     }
     let volume = String::from_utf8_lossy(&pvd[40..72]).trim().to_string();
+    let text = root_file(f, l, b"SYSTEM.CNF", CNF_MAX)?.map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
+    Ok((text, volume))
+}
+
+/// A file in the image's root directory, at most `max` bytes of it; None when the image has none of that name.
+fn root_file(f: &mut (impl Read + Seek), l: Layout, wanted: &[u8], max: usize) -> io::Result<Option<Vec<u8>>> {
+    let pvd = l.read(f, 16, SECTOR_DATA)?;
+    if pvd.len() < SECTOR_DATA || pvd[0] != 1 || &pvd[1..6] != b"CD001" {
+        return Ok(None);
+    }
     // The root directory's record: its extent and how long it is.
     let (extent, size) = (le32(&pvd[156 + 2..]), le32(&pvd[156 + 10..]) as usize);
     let dir = l.read(f, extent, size.min(DIR_MAX))?;
@@ -147,19 +286,18 @@ fn boot_text(f: &mut (impl Read + Seek), l: Layout) -> io::Result<(String, Strin
             continue;
         }
         if let Some(rec) = dir.get(at..at + len) {
-            let name = rec.get(33..33 + rec[32] as usize).unwrap_or_default();
-            if rec[25] & 0x02 == 0 && name_is(name, b"SYSTEM.CNF") {
+            let name = rec.get(33..33 + rec.get(32).copied().unwrap_or(0) as usize).unwrap_or_default();
+            if rec.len() > 25 && rec[25] & 0x02 == 0 && name_is(name, wanted) {
                 found = Some((le32(&rec[2..]), le32(&rec[10..]) as usize));
                 break;
             }
         }
         at += len;
     }
-    let text = match found {
-        Some((extent, size)) => String::from_utf8_lossy(&l.read(f, extent, size.min(CNF_MAX))?).into_owned(),
-        None => String::new(),
-    };
-    Ok((text, volume))
+    match found {
+        Some((extent, size)) => Ok(Some(l.read(f, extent, size.min(max))?)),
+        None => Ok(None),
+    }
 }
 
 /// Whether an ISO 9660 file identifier names `wanted` ("SYSTEM.CNF;1" is "SYSTEM.CNF", ignoring case).
@@ -176,47 +314,12 @@ fn serial_on(f: &mut (impl Read + Seek)) -> io::Result<Option<String>> {
     Ok(parse_cnf(&cnf).or_else(|| normalize(&volume)))
 }
 
-/// The file the serial is read from: an image itself, or the first file of its `.cue`/`.m3u` (None for what this
-/// reader does not open: a CHD, a CSO, a PBP).
-fn image_of(rom: &Path, depth: u8, stop: &impl Fn() -> bool) -> Option<PathBuf> {
-    let ext = rom.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).unwrap_or_default();
-    match ext.as_str() {
-        "iso" | "bin" | "img" => Some(rom.to_path_buf()),
-        "cue" | "m3u" if depth < SHEETS_MAX => {
-            let f = crate::background_io::open_until(rom, stop).ok()?;
-            let meta = f.metadata().ok()?;
-            if meta.len() > SHEET_MAX_BYTES {
-                return None;
-            }
-            let mut bytes = Vec::new();
-            f.take(SHEET_MAX_BYTES + 1).read_to_end(&mut bytes).ok()?;
-            if bytes.len() as u64 > SHEET_MAX_BYTES { return None; }
-            let text = String::from_utf8_lossy(&bytes);
-            let first = crate::library::sheet_references(&ext, &text).into_iter().next()?;
-            let next = rom.parent().unwrap_or(Path::new(".")).join(first.replace('\\', "/"));
-            image_of(&next, depth + 1, stop)
-        }
-        _ => None,
-    }
-}
-
-/// The serial of the disc image at `rom` as the lists write it without dashes and dots ("SLES55673"), read with a
-/// few sector reads. None for an image this reader does not open (`.chd`, `.cso`, `.pbp`), for a disc without a
-/// serial, and for a file that is no ISO 9660 image — those keep their file name. An error is a file that could not
-/// be read (tried again next time).
+/// The serial of the PlayStation disc image at `rom` as the lists write it without dashes and dots ("SLES55673"),
+/// read with a few sector reads ([`serial_for`] for any system). None for a disc without a serial, for a format this
+/// reader does not open (a `.zso`, a CHD in zstd) and for a file that is no disc image: those keep their file name.
+/// An error is a file that could not be read (tried again next time).
 pub fn serial_of(rom: &Path) -> io::Result<Option<String>> {
-    let Some(image) = image_of(rom, 0, &|| false) else { return Ok(None) };
-    serial_at(rom, &image, || false)
-}
-
-fn serial_at(rom: &Path, image: &Path, stop: impl Fn() -> bool) -> io::Result<Option<String>> {
-    let mut f = match crate::background_io::open_until(image, stop) {
-        Ok(f) => f,
-        // The sheet is there but its track file is not (yet): not this game's serial, no error either.
-        Err(e) if e.kind() == io::ErrorKind::NotFound && image != rom => return Ok(None),
-        Err(e) => return Err(e),
-    };
-    serial_on(&mut f)
+    serial_for("psx", rom, &|| false)
 }
 
 /// The serial in a `SYSTEM.CNF`: its `BOOT` (PlayStation 1) or `BOOT2` (PlayStation 2) line,
@@ -405,6 +508,18 @@ impl Cache {
         self.files.get(rom).filter(|k| (k.size, k.mtime) == at).map(|k| k.serial.as_deref())
     }
 
+    /// The serial kept for `rom` while `image`, the data file it was read from, is as it was then: `Some(None)` for a
+    /// disc read without one, None when the cache has no valid line.
+    pub fn serial(&self, rom: &Path, image: &Path) -> Option<Option<String>> {
+        let at = stamp(image).ok()?;
+        self.valid(rom, at).map(|s| s.map(str::to_string))
+    }
+
+    /// Whether a serial was read off `rom` (the line not checked against the file: for the look-up's order only).
+    pub fn has_serial(&self, rom: &Path) -> bool {
+        self.files.get(rom).is_some_and(|k| k.serial.is_some())
+    }
+
     pub fn len(&self) -> usize {
         self.files.len()
     }
@@ -492,7 +607,8 @@ pub fn run_until(
     stop: impl Fn() -> bool,
 ) -> Named {
     let stop = || stop() || crate::background_io::check().is_err();
-    let wanted: Vec<&(String, PathBuf)> = games.iter().filter(|(sys, _)| dat(sys).is_some()).collect();
+    // Every disc a serial is read off: the PlayStation's named by their list here, the rest for ScreenScraper.
+    let wanted: Vec<&(String, PathBuf)> = games.iter().filter(|(sys, _)| family(sys).is_some()).collect();
     let mut out = Named::default();
     if wanted.is_empty() {
         return out;
@@ -508,14 +624,15 @@ pub fn run_until(
             out.stopped = true;
             break;
         }
-        // The image the serial comes from (the track a `.cue` or `.m3u` names), so a changed track is read again.
-        let Some(image) = image_of(rom, 0, &stop) else { continue };
-        let Ok(at) = stamp(&image) else { continue };
+        // The image the serial comes from (the track a `.cue`, `.gdi` or `.m3u` names), so a changed track is read again.
+        let Some(fam) = family(sys) else { continue };
+        let Some(source) = crate::disc_image::source_of(rom, fam == Family::Dreamcast, &stop) else { continue };
+        let Ok(at) = stamp(&source.path) else { continue };
         if cache.valid(rom, at).is_some() {
             continue;
         }
         // An image that can't be read now (card busy, removed) is tried again next time.
-        let serial = serial_at(rom, &image, &stop);
+        let serial = serial_from(fam, rom, &source, &stop);
         if stop() {
             out.stopped = true;
             break;
@@ -616,7 +733,14 @@ fn record(name: &[u8], extent: u32, size: u32, dir: bool) -> Vec<u8> {
 /// sector 20 SYSTEM.CNF.
 #[cfg(test)]
 fn iso_sectors(cnf: &str) -> Vec<Vec<u8>> {
-    let mut sectors = vec![vec![0u8; SECTOR_DATA]; 21];
+    iso_with(&[("SYSTEM.CNF", cnf.as_bytes())])
+}
+
+/// An ISO 9660 image of these files in its root, as 2048-byte sectors: sector 16 the volume descriptor, sector 18 the
+/// root directory, the files from sector 20 on.
+#[cfg(test)]
+pub(crate) fn iso_with(files: &[(&str, &[u8])]) -> Vec<Vec<u8>> {
+    let mut sectors = vec![vec![0u8; SECTOR_DATA]; 20];
     let pvd = &mut sectors[16];
     pvd[0] = 1;
     pvd[1..6].copy_from_slice(b"CD001");
@@ -624,35 +748,54 @@ fn iso_sectors(cnf: &str) -> Vec<Vec<u8>> {
     pvd[40..40 + 11].copy_from_slice(b"PLAYSTATION");
     let root = record(&[0], 18, SECTOR_DATA as u32, true);
     pvd[156..156 + root.len()].copy_from_slice(&root);
+    let mut records = vec![record(&[0], 18, SECTOR_DATA as u32, true), record(&[1], 18, SECTOR_DATA as u32, true)];
+    for (name, content) in files {
+        let at = sectors.len();
+        records.push(record(format!("{name};1").as_bytes(), at as u32, content.len() as u32, false));
+        for chunk in content.chunks(SECTOR_DATA).chain(content.is_empty().then_some(&[][..])) {
+            let mut sector = vec![0u8; SECTOR_DATA];
+            sector[..chunk.len()].copy_from_slice(chunk);
+            sectors.push(sector);
+        }
+    }
     let mut at = 0;
-    for r in [record(&[0], 18, SECTOR_DATA as u32, true), record(&[1], 18, SECTOR_DATA as u32, true), record(b"SYSTEM.CNF;1", 20, cnf.len() as u32, false)] {
+    for r in records {
         sectors[18][at..at + r.len()].copy_from_slice(&r);
         at += r.len();
     }
-    sectors[20][..cnf.len()].copy_from_slice(cnf.as_bytes());
     sectors
+}
+
+/// 2048-byte sectors as an image: plain, or raw (`sector_size` 2352 or 2336) with the data at `data` (24: MODE2/2352,
+/// a PlayStation dump; 16: MODE1/2352; 8: MODE2/2336), each raw sector with its sync and mode.
+#[cfg(test)]
+pub(crate) fn raw_image(sectors: &[Vec<u8>], sector_size: usize, data: usize) -> Vec<u8> {
+    let mut out = Vec::new();
+    for sector in sectors {
+        if sector_size == SECTOR_DATA {
+            out.extend_from_slice(sector);
+            continue;
+        }
+        let mut raw = vec![0u8; sector_size];
+        if sector_size == 2352 {
+            raw[1..11].fill(0xFF);
+            raw[15] = if data == 16 { 1 } else { 2 };
+        }
+        // A MODE2 sector's subheader (form 1, data).
+        if data == 24 || data == 8 {
+            raw[data - 8..data - 4].copy_from_slice(&[0, 0, 8, 0]);
+        }
+        raw[data..data + SECTOR_DATA].copy_from_slice(sector);
+        out.extend_from_slice(&raw);
+    }
+    out
 }
 
 /// The sectors as a plain ISO, and as a PlayStation MODE2/2352 dump (12-byte sync, 3-byte address, 1 byte mode,
 /// 8 bytes of subheader, 2048 bytes of data, 276 bytes of error correction and spare).
 #[cfg(test)]
 pub(crate) fn test_image(cnf: &str, sector_size: usize) -> Vec<u8> {
-    let mut out = Vec::new();
-    for sector in iso_sectors(cnf) {
-        if sector_size == SECTOR_DATA {
-            out.extend_from_slice(&sector);
-            continue;
-        }
-        let mut raw = vec![0u8; sector_size];
-        raw[0] = 0;
-        raw[1..11].fill(0xFF);
-        raw[11] = 0;
-        raw[15] = 2;
-        raw[16..20].copy_from_slice(&[0, 0, 8, 0]);
-        raw[24..24 + SECTOR_DATA].copy_from_slice(&sector);
-        out.extend_from_slice(&raw);
-    }
-    out
+    raw_image(&iso_sectors(cnf), sector_size, 24)
 }
 
 #[cfg(test)]
@@ -966,5 +1109,226 @@ game (
         write(&missing, b"Other\nSLES_556.73.Something\n");
         run_until(&d, &[("psx".to_string(), rom.clone())], &|_| Some(PS1_DAT.into()), true, || false);
         assert_eq!(std::fs::read_to_string(&missing).unwrap(), "Other\n");
+    }
+
+    // ---- every disc system's serial, in every format ------------------------------------------------------------
+
+    /// Sector 0 of a Sega disc: its magic, the serial at `at`, and an ISO 9660 file system after it or not.
+    fn sega(magic: &[u8], at: usize, serial: &[u8], with_fs: bool) -> Vec<Vec<u8>> {
+        let mut sectors = if with_fs { iso_with(&[]) } else { vec![vec![0u8; SECTOR_DATA]; 20] };
+        sectors[0][..magic.len()].copy_from_slice(magic);
+        sectors[0][at..at + serial.len()].copy_from_slice(serial);
+        sectors
+    }
+
+    fn saturn() -> Vec<Vec<u8>> {
+        sega(b"SEGA SEGASATURN ", 0x20, b"MK-81009  ", true)
+    }
+
+    fn dreamcast() -> Vec<Vec<u8>> {
+        sega(b"SEGA SEGAKATANA ", 0x40, b"T-8101N   ", false)
+    }
+
+    fn segacd() -> Vec<Vec<u8>> {
+        sega(b"SEGADISCSYSTEM  ", 0x180, b"GM T-93175 -00", true)
+    }
+
+    /// A GameCube or Wii disc's first bytes.
+    fn nintendo(id: &[u8; 6], wii: bool) -> Vec<u8> {
+        let mut h = vec![0u8; 0x440];
+        h[..6].copy_from_slice(id);
+        if wii {
+            h[0x18..0x1C].copy_from_slice(&0x5D1C_9EA3u32.to_be_bytes());
+        } else {
+            h[0x1C..0x20].copy_from_slice(&0xC233_9F3Du32.to_be_bytes());
+        }
+        h[0x20..0x30].copy_from_slice(b"Some Disc Title\0");
+        h
+    }
+
+    fn serial(system: &str, path: &Path) -> Option<String> {
+        serial_for(system, path, &|| false).unwrap()
+    }
+
+    #[test]
+    fn sega_discs_give_their_product_number_as_iso_raw_bin_cue_and_chd() {
+        let d = dir("sega");
+        for (system, sectors, want) in [("saturn", saturn(), "MK-81009"), ("segacd", segacd(), "T-93175"), ("dreamcast", dreamcast(), "T-8101N")] {
+            let iso = d.join(format!("roms/{system}/Game.iso"));
+            write(&iso, &raw_image(&sectors, 2048, 0));
+            assert_eq!(serial(system, &iso).as_deref(), Some(want), "{system} iso");
+            let bin = d.join(format!("roms/{system}/Game.bin"));
+            write(&bin, &raw_image(&sectors, 2352, 16));
+            assert_eq!(serial(system, &bin).as_deref(), Some(want), "{system} bin");
+            // A cue whose first track is audio and the data comes after it in the same file.
+            let mut both = vec![0x33u8; 2352 * 150];
+            both.extend_from_slice(&raw_image(&sectors, 2352, 16));
+            write(&d.join(format!("roms/{system}/Both.bin")), &both);
+            let cue = d.join(format!("roms/{system}/Both.cue"));
+            write(&cue, b"FILE \"Both.bin\" BINARY\n  TRACK 01 AUDIO\n    INDEX 01 00:00:00\n  TRACK 02 MODE1/2352\n    INDEX 01 00:02:00\n");
+            assert_eq!(serial(system, &cue).as_deref(), Some(want), "{system} cue past an audio track");
+            let raw: Vec<Vec<u8>> = raw_image(&sectors, 2352, 16).chunks(2352).map(<[u8]>::to_vec).collect();
+            for packing in [crate::chd::Packing::Deflate, crate::chd::Packing::Lzma] {
+                let chd = d.join(format!("roms/{system}/Game {packing:?}.chd"));
+                write(&chd, &crate::chd::test_image(&[("MODE1_RAW", raw.clone())], packing, false));
+                assert_eq!(serial(system, &chd).as_deref(), Some(want), "{system} chd {packing:?}");
+            }
+            // Another system's disc says nothing here.
+            let other = if system == "saturn" { "dreamcast" } else { "saturn" };
+            assert_eq!(serial(other, &iso), None, "{system} disc read as {other}");
+        }
+    }
+
+    #[test]
+    fn a_dreamcast_is_read_on_its_third_track_from_a_gdi_and_a_gd_rom_chd() {
+        let d = dir("dreamcast");
+        let ip: Vec<u8> = raw_image(&dreamcast(), 2352, 16);
+        write(&d.join("roms/dreamcast/Game/track01.bin"), &raw_image(&saturn(), 2352, 16));
+        write(&d.join("roms/dreamcast/Game/track02.raw"), &[0u8; 2352 * 4]);
+        write(&d.join("roms/dreamcast/Game/track03.bin"), &ip);
+        let gdi = d.join("roms/dreamcast/Game/Game.gdi");
+        write(&gdi, b"3\n1 0 4 2352 track01.bin 0\n2 450 0 2352 track02.raw 0\n3 45000 4 2352 track03.bin 0\n");
+        assert_eq!(serial("dreamcast", &gdi).as_deref(), Some("T-8101N"));
+        let frames = |b: &[u8]| b.chunks(2352).map(<[u8]>::to_vec).collect::<Vec<_>>();
+        let tracks = [("MODE1_RAW", frames(&raw_image(&iso_with(&[]), 2352, 16))), ("AUDIO", vec![vec![0u8; 2352]; 3]), ("MODE1_RAW", frames(&ip))];
+        let chd = d.join("roms/dreamcast/Game.chd");
+        write(&chd, &crate::chd::test_image(&tracks, crate::chd::Packing::Lzma, false));
+        assert_eq!(serial("dreamcast", &chd).as_deref(), Some("T-8101N"));
+    }
+
+    #[test]
+    fn gamecube_and_wii_discs_give_their_id_in_every_container() {
+        let d = dir("nintendo");
+        for (system, wii, id) in [("gamecube", false, *b"GALE01"), ("wii", true, *b"RMGE01")] {
+            let header = nintendo(&id, wii);
+            let want = std::str::from_utf8(&id).unwrap();
+            let mut rvz = b"RVZ\x01".to_vec();
+            rvz.resize(0x58, 0);
+            rvz.extend_from_slice(&header[..0x80]);
+            let mut wbfs = b"WBFS\0\0\0\0\x09".to_vec();
+            wbfs.resize(0x200, 0);
+            wbfs.extend_from_slice(&header);
+            let mut ciso = b"CISO".to_vec();
+            ciso.extend_from_slice(&0x20_0000u32.to_le_bytes());
+            ciso.push(1);
+            ciso.resize(0x8000, 0);
+            ciso.extend_from_slice(&header);
+            let mut block = header.clone();
+            block.resize(0x4000, 0);
+            let packed = miniz_oxide::deflate::compress_to_vec_zlib(&block, 6);
+            let mut gcz = Vec::new();
+            gcz.extend_from_slice(&0xB10B_C001u32.to_le_bytes());
+            gcz.extend_from_slice(&0u32.to_le_bytes());
+            gcz.extend_from_slice(&(packed.len() as u64).to_le_bytes());
+            gcz.extend_from_slice(&0x4000u64.to_le_bytes());
+            gcz.extend_from_slice(&0x4000u32.to_le_bytes());
+            gcz.extend_from_slice(&1u32.to_le_bytes());
+            gcz.extend_from_slice(&0u64.to_le_bytes());
+            gcz.extend_from_slice(&0u32.to_le_bytes());
+            gcz.extend_from_slice(&packed);
+            for (file, bytes) in [("Game.iso", header.clone()), ("Game.rvz", rvz), ("Game.wbfs", wbfs), ("Game.ciso", ciso), ("Game.gcz", gcz)] {
+                let p = d.join(format!("roms/{system}/{file}"));
+                write(&p, &bytes);
+                assert_eq!(serial(system, &p).as_deref(), Some(want), "{system} {file}");
+            }
+            // Without the disc's magic word: no id.
+            let p = d.join(format!("roms/{system}/Junk.iso"));
+            write(&p, &[b'A'; 0x100]);
+            assert_eq!(serial(system, &p), None);
+        }
+    }
+
+    #[test]
+    fn a_psp_game_gives_its_umd_serial_as_iso_cso_chd_and_pbp() {
+        let d = dir("psp");
+        let iso = raw_image(&iso_with(&[("UMD_DATA.BIN", b"ULUS-10041|0001|G|".as_slice())]), 2048, 0);
+        let plain = d.join("roms/psp/Lumines.iso");
+        write(&plain, &iso);
+        assert_eq!(serial("psp", &plain).as_deref(), Some("ULUS10041"));
+        let cso = d.join("roms/psp/Lumines.cso");
+        write(&cso, &crate::disc_image::test_cso(&iso));
+        assert_eq!(serial("psp", &cso).as_deref(), Some("ULUS10041"));
+        let chd = d.join("roms/psp/Lumines.chd");
+        let sectors: Vec<Vec<u8>> = iso.chunks(2048).map(<[u8]>::to_vec).collect();
+        write(&chd, &crate::chd::test_image(&[("DVD", sectors)], crate::chd::Packing::Deflate, true));
+        assert_eq!(serial("psp", &chd).as_deref(), Some("ULUS10041"));
+        let pbp = d.join("roms/psp/EBOOT.PBP");
+        write(&pbp, &crate::disc_image::test_pbp(&crate::disc_image::test_sfo(&[("DISC_ID", "ULUS10041"), ("TITLE", "Lumines")])));
+        assert_eq!(serial("psp", &pbp).as_deref(), Some("ULUS10041"));
+        // A PlayStation classic as a PBP gives its own disc's serial.
+        let ps1 = d.join("roms/psx/Game.pbp");
+        write(&ps1, &crate::disc_image::test_pbp(&crate::disc_image::test_sfo(&[("DISC_ID", "SCUS94900")])));
+        assert_eq!(serial_of(&ps1).unwrap().as_deref(), Some("SCUS94900"));
+    }
+
+    #[test]
+    fn playstation_chds_give_their_serial_cd_and_dvd() {
+        let d = dir("chd");
+        let frames: Vec<Vec<u8>> = test_image(PS1_CNF, 2352).chunks(2352).map(<[u8]>::to_vec).collect();
+        for packing in [crate::chd::Packing::Plain, crate::chd::Packing::Deflate, crate::chd::Packing::Lzma] {
+            let p = d.join(format!("roms/psx/Game {packing:?}.chd"));
+            write(&p, &crate::chd::test_image(&[("MODE2_RAW", frames.clone())], packing, false));
+            assert_eq!(serial_of(&p).unwrap().as_deref(), Some("SLES55673"), "{packing:?}");
+        }
+        let dvd: Vec<Vec<u8>> = iso_sectors(PS2_CNF);
+        let p = d.join("roms/ps2/Game.chd");
+        write(&p, &crate::chd::test_image(&[("DVD", dvd)], crate::chd::Packing::Lzma, true));
+        assert_eq!(serial("ps2", &p).as_deref(), Some("SLUS20946"));
+        // A hunk in a codec this reader doesn't have (FLAC): no serial, cleanly; the game goes by its name.
+        let p = d.join("roms/psx/Flac.chd");
+        write(&p, &crate::chd::test_image(&[("MODE2_RAW", frames)], crate::chd::Packing::Flac, false));
+        assert_eq!(serial_of(&p).unwrap(), None);
+    }
+
+    #[test]
+    fn the_serial_goes_to_screenscraper_with_its_dash() {
+        assert_eq!(api_serial("psx", "SLES55673"), "SLES-55673");
+        assert_eq!(api_serial("psp", "ULUS10041"), "ULUS-10041");
+        assert_eq!(api_serial("saturn", "MK-81009"), "MK-81009");
+        assert_eq!(api_serial("gamecube", "GALE01"), "GALE01");
+        assert_eq!(product_code(b"T-8101N   "), Some("T-8101N".into()));
+        assert_eq!(product_code(b"          "), None);
+        assert_eq!(product_code(b"SEGA\x01\x02"), None);
+    }
+
+    #[test]
+    fn every_disc_systems_serial_is_kept_and_only_playstation_discs_get_a_name() {
+        use std::io::Write;
+        let d = dir("cache-all");
+        let sat = d.join("roms/saturn/Nights.iso");
+        write(&sat, &raw_image(&saturn(), 2048, 0));
+        let ps1 = d.join("roms/psx/SLES_556.73.bin");
+        write(&ps1, &test_image(PS1_CNF, 2352));
+        let games = [("saturn".to_string(), sat.clone()), ("psx".to_string(), ps1.clone())];
+        let named = run_until(&d, &games, &|_| Some(PS1_DAT.into()), true, || false);
+        assert_eq!(named.read, 2);
+        assert!(named.names.contains_key(&ps1) && !named.names.contains_key(&sat));
+        let cache = Cache::load(&d);
+        assert_eq!(cache.serial(&sat, &sat), Some(Some("MK-81009".into())));
+        assert!(cache.has_serial(&sat) && cache.has_serial(&ps1));
+        // A changed image is not the line's any more.
+        write(&sat, &raw_image(&sega(b"SEGA SEGASATURN ", 0x20, b"GS-9099   ", true), 2048, 0));
+        std::fs::OpenOptions::new().append(true).open(&sat).unwrap().write_all(b"x").unwrap();
+        assert_eq!(Cache::load(&d).serial(&sat, &sat), None);
+    }
+
+    /// The reader against `chdman`'s own output (testdata/chd/README.md): CD and DVD images in its default codecs, a
+    /// GD-ROM, and zstd images, which this reader leaves to the name look-up (no serial, no error).
+    #[test]
+    fn real_chdman_images_give_their_serial() {
+        let d = dir("chdman");
+        for (system, file, want) in [
+            ("psx", "ps1.chd", Some("SLES55673")),
+            ("saturn", "sat.chd", Some("MK-81009")),
+            ("dreamcast", "dc.chd", Some("T-8101N")),
+            ("ps2", "ps2.chd", Some("SLUS20946")),
+            ("psp", "psp.chd", Some("ULUS10041")),
+            ("psx", "ps1-zstd.chd", None),
+            ("ps2", "ps2-zstd.chd", None),
+        ] {
+            let p = d.join(format!("roms/{system}/{file}"));
+            write(&p, &std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata/chd").join(file)).unwrap());
+            assert_eq!(serial(system, &p).as_deref(), want, "{file}");
+        }
     }
 }

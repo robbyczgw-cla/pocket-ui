@@ -1,0 +1,282 @@
+{
+ "response": {
+  "ssuser": {
+   "maxthreads": "1",
+   "maxdownloadspeed": "128",
+   "requeststoday": "40",
+   "requestskotoday": "0",
+   "maxrequestspermin": "3072",
+   "maxrequestsperday": "10000",
+   "maxrequestskoperday": "1000"
+  },
+  "jeu": {
+   "id": "4746",
+   "romid": "1379219",
+   "notgame": "false",
+   "noms": [
+    {
+     "region": "ss",
+     "text": "Super Smash Bros. Melee"
+    },
+    {
+     "region": "us",
+     "text": "Super Smash Bros. Melee"
+    },
+    {
+     "region": "jp",
+     "text": "Dairantou Smash Brothers DX"
+    },
+    {
+     "region": "eu",
+     "text": "Super Smash Bros. Melee"
+    }
+   ],
+   "systeme": {
+    "id": "13",
+    "text": "Gamecube"
+   },
+   "rom": {
+    "romfilename": "Super Smash Bros. Melee (USA) (En,Ja) (v1.00).iso",
+    "romsize": "1459978240",
+    "romserial": null,
+    "romregions": "us"
+   },
+   "synopsis": [
+    {
+     "langue": "en",
+     "text": "Nintendo's all-star cast of combatants is back in Super Smash Bros. Melee, along with a new batch of brawlers ready to tear it up. The sequel to Super Smash Bros. keeps the same basic premise: Characters duke it out in interactive environments, using special attacks and various items to knock each other into the abyss. Some new defensive techniques add an even deeper level of complexity to the combat. In addition to traditional battle royale matches, players can select all-new ways to play like Coin mode and Tournament mode."
+    }
+   ],
+   "medias": [
+    {
+     "type": "sstitle",
+     "parent": "jeu",
+     "region": "jp",
+     "format": "png"
+    },
+    {
+     "type": "sstitle",
+     "parent": "jeu",
+     "region": "wor",
+     "format": "png"
+    },
+    {
+     "type": "ss",
+     "parent": "jeu",
+     "region": "wor",
+     "format": "png"
+    },
+    {
+     "type": "wheel",
+     "parent": "jeu",
+     "region": "jp",
+     "format": "png"
+    },
+    {
+     "type": "wheel",
+     "parent": "jeu",
+     "region": "wor",
+     "format": "png"
+    },
+    {
+     "type": "box-2D",
+     "parent": "jeu",
+     "region": "au",
+     "format": "png"
+    },
+    {
+     "type": "box-2D",
+     "parent": "jeu",
+     "region": "de",
+     "format": "png"
+    },
+    {
+     "type": "box-2D",
+     "parent": "jeu",
+     "region": "eu",
+     "format": "png"
+    },
+    {
+     "type": "box-2D",
+     "parent": "jeu",
+     "region": "fr",
+     "format": "png"
+    },
+    {
+     "type": "box-2D",
+     "parent": "jeu",
+     "region": "it",
+     "format": "png"
+    },
+    {
+     "type": "box-2D",
+     "parent": "jeu",
+     "region": "jp",
+     "format": "png"
+    },
+    {
+     "type": "box-2D",
+     "parent": "jeu",
+     "region": "nl",
+     "format": "png"
+    },
+    {
+     "type": "box-2D",
+     "parent": "jeu",
+     "region": "sp",
+     "format": "png"
+    },
+    {
+     "type": "box-2D",
+     "parent": "jeu",
+     "region": "us",
+     "format": "png"
+    },
+    {
+     "type": "box-2D-side",
+     "parent": "jeu",
+     "region": "au",
+     "format": "png"
+    },
+    {
+     "type": "box-2D-side",
+     "parent": "jeu",
+     "region": "de",
+     "format": "png"
+    },
+    {
+     "type": "box-2D-side",
+     "parent": "jeu",
+     "region": "eu",
+     "format": "png"
+    },
+    {
+     "type": "box-2D-side",
+     "parent": "jeu",
+     "region": "fr",
+     "format": "png"
+    },
+    {
+     "type": "box-2D-side",
+     "parent": "jeu",
+     "region": "it",
+     "format": "png"
+    },
+    {
+     "type": "box-2D-side",
+     "parent": "jeu",
+     "region": "jp",
+     "format": "png"
+    },
+    {
+     "type": "box-2D-side",
+     "parent": "jeu",
+     "region": "nl",
+     "format": "png"
+    },
+    {
+     "type": "box-2D-side",
+     "parent": "jeu",
+     "region": "sp",
+     "format": "png"
+    },
+    {
+     "type": "box-2D-side",
+     "parent": "jeu",
+     "region": "us",
+     "format": "png"
+    },
+    {
+     "type": "box-2D-back",
+     "parent": "jeu",
+     "region": "au",
+     "format": "png"
+    },
+    {
+     "type": "box-2D-back",
+     "parent": "jeu",
+     "region": "de",
+     "format": "png"
+    },
+    {
+     "type": "box-2D-back",
+     "parent": "jeu",
+     "region": "eu",
+     "format": "png"
+    },
+    {
+     "type": "box-2D-back",
+     "parent": "jeu",
+     "region": "fr",
+     "format": "png"
+    },
+    {
+     "type": "box-2D-back",
+     "parent": "jeu",
+     "region": "it",
+     "format": "png"
+    },
+    {
+     "type": "box-2D-back",
+     "parent": "jeu",
+     "region": "jp",
+     "format": "png"
+    },
+    {
+     "type": "box-2D-back",
+     "parent": "jeu",
+     "region": "nl",
+     "format": "png"
+    },
+    {
+     "type": "box-2D-back",
+     "parent": "jeu",
+     "region": "sp",
+     "format": "png"
+    },
+    {
+     "type": "box-2D-back",
+     "parent": "jeu",
+     "region": "us",
+     "format": "png"
+    },
+    {
+     "type": "support-texture",
+     "parent": "jeu",
+     "region": "eu",
+     "format": "png"
+    },
+    {
+     "type": "support-texture",
+     "parent": "jeu",
+     "region": "jp",
+     "format": "png"
+    },
+    {
+     "type": "support-texture",
+     "parent": "jeu",
+     "region": "us",
+     "format": "png"
+    },
+    {
+     "type": "support-2D",
+     "parent": "jeu",
+     "region": "eu",
+     "format": "png"
+    },
+    {
+     "type": "support-2D",
+     "parent": "jeu",
+     "region": "jp",
+     "format": "png"
+    },
+    {
+     "type": "support-2D",
+     "parent": "jeu",
+     "region": "us",
+     "format": "png"
+    }
+   ]
+  }
+ }
+}

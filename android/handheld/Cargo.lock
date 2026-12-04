@@ -1217,6 +1217,7 @@ dependencies = [
  "libc",
  "libloading",
  "log",
+ "lzma-rust2",
  "memmap2",
  "miniz_oxide 0.8.9",
  "ndk",

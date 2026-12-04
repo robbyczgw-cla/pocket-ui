@@ -295,8 +295,12 @@ tests/rgrotate_size.rs.
 The pause menu's main page is arranged for the square there (`pause_page::square_main`): its picture of the game is the
 whole screen, square too, and the landscape arrangement (a window half the screen wide in the middle of the height) left
 it small with an empty band down to the hints (the owner on the RG Rotate, 01.12.2026: "Platzausnutzung weird?"). The rows
-stay at the top left, the window stands beside them, its top on the first row's, a square whose picture is 53 % of the
-screen's width, the same on every row that shows it; its line and the slots under it. The split is `pause_page::square_split`
+and the window beside them are one block in the middle of the height between the title and the hints (at the top they
+left the square's lower ~45 % empty: the owner's choice M1, 02.12.2026); the window's top is on the first row's, its
+picture up to 53 % of the screen's width in the game's shape (`MainPage::shape`: pocket-core's rectangle of the game in
+its shot, the Android player's core aspect ratio; the live picture cut to the game, `Window::crop`, so no black bars),
+the same on every row, an empty slot's too; its line and the slots under it. A game whose shape isn't known keeps the
+screen's square. The split is `pause_page::square_split`
 (the owner's choice B on the 0.8.2 video, 02.12.2026: the picture had grown huge and the rows' type almost too small): the
 rows' type is the largest from the 1280x720 pause menu's size for the same lines of screen (twice the design) down to 1.65
 times the design that leaves every name whole beside the window; where even that is too wide (German, Spanish), the
@@ -1004,9 +1008,10 @@ Three rows of Settings → Look → Cozy extras, all on from the start, Shelf lo
   back for its UMD (its rig, above); without
   the rig (Quick) its start shows no medium, the case fades and the console lights up (`insert_scene::lights_up_only`), never a
   disc dropped on its screen. A lid is hinged under its console's rear lip
-  (`Lid::tuck` in `rig.json`: the hinge sits a few art pixels behind the wall): open past a third it is drawn behind the
-  console, so its foot is hidden by the wall and it stands up out of the console as a real PlayStation's, Saturn's or
-  Dreamcast's lid does (open-lid photos on Commons: "Playstation opened.jpg", "Lettore CD PS.jpg"), not as a grey disc above it. Art from public-domain photos
+  (`Lid::tuck` in `rig.json`: the hinge sits a few art pixels in from the lid's rear edge, on the rim of the opening): open,
+  what is behind the hinge has gone down into the console (`Lid::trimmed`) and the rest is drawn over the console, so its
+  foot stands on the top and it stands up out of the console as a real PlayStation's, Saturn's or Dreamcast's lid does,
+  never behind the console (`an_open_lid_stands_on_its_console_and_the_console_never_hides_its_foot`); it is one slab (its far face drawn again towards the near one, never two plates) and never thinner than 3 screen pixels edge-on, and the console's light comes on with the clunk of its lid, tray or door (open-lid photos on Commons: "Playstation opened.jpg", "Lettore CD PS.jpg"), not as a grey disc above it. Art from public-domain photos
   through PixelLab (`assets/media/rig/SOURCES.md`), read on the first frame, gone with the animation (at most 6 MB).
   Front-view GB/GBC/GBA and DS cartridges turn label-away on their flight, showing a separate photographed rear
   shell before entering the rear slot. SNES/N64 keep the label facing the player and discs keep their printed face up.

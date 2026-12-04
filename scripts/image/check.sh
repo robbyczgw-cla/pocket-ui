@@ -34,6 +34,14 @@ warn() {
 }
 md5() { md5sum "$1" 2>/dev/null | cut -d' ' -f1; }
 same() { cmp -s "$1" "$2"; }
+# Every file of the early picture on the card is the repository's.
+early_same() {
+  [ -s "$W/lists/early" ] || return 1
+  while read -r n src; do
+    mcopy -n -i "$FAT" "::/pocket-ui-splash/$n" "$W/early-file" 2>/dev/null && same "$W/early-file" "$src" || { echo "     pocket-ui-splash/$n differs"; return 1; }
+  done <"$W/lists/early"
+  [ "$(sha256sum /repo/deploy/image/early-splash/pocket-splash-early | cut -d' ' -f1)" = "$(early_splash_pin)" ]
+}
 
 rm -rf "$W/fat" "$W/releases" "$W/p2.ext4" "$W/lists"
 mkdir -p "$W/fat" "$W/lists"
@@ -57,6 +65,11 @@ echo "== FAT partition (/flash)"
 check "label ROCKNIX (boot=LABEL=ROCKNIX, GRUB search --label)" 'mlabel -i "$FAT" -s :: 2>/dev/null | grep -q "Volume label is ROCKNIX"'
 # Bare recursive listing: one path per line, directories with a trailing slash.
 mdir -/ -b -i "$FAT" ::/ 2>/dev/null | sed 's#^::/##' | sort >"$W/lists/fat"
+# The early picture's files (scripts/image/early-splash.sh): exactly the card's, byte for byte as in the repository.
+REPO=/repo
+. /repo/scripts/image/early-splash.sh
+ES_MODEL=${MODEL:-rp-mini-v2}
+early_splash_files SM8250 "$ES_MODEL" >"$W/lists/early" 2>/dev/null || : >"$W/lists/early"
 cat >"$W/lists/fat.expected" <<EOF
 EFI/
 EFI/BOOT/
@@ -91,6 +104,8 @@ for f in LICENSE NOTICE.md; do [ ! -f "/repo/$f" ] || echo "pocket-ui-info/$f" >
 # The crates' licence texts and the fonts' OFL (scripts/licence-files.sh); mdir lists the directory too.
 echo "pocket-ui-info/licences/" >>"$W/lists/fat.expected"
 for f in LICENSE NOTICE.md FONTS-OFL.txt THIRD-PARTY-CRATES.md THIRD-PARTY-LICENSES.txt; do echo "pocket-ui-info/licences/$f" >>"$W/lists/fat.expected"; done
+echo "pocket-ui-splash/" >>"$W/lists/fat.expected"
+while read -r n _; do echo "pocket-ui-splash/$n" >>"$W/lists/fat.expected"; done <"$W/lists/early"
 sort -o "$W/lists/fat.expected" "$W/lists/fat.expected"
 # ROCKNIX's LICENSE.md and licenses folder come from the tag at build time; counted and spot-checked below.
 grep -v '^pocket-ui-info/rocknix-licenses/' "$W/lists/fat" >"$W/lists/fat.own"
@@ -197,6 +212,8 @@ check "dtb: internal UFS disabled (Android stays invisible)" \
 check "KERNEL.source.md5 names this KERNEL" '[ "$(cat "$W/fat/boot/pocket/KERNEL.source.md5")" = "$KERNEL_MD5" ]'
 check "initramfs hook mount-storage.sh is deploy/image/mount-storage.sh" 'same "$W/fat/mount-storage.sh" /repo/deploy/image/mount-storage.sh'
 check "initramfs hook post-flash.sh is deploy/image/post-flash.sh" 'same "$W/fat/post-flash.sh" /repo/deploy/image/post-flash.sh'
+check "early picture: a line in cards.txt for this card ($(early_splash_key SM8250 "$ES_MODEL" 2>/dev/null))" '[ -s "$W/lists/early" ]'
+check "early picture: its files are the repository's (the pinned program, the card's art)" 'early_same'
 check "pocket-ui-info/pocket-ui-os.txt: $POCKET_OS_NAME $VERSION, for Settings > About" \
   '[ "$(cat "$W/fat/pocket-ui-info/pocket-ui-os.txt")" = "$(printf "NAME=%s\nVERSION=%s" "$POCKET_OS_NAME" "$VERSION")" ]'
 
@@ -302,6 +319,15 @@ if LC_ALL=C grep -a -q dsperate "$S/pocket-ui/releases/$V/pocket-ui"; then
   check "DSperate core, matching source and notices are intact" \
     'python3 -I /repo/scripts/dsperate-files.py --check "$S/pocket-ui/releases/$V/cores"'
   python3 -I /repo/scripts/image/ds-checks.py "$S/pocket-ui/releases/$V/cores" "$V" >>"$W/lists/storage.expected"
+  sort -u -o "$W/lists/storage.expected" "$W/lists/storage.expected"
+fi
+# armGBA (scripts/armgba-files.sh, staged by make-image.sh --armgba): the verified core, its licences, source and recipe;
+# the expected list is the core, the folder and exactly the files its SHA256SUMS covers (an extra file there fails the list).
+# 03.12.2026: as check-h700.sh since 1ca69b6c2; an SM8250 card built with --armgba failed "exactly the expected files" here.
+if [ -f "$S/pocket-ui/releases/$V/cores/armgba_libretro.so" ] || LC_ALL=C grep -a -q 'cores/armgba_libretro.so' "$S/pocket-ui/releases/$V/pocket-ui"; then
+  check "armGBA core is the pinned build with its licences, source and recipe (scripts/armgba-files.sh --check)" \
+    'sh /repo/scripts/armgba-files.sh --check "$S/pocket-ui/releases/$V/cores"'
+  sh /repo/scripts/armgba-files.sh --expected "$V" "$S/pocket-ui/releases/$V/cores" >>"$W/lists/storage.expected"
   sort -u -o "$W/lists/storage.expected" "$W/lists/storage.expected"
 fi
 # 25.11.2026: the font files every package carries (scripts/shipped-fonts.sh, as scripts/image/build.sh puts them in), byte for

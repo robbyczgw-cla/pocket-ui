@@ -1,12 +1,12 @@
 name: Feature idea
 description: Something pocket-ui should do, or do differently.
-labels: [idea]
+labels: [enhancement]
 body:
   - type: markdown
     attributes:
       value: |
-        pocket-ui is built for one device and a calm, controller-first experience. Ideas that make playing simpler
-        are the most welcome. `docs/STATUS.md` in the repository shows what exists already and how far it is proven.
+        pocket-ui is built for a calm, controller-first experience on retro handhelds. Ideas that make playing
+        simpler are the most welcome. `docs/STATUS.md` in the repository shows what exists already and how far it is proven.
   - type: textarea
     id: problem
     attributes:

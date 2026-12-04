@@ -550,7 +550,7 @@ every asset its list names). The ROCKNIX base comes from a listing of the pinned
 RK3326, RK3566 and SM4450, beebono's beta-20260818 for T618 (`T618-beta-20260818`, from its
 `ROCKNIX-T618.aarch64-20260818.img.gz`; PS2 is AetherSX2 there, ES's default; ARMSX2 is
 only its second choice); default folder
-`~/pocket-review/route-bases`). dArkOS's base is its
+`route-bases` beside the checkout's folder). dArkOS's base is its
 root partition (btrfs), mounted read only from the image, with `roms.tar`, which dArkOS unpacks
 onto the card at its first start (the card's folders): `sudo release-routes.py base MOUNT
 dArkOS-RG353M-v08272026 DIR --source-file <image>.7z.001 --with-tar roms.tar`, the same for the

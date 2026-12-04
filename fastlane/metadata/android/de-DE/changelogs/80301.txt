@@ -1,0 +1,6 @@
+• Echte ScreenScraper-Rücken & Cover für Disc-Spiele (PS1, PS2, PSP, Saturn, Dreamcast, GameCube, Wii)
+• Überarbeitete Konsolen-Grafiken & fester Disc-Deckel beim Start
+• Einstellungen → Spiele → Emulatoren bündelt alle Konsolen, Pausenmenü über PS2-/GameCube-Apps am RG556 behoben
+• Fortsetzen-Widget, App-Verknüpfungen & Schnelleinstellungs-Kachel
+• Läuft auf 64-Bit-Android-TV- und Google-TV-Boxen
+• Spielstände sichern in der Handheld-Ansicht & sicherere Backups

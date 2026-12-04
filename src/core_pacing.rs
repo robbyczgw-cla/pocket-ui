@@ -92,11 +92,41 @@ pub fn cpu_capacities(root: &std::path::Path) -> Vec<(usize, u32)> {
             by_clock.push((cpu, khz));
         }
     }
-    if !by_capacity.is_empty() && by_capacity.len() >= by_clock.len() {
-        by_capacity
-    } else {
-        by_clock
+    let sysfs = if !by_capacity.is_empty() && by_capacity.len() >= by_clock.len() { by_capacity } else { by_clock };
+    // A sandbox may show some CPUs' files and hide the others' (Sol): sysfs only where it covers every CPU the kernel lists.
+    let kinds = cpuinfo_kinds(&std::fs::read_to_string(root.join("proc/cpuinfo")).unwrap_or_default());
+    // …and only where the kinds tell the cores apart (two clusters of one part keep the clocks sysfs gave).
+    if sysfs.len() >= kinds.len() || fast_cpus(&kinds).is_none() { sysfs } else { kinds }
+}
+
+/// The little cores' part numbers in `/proc/cpuinfo` (implementer, part): Arm's Cortex-A32/A34/A53/A35/A55/A510/A520 and
+/// Qualcomm's Kryo "Silver" cores built on them.
+const LITTLE_PARTS: &[(u32, u32)] =
+    &[(0x41, 0xd01), (0x41, 0xd02), (0x41, 0xd03), (0x41, 0xd04), (0x41, 0xd05), (0x41, 0xd46), (0x41, 0xd80), (0x51, 0x801), (0x51, 0x803), (0x51, 0x805)];
+
+/// Each CPU's kind from `/proc/cpuinfo` where a phone's sandbox hides the sysfs files (some Android phones refuse an app
+/// `cpu_capacity` and `cpuinfo_max_freq`; without a fallback the player kept to all CPUs and Android's scheduler placed a
+/// SNES frame on a little core now and then, where it missed the refresh): 100 for a little core, 200 for any other, so
+/// [`fast_cpus`] keeps to the big ones. Empty when the file names no parts (all CPUs then count as alike).
+pub fn cpuinfo_kinds(cpuinfo: &str) -> Vec<(usize, u32)> {
+    let hex = |v: &str| u32::from_str_radix(v.trim().trim_start_matches("0x"), 16).ok();
+    let mut out = Vec::new();
+    let (mut cpu, mut implementer) = (None, None);
+    for line in cpuinfo.lines() {
+        let Some((key, value)) = line.split_once(':') else { continue };
+        match key.trim() {
+            "processor" => (cpu, implementer) = (value.trim().parse::<usize>().ok(), None),
+            "CPU implementer" => implementer = hex(value),
+            "CPU part" => {
+                if let (Some(n), Some(part)) = (cpu.take(), hex(value)) {
+                    let little = LITTLE_PARTS.contains(&(implementer.unwrap_or(0x41), part));
+                    out.push((n, if little { 100 } else { 200 }));
+                }
+            }
+            _ => {}
+        }
     }
+    out
 }
 
 /// A CPU's clock now in MHz (`scaling_cur_freq`), 0 where unknown.
@@ -268,13 +298,30 @@ impl Pacer {
         self.grid.map(|g| g + Duration::from_secs_f64(1.0 / self.refresh))
     }
 
-    /// Of `refreshes` passed, the ones whose frames fit in [`CATCH_UP_SHARE`] of a refresh (at least one).
+    /// Of `refreshes` passed, the ones whose frames the core can afford to run (at least one).
+    ///
+    /// Near the display's rate every refresh shows a new picture, so the frames owed must fit in [`CATCH_UP_SHARE`] of
+    /// the next refresh. Off it (a 60 fps game on a 90, 120 or 144 Hz phone) a refresh without a new picture is the
+    /// normal pattern, and a core frame may be longer than a refresh: there the frames owed run when they fit in that
+    /// share of the time they stand for, so a core that keeps up with the game's own speed keeps it. Judged against one
+    /// refresh instead, every refresh a frame ran over counted as time the game lost (0.8.1: a SNES at 10 ms a frame ran
+    /// at 36 frames a second on a 90 Hz phone, its sound starved and crackled; Galaxy A06, Discord 02.12.2026).
     fn affordable(&self, refreshes: u32) -> u32 {
         if refreshes <= 1 || self.per_frame <= 0.0 {
             return refreshes;
         }
-        let frames_per_refresh = if self.locked() { 1.0 } else { self.core / self.refresh };
-        let fit = (CATCH_UP_SHARE / self.refresh / (self.per_frame * frames_per_refresh)).floor();
+        if self.locked() {
+            let fit = (CATCH_UP_SHARE / self.refresh / self.per_frame).floor();
+            return refreshes.min(fit.max(1.0) as u32);
+        }
+        let owed = (refreshes as f64 * self.core / self.refresh + 1e-9).floor();
+        let fit = (CATCH_UP_SHARE * refreshes as f64 / self.refresh / self.per_frame).floor();
+        if fit >= owed {
+            return refreshes;
+        }
+        // A core that can't keep up in this window: one refresh's worth, as before (after a stall a slow core must not
+        // run a burst of frames that keeps the loop from the next refreshes too).
+        let fit = (CATCH_UP_SHARE / self.refresh / (self.per_frame * self.core / self.refresh)).floor();
         refreshes.min(fit.max(1.0) as u32)
     }
 
@@ -665,6 +712,35 @@ mod tests {
         assert_eq!(Placement::new(&cpu_capacities(root.path())).label(), "2-3");
     }
 
+    /// A phone whose sandbox hides the sysfs files still keeps the player off its little cores: the kinds come from
+    /// `/proc/cpuinfo` (Helio G85 / Unisoc T618: six A55 and two A75; Galaxy A06 report, 02.12.2026). A Snapdragon's Kryo
+    /// Silver cores count as little; a chip of one kind is left alone.
+    #[test]
+    fn a_phone_that_hides_sysfs_keeps_off_the_little_cores_by_proc_cpuinfo() {
+        let root = tempfile::Builder::new().prefix("pocketui-cpuinfo-").tempdir().unwrap();
+        let block = |n: usize, imp: &str, part: &str| format!("processor\t: {n}\nBogoMIPS\t: 26.00\nCPU implementer\t: {imp}\nCPU architecture: 8\nCPU part\t: {part}\nCPU revision\t: 0\n\n");
+        let g85: String = (0..8).map(|n| block(n, "0x41", if n < 6 { "0xd05" } else { "0xd0a" })).collect();
+        std::fs::create_dir_all(root.path().join("proc")).unwrap();
+        std::fs::create_dir_all(root.path().join("sys/devices/system/cpu/cpu0")).unwrap();
+        std::fs::write(root.path().join("proc/cpuinfo"), &g85).unwrap();
+        assert_eq!(Placement::new(&cpu_capacities(root.path())).label(), "6-7");
+        let kryo: String = (0..8).map(|n| block(n, "0x51", if n < 4 { "0x805" } else { "0x804" })).collect();
+        assert_eq!(Placement::new(&cpuinfo_kinds(&kryo)).label(), "4-7");
+        let rk3566: String = (0..4).map(|n| block(n, "0x41", "0xd05")).collect();
+        assert_eq!(Placement::new(&cpuinfo_kinds(&rk3566)).label(), "all");
+        assert_eq!(Placement::new(&cpuinfo_kinds("")).label(), "all");
+        // One CPU's file readable, the others' hidden: /proc/cpuinfo still decides (Sol).
+        std::fs::create_dir_all(root.path().join("sys/devices/system/cpu/cpu0/cpufreq")).unwrap();
+        std::fs::write(root.path().join("sys/devices/system/cpu/cpu0/cpu_capacity"), "1024\n").unwrap();
+        assert_eq!(Placement::new(&cpu_capacities(root.path())).label(), "6-7");
+        // Sysfs that covers every CPU still decides.
+        for n in 0..8 {
+            std::fs::create_dir_all(root.path().join(format!("sys/devices/system/cpu/cpu{n}"))).unwrap();
+            std::fs::write(root.path().join(format!("sys/devices/system/cpu/cpu{n}/cpu_capacity")), if n < 4 { "300\n" } else { "1024\n" }).unwrap();
+        }
+        assert_eq!(Placement::new(&cpu_capacities(root.path())).label(), "4-7");
+    }
+
     /// The request is made on the first frame of a game, again every ten seconds (Android resets a thread's CPUs when the
     /// app changes CPU sets) and at once after a pause.
     #[test]
@@ -873,6 +949,32 @@ mod tests {
         assert_eq!(run.stats_missed, 6, "{run:?}");
         assert_eq!(run.stats_doubled, 6, "{run:?}");
         assert!((run.frames as f64 - 60.0 * 61.0).abs() <= 2.0, "game speed kept: {} frames", run.frames);
+    }
+
+    /// A 60 fps game on a 90, 120 or 144 Hz phone runs by time, and a frame (core and picture) may take longer than one
+    /// refresh while the core still keeps up with the game's speed. 0.8.1 judged catching up against one refresh: every
+    /// refresh a frame ran over was time the game lost, so a SNES at 10 ms a frame ran at 36 frames a second on 90 Hz
+    /// (Galaxy A06, Discord 02.12.2026: crackling sound and slowdowns), 8 ms at 40 on 120 Hz, 6 ms at 42 on 144 Hz. Now
+    /// the game keeps its speed; a core too slow for the game's speed still never runs two frames in one turn.
+    #[test]
+    fn off_the_display_rate_a_core_that_keeps_up_keeps_the_game_s_speed() {
+        for (core_fps, panel, core_ms) in
+            [(60.0988, 90.0, 10.0), (60.0988, 90.0, 12.0), (59.7275, 90.0, 11.0), (60.0988, 120.0, 8.0), (60.0988, 144.0, 6.0), (50.007, 60.0, 14.0)]
+        {
+            let run = Loop { core_ms, ..Loop::at(core_fps, panel) }.minute();
+            let want = core_fps * 61.0;
+            assert!(run.frames as f64 >= want * 0.99, "{core_fps} fps at {core_ms} ms a frame on {panel} Hz: {} frames, want {want:.0}", run.frames);
+        }
+        for panel in [90.0, 120.0] {
+            let run = Loop { core_ms: 20.0, ..Loop::at(60.0988, panel) }.minute();
+            assert_eq!(run.stats_doubled, 0, "a core slower than the game never catches up on {panel} Hz: {run:?}");
+        }
+        // A PAL core too slow for its game (24 ms a frame) after a stall of eight refreshes: no burst (Sol).
+        let mut pacer = Pacer::new(50.007, 60.0);
+        let start = Instant::now();
+        pacer.took(Duration::from_millis(24));
+        assert_eq!(pacer.due(start), 1);
+        assert!(pacer.due(start + Duration::from_millis(133)) <= 1, "a slow core runs no burst after a stall");
     }
 
     #[test]

@@ -848,6 +848,8 @@ pub struct Core {
     rtc_path: PathBuf,
     rtc_written: Vec<u8>,
     rtc_file: Vec<u8>,
+    /// The clock's file is there and couldn't be read: like `sram_unreadable`, nothing is written over it (review 03.12.).
+    rtc_unreadable: bool,
     /// Writes the 10 s flushes off the game thread, and keeps what became of every write (`save_trouble`).
     saver: crate::save_writer::SaveWriter,
     /// Battery-save history (`save_history`): immutable pre-session SRAM+RTC snapshot and dedicated non-coalescing
@@ -879,6 +881,21 @@ pub struct Core {
 }
 
 type VoidFn = unsafe extern "C" fn();
+
+#[cfg(test)]
+thread_local! {
+    /// Tests: reading this save file on this thread fails as a worn card sector does (EIO), the file left as it is.
+    static UNREADABLE_SAVE: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+}
+
+/// A save file's bytes (the cartridge clock's): `std::fs::read`, with a test seam for a read error (`UNREADABLE_SAVE`).
+fn read_save_file(path: &Path) -> std::io::Result<Vec<u8>> {
+    #[cfg(test)]
+    if UNREADABLE_SAVE.with(|p| p.borrow().as_deref() == Some(path)) {
+        return Err(std::io::Error::from_raw_os_error(libc::EIO));
+    }
+    std::fs::read(path)
+}
 
 /// One of the core's memory areas (`retro_get_memory_data`; 0 = battery save, 2 = work RAM). Mutable, so it
 /// takes the core's library mutably: while the slice lives nothing else can call into the core (`run` and
@@ -1126,6 +1143,7 @@ impl Core {
                 rtc_path: save_dir.join(format!("{stem}.rtc")),
                 rtc_written: Vec::new(),
                 rtc_file: Vec::new(),
+                rtc_unreadable: false,
                 saver: crate::save_writer::SaveWriter::new(),
                 history_root: if cfg!(target_os = "android") { None } else { Some(crate::save_history::default_root()) },
                 history_save_root: crate::save_history::default_save_root(),
@@ -1206,7 +1224,19 @@ impl Core {
     /// The cartridge clock from `<game>.rtc`, before the first frame like the battery save. Nothing when the core
     /// has no clock memory (or one of size 0, as mGBA for GBA games) or there is no file yet.
     fn read_rtc(&mut self) {
-        if let (Some(mem), Ok(saved)) = (memory_of(&mut self.lib, MEMORY_RTC), std::fs::read(&self.rtc_path)) {
+        let Some(mem) = memory_of(&mut self.lib, MEMORY_RTC) else { return };
+        // A clock that is there and can't be read is kept as it is, as the battery save is (`read_sram`): an empty
+        // comparison would let the next flush write the core's fresh clock over it.
+        let saved = match read_save_file(&self.rtc_path) {
+            Ok(saved) => saved,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
+            Err(e) => {
+                eprintln!("cartridge clock {}: {e}; not read, and nothing is written over it", self.rtc_path.display());
+                self.rtc_unreadable = true;
+                return;
+            }
+        };
+        {
             let n = mem.len().min(saved.len());
             mem[..n].copy_from_slice(&saved[..n]);
             if !self.history_pre_captured && !saved.is_empty() {
@@ -1318,10 +1348,13 @@ impl Core {
             now: crate::save_history::now_secs(),
             limits: self.history_limits,
         };
+        #[cfg(all(target_os = "linux", not(test)))]
+        let spool_root = job.history_root.clone();
         self.history_worker
             .get_or_insert_with(|| {
+                // On the card beside the older saves, not in /tmp: a power cut before pocket-ui's drain keeps them (review 03.12.).
                 #[cfg(all(target_os = "linux", not(test)))]
-                let spool = Some(crate::save_history::default_spool_dir());
+                let spool = Some(crate::save_history::spool_dir(&spool_root));
                 #[cfg(not(all(target_os = "linux", not(test))))]
                 let spool = None;
                 crate::save_history::HistoryWorker::start_with_spool(spool)
@@ -1329,7 +1362,7 @@ impl Core {
             .submit(job);
     }
 
-    /// Flush any pending or in-flight history capture jobs to the tmpfs spool right away without
+    /// Flush any pending or in-flight history capture jobs to the spool right away without
     /// waiting for SD-card I/O (called before Fast Switch announces handoff).
     pub fn spool_pending_history(&mut self) {
         if let Some(w) = self.history_worker.as_mut() {
@@ -1346,7 +1379,7 @@ impl Core {
         if self.saves_blocked { return Err(crate::save_trouble::Trouble::Unwritable); }
         self.saver.wait();
         for id in [MEMORY_SAVE_RAM, MEMORY_RTC] {
-            if id == MEMORY_SAVE_RAM && self.sram_unreadable {
+            if (id == MEMORY_SAVE_RAM && self.sram_unreadable) || (id == MEMORY_RTC && self.rtc_unreadable) {
                 continue;
             }
             let (path, written) = if id == MEMORY_RTC { (&self.rtc_path, &self.rtc_written) } else { (&self.sram_path, &self.sram_written) };
@@ -1376,7 +1409,7 @@ impl Core {
         if self.saves_blocked { return false; }
         let mut changed = false;
         for id in [MEMORY_SAVE_RAM, MEMORY_RTC] {
-            if id == MEMORY_SAVE_RAM && self.sram_unreadable {
+            if (id == MEMORY_SAVE_RAM && self.sram_unreadable) || (id == MEMORY_RTC && self.rtc_unreadable) {
                 continue;
             }
             let failed = {
@@ -1415,7 +1448,7 @@ impl Core {
     /// waiting for one under way) or the battery save on the card couldn't be read at the start (nothing is written over
     /// it then): pocket-core's line over the game and pocket-ui's note (`save_trouble`).
     pub fn save_trouble(&self) -> Option<crate::save_trouble::Trouble> {
-        self.saver.trouble().or(self.sram_unreadable.then_some(crate::save_trouble::Trouble::Unreadable))
+        self.saver.trouble().or((self.sram_unreadable || self.rtc_unreadable).then_some(crate::save_trouble::Trouble::Unreadable))
     }
 
     /// Snapshot of the whole emulated machine (libretro serialize). A core that refuses because its state grew since
@@ -3009,6 +3042,37 @@ with zipfile.ZipFile(sys.argv[1], 'w', zipfile.ZIP_DEFLATED) as z:
         drop(core);
         let (mut core, _) = g.start();
         assert_eq!(core.memory(MEMORY_RTC).unwrap(), b"CLOCK-03", "a later cold start keeps the same clock");
+    }
+
+    /// The cartridge clock's file is there and the card won't hand it over at the start (EIO): the game runs, nothing is
+    /// written over the clock on the card, and the player is told, as for the battery save. Before, the read error left the
+    /// comparison empty and the next flush replaced the player's clock with the core's fresh one (review 03.12., Sol #6);
+    /// the unreadable-save test only covered the battery save.
+    #[test]
+    fn an_unreadable_cartridge_clock_is_never_written_over() {
+        use crate::save_trouble::Trouble;
+        let _l = globals();
+        let g = Game::built("rtc-unreadable", "srm", &["-DRTC_SIZE=8"]);
+        let (mut core, _) = g.start();
+        set_sram(&mut core, b"SAVE-A");
+        set_rtc(&mut core, b"CLOCK-01");
+        g.quit(core);
+        UNREADABLE_SAVE.with(|p| *p.borrow_mut() = Some(rtc_file(&g)));
+        let (mut core, _) = g.start();
+        UNREADABLE_SAVE.with(|p| *p.borrow_mut() = None);
+        assert_eq!(core.save_trouble(), Some(Trouble::Unreadable), "the player is told");
+        set_rtc(&mut core, b"CLOCK-99");
+        core.write_sram_in_background();
+        core.saver.wait();
+        assert_eq!(std::fs::read(rtc_file(&g)).unwrap(), b"CLOCK-01", "the 10 s flush leaves the clock on the card");
+        set_sram(&mut core, b"SAVE-B");
+        let _ = core.write_sram();
+        drop(core);
+        assert_eq!(std::fs::read(rtc_file(&g)).unwrap(), b"CLOCK-01", "the exit's save leaves it too");
+        assert_eq!(g.saved(), "SAVE-B", "the battery save is still written");
+        let (mut core, _) = g.start();
+        assert_eq!(core.save_trouble(), None, "readable again: a normal start");
+        assert_eq!(core.memory(MEMORY_RTC).unwrap(), b"CLOCK-01");
     }
 
     #[test]

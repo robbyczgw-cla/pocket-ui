@@ -1428,3 +1428,39 @@ fn mini_v2_shots() {
     }
     i18n::set(Lang::En);
 }
+
+/// The player repaints only a pressed control's band of the touch pad (`Player::paint_pad_band`): starting from the pad
+/// as uploaded, the band cleared and the pad painted clipped to it must give exactly the pixels a whole repaint gives,
+/// for every control of every system's pad, portrait and landscape (labels included: a label drawn twice over itself
+/// would come out bolder, a cut one would lose its edge).
+#[test]
+fn a_band_repaint_of_the_touch_pad_equals_a_whole_repaint() {
+    let glow = 24; // `PAD_GLOW` in android/src/player.rs
+    for system in ["snes", "gba", "psp", "n64", "nes", "megadrive"] {
+        for logical in [(800, 1872), (2046, 1102)] {
+            let (lw, lh) = (logical.0 as u32, logical.1 as u32);
+            let mut text = Text::builtin();
+            let paint = |text: &mut Text, buf: &mut Vec<u32>, pressed: u16| {
+                painted_touch::touch_controls(&mut Canvas::new(buf, lw, lh), text, system, logical, 2.0, None, pressed)
+            };
+            let mut base = vec![0u32; (lw * lh) as usize];
+            let (controls, dpad, _) = paint(&mut text, &mut base, 0);
+            // Every control, and every D-pad direction (bits 4-7).
+            let mut presses: Vec<u16> = controls.iter().map(|(_, bit)| 1u16 << bit).collect();
+            presses.extend([1 << 4, 1 << 5, 1 << 6, 1 << 7, (1 << 4) | (1 << 7)]);
+            for pressed in presses {
+                let mut whole = vec![0u32; (lw * lh) as usize];
+                paint(&mut text, &mut whole, pressed);
+                let dpad_span = dpad.filter(|_| pressed & 0xf0 != 0).map(|(_, cy, r)| ((cy - r * 1.5) as i32, (r * 3.0) as i32));
+                let spans = controls.iter().filter(|(_, bit)| pressed & (1 << bit) != 0).map(|(a, _)| (a.y, a.h)).chain(dpad_span);
+                let (y0, y1) = crate::damage::band(spans, glow, logical.1).expect("a band");
+                let mut band = base.clone();
+                band[(y0 as u32 * lw) as usize..(y1 as u32 * lw) as usize].fill(0);
+                painted_touch::clipped_to((y0, y1), || paint(&mut text, &mut band, pressed));
+                let diff = band.iter().zip(&whole).position(|(a, b)| a != b);
+                assert!(diff.is_none(), "{system} {logical:?} pressed {pressed:#06x}: band {y0}..{y1} differs at pixel {:?} (row {})",
+                    diff, diff.map_or(0, |i| i as u32 / lw));
+            }
+        }
+    }
+}

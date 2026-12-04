@@ -225,7 +225,8 @@ pub fn left_with(rate: Option<Rate>, now: Option<&Sample>, t: u64, curve: Option
         Some(r) if r.per_hour > 0.0 => Left::Time {
             secs: match curve.and_then(|c| c.usable(s.capacity)).filter(|_| r.used_per_hour > 0.0) {
                 Some(usable) => usable as f64 / r.used_per_hour * 3600.0,
-                None => s.capacity as f64 / r.per_hour * 3600.0,
+                // The straight line down to the low-battery switch-off, not to 0 %.
+                None => s.capacity.saturating_sub(crate::low_battery::limits().critical) as f64 / r.per_hour * 3600.0,
             } as u64,
             basis: r.basis,
             percent: s.capacity,
@@ -362,10 +363,11 @@ mod tests {
         let r = l.rate(&k).unwrap();
         assert_eq!(r.basis, Basis::Game);
         assert!((r.per_hour - 18.0).abs() < 1.5, "{r:?}");
-        // At 60 % that is 3 h 20 min.
+        // At 60 % that is about 3 h 13 min down to the low-battery switch-off (2 %; 5 % on the RG Rotate).
         let left = left(Some(r), Some(&s(end, 60, false)), end).unwrap();
         let Left::Time { secs, basis: Basis::Game, percent: 60 } = left else { panic!("{left:?}") };
-        assert!((secs as f64 / 3600.0 - 60.0 / 18.0).abs() < 0.3, "{secs}");
+        let want = (60 - crate::low_battery::limits().critical) as f64 / 18.0;
+        assert!((secs as f64 / 3600.0 - want).abs() < 0.15, "{secs} vs {want} h");
         assert_eq!(left.line(), "60%", "the pause menu shows the charge alone");
     }
 

@@ -20,6 +20,8 @@ pub(crate) struct AndroidExtrasUi {
     page: Option<Page>,
     /// Which answers count (`ax::Asks`).
     asks: ax::Asks,
+    /// Opened from Settings › Games › Emulators' pause menu row: B goes back there (`app_emulators`).
+    pub(crate) from_emulators: bool,
 }
 
 /// Android's answer (`Extras.status`); elsewhere (tests, snapshots) what `POCKETUI_ANDROID_EXTRAS` says.
@@ -109,7 +111,34 @@ impl App {
         pocket_ui::settings_values::page(self.android_extras.status.as_ref().map_or("", |s| s.level().label()))
     }
 
+    /// Android's status read again without the page (Settings › Games › Emulators' pause menu row).
+    pub(crate) fn android_extras_read(&mut self) {
+        self.android_extras.asks.open();
+        self.android_extras_ask(None);
+    }
+
+    /// Snapshots: Android's status read now, on this thread (`POCKETUI_ANDROID_EXTRAS` off Android).
+    pub(crate) fn android_extras_read_now(&mut self) {
+        self.android_extras.status = Some(Status::parse(&read_status()));
+    }
+
+    /// Emulators' value of the pause menu row (`ax::pause_menu_value`), as last read.
+    pub(crate) fn pause_menu_value(&self) -> &'static str {
+        ax::pause_menu_value(self.android_extras.status.as_ref())
+    }
+
+    /// A on Emulators' pause menu row: this page on its Pause menu row; B comes back to Emulators.
+    pub(crate) fn open_android_extras_at_pause_menu(&mut self) -> Option<SettingsPage> {
+        let opened = self.open_android_extras();
+        self.android_extras.from_emulators = true;
+        if let Some(p) = self.android_extras.page.as_mut() {
+            p.sel = p.rows().iter().position(|r| *r == ax::Row::PauseMenu).unwrap_or(0);
+        }
+        opened
+    }
+
     pub(crate) fn open_android_extras(&mut self) -> Option<SettingsPage> {
+        self.android_extras.from_emulators = false;
         self.android_extras.page = Some(Page::new(self.android_extras.status.clone()));
         self.android_extras.asks.open();
         self.android_extras_ask(None);
@@ -117,7 +146,7 @@ impl App {
     }
 
     pub(crate) fn android_extras_input(&mut self, b: pocket_ui::pad::Button) -> Option<SettingsPage> {
-        let back = Some(SettingsPage::List(super::settings_row(SETTINGS_NAME)));
+        let back = Some(if self.android_extras.from_emulators { SettingsPage::Emulators } else { SettingsPage::List(super::settings_row(SETTINGS_NAME)) });
         let Some(page) = self.android_extras.page.as_mut() else { return back };
         match page.press(b, CONFIRM, CANCEL) {
             Action::Nothing => {}

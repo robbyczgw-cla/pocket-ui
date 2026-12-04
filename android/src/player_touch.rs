@@ -5,11 +5,42 @@ use super::play_cards;
 // Drawn into the overlay with real transparency: the top byte of an overlay pixel is its alpha (the shader blends it);
 // pixels without one (text, the picture's frame) stay opaque as before.
 
+thread_local! {
+    /// Rows `y0..y1` the pad is painted into (`clipped_to`); None: the whole canvas.
+    static CLIP: std::cell::Cell<Option<(i32, i32)>> = const { std::cell::Cell::new(None) };
+}
+/// Runs `paint` with the pad's painters cut to rows `y0..y1` (the player repaints only a pressed control's band:
+/// `Player::paint_pad_band`). Pixels outside the band are left exactly as they are.
+pub(super) fn clipped_to<T>(rows: (i32, i32), paint: impl FnOnce() -> T) -> T {
+    /// Takes the clip away also when `paint` panics and the caller goes on (a host test): else the next whole repaint on
+    /// this thread would still be cut to the old band (Sol).
+    struct Unclip;
+    impl Drop for Unclip {
+        fn drop(&mut self) {
+            CLIP.with(|c| c.set(None));
+        }
+    }
+    CLIP.with(|c| c.set(Some(rows)));
+    let _unclip = Unclip;
+    paint()
+}
+fn clip() -> (i32, i32) {
+    CLIP.with(|c| c.get()).unwrap_or((i32::MIN, i32::MAX))
+}
+/// A label of the pad, cut to the band like the shapes (text drawn twice over itself would come out bolder).
+#[allow(clippy::too_many_arguments)]
+fn label(c: &mut Canvas, text: &mut Text, face: Face, size: u32, x: i32, y: i32, color: u32, s: &str) {
+    match CLIP.with(|c| c.get()) {
+        None => { text.draw(c, face, size, x, y, color, s); }
+        Some((y0, y1)) => { text.draw(&mut c.rows(y0, y1), face, size, x, y - y0, color, s); }
+    }
+}
 /// The controls' paper, warm like the shelf's label.
 const PAD_PAPER: u32 = 0xece9e1;
 /// Blends `color` at `alpha` (0-255) over the overlay pixel (x, y), keeping the result's alpha in the top byte.
 fn put(c: &mut Canvas, x: i32, y: i32, color: u32, alpha: u32) {
-    if x < 0 || y < 0 || x >= c.w || y >= c.h || alpha == 0 {
+    let (r0, r1) = clip();
+    if x < 0 || y < 0 || x >= c.w || y >= c.h || alpha == 0 || y < r0 || y >= r1 {
         return;
     }
     let i = (y * c.w + x) as usize;
@@ -29,7 +60,8 @@ fn put(c: &mut Canvas, x: i32, y: i32, color: u32, alpha: u32) {
 }
 /// Paints the pixels whose signed distance `sd(x, y)` (negative inside) is below zero, smoothed over one pixel.
 fn fill(c: &mut Canvas, (x0, y0, x1, y1): (i32, i32, i32, i32), color: u32, alpha: u32, sd: impl Fn(f32, f32) -> f32) {
-    for y in y0.max(0)..y1.min(c.h) {
+    let (r0, r1) = clip();
+    for y in y0.max(0).max(r0)..y1.min(c.h).min(r1) {
         for x in x0.max(0)..x1.min(c.w) {
             let cover = (0.5 - sd(x as f32 + 0.5, y as f32 + 0.5)).clamp(0.0, 1.0);
             if cover > 0.0 {
@@ -109,7 +141,7 @@ fn face_button(c: &mut Canvas, text: &mut Text, (cx, cy, r): (f32, f32, f32), la
         _ => {
             let size = ((r * 0.62) as u32).clamp(18, 44);
             let w = text.width(Face::Title, size, label);
-            text.draw(c, Face::Title, size, x - w / 2, y + type_scale::mid(size), glyph, label);
+            self::label(c, text, Face::Title, size, x - w / 2, y + type_scale::mid(size), glyph, label);
         }
     }
 }
@@ -218,7 +250,7 @@ pub(super) fn touch_controls(c: &mut Canvas, text: &mut Text, system: &str, (w, 
         soft_pill(c, area, PAD_PAPER, if on { 120 } else { 52 });
         let size = (d(18.0) as u32).clamp(16, 40);
         let tw = text.width(Face::Title, size, label);
-        text.draw(c, Face::Title, size, area.x + (area.w - tw) / 2, area.y + area.h / 2 + type_scale::mid(size), 0xf4f1ea, label);
+        self::label(c, text, Face::Title, size, area.x + (area.w - tw) / 2, area.y + area.h / 2 + type_scale::mid(size), 0xf4f1ea, label);
         controls.push((area, *bit));
     }
     // Select, Pause and Start: small pills at the bottom, in the middle in portrait, under the clusters in landscape.
@@ -243,7 +275,7 @@ pub(super) fn touch_controls(c: &mut Canvas, text: &mut Text, system: &str, (w, 
         soft_pill(c, area, PAD_PAPER, if on { 120 } else { if bit.is_none() { 64 } else { 44 } });
         let size = (d(11.0) as u32).clamp(14, 28);
         let tw = text.width(Face::Body, size, label);
-        text.draw(c, Face::Body, size, area.x + (area.w - tw) / 2, area.y + area.h / 2 + type_scale::mid(size), 0xf4f1ea, label);
+        self::label(c, text, Face::Body, size, area.x + (area.w - tw) / 2, area.y + area.h / 2 + type_scale::mid(size), 0xf4f1ea, label);
         match bit {
             Some(b) => controls.push((area, b)),
             None => menu = area,

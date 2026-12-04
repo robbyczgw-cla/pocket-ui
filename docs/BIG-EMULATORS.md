@@ -505,7 +505,7 @@ Read from the sources ROCKNIX 20261001 builds: PPSSPP v1.20.2 `afbc66a3` (`Core/
   VSync and Skip buffer effects (the latter turns auto frame skip off, `UseAutoFrameSkip`). A game with PPSSPP's own
   game-specific config (`PSP/SYSTEM/<ID>_ppsspp.ini`, made in PPSSPP's menu) keeps those values: they win over ppsspp.ini,
   and the page doesn't know (it would need the disc's ID). The RG556 card's script clamps the resolution to its scan-out
-  size after ours, so 4x there can play as less while the page says 4x. Sol review 29.11.: both left as notes.
+  size after ours, so 4x there can play as less while the page says 4x. Review 29.11.: both left as notes.
 - **Before PPSSPP's first start** there is no ppsspp.ini (the script copies ROCKNIX's): Frame skip and Screen scaling
   apply from the second start; the ROCKNIX keys from the first.
 - **Other standalone emulators:** see the next section. Cemu, RPCS3 and Vita3K are guests (`standalone::guest`).
@@ -541,7 +541,7 @@ ROCKNIX 20261001 builds, and the values ROCKNIX's own `es_features.cfg` offers:
   ROCKNIX's own keys did nothing there. `flycast_launch_config` adds the missing lines with Flycast's defaults before each
   start. Renderer left out (`@GRENDERER@` per image). Per-game sections Flycast writes itself (`[<game id>]`) win, except
   `config.rend.Resolution`: ROCKNIX's unanchored `/rend.Resolution =/` rewrites that line too (upstream). Before Flycast's very
-  first start there is no emu.cfg (the script copies ROCKNIX's): the rows apply from the second start (Sol, 30.11.).
+  first start there is no emu.cfg (the script copies ROCKNIX's): the rows apply from the second start (review, 30.11.).
   Super wide is the screen's own shape (4:3 on a 4:3 handheld), On is 16:9. A game Flycast forces to full framebuffer emulation (Densha de Go! 2)
   ignores Resolution and Widescreen. With Rice, Show FPS shows only where the GL
   driver draws ROCKNIX's HUD.
@@ -557,7 +557,7 @@ ROCKNIX 20261001 builds, and the values ROCKNIX's own `es_features.cfg` offers:
   handheld (`DEVICE_HAS_DUAL_SCREEN`, only the parked RG DS) ROCKNIX's unset path is a second window (`enable_second_screen`,
   whose `sed '/x/d$ a …'` lines sed rejects) with its own swap handling; a chosen Screen sizes or Swap screens takes the
   one-window path instead (Even with Swap on: ScreenSizing 4 + ScreenSwap 1, unset: 5). pocket-ui doesn't know the device has
-  two screens, so leave both rows unset there (Sol, 30.11.).
+  two screens, so leave both rows unset there (review, 30.11.).
 - **Gopher64** `ca4a20f5` (`src/ui/config.rs`): config.json `video.upscale` (u32), `integer_scaling`, `widescreen`, `crt`,
   `emulation.overclock`; the script rewrites them on every start (1 and false unset); the template has every line.
 - **xemu** `cbffb57d` (config_spec.yml): `display.quality.surface_scale`, `display.ui.aspect_ratio` (native, auto, 4x3,
@@ -568,14 +568,14 @@ ROCKNIX 20261001 builds, and the values ROCKNIX's own `es_features.cfg` offers:
   (DSperate 3.0.1) reads no `speed_hack` and the binary has no --cpu-uc (RG556 device test 30.11.); unset adds none, so dsperate.ini decides: ROCKNIX's has `layout = horizontal` on every
   image, the rest are DSperate's defaults. A player's own edit of dsperate.ini is what plays while unset, though the page
   shows the first choice. LCD grid, chunky pixels, VSync and autosave left out (looks, and pocket-ui's own Continue).
-  Known limits (Sol, 30.11.): ROCKNIX passes no "off" flags, so a feature switched on in DSperate's own per-game settings
+  Known limits (review, 30.11.): ROCKNIX passes no "off" flags, so a feature switched on in DSperate's own per-game settings
   stays on when the page says Off. No Layout row: ROCKNIX's `nds["<file>"].screen_layout` is melonDS's Screen sizes too
   (numbers there, names here), so writing it would wipe the other emulator's choice for that game; and no Main screen row,
   which only matters in the single, picture-in-picture and big + small layouts, not in ROCKNIX's side by side. Frame skip
   follows DSperate's frameskip_mode (adaptive by default: only while behind).
 - **Supermodel** (`supermodel-sa`, DirtBagXon's model3emu-code-sinden `b13fdd50`, `Src/OSD/SDL/Main.cpp`): start_supermodel.sh
   passes `"${OPTIONS}"` as one quoted argument (" -fullscreen -res=…"), which Supermodel's parser takes for a second ROM file,
-  so none of ROCKNIX's per-game keys reach it (Sol, 30.11.). The script runs Supermodel in `/storage/.config/supermodel`,
+  so none of ROCKNIX's per-game keys reach it (review, 30.11.). The script runs Supermodel in `/storage/.config/supermodel`,
   which reads `Config/Supermodel.ini`: defaults, then `[ Global ]`, then the section named after the game's MAME set
   (`fileConfig[game.name]`; the game is found by the files in the zip), later lines winning (`Util/ConfigBuilders.cpp`).
   `supermodel_launch_config` keeps a block of `[ <set> ]` sections at the end of that file, between two `; pocket-ui`
@@ -588,7 +588,7 @@ ROCKNIX 20261001 builds, and the values ROCKNIX's own `es_features.cfg` offers:
   Left out: Resolution (`XResolution`/`YResolution` are the picture's size on the screen, not a render scale: `-res=496,384`
   is a small picture in the middle), Show FPS (this fork prints the frame rate to stdout only), frame skip (none), VSync and
   Throttle. With Stretch on, Widescreen shows no more at the sides in the New renderer (New3D widens the view only
-  without Stretch; Sol, 30.11.). Known limits: a zip not named like its set gets no section (the set name is the zip's name in lower case;
+  without Stretch; review, 30.11.). Known limits: a zip not named like its set gets no section (the set name is the zip's name in lower case;
   names with other characters than letters, digits and `_` are skipped); before Supermodel's first start there is no ini
   (the script copies the whole folder only while it's missing, so pocket-ui never creates it). Gopher64's script
   rewrites lines of its pretty-printed JSON; a config.json written compact or sorted would defeat it (Gopher64 itself writes

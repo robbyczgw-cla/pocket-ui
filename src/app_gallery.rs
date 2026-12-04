@@ -1,5 +1,5 @@
 //! Part of the pocket-ui binary: the App's side of the screenshot gallery (`pocket_ui::gallery`). Two ways in, one
-//! page: Settings → Games → Screenshots lists every screenshot, the game card's "Screenshots (N)" row only that game's
+//! page: Settings → Screen & sound → Screenshots lists every screenshot, the game card's "Screenshots (N)" row only that game's
 //! (B comes back to the card).
 //!
 //! - **What the folder holds** is read on a thread, after the first frame, after every game and when the page opens
@@ -258,7 +258,7 @@ impl App {
         pocket_ui::settings_values::page(&if n == 0 { String::new() } else { n.to_string() })
     }
 
-    /// Settings → Games → Screenshots.
+    /// Settings → Screen & sound → Screenshots.
     pub(crate) fn open_gallery(&mut self) -> Option<SettingsPage> {
         self.gallery_refresh("page opened");
         let page = Gallery::new(Scope::All, self.gallery.index.all().to_vec(), self.gallery.index.loaded(), self.gallery_today(), self.pictures.wanted());
@@ -557,7 +557,7 @@ impl App {
         }
     }
 
-    /// "My shelf as a picture": the first row of Settings → Games → Screenshots. A spine like the screenshots' own, with
+    /// "My shelf as a picture": the first row of Settings → Screen & sound → Screenshots. A spine like the screenshots' own, with
     /// pocket-ui's mark in the tile where their small pictures are.
     fn paint_gallery_make(&mut self, c: &mut Canvas, page: &Gallery, (x, y, w, h): (i32, i32, i32, i32)) {
         let selected = page.make;
@@ -717,7 +717,7 @@ impl App {
     // ---- snapshots -------------------------------------------------------------------------------------------
 
     /// `--snapshot gallery[:<what>][:<row>]` with made-up screenshots in `<data>/gallery-made-up` (today is 24 October
-    /// 2026): `gallery` the list of Settings → Games → Screenshots, `:<row>` another one selected, `:full` the picture
+    /// 2026): `gallery` the list of Settings → Screen & sound → Screenshots, `:<row>` another one selected, `:full` the picture
     /// alone, `:delete` and `:full-delete` the question X asks, `:broken` the list with a damaged file on top selected
     /// (`:broken-full` the picture view of it), `:empty` nothing there, `:loading` before the folder is read, `:game` the
     /// list of one game, `:game-full` its picture, `:card` the game's card on its "Screenshots (N)" row, `:shelf` and

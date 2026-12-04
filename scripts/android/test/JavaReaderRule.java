@@ -27,6 +27,7 @@ public final class JavaReaderRule {
     static void require(boolean ok,String why){if(!ok)throw new AssertionError(why);}
     static void put(File f,byte[] b)throws IOException{File p=f.getParentFile();if(p!=null)p.mkdirs();Files.write(f.toPath(),b);}
     static byte[] read(File f)throws IOException{return Files.readAllBytes(f.toPath());}
+    static void deleteTree(File f){File[] in=f.listFiles();if(in!=null)for(File c:in)deleteTree(c);f.delete();}
     static byte[] utf8(String s){return s.getBytes(StandardCharsets.UTF_8);}
     static Uri uri(File f){return Uri.parse("file:"+f.getAbsolutePath());}
     static File file(Uri u){return new File(DocumentsContract.path(u));}
@@ -145,24 +146,44 @@ public final class JavaReaderRule {
         JSONObject item=new JSONObject().put("entry",ENTRY).put("to",ENTRY).put("written",1700000000000L);
         String plan=new JSONObject().put("take",new JSONArray().put(item)).put("remove",new JSONArray()).put("place",new JSONArray().put("states/"+GAME)).toString();
         String got=SaveBackup.apply(c.resolver,uri(input),saves,plan,()->false);
-        require(Arrays.asList("imported","import-failed","no-room").contains(got),"backup import has no outcome");
-        if(valid)require(got.equals("imported"),"valid backup was not restored");
-        require(Arrays.equals(read(kept),got.equals("imported")?DATA:OLD),"failed backup import damaged old save");
-        require(!new File(saves,"import.part").exists(),"staging directory leaked");
+        require(Arrays.asList("unpacked","import-failed","no-room").contains(got),"backup import has no outcome");
+        if(valid)require(got.equals("unpacked"),"valid backup was not unpacked");
+        // Unpacking never touches the phone's saves; Rust swaps the folders afterwards (save_transfer::commit_import).
+        require(Arrays.equals(read(kept),OLD),"backup import touched the old save before it was put in place");
+        File staged=new File(saves,"import.part/"+ENTRY);
+        if(got.equals("unpacked"))require(Arrays.equals(read(staged),DATA),"unpacked save differs from the backup");
+        else require(!new File(saves,"import.part").exists(),"staging directory leaked");
+        deleteTree(new File(saves,"import.part"));
+        // An import a kill interrupted waits for the start to finish it: a new one is refused and leaves its files alone.
+        File waiting=new File(saves,"import.part/"+ENTRY);put(waiting,DATA);put(new File(saves,"import.commit"),utf8("{}"));
+        require(SaveBackup.apply(c.resolver,uri(input),saves,plan,()->false).equals("import-failed"),"import ran over an unfinished one");
+        require(waiting.isFile()&&Arrays.equals(read(kept),OLD),"an unfinished import's files were touched");
+        deleteTree(new File(saves,"import.part"));new File(saves,"import.commit").delete();
     }
     static void copy(ContextFixture c,File input,String source,byte[] bytes,boolean valid)throws Exception{
         File tree=new File("tree"),dir=new File(tree,SaveCopy.FOLDER+"/Reader");dir.mkdirs();
         c.resolver.tree=tree;SaveCopy copy=new SaveCopy(c.resolver,"tree:"+tree.getAbsolutePath());
         if(source.equals("save-copy-manifest")){
             if(bytes!=null)put(new File(dir,"copy.json"),bytes);
-            String got=copy.manifest("Reader");require(got.equals("ok")||got.startsWith("ok\n")||got.startsWith("error\n")||got.equals("gone")||got.equals("no-access"),"manifest has no outcome");
+            String got=copy.manifest("Reader","copy.json");require(got.equals("ok")||got.startsWith("ok\n")||got.startsWith("error\n")||got.equals("gone")||got.equals("no-access"),"manifest has no outcome");
             if(valid){require(got.equals("ok\n"+new String(bytes,StandardCharsets.UTF_8)),"valid copy manifest was ignored");require(copy.games().contains("Reader"),"copy directory not enumerated");}
         }else if(source.equals("save-copy-put")){
             File remote=new File(dir,"saves/save.srm");put(remote,OLD);
+            // A provider whose "w" keeps the old end (some do): a shorter save must not inherit the old one's tail.
+            c.resolver.noTruncate=true;
             String got=copy.put("Reader","saves/save.srm",input.getPath());
             if(bytes==null){require(!got.equals("ok"),"missing local save reported copied");require(Arrays.equals(read(remote),OLD),"missing source destroyed remote copy");}
             else{require(got.equals("ok"),"readable local save refused: "+got);require(Arrays.equals(read(remote),bytes),"remote copy differs from local bytes");}
             require(SaveCopy.state(c.resolver,"tree:"+tree.getAbsolutePath()).equals("ok"),"writable fixture tree has no named state");
+            for(String list:new String[]{"copy.next.json","copy.json"}){
+                require(copy.putManifest("Reader",list,"{\"a\":\"a longer list\"}").equals("ok"),list+" not written");
+                require(copy.putManifest("Reader",list,"{}").equals("ok"),list+" not written again");
+                require(copy.manifest("Reader",list).equals("ok\n{}"),list+" keeps the end of a longer old list");
+            }
+            require(!copy.putManifest("Reader","../escape.json","{}").equals("ok"),"a list name outside the two was written");
+            require(copy.remove("Reader","saves/save.srm").equals("ok")&&!remote.exists(),"an old place was not removed");
+            require(copy.remove("Reader","alt/saves/none.srm").equals("ok"),"removing what is not there failed");
+            c.resolver.noTruncate=false;
         }else{
             File remote=new File(dir,"saves/save.srm"),local=new File("local.srm");if(bytes!=null)put(remote,bytes);put(local,OLD);
             String got=copy.get("Reader","saves/save.srm",local.getPath());
@@ -175,13 +196,13 @@ public final class JavaReaderRule {
         final List<Object[]> rows;int index=-1;Rows(List<Object[]> r){rows=r;}public boolean moveToFirst(){index=0;return !rows.isEmpty();}public boolean moveToNext(){return ++index<rows.size();}public boolean isNull(int i){return rows.get(index)[i]==null;}public long getLong(int i){return ((Number)rows.get(index)[i]).longValue();}public String getString(int i){Object o=rows.get(index)[i];return o==null?null:o.toString();}public void close(){}
     }
     static final class Resolver extends ContentResolver{
-        File tree,nullStream,failingStream;
+        File tree,nullStream,failingStream;boolean noTruncate;
         public InputStream openInputStream(Uri u)throws IOException{
             File f=file(u);if(f.equals(nullStream))return null;
             InputStream in=new FileInputStream(f);if(!f.equals(failingStream))return in;
             return new FilterInputStream(in){int received;public int read(byte[] b,int off,int len)throws IOException{if(received>=5)throw new IOException("Provider stopped after a prefix");int n=super.read(b,off,Math.min(len,5-received));if(n>0)received+=n;return n;}};
         }
-        public OutputStream openOutputStream(Uri u,String mode)throws IOException{File f=file(u);if(f.getParentFile()!=null)f.getParentFile().mkdirs();return new FileOutputStream(f);}
+        public OutputStream openOutputStream(Uri u,String mode)throws IOException{File f=file(u);if(f.getParentFile()!=null)f.getParentFile().mkdirs();if(!noTruncate)return new FileOutputStream(f);RandomAccessFile r=new RandomAccessFile(f,"rw");return new OutputStream(){public void write(int b)throws IOException{r.write(b);}public void write(byte[] b,int o,int n)throws IOException{r.write(b,o,n);}public void close()throws IOException{r.close();}};}
         public ParcelFileDescriptor openFileDescriptor(Uri u,String mode)throws IOException{return new ParcelFileDescriptor(file(u));}
         public Cursor query(Uri u,String[] columns,String a,String[] b,String c){
             File f=file(u);List<Object[]> rows=new ArrayList<>();File[] files=u.toString().startsWith("children:")?f.listFiles():new File[]{f};
@@ -193,7 +214,7 @@ public final class JavaReaderRule {
         }
         public List<UriPermission> getPersistedUriPermissions(){return tree==null?Collections.emptyList():Arrays.asList(new UriPermission(Uri.parse("tree:"+tree.getAbsolutePath())));}
         public Uri createDocument(Uri parent,String mime,String name)throws IOException{File f=new File(file(parent),name);if(mime.equals(DocumentsContract.Document.MIME_TYPE_DIR))f.mkdirs();else{if(f.getParentFile()!=null)f.getParentFile().mkdirs();f.createNewFile();}return uri(f);}
-        public boolean deleteDocument(Uri u)throws IOException{return Files.deleteIfExists(file(u).toPath());}
+        public boolean deleteDocument(Uri u)throws IOException{File f=file(u);deleteTree(f);return !f.exists();}
     }
     static final class FixtureNetwork extends Network{
         File input;

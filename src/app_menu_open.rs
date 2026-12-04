@@ -122,6 +122,10 @@ impl App {
         let preview::Shot { pixels, game } = image;
         menu.frame = Some(Image { w: pixels.w, h: pixels.h, px: pixels.px });
         menu.game_rect = game;
+        // The next menu's square window has this shape from its first frame (`menu_game_shape`).
+        if let (Some((_, _, w, h)), Some(run)) = (game, self.running.as_ref()) {
+            self.menu_game_shape = Some((run.path.clone(), (w, h)));
+        }
         self.switcher_now_playing_picture();
         self.zoom_picture_came(true);
         self.request_redraw();

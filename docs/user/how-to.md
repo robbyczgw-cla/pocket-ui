@@ -35,6 +35,14 @@ won't boot.
 
 ![Game check with a short list of what to fix](pictures/game-check.webp)
 
+## Choose another emulator
+
+1. For a whole console: open Settings → Games → **Emulators**, pick the console and press **A**.
+2. For one game: press **X** on the game (its card), then **START** (**This game**), then **Runs on**.
+3. Choose with Left/Right, then **Save changes**.
+
+More: [Emulators](settings-playing.md#emulators) and [Runs on](options.md#runs-on).
+
 ## Pair a Bluetooth controller
 
 1. Put your controller into pairing mode (usually holding its pair button ~3 seconds until the LED blinks rapidly).
@@ -59,6 +67,9 @@ Always do this before reflashing an SD card, since flashing erases everything on
    backup, and press **A** twice to restore.
 
 Restoring never overwrites a newer save; both versions are kept. More: [Backup & reset](settings-system.md#backup--reset).
+
+On pocket-ui for Android it is Settings → System → **Save backup** in the Handheld view (**Save backup** in
+the Mobile view's Settings): **Export saves**, then **Import saves** on the new handheld. More: [Save backup](android-mvp.md#save-backup).
 
 ![Backup & reset](pictures/backup.webp)
 

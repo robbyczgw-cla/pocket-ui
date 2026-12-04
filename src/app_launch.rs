@@ -28,6 +28,13 @@ pub(crate) struct Pending {
 impl App {
     pub(crate) fn queue_launch(&mut self, system: String, name: String, path: PathBuf) {
         if self.pending_launch.is_some() { return; }
+        // Android: while a save import is on its way (read, asked, put in place), no game starts from anywhere (the shelf, the home screen's
+        // Continue, a shortcut): what it saved meanwhile would be taken for a folder the import replaces (`app_save_backup`, Sol).
+        if self.save_backup.importing() {
+            println!("launch refused: a save import is on its way, not starting {}", path.display());
+            self.toast = Some((pocket_ui::i18n::tr(super::app_save_backup::FINISH_IMPORT), std::time::Instant::now()));
+            return;
+        }
         // One game at a time, whatever plays it: a start while a game runs is refused, as one while a start is being
         // prepared is just above. RG556 01.12.2026: a second ARMSX2 started beside the first, and the new game's resume
         // talked to the old process over the same PINE socket. Switching games ends the running one first, through the

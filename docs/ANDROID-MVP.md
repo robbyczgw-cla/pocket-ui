@@ -136,7 +136,11 @@ share sheet or the clipboard. Three rows (Share, Copy, Back) under the words of 
 
 ## Saves out and back
 
-Settings → Save backup (`Setting::Saves`, `Screen::Saves`, `android/src/saves_page.rs`). A backup is one zip:
+Settings → Save backup (`Setting::Saves`, `Screen::Saves`, `android/src/saves_page.rs`); in the Handheld view Settings →
+System → Save backup (`Opens::SaveBackup`, `src/app_save_backup.rs`, since 0.8.3: Export and Import, no Saved copies; a
+thread asks `savesStatus` every 250 ms while something is on its way and hands it over as `UserEvent::SaveBackup`, the
+same `save_transfer` steps, keys from `android_handheld::game_key`; snapshot `save-backup[:busy|ask|done|nothing]`).
+A backup is one zip:
 `saves/<key>/…` and `states/<key>/…` as they lie under the app's files, and `pocket-ui-saves.json` (format 1: each
 key's console, file name, title and core namespace, each file's time of writing in ms).
 
@@ -148,9 +152,17 @@ key's console, file name, title and core namespace, each file's time of writing 
   `Command::SavesImport` → `importSaves` → `ACTION_OPEN_DOCUMENT` → worker lists the zip → `savesStatus` says
   `listed` → `read_backup`; with games that have saves here the page asks (`Step::Ask`), else `importApply(plan)` at
   once. The host reads `savesStatus` at its 150 ms look only while something is on its way (`SavesRun::waiting`).
-- **Never half.** An export that fails or is cancelled deletes its document. An import unpacks everything into
-  `files/import.part` first; only when every listed file is there do the phone's sets of the replaced games go and the
-  backup's folders move in, a game at a time. `import.part` is removed at the end and before the next import.
+- **Never half.** An export that fails or is cancelled deletes its document. A zip that lacks any file its manifest
+  lists (an export killed between two entries still reads as a zip) is refused whole with `INCOMPLETE_BACKUP`, before
+  anything is asked (review 03.12.2026 #1). An import unpacks everything into
+  `files/import.part` first (`SaveBackup.apply` answers `unpacked`; nothing of the phone's is touched). Then
+  `save_transfer::commit_import` writes the journal `files/import.commit`, moves each replaced folder of the phone into
+  `files/import.old` and the backup's folder in, and removes `import.old` only when all are in. A failed step moves
+  everything back ("your saves are as they were"; if even that fails, the import is finished at once); a kill after the
+  journal is finished at the next start of the view that runs (`recover_import`, under `files/import.lock`, before a game
+  can start), a kill before it leaves the phone's saves and removes the part. A folder a start made empty meanwhile does
+  not count; one a game saved into does, and the phone's earlier folder of it moves to `files/import.kept/<import>/` (never removed
+  by pocket-ui). Unpacked files and moves are synced (up to the app's files) before the next step. Tested by failing and killing at every step (`an_import_that_fails_at_any_step_…`).
 - **Finding a game again.** By its key (same folder chosen again). Otherwise by console, file name and core namespace
   when exactly one game of the library fits and its key is free; otherwise the files keep their key and wait.
 - **What comes back, when both have saves.** Nothing without the player's answer: Keep adds only the games without
@@ -159,7 +171,7 @@ key's console, file name, title and core namespace, each file's time of writing 
 - **Times.** Files get their old time of writing back: `frozen` doesn't resume a moment that is older than the in-game
   save, so their order has to survive.
 - **Names from a zip are data.** Only `saves/<16 hex>/…` and `states/<16 hex>/…` with plain parts are taken (Rust);
-  Java checks again that a target stays inside `import.part` and that a moved folder is `saves|states/<16 hex>`.
+  Java checks again that a target stays inside `import.part`, and Rust that a moved folder is `saves|states/<16 hex>`.
 - **Not in a backup:** `launcher.json` (settings, favourites, stickers, play time, when each game was last started),
   core options, picture settings, cheats' switches, screenshots, the copies of games. So after an import on a fresh
   install the Continue shelf is empty until a game is started (`frozen_refresh` goes by `played` and the staged copy):
@@ -193,8 +205,21 @@ without a user grant, so a restore would need SAF anyway).
   folder's state (`ok`, `read-only`, `lost`, `gone`); copying uses the first `ok`, restoring any readable one.
   Without one: a toast once per game end (never silent), `Settings → Save backup → Saved copies` says Off / Folder
   missing and A leads to `Command::Folder`.
-- **Format.** Per game `copy.json` (format 1: key, console, file, title, core, and per file time in ms, size, SHA-256) and
-  the files below `saves/` and `states/`, without the key. Files first, list last. `copy-state.json` in the app's files is
+- **Format.** Per game `copy.json` (key, console, file, title, core, and per file time in ms, size, SHA-256, `alt`) and
+  the files below `saves/` and `states/`, without the key. Files first, list last.
+- **The last whole copy stays.** A file the list names is never written over: a new version goes to the file's other
+  place (`saves/x` ↔ `alt/saves/x`, `alt: true` in the list; such a list is format 2, which an older pocket-ui reads as
+  unreadable: it restores nothing from it and writes its own whole format-1 copy instead of a list without `alt`). Every
+  file and list is made new (an old one of that name deleted first, written over where the folder refuses deletes), so a
+  provider whose `"w"` does not truncate leaves no old tail. Before new files go out, a `copy.next.json` that differs from
+  `copy.json` is made the same (a cut refresh may have left one naming the places written now). Once `copy.next.json` is
+  written it is this phone's base (`copy-state.json`, `unfinished` until `copy.json` follows); a run that finds its own
+  unfinished publish finishes `copy.json` from it rather than calling it another phone's copy. A game's list is published only when all of its
+  changed files went through. The list is written as `copy.next.json` first, then `copy.json`; a reader takes `copy.json`
+  and `copy.next.json` only when `copy.json` is missing, cut or unreadable (a copy then writes `copy.json` whole again
+  first). The place the old list named goes only after both lists are written. No rename is needed (not every SAF
+  provider has one); a pulled card, a kill or a failed write at any step leaves the old copy or the new one restorable
+  (`a_refresh_of_the_copy_cut_at_any_step_keeps_the_last_whole_copy_readable`). `copy-state.json` in the app's files is
   the *base*: what the folder held when both last agreed, plus the games that conflict.
 - **Never older over newer.** A file is overwritten only if it differs and is later in time than the one it replaces, and
   only while the folder is as this phone left it. Otherwise nothing is written and `copy-state.json` records the conflict;
@@ -368,6 +393,8 @@ Back and the Games tab close it. The selection on the Games page is kept (`posit
   "android_extras"): the ADB grant, Shizuku, root and the pause menu over other emulator apps, all opt-in. Levels, the
   Java side (`Extras`, `ShizukuLink`, `ExtrasProvider`, `PadWatch` in the `:extras` process) and what depends on the
   firmware: [ANDROID-EXTRAS.md](ANDROID-EXTRAS.md).
+- **Continue on the home screen (03.12.2026).** A widget, app shortcuts and a Quick Settings tile for the games Continue
+  would start: [ANDROID-CONTINUE-WIDGET.md](ANDROID-CONTINUE-WIDGET.md).
 - **Tests.** `android_02_tests::drawer` (in the gate): listing and suggestion, the mark and its shelf, start from it and
   after a restart, D-pad and touch reach on the Retroid screens, every empty state, icons, and text fit in EN/DE/ES.
   Java is checked on a handheld (see [Building and evidence](#building-and-evidence)).
@@ -456,7 +483,7 @@ or game loaded. Default variant order is explicit; editable user profiles and co
 | NetherSX2 / AetherSX2 | `xyz.aethersx2.android/.EmulationActivity` | MAIN; `bootPath=<document URI>` | Last for PS2. RG556 26.11.2026 (NetherSX2 v1.4-2953, a CHD over RomProvider's content URI): "no disc"; not shown to work, so both ARMSX2 builds come first |
 | Dolphin official | `org.dolphinemu.dolphinemu/.ui.main.MainActivity` | MAIN; the ClipData's URI (the read grant), `AutoStartFile=<document URI>` for old builds. 2603a's `StartupHandler` boots ClipData before data before extras | Odin 2 Mini, 10.11.2026, Dolphin 2603a (F-Droid): straight into the game, Exit Emulation returned to pocket-ui |
 | PPSSPP / Gold | `org.ppsspp.ppsspp` or `org.ppsspp.ppssppgold` / `org.ppsspp.ppsspp.PpssppActivity` | VIEW; document URI as data, octet-stream | Recipe only |
-| DuckStation | `com.github.stenzek.duckstation/.EmulationActivity` | MAIN; `bootPath=<document URI>` | Recipe only; legacy path-only builds excluded |
+| DuckStation | `com.github.stenzek.duckstation/.EmulationActivity` | MAIN; `bootPath=<document URI>` (Handheld view: the real path for a `.cue`/`.m3u` game, 03.12.2026) | Recipe only; legacy path-only builds excluded |
 | Azahar | `org.azahar_emu.azahar/org.citra.citra_emu.activities.EmulationActivity` | VIEW; document URI as data, octet-stream (its intent filter) | Odin 2 Mini, 10.11.2026, Azahar 2126.2 vanilla (GitHub release): a `.3dsx` homebrew straight into the game; the way back through its menu not yet checked |
 | Lime3DS / migrated Azahar | `io.github.lime3ds.android` / `org.citra.citra_emu.activities.EmulationActivity` or `io.github.lime3ds.android.activities.EmulationActivity` | VIEW; document URI as data | Recipe only, probes both components |
 | hakuX (Xbox) | `com.rfandango.haku_x/.LauncherActivity` | VIEW; document URI as data. 1.3.0 starts the core at once when a games folder is chosen in hakuX, else shows its setup; the game alone in its task, so closing it is back here | Odin 2 Mini, 10.11.2026, hakuX 1.3.0 (GitHub release): straight into the game, its menu's Exit returned to pocket-ui |
@@ -1291,7 +1318,7 @@ that is gone from the phone is no choice (the system's way applies, and the choi
 |---|---|---|
 | Our player | the system has a core of ours (`android/cores.lock.json`) and it is on the phone (bundled, or downloaded) | starts as pocket-core's games do on Linux (hosted): the start's scene in full, the game held until it ends or a button skips it |
 | Core to download | the core is a download and not on the phone (since 0.5.x none is: every core is in the APK) | A on the game doesn't start it: its "Runs on" page opens on the **Download** row ("PSP · 18.6 MB", the same job and consent as Mobile, unmetered Wi-Fi) with "This system is not installed yet. Choose Download now to add it on Wi-Fi."; without a public channel the row says "Coming soon" |
-| Another app | an installed app is chosen for the system or the game, or the system has no player of ours (PS2, GameCube/Wii, 3DS, Xbox: the first app that takes it) | `EmulatorIntents.createForPath`: RetroArch gets the path, the others a read-only content URI of `RomProvider` (no copy); the app starts at once (no hold); play time and the way back are as for our player |
+| Another app | an installed app is chosen for the system or the game, or the system has no player of ours (PS2, GameCube/Wii, 3DS, Xbox: the first app that takes it) | `EmulatorIntents.createForPath`: RetroArch gets the path, NetherSX2 (every game) and DuckStation (a `.cue` or `.m3u` game from the PlayStation shelf, whose other files a URI can't reach; `FileAccess.namesOtherFiles` also knows `.ccd`/`.mds`/`.toc`/`.gdi`, which the shelf doesn't list today) the path with sure All files access (else the shelf says why: `nethersx2`/`duckstation`), the others a read-only content URI of `RomProvider` (no copy); the app starts at once (no hold); play time and the way back are as for our player |
 | Nobody | no player of ours and no app | the Game check's sentence for the profile ("PlayStation 2 games play in ARMSX2, which isn't installed …") |
 
 The handheld view lists PS2, GameCube, Wii, 3DS and Xbox folders under `ROMs` always (their games show even before an app is installed). The "Runs on"

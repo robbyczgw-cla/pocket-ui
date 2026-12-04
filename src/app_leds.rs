@@ -126,6 +126,12 @@ impl App {
         if self.leds.mode == Mode::Colour && self.leds.hue == Hue::Game {
             leds::apply_in_background(Job::Direct(self.leds.level, Hue::Game.rgb()));
         }
+        // The Brick Pro: Off is put on again after a game. Its firmware's input daemon raises the brightness files again on a key
+        // press (MinUI-Zero, read on the device); the zones' effects at 0 keep them dark, and this writes both once more.
+        #[cfg(feature = "brick")]
+        if self.leds.mode == Mode::Off && pocket_ui::brick_profile::board().is_some_and(|b| b.leds() && !b.each_light()) {
+            leds::apply_in_background(Job::Choice(self.leds));
+        }
     }
 
     /// Rows in the style of the Sync page: name, and at the right the value (with arrows on the selected row).

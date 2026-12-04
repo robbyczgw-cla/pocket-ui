@@ -62,8 +62,8 @@ impl App {
         !self.android_files_ask && self.notice_painted && self.notice.is_some() && self.running.is_none() && !self.overlay_over_notice()
     }
 
-    /// A or B closes a notice that is on the screen, and nothing else happens with that press. Any other button
-    /// works as usual and leaves the notice up.
+    /// A or B closes a notice that is on the screen, and nothing else happens with that press (Android's update card:
+    /// the press goes on to the shelf). Any other button works as usual and leaves the notice up.
     pub(crate) fn close_notice_pad(&mut self, pe: &PadEvent) -> bool {
         let PadEvent::Button { button, pressed: true, .. } = pe else { return false };
         if !self.notice_can_close() || !(*button == CONFIRM || *button == CANCEL) {
@@ -75,6 +75,16 @@ impl App {
                 self.cancel_android_install();
             }
             return true;
+        }
+        // Android's "newer pocket-ui is ready" card (walk 03.12.2026, item 8): A is the shelf's (Play, Continue), never an
+        // install a player back from a game didn't mean. On the shelf A or B closes the card and does what it always does;
+        // over any other page (Settings, a card) it only closes it, as before, so A never also chooses a row the player
+        // can't see behind the card (Sol 03.12.2026). The card names Settings › System › Updates, where the install is.
+        if pocket_ui::device::android_profile() && self.notice.as_ref().is_some_and(|n| n.opens_updates() && !n.installs_from_card()) {
+            let w = self.where_now();
+            let on_shelf = matches!(w.place, super::app_where::Place::Shelf(_)) && w.covers.iter().all(|c| matches!(c, super::app_where::Cover::Notice));
+            self.drop_notice();
+            return !on_shelf;
         }
         // The "newer pocket-ui is ready" card: A goes to the Updates page, B only closes (`app_update_hint`).
         let to_updates = *button == CONFIRM && self.notice.as_ref().is_some_and(Notice::opens_updates);

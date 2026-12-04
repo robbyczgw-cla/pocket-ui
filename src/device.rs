@@ -212,6 +212,12 @@ impl Model {
 impl Device {
     /// Volume presses of at most about 3 dB (`system_ctl::volume_step`) instead of 5 %: the RG556 on pocket-ui OS for RG556,
     /// whose speaker reached a comfortable level low on the curve, where 5 % jumps by many dB (Alex, 27.11.2026).
+    /// The low-battery guard's levels (`low_battery::limits_for`): warn at 10 % and switch off at 5 % on the RG Rotate
+    /// (1900 mAh), 5 % and 2 % on every other handheld.
+    pub fn battery_limits(&self) -> crate::low_battery::Limits {
+        crate::low_battery::limits_for(self.model)
+    }
+
     pub fn fine_volume_steps(&self) -> bool {
         self.model == Some(Model::Rg556)
     }
@@ -668,9 +674,9 @@ pub const ANDROID_PROFILE_ENV: &str = "POCKETUI_ANDROID_PROFILE";
 /// EmulationStation's gamelists, the backup to the card and the button test (it reads Linux's input devices).
 pub const ANDROID_HIDES: &[&str] = &["leds", "haptics", "sync", "tailscale", "tools", "perf_fan", "radios", "time", "sleep",
     // Updates stays (since 0.5.0-android.9): its look and install are Android's own list and installer (`app_update_hint`).
-    "storage", "web", "pc_streaming", "night_light", "screen_colour", "battery", "gamelist", "backup", "test_buttons",
-    // The report is written to the card's reports folder; Android's way is the Mobile view's Report a problem (Settings → View).
-    "report",
+    // Storage stays (0.8.3) with Hidden games only (`storage_page::ANDROID_ROWS`).
+    "web", "pc_streaming", "night_light", "screen_colour", "battery", "gamelist", "backup", "test_buttons",
+    // Report a problem stays (0.8.3): Android's handheld view shares or copies the report as the Mobile view does (`app_report`).
     // What only pocket-core's pause menu and overlay have: the Android player's menu has Zoom always, one Save & quit, its own
     // Over the game (Off/FPS, Options in the game, kept with its picture choices: no default here), no Pixel Path line and no run-ahead.
     // Screenshots stays (29.11.2026): the player's Screenshot saves into the folder this view reads (`POCKETUI_SCREENSHOTS`). Console boot screen stays: the player
@@ -679,13 +685,22 @@ pub const ANDROID_HIDES: &[&str] = &["leds", "haptics", "sync", "tailscale", "to
     // The photo moment over the game is pocket-core's GL overlay (`album_eject`): Photos of big moments has no Also in play there.
     "moment_in_play",
     // Cartridge mode: one storage, no second card, and Android powers itself off (`cartridge`).
-    "cartridge"];
+    "cartridge",
+    // Rows that did nothing on Android (0.8.3, nothing visible may do nothing): On start (and its Tour card `last_game`) is the
+    // Linux start's alone (`start_game_at_start`); Controller setup's layouts are read by no Android menu or player and the view
+    // has no controller list (`app_controllers`); Kids mode has no lock in Android's player (docs/user/kids-mode.md), so a
+    // mode switched on before is turned off at start (`App::kids_load`).
+    "on_start", "last_game", "controllers", "kids"];
 
 pub use crate::option_table::{game_setting_out_in, ANDROID_PLAYER_SETTINGS};
 
 /// Settings pages and feature cards a device lacks, by key: the one list behind the Settings rows (`app_settings_groups`)
 /// and the Tour / first-start cards (`features::available`). `leds` is the lights around the sticks; the rest are what
 pub fn hides(key: &str, sticks: bool, nextui_owned: bool) -> bool {
+    // On a TV also Android's Home app and Run in background (`tv_mode::TV_HIDES`).
+    if crate::tv_mode::on() && crate::tv_mode::TV_HIDES.contains(&key) {
+        return true;
+    }
     hides_in(key, sticks, nextui_owned, android_profile())
 }
 
@@ -708,8 +723,9 @@ pub fn hides_in(key: &str, sticks: bool, nextui_owned: bool, android: bool) -> b
     if android && ANDROID_HIDES.contains(&key) {
         return true;
     }
-    // Settings → View (handheld or Mobile), System → Home app, System → Android extras, System → Run in background and Games → Android games are Android's alone.
-    if key == "android_view" || key == "android_games" || key == "android_home" || key == "android_extras" || key == "android_background" {
+    // Settings → View (handheld or Mobile), System → Home app, System → Android extras, System → Save backup, System → Run in
+    // background and Games → Android games are Android's alone.
+    if key == "android_view" || key == "android_games" || key == "android_home" || key == "android_extras" || key == "android_saves" || key == "android_background" {
         return !android;
     }
     // Settings → System → Back to EmulationStation is dArkOS's alone (src/darkos.rs).
@@ -864,6 +880,19 @@ mod tests {
             assert!(super::hides_in(key, true, true, false), "{key} with NextUI's card");
             assert!(!super::hides_in(key, true, false, false), "{key} on Linux");
         }
+    }
+
+    /// 0.8.3: no row on Android that does nothing. On start continues the last game only in the Linux start, Controller setup's
+    /// layouts reach no Android menu or player, Kids mode has no lock in Android's player: hidden there, kept on Linux.
+    #[test]
+    fn android_hides_the_rows_that_did_nothing_there() {
+        for key in ["on_start", "last_game", "controllers", "kids"] {
+            assert!(super::hides_in(key, true, false, true), "{key} on Android");
+            assert!(!super::hides_in(key, true, false, false), "{key} on Linux");
+        }
+        // The Tour's card for On start goes with its row (`features::available_in`).
+        assert!(!crate::features::available_in(true, false, true).any(|(_, f)| f.id == "last_game"));
+        assert!(crate::features::available_in(true, false, false).any(|(_, f)| f.id == "last_game"));
     }
 
     /// docs/TRIMUI-BRICK-MORE.md: the Tour leaves out the cards whose page the Brick has no row for, and every card it keeps names a real id.

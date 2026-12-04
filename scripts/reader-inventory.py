@@ -114,6 +114,8 @@ UNIT_COVERAGE = {
         ('src/web/tests/cover_diagnostics_tests.rs', 'the_diagnosis_zip_only_contains_version_model_and_safe_events'),
         ('src/web/tests/cover_diagnostics_tests.rs', 'diagnostic_empty_states_include_explanations_instead_of_blank_files'),
     ],
+    # The home screen's Continue list: missing, broken and unchanged lists, old pictures removed (docs/ANDROID-CONTINUE-WIDGET.md).
+    'android_handheld/continue_feed.rs': [('src/android_handheld/continue_feed.rs','list_and_pictures_are_written_and_old_pictures_go'),('src/android_handheld/continue_feed.rs','pictures_get_a_new_name_when_the_case_changes')],
     'android_handheld/files.rs': [('src/android_handheld/files.rs','file_source_rule_handheld_activity_files'),('src/android_handheld/files.rs','file_source_rule_handheld_return_picture')],
     'android/src/play_cards.rs': [('src/android_02_tests.rs', 'file_source_rule_mobile_preferences_and_buttons')],
     'dpad_stick_rocknix.rs': [('src/dpad_stick_rocknix.rs', 'file_source_rule_standalone_dpad_settings')],
@@ -169,7 +171,7 @@ BIN_UNIT_COVERAGE = {
 JVM_COMPANION_COVERAGE = {
     'android/java/xyz/pocketui/app/BiosFiles.java': ['scripts/android/test/file-reader-rule.sh'],
     **{f'android/java/xyz/pocketui/app/{name}.java': ['scripts/android/test/java-reader-rule.sh']
-       for name in ['GameCopy','GameDirect','SaveBackup','SaveCopy','UpdateInstaller','Views']},
+       for name in ['GameCopy','GameDirect','SaveBackup','SaveCopy','UpdateInstaller','Views','ContinueFeed']},
 }
 JVM_CASE_COVERAGE = {
     'GameCopy': ['game-stage','game-set-stage','game-copy-stream','game-copy-set-stream'],

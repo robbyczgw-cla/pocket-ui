@@ -2,4 +2,18 @@
 <!-- Android extras: the pause menu's service as Android's accessibility page describes it (PadWatch). -->
 <resources>
     <string name="pad_watch_description">在 pocket-ui 于其他模拟器应用中启动的游戏上打开 pocket-ui 暂停菜单：HOME 或 SELECT + START。它只读取前台应用和手柄按键，不读取其他内容；在这些游戏之外，所有按键照常传递。</string>
+    <!-- The home screen's Continue: widget, shortcuts, Quick Settings tile (docs/ANDROID-CONTINUE-WIDGET.md). -->
+    <string name="continue_widget">继续</string>
+    <string name="continue_widget_description">上次的游戏，一点即玩</string>
+    <string name="continue_empty_title">还没有可以继续的游戏</string>
+    <string name="continue_empty_kids">还没有儿童游戏</string>
+    <string name="continue_empty_line">打开你的游戏架</string>
+    <string name="continue_eyebrow">已保存</string>
+    <string name="continue_eyebrow_last">最近玩过</string>
+    <string name="continue_action_continue">继续</string>
+    <string name="continue_action_play">开始</string>
+    <string name="continue_action_open">打开</string>
+    <string name="continue_tile">继续</string>
+    <string name="continue_tile_locked">解锁后继续</string>
+    <string name="continue_shortcut_gone">这个游戏现在不在你的游戏架上</string>
 </resources>

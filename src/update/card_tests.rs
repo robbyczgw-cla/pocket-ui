@@ -11,13 +11,20 @@ fn public() -> [u8; 32] { key().verifying_key().to_bytes() }
 
 /// A release tarball whose programs answer `--version` with `version`.
 fn tarball(dir: &Path, version: &str) -> Vec<u8> {
+    tarball_with(dir, version, &[])
+}
+
+/// `tarball` with more files in it (name, bytes).
+fn tarball_with(dir: &Path, version: &str, extra: &[(&str, &[u8])]) -> Vec<u8> {
     let src = dir.join(format!("src-{version}"));
     std::fs::create_dir_all(&src).unwrap();
     for bin in ["pocket-ui", "pocket-core"] {
         crate::testutil::write_executable(&src.join(bin), format!("#!/bin/sh\necho {bin} {version}\n"));
     }
+    for (name, data) in extra { std::fs::write(src.join(name), data).unwrap(); }
     let tar = dir.join(format!("t-{version}.tar.gz"));
-    assert!(Command::new("tar").arg("-czf").arg(&tar).arg("-C").arg(&src).args(["pocket-ui", "pocket-core"]).status().unwrap().success());
+    let names: Vec<&str> = ["pocket-ui", "pocket-core"].into_iter().chain(extra.iter().map(|(n, _)| *n)).collect();
+    assert!(Command::new("tar").arg("-czf").arg(&tar).arg("-C").arg(&src).args(&names).status().unwrap().success());
     std::fs::read(tar).unwrap()
 }
 
@@ -90,6 +97,15 @@ fn install_app_at(root: &Path) -> impl Fn(&Release, &str, &Cancel, &dyn Fn(u64))
     move |rel, url, cancel, progress| super::super::install_app(rel, url, root, cancel, progress)
 }
 
+/// `install_app_at` whose release names the component packages `named` (SHA-256s), as the Brick's installer reports them
+/// once it has read the release's `asset-packages.json` (`note_named`).
+fn naming_installer<'a>(root: &'a Path, named: &'a [String]) -> impl Fn(&Release, &str, &Cancel, &dyn Fn(u64)) -> Result<(), String> + 'a {
+    move |rel, url, cancel, progress| {
+        note_named(named.iter().cloned());
+        super::super::install_app(rel, url, root, cancel, progress)
+    }
+}
+
 /// Up to 0.4.x a handheld without Wi-Fi (RG28XX, R36S) had no way to update at all, only a new flash. The file on its GAMES drive
 /// is found, checked, offered, installed exactly like a Wi-Fi update (new release, `previous`, `update-pending` for the
 /// health check) and deleted; the next look finds nothing, so nothing loops.
@@ -140,6 +156,110 @@ fn an_unpacked_update_folder_counts_the_same_and_is_removed_after() {
     install_with(&found.file, found.manifest.app.as_ref().unwrap(), &Cancel::new(), &|_| {}, &install_app_at(&root)).unwrap();
     assert_eq!(std::fs::read_link(root.join("current")).unwrap(), Path::new("releases/9.2.0"));
     assert!(!folder.exists());
+}
+
+/// A player who unpacked the update into a folder that also holds a hand-copied save (Sol review #8): after the install
+/// only the package's own files go; the save, an exported saves zip and the folder that holds them stay. The old cleanup
+/// unlinked every file in the folder and in its `assets/`; the folder test above had nothing but package files in it.
+#[test]
+fn an_unpacked_update_folder_keeps_the_players_own_files_beside_it() {
+    let dir = TestDir::new("card-update-folder-saves");
+    let places = rocknix(&dir);
+    // Two verified component packages: one this release names (asset-packages.json), one of another release.
+    let (package, other) = (b"a component package".to_vec(), b"another release's package".to_vec());
+    let (package_sha, other_sha) = (crate::store::sha256_hex(&package), crate::store::sha256_hex(&other));
+    let inventory = serde_json::to_vec(&serde_json::json!({"format": 1, "assets": [{"path": "cores/x.so", "size": 1, "sha256": "0".repeat(64),
+        "package": {"version": "9.2.0", "url": format!("https://h/rocknix-asset-{package_sha}.tar.gz"), "sha256": package_sha, "size": package.len()}}]})).unwrap();
+    let app = tarball_with(&dir, "9.2.0", &[("asset-packages.json", &inventory)]);
+    let json = list("9.2.0", &app, Target::Rocknix);
+    let folder = places[0].join("pocket-ui-update-9.2.0-rocknix");
+    std::fs::create_dir_all(folder.join("assets")).unwrap();
+    std::fs::write(folder.join("update.json"), &json).unwrap();
+    std::fs::write(folder.join("update.json.sig"), sign(&json, &key())).unwrap();
+    std::fs::write(folder.join("pocket-ui-9.2.0-aarch64.tar.gz"), &app).unwrap();
+    std::fs::write(folder.join("README.txt"), b"pocket-ui update 9.2.0 for handhelds without Wi-Fi (rocknix)\n").unwrap();
+    // A package this handheld already had (the install didn't take it): the release names it, so it goes too. Another
+    // release's verified package stays.
+    let package_name = format!("rocknix-asset-{package_sha}.tar.gz");
+    std::fs::write(folder.join("assets").join(&package_name), &package).unwrap();
+    let other_name = format!("rocknix-asset-{other_sha}.tar.gz");
+    std::fs::write(folder.join("assets").join(&other_name), &other).unwrap();
+    std::fs::write(folder.join("Game.srm"), b"eight hours of progress").unwrap();
+    std::fs::write(folder.join("assets/saves-2026-12-01.zip"), b"exported saves").unwrap();
+    std::fs::write(folder.join("assets/rocknix-asset-0000.tar.gz"), b"named like a package, not one").unwrap();
+    let Look::Offer(found) = look_here(&places, "9.0.0") else { panic!("folder not offered") };
+    let root = dir.join("app");
+    let named = [package_sha.clone()];
+    install_with(&found.file, found.manifest.app.as_ref().unwrap(), &Cancel::new(), &|_| {}, &naming_installer(&root, &named)).unwrap();
+    assert_eq!(std::fs::read_link(root.join("current")).unwrap(), Path::new("releases/9.2.0"));
+    assert_eq!(std::fs::read(folder.join("Game.srm")).unwrap(), b"eight hours of progress", "the save beside the update is gone");
+    assert_eq!(std::fs::read(folder.join("assets/saves-2026-12-01.zip")).unwrap(), b"exported saves");
+    assert!(folder.join("assets/rocknix-asset-0000.tar.gz").exists(), "a file whose content isn't its name's hash is not ours");
+    for gone in ["update.json", "update.json.sig", "pocket-ui-9.2.0-aarch64.tar.gz", "README.txt"] {
+        assert!(!folder.join(gone).exists(), "{gone} of the package stays");
+    }
+    assert!(!folder.join("assets").join(&package_name).exists(), "the package the release names stays");
+    assert!(folder.join("assets").join(&other_name).exists(), "a package the installed release never named is not this install's");
+    // Nothing loops: what is left is no update any more.
+    assert!(matches!(look_here(&places, "9.2.0"), Look::Nothing));
+}
+
+/// Sol recheck: the cleanup read the app tarball's `asset-packages.json` a second time (hash and decompress, tens of MB
+/// on the Brick's card) before the worker could finish. It takes what the installer reported (`note_named`): an
+/// installer that named nothing leaves every package in place, whatever the tarball says.
+#[test]
+fn the_cleanup_takes_the_installers_package_list_and_reads_no_archive_again() {
+    let dir = TestDir::new("card-update-named-by-installer");
+    let places = rocknix(&dir);
+    let package = b"a component package".to_vec();
+    let package_sha = crate::store::sha256_hex(&package);
+    let inventory = serde_json::to_vec(&serde_json::json!({"format": 1, "assets": [{"path": "cores/x.so", "size": 1, "sha256": "0".repeat(64),
+        "package": {"version": "9.2.0", "url": format!("https://h/rocknix-asset-{package_sha}.tar.gz"), "sha256": package_sha, "size": package.len()}}]})).unwrap();
+    let app = tarball_with(&dir, "9.2.0", &[("asset-packages.json", &inventory)]);
+    let json = list("9.2.0", &app, Target::Rocknix);
+    let folder = places[0].join("pocket-ui-update-9.2.0-rocknix");
+    std::fs::create_dir_all(folder.join("assets")).unwrap();
+    std::fs::write(folder.join("update.json"), &json).unwrap();
+    std::fs::write(folder.join("update.json.sig"), sign(&json, &key())).unwrap();
+    std::fs::write(folder.join("pocket-ui-9.2.0-aarch64.tar.gz"), &app).unwrap();
+    let package_name = format!("rocknix-asset-{package_sha}.tar.gz");
+    std::fs::write(folder.join("assets").join(&package_name), &package).unwrap();
+    let Look::Offer(found) = look_here(&places, "9.0.0") else { panic!("folder not offered") };
+    let root = dir.join("app");
+    install_with(&found.file, found.manifest.app.as_ref().unwrap(), &Cancel::new(), &|_| {}, &install_app_at(&root)).unwrap();
+    assert!(folder.join("assets").join(&package_name).exists(), "the cleanup read the tarball's inventory itself");
+    assert!(!folder.join("update.json").exists(), "the package's own files still go");
+    NAMED.with(|n| assert!(n.borrow().is_empty(), "the next install on this thread starts with none"));
+}
+
+/// Sol review: an `assets` folder that is a link let the cleanup unlink files elsewhere (it read through the link). Now
+/// nothing behind a linked `assets` or a linked update folder is removed.
+#[test]
+fn the_cleanup_never_follows_a_linked_assets_folder() {
+    let dir = TestDir::new("card-update-linked-assets");
+    let places = rocknix(&dir);
+    let elsewhere = dir.join("elsewhere");
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    let package = b"a component package".to_vec();
+    let package_sha = crate::store::sha256_hex(&package);
+    let inventory = serde_json::to_vec(&serde_json::json!({"format": 1, "assets": [{"path": "cores/x.so", "size": 1, "sha256": "0".repeat(64),
+        "package": {"version": "9.2.0", "url": format!("https://h/rocknix-asset-{package_sha}.tar.gz"), "sha256": package_sha, "size": package.len()}}]})).unwrap();
+    std::fs::write(elsewhere.join(format!("rocknix-asset-{package_sha}.tar.gz")), &package).unwrap();
+    let app = tarball_with(&dir, "9.2.0", &[("asset-packages.json", &inventory)]);
+    let json = list("9.2.0", &app, Target::Rocknix);
+    let folder = places[0].join("pocket-ui-update-9.2.0-rocknix");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("update.json"), &json).unwrap();
+    std::fs::write(folder.join("update.json.sig"), sign(&json, &key())).unwrap();
+    std::fs::write(folder.join("pocket-ui-9.2.0-aarch64.tar.gz"), &app).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, folder.join("assets")).unwrap();
+    let Look::Offer(found) = look_here(&places, "9.0.0") else { panic!("folder not offered") };
+    let root = dir.join("app");
+    let named = [package_sha.clone()];
+    install_with(&found.file, found.manifest.app.as_ref().unwrap(), &Cancel::new(), &|_| {}, &naming_installer(&root, &named)).unwrap();
+    assert!(elsewhere.join(format!("rocknix-asset-{package_sha}.tar.gz")).exists(), "a file behind the link was removed");
+    assert!(std::fs::symlink_metadata(folder.join("assets")).is_ok_and(|m| m.file_type().is_symlink()), "the link stays");
+    assert!(!folder.join("update.json").exists(), "the package's own files still go");
 }
 
 /// Wrong key, older or the same version, another card's list, a development build: each says why, nothing is installed,

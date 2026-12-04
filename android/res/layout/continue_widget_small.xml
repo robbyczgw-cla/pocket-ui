@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The Continue widget at 2x2 (ContinueWidget.views): the game's case standing on a ledge, its name, what a tap does and its
+     console. The whole card is the tap. -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android" android:id="@+id/continue_root"
+    android:layout_width="match_parent" android:layout_height="match_parent" android:orientation="vertical"
+    android:paddingLeft="10dp" android:paddingRight="10dp" android:paddingTop="10dp" android:paddingBottom="10dp"
+    android:background="@drawable/continue_widget_bg">
+    <FrameLayout android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1">
+        <ImageView android:id="@+id/continue_case" android:layout_width="wrap_content" android:layout_height="match_parent"
+            android:layout_gravity="bottom|center_horizontal" android:adjustViewBounds="true" android:scaleType="fitEnd" />
+    </FrameLayout>
+    <FrameLayout android:layout_width="match_parent" android:layout_height="4dp" android:layout_marginBottom="6dp"
+        android:background="@drawable/continue_ledge" />
+    <TextView android:id="@+id/continue_title" android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:textColor="#F5EFE6" android:textSize="13sp" android:textStyle="bold" android:maxLines="1" android:ellipsize="end" />
+    <TextView android:id="@+id/continue_meta" android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:textColor="#C7B9A5" android:textSize="12sp" android:maxLines="1" android:ellipsize="end" />
+</LinearLayout>

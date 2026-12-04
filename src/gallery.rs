@@ -5,7 +5,7 @@
 //! - **What is a screenshot**: a file `<screenshots>/<system>/<game> <YYYY-MM-DD HH-MM-SS>[ (n)].png`, the names
 //!   `screenshot::file_name` makes. The game is the part in front of the time, read from the end, so "Game" and
 //!   "Game 2" never mix. Other files in the folder (a PNG copied there by hand, a link) are not listed.
-//! - **Two entry points**, one page: Settings → Games → Screenshots lists every screenshot (`Scope::All`), the game
+//! - **Two entry points**, one page: Settings → Screen & sound → Screenshots lists every screenshot (`Scope::All`), the game
 //!   card's "Screenshots (N)" row only that game's (`Scope::Game`). Newest first, in groups by day.
 //! - **Keys**: A opens the picture full screen (Left and Right browse, B comes back), X asks to delete and the second
 //!   A does it, Y makes the picture the game's "In the game" picture on the shelf (`use_on_shelf`).
@@ -245,7 +245,7 @@ pub fn rows(shots: &[Shot]) -> Vec<Row> {
 /// Whose screenshots the page lists.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Scope {
-    /// Settings → Games → Screenshots: every game's.
+    /// Settings → Screen & sound → Screenshots: every game's.
     All,
     /// The game card's row: this game's (its title for the page's heading).
     Game(String),
@@ -266,7 +266,7 @@ pub enum Out {
     Delete(PathBuf),
     /// Y: this file becomes the game's picture on the shelf.
     UseOnShelf(Shot),
-    /// A on the first row of Settings → Games → Screenshots: make the picture of the player's shelf (`share_shelf`).
+    /// A on the first row of Settings → Screen & sound → Screenshots: make the picture of the player's shelf (`share_shelf`).
     MakeShelf,
 }
 
@@ -657,7 +657,7 @@ mod tests {
     const B: Button = Button::South;
 
     /// Android's Screenshot (Options in the pause menu, 29.11.2026) saved `<files>/screenshots/<key>-<secs>.png`, and the handheld
-    /// view's gallery read `/storage/roms/screenshots/<system>/…`: Settings › Games › Screenshots was hidden there and the game
+    /// view's gallery read `/storage/roms/screenshots/<system>/…`: Settings › Screen & sound › Screenshots was hidden there and the game
     /// card never counted one. No test followed a player's picture into the gallery. Now the player names it as Linux does
     /// (`screenshot_name::target`) in the folder the view reads (`POCKETUI_SCREENSHOTS` = the app's `files/screenshots`).
     #[test]

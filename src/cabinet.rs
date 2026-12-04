@@ -297,8 +297,12 @@ pub fn step(cab: &Cabinet, at: (usize, usize), b: Button, scroll: &dyn Fn(usize)
         Button::Up | Button::Down => {
             let t = if b == Button::Up { s.checked_sub(1)? } else { s + 1 };
             let target = cab.shelves.get(t)?;
+            // Onto Continue: the game played last, whatever stands above or below (walk 03.12.2026: Up from the shelf
+            // pulled out Just Play, the first case, and A played a random game instead of continuing).
+            // The first recent game on the shelf is the newest one shown (a hidden system's game leaves Recent(0) out).
+            let last_played = (target.key == ShelfKey::Continue).then(|| target.cases.iter().position(|c| matches!(c.item, Item::Recent(_)))).flatten();
             let on_screen = shelf.x(i) + shelf.spine(i) / 2 - scroll(s).round() as i32;
-            (t, target.nearest(on_screen + scroll(t).round() as i32))
+            (t, last_played.unwrap_or_else(|| target.nearest(on_screen + scroll(t).round() as i32)))
         }
         Button::R1 if i < last => {
             let here = letter(i);
@@ -875,6 +879,31 @@ mod tests {
         assert_eq!(step(&cab, (1, 0), Button::Up, &scroll, &a), Some((0, 0)));
         // From far right on a long shelf to a short one: its last case.
         assert_eq!(step(&cab, (1, 29), Button::Down, &|_| 0.0, &a), Some((2, 7)));
+    }
+
+    /// Walk 03.12.2026 (RG556): Up from the Game Boy shelf to Continue pulled out Just Play, which stood nearest; the
+    /// game played last is what a player going up to Continue wants under A. Left still reaches Just Play.
+    #[test]
+    fn up_or_down_onto_continue_lands_on_the_game_played_last() {
+        use FormFactor::*;
+        let recent = vec![
+            Case { item: Item::JustPlay, ff: DvdCase, medium: DvdCase.typical() },
+            Case { item: Item::Recent(0), ff: HandheldCart, medium: HandheldCart.typical() },
+            Case { item: Item::Recent(1), ff: JewelCase, medium: JewelCase.typical() },
+        ];
+        let cab = Cabinet::build(recent, Vec::new(), Vec::new(), vec![(0, (0..30).map(|g| case(0, g, HandheldCart)).collect())]);
+        let a = |_: Item| 'A';
+        for (from, scrolled) in [(0, 0.0), (1, 0.0), (29, 0.0), (29, 900.0)] {
+            let scroll = |s: usize| if s == 1 { scrolled } else { 0.0 };
+            assert_eq!(step(&cab, (1, from), Button::Up, &scroll, &a), Some((0, 1)), "from case {from}, scrolled {scrolled}");
+        }
+        assert_eq!(step(&cab, (0, 1), Button::Left, &|_| 0.0, &a), Some((0, 0)), "Just Play one step left");
+        // The newest game's system hidden: the newest one shown (Sol 03.12.2026).
+        let hidden = Cabinet::build(vec![Case { item: Item::JustPlay, ff: DvdCase, medium: DvdCase.typical() }, Case { item: Item::Recent(1), ff: JewelCase, medium: JewelCase.typical() }], Vec::new(), Vec::new(), vec![(0, (0..3).map(|g| case(0, g, HandheldCart)).collect())]);
+        assert_eq!(step(&hidden, (1, 0), Button::Up, &|_| 0.0, &a), Some((0, 1)));
+        // No game played yet: the nearest case, as on every other shelf.
+        let fresh = Cabinet::build(vec![Case { item: Item::JustPlay, ff: DvdCase, medium: DvdCase.typical() }], Vec::new(), Vec::new(), vec![(0, (0..3).map(|g| case(0, g, HandheldCart)).collect())]);
+        assert_eq!(step(&fresh, (1, 2), Button::Up, &|_| 0.0, &a), Some((0, 0)));
     }
 
     #[test]

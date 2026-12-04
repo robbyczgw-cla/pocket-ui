@@ -14,6 +14,14 @@
 //!   A file is replaced only when it is different and its time is later than the one it replaces.
 //! - **A half copy is never taken for a whole one.** Files go first, the list last; a restore checks every file against
 //!   the list's size and hash and moves a game's files in only when all of them are right.
+//! - **A game and its restore never overlap.** A restore moves a game's files in only while it holds that game's lock
+//!   (`copy-busy/<key>`, [`lock_game`]); the player holds it from before the core loads until the game ends, and waits a
+//!   moment for a restore that has it. A game that plays when its copy comes is left alone (Sol review 03.12.2026 #3).
+//! - **The last whole copy stays until the next one is whole.** A file the list names is never written over: a new version
+//!   goes to the file's other place (`saves/x` or `alt/saves/x`, [`FileInfo::alt`]), the list is written twice
+//!   ([`MANIFEST_NEXT`] first, then [`MANIFEST`]), and the place the old list named is removed only after that. A card
+//!   pulled or the app killed at any step leaves the old copy or the new one readable, with no rename (which not every
+//!   folder provider has).
 //! - **Nothing fails silently.** No access, a folder that is gone or a failing write end in a [`Trouble`] the page says.
 
 use crate::save_transfer::{files_under, is_key, is_scrap, written_ms, Known, FOLDERS};
@@ -26,11 +34,18 @@ use std::time::UNIX_EPOCH;
 pub const FOLDER: &str = "pocket-ui saves";
 /// A game's list of files, inside its folder.
 pub const MANIFEST: &str = "copy.json";
+/// The same list, written before [`MANIFEST`]: read when a kill cut [`MANIFEST`] while it was written.
+pub const MANIFEST_NEXT: &str = "copy.next.json";
+/// A file's other place in the game's folder.
+pub const ALT: &str = "alt";
 /// What this phone copied last time, under the app's data.
 pub const INDEX: &str = "copy-state.json";
 /// Notes left by the player: one empty file per game that ended, named by its key.
 pub const PENDING: &str = "copy-pending";
-const FORMAT: u32 = 1;
+/// 2 when a file is in its other place ([`FileInfo::alt`]): a pocket-ui that does not know `alt` would otherwise copy such
+/// a list without it and name a place that is gone. For it a format-2 list is unreadable: it restores nothing from it and
+/// writes its own whole copy (format 1) instead. A list with no file in its other place stays format 1.
+const FORMAT: u32 = 2;
 const MAX_DEPTH: usize = 8;
 
 pub const NO_ACCESS: &str = "pocket-ui may not write into your folder. Choose the folder again and allow changes to copy your saves.";
@@ -62,14 +77,16 @@ impl Trouble {
 pub trait Store {
     /// The names of the folders inside `pocket-ui saves` (empty when there is none yet).
     fn games(&self) -> Result<Vec<String>, Trouble>;
-    /// A game's list, or None when there is none.
-    fn manifest(&self, dir: &str) -> Result<Option<String>, Trouble>;
+    /// A game's list `name` ([`MANIFEST`] or [`MANIFEST_NEXT`]), or None when there is none.
+    fn manifest(&self, dir: &str, name: &str) -> Result<Option<String>, Trouble>;
     /// Writes the bytes of `from` as `rel` (`saves/x.srm`) in the game's folder, replacing a file of that name.
     fn put(&self, dir: &str, rel: &str, from: &Path) -> Result<(), Trouble>;
-    /// Writes the game's list (last).
-    fn put_manifest(&self, dir: &str, text: &str) -> Result<(), Trouble>;
+    /// Writes the game's list `name` (last).
+    fn put_manifest(&self, dir: &str, name: &str, text: &str) -> Result<(), Trouble>;
     /// Reads `rel` of the game into the file `to`.
     fn get(&self, dir: &str, rel: &str, to: &Path) -> Result<(), Trouble>;
+    /// Removes the file or folder `rel` of the game; one that is not there is fine.
+    fn remove(&self, dir: &str, rel: &str) -> Result<(), Trouble>;
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -79,6 +96,20 @@ pub struct FileInfo {
     pub ms: u64,
     pub size: u64,
     pub sha: String,
+    /// The bytes are in the file's other place, `alt/<name>`.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub alt: bool,
+}
+
+impl FileInfo {
+    /// Where `rel`'s bytes are in the game's folder.
+    fn place(&self, rel: &str) -> String {
+        if self.alt {
+            format!("{ALT}/{rel}")
+        } else {
+            rel.to_string()
+        }
+    }
 }
 
 /// A game's list in its folder.
@@ -103,6 +134,9 @@ pub struct CopyManifest {
 pub struct Synced {
     pub dir: String,
     pub files: BTreeMap<String, FileInfo>,
+    /// This phone wrote `files` as copy.next.json and copy.json may not have followed yet.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub unfinished: bool,
 }
 
 /// What this phone knows of its copies: per game what the folder held when both last agreed, and the games that differ.
@@ -140,6 +174,8 @@ pub struct Report {
     pub unmatched: usize,
     pub unreadable: usize,
     pub failed: usize,
+    /// Copies not brought back because their game was playing (the launcher looks again later).
+    pub busy: usize,
     pub trouble: Option<Trouble>,
     pub log: Vec<String>,
 }
@@ -160,6 +196,7 @@ impl Report {
         self.unmatched += other.unmatched;
         self.unreadable += other.unreadable;
         self.failed += other.failed;
+        self.busy += other.busy;
         self.trouble = self.trouble.take().or(other.trouble);
         self.log.extend(other.log);
     }
@@ -244,7 +281,7 @@ fn local_files(data: &Path, key: &str) -> BTreeMap<String, (FileInfo, PathBuf)> 
         files_under(&data.join(folder).join(key), &mut Vec::new(), &mut all);
         for (parts, path) in all {
             let size = std::fs::metadata(&path).map_or(0, |m| m.len());
-            found.insert(format!("{folder}/{}", parts.join("/")), (FileInfo { ms: written_ms(&path), size, sha: String::new() }, path));
+            found.insert(format!("{folder}/{}", parts.join("/")), (FileInfo { ms: written_ms(&path), size, sha: String::new(), alt: false }, path));
         }
     }
     found
@@ -353,6 +390,55 @@ fn same_sha(a: &BTreeMap<String, FileInfo>, b: &BTreeMap<String, FileInfo>) -> b
     a.len() == b.len() && a.iter().all(|(rel, f)| b.get(rel).is_some_and(|g| g.sha == f.sha))
 }
 
+/// What a game's folder says about its copy.
+enum Listed {
+    /// Neither list: not one of ours.
+    Nothing,
+    /// A list is there but neither can be read (or one from a newer pocket-ui).
+    Unreadable,
+    Whole(CopyManifest, From),
+}
+
+/// Which of the two lists a [`Listed::Whole`] came from.
+enum From {
+    /// copy.json (its text).
+    Main(String),
+    /// copy.next.json, copy.json missing or cut: a copy writes copy.json whole again from this text first.
+    Next(String),
+    /// copy.next.json, copy.json there but not readable just now: read only, nothing written this time.
+    NextOnly(Trouble),
+}
+
+/// copy.json; copy.next.json only when copy.json is missing or cut (written in that order, one of them is whole).
+fn read_list(store: &dyn Store, dir: &str) -> Result<Listed, Trouble> {
+    // copy.json listed but not readable (a cut file the provider won't open) falls back like a cut one.
+    let (main, main_trouble) = match store.manifest(dir, MANIFEST) {
+        Ok(text) => (text, None),
+        Err(Trouble::Failed(why)) => (None, Some(Trouble::Failed(why))),
+        Err(trouble) => return Err(trouble),
+    };
+    if let Some(manifest) = main.as_deref().and_then(parse_manifest) {
+        return Ok(Listed::Whole(manifest, From::Main(main.unwrap_or_default())));
+    }
+    let next = match store.manifest(dir, MANIFEST_NEXT) {
+        Ok(next) => next,
+        Err(trouble) => return Err(main_trouble.unwrap_or(trouble)),
+    };
+    Ok(match next {
+        Some(text) => match (parse_manifest(&text), main_trouble) {
+            (Some(manifest), Some(trouble)) => Listed::Whole(manifest, From::NextOnly(trouble)),
+            (Some(manifest), None) => Listed::Whole(manifest, From::Next(text)),
+            (None, Some(trouble)) => return Err(trouble),
+            (None, None) => Listed::Unreadable,
+        },
+        None => match main_trouble {
+            Some(trouble) => return Err(trouble),
+            None if main.is_some() => Listed::Unreadable,
+            None => Listed::Nothing,
+        },
+    })
+}
+
 fn parse_manifest(text: &str) -> Option<CopyManifest> {
     let manifest: CopyManifest = serde_json::from_str(text).ok()?;
     (manifest.app == "pocket-ui" && manifest.format >= 1 && manifest.format <= FORMAT).then_some(manifest)
@@ -380,14 +466,49 @@ fn copy_game(
     }
     let name = name_of(known, key);
     let dir = listing.iter().find(|d| key_of_dir(d) == Some(key)).cloned().unwrap_or_else(|| dir_name(key, &name));
+    let mut from_main = false;
+    let mut main_text = String::new();
+    // What copy.json says now (None: there is none), when known: it must still say so just before this copy publishes.
+    let mut seen_main: Option<Option<String>> = Some(None);
     let remote: Option<CopyManifest> = if listing.contains(&dir) {
-        match store.manifest(&dir)? {
-            Some(text) => parse_manifest(&text).or_else(|| {
+        match read_list(store, &dir)? {
+            Listed::Whole(manifest, From::Main(text)) => {
+                // copy.next.json is whole and names what this phone copied last, but copy.json is older: this phone's own
+                // publish was cut between the two lists. It is finished, not taken for another phone's copy.
+                let ours = index.games.get(key).is_some_and(|s| s.unfinished) && base.as_ref().is_some_and(|b| !same_sha(b, &manifest.files));
+                match ours.then(|| store.manifest(&dir, MANIFEST_NEXT).ok().flatten()).flatten() {
+                    Some(next) if parse_manifest(&next).is_some_and(|n| base.as_ref().is_some_and(|b| same_sha(b, &n.files))) => {
+                        store.put_manifest(&dir, MANIFEST, &next)?;
+                        report.log.push(format!("save copy: the list of {dir} was not finished; written again from {MANIFEST_NEXT}"));
+                        main_text = next.clone();
+                        from_main = true;
+                        seen_main = Some(Some(next.clone()));
+                        parse_manifest(&next)
+                    }
+                    _ => {
+                        seen_main = Some(Some(text.clone()));
+                        main_text = text;
+                        from_main = true;
+                        Some(manifest)
+                    }
+                }
+            }
+            // copy.json may well be whole: never written over from the other list on a read that failed.
+            Listed::Whole(_, From::NextOnly(trouble)) => return Err(trouble),
+            Listed::Whole(manifest, From::Next(text)) => {
+                // A kill cut copy.json while it was written; copy.next.json is whole. Whole again before anything moves.
+                store.put_manifest(&dir, MANIFEST, &text)?;
+                report.log.push(format!("save copy: the list of {dir} was cut; written again from {MANIFEST_NEXT}"));
+                seen_main = Some(Some(text));
+                Some(manifest)
+            }
+            Listed::Unreadable => {
+                seen_main = None;
                 report.unreadable += 1;
                 report.log.push(format!("save copy: the list of {dir} can't be read; it is written again"));
                 None
-            }),
-            None => None,
+            }
+            Listed::Nothing => None,
         }
     } else {
         None
@@ -398,7 +519,7 @@ fn copy_game(
     if let Some(remote) = &remote {
         let equal = local_sha.iter().all(|(rel, f)| remote.files.get(rel).is_some_and(|r| r.sha == f.sha));
         if equal {
-            index.games.insert(key.to_string(), Synced { dir, files: remote.files.clone() });
+            index.games.insert(key.to_string(), Synced { dir, files: remote.files.clone(), unfinished: false });
             index.conflicts.remove(key);
             return Ok(Outcome::InSync);
         }
@@ -423,20 +544,31 @@ fn copy_game(
             return Ok(Outcome::Conflict);
         }
     }
-    // Files first, the list last.
+    // A copy.next.json left by a refresh cut before copy.json may name the places written now: it goes first, so the
+    // only fallback list there is never one whose files are being replaced.
+    if from_main && !to_put.is_empty() {
+        // Made the same as copy.json (no delete needed, which not every folder allows); not read again when it is.
+        if store.manifest(&dir, MANIFEST_NEXT).ok().flatten().as_deref() != Some(main_text.as_str()) {
+            store.put_manifest(&dir, MANIFEST_NEXT, &main_text)?;
+        }
+    }
+    // Files first, each into the place the folder's list does not name, then the list (twice), then the old places go.
     let mut first_trouble: Option<Trouble> = None;
     let mut put = 0usize;
+    let mut wrote: Vec<String> = Vec::new();
     for rel in to_put {
         let (info, path) = &local[rel];
-        match store.put(&dir, rel, path) {
+        let info = &FileInfo { alt: remote.as_ref().and_then(|r| r.files.get(rel)).is_some_and(|r| !r.alt), ..info.clone() };
+        match store.put(&dir, &info.place(rel), path) {
             Ok(()) => {
                 // A file that changed while it was copied is not the one the list would describe: next time.
                 if written_ms(path) != info.ms || std::fs::metadata(path).map_or(0, |m| m.len()) != info.size {
                     report.log.push(format!("save copy: {rel} changed while it was copied; it follows next time"));
-                    report.failed += 1;
-                    continue;
+                    first_trouble = Some(Trouble::Failed("changed while it was copied".into()));
+                    break;
                 }
                 manifest.files.insert(rel.clone(), info.clone());
+                wrote.push(rel.clone());
                 put += 1;
                 report.copied_files += 1;
                 report.bytes += info.size;
@@ -448,8 +580,22 @@ fn copy_game(
             }
         }
     }
+    // All of a game's changed files or none: a list naming a new battery save beside an old moment is no copy of anything.
+    if let Some(trouble) = first_trouble {
+        return Err(trouble);
+    }
+    // Another device with the same copy may have written the same places or published its own list meanwhile (two
+    // phones on one cloud folder; Sol review 03.12.2026 #7): this list is published only for bytes that are still this
+    // phone's and over the list this copy started from. Otherwise it is a conflict and nothing is published or removed.
     if put > 0 {
-        manifest.format = FORMAT;
+        if let Some(why) = changed_by_another(data, store, &dir, &manifest, &wrote, seen_main.as_ref())? {
+            report.log.push(format!("save copy: conflict for {name} ({dir}): {why}; nothing published"));
+            index.conflicts.insert(key.to_string(), name);
+            return Ok(Outcome::Conflict);
+        }
+    }
+    if put > 0 {
+        manifest.format = if manifest.files.values().any(|f| f.alt) { FORMAT } else { 1 };
         manifest.app = "pocket-ui".into();
         manifest.made = now;
         manifest.key = key.to_string();
@@ -460,20 +606,70 @@ fn copy_game(
             manifest.core = k.core.clone();
         }
         let text = serde_json::to_string_pretty(&manifest).unwrap_or_default();
-        match store.put_manifest(&dir, &text) {
-            Ok(()) => {
-                index.games.insert(key.to_string(), Synced { dir, files: manifest.files.clone() });
-                index.conflicts.remove(key);
-                report.copied_games += 1;
+        // copy.next.json first: while copy.json is rewritten, a kill leaves this one whole. From then on it is this
+        // phone's copy (the base), also when copy.json is not written now: the next run finishes it.
+        store.put_manifest(&dir, MANIFEST_NEXT, &text)?;
+        index.games.insert(key.to_string(), Synced { dir: dir.clone(), files: manifest.files.clone(), unfinished: true });
+        index.conflicts.remove(key);
+        if let Err(e) = index.save(data) {
+            report.log.push(format!("save copy: the state could not be kept: {e}"));
+        }
+        store.put_manifest(&dir, MANIFEST, &text)?;
+        if let Some(synced) = index.games.get_mut(key) {
+            synced.unfinished = false;
+        }
+        report.copied_games += 1;
+        // Only now the places the old list named and the new one does not.
+        if let Some(remote) = &remote {
+            let mut gone: Vec<String> = remote
+                .files
+                .iter()
+                .filter(|(rel, old)| manifest.files.get(*rel).is_some_and(|new| new.alt != old.alt))
+                .map(|(rel, old)| old.place(rel))
+                .collect();
+            if !manifest.files.values().any(|f| f.alt) && gone.iter().any(|p| p.starts_with(&format!("{ALT}/"))) {
+                gone.retain(|p| !p.starts_with(&format!("{ALT}/")));
+                gone.push(ALT.to_string());
             }
-            Err(trouble) => return Err(first_trouble.unwrap_or(trouble)),
+            for place in gone {
+                if let Err(trouble) = store.remove(&dir, &place) {
+                    report.log.push(format!("save copy: the old {place} of {name} stays: {trouble:?}"));
+                }
+            }
         }
     }
-    match first_trouble {
-        Some(trouble) => Err(trouble),
-        None if put == 0 => Err(Trouble::Failed("changed while it was copied".into())),
-        None => Ok(Outcome::Copied),
+    if put == 0 {
+        return Err(Trouble::Failed("changed while it was copied".into()));
     }
+    Ok(Outcome::Copied)
+}
+
+/// Why this copy's files or list are no longer the folder's, or None. `seen_main`: copy.json as this copy read it
+/// (None: not known, not checked). A read that fails is a trouble (tried again next time), not a conflict: only other
+/// bytes or another list are (Sol review of the fix, 03.12.2026).
+fn changed_by_another(
+    data: &Path,
+    store: &dyn Store,
+    dir: &str,
+    manifest: &CopyManifest,
+    wrote: &[String],
+    seen_main: Option<&Option<String>>,
+) -> Result<Option<String>, Trouble> {
+    let check = data.join("copy-check.part");
+    for rel in wrote {
+        let Some(info) = manifest.files.get(rel) else { continue };
+        let read = store.get(dir, &info.place(rel), &check).and_then(|()| sha256(&check).map_err(|e| Trouble::Failed(e.to_string())));
+        let _ = std::fs::remove_file(&check);
+        if read? != info.sha {
+            return Ok(Some(format!("{rel} in the folder is not what this phone wrote")));
+        }
+    }
+    if let Some(seen) = seen_main {
+        if store.manifest(dir, MANIFEST)?.as_ref() != seen.as_ref() {
+            return Ok(Some(format!("{MANIFEST} changed while this phone copied")));
+        }
+    }
+    Ok(None)
 }
 
 /// Copies the games in `keys` (all that have files when None). `now` is Unix seconds. A trouble with the folder itself
@@ -514,6 +710,53 @@ pub fn copy_games(data: &Path, known: &[Known], keys: Option<&[String]>, store: 
     report
 }
 
+// ---- One game at a time -------------------------------------------------------------------------------------------
+
+/// The folder of the games' locks in the app's data: `copy-busy/<key>`.
+pub const BUSY: &str = "copy-busy";
+
+/// What the player says when a restore of its game held the lock for longer than it waits.
+pub const RESTORE_RUNNING: &str = "Your saves for this game are still coming back from your folder. Try again in a moment.";
+
+/// A game's lock while it plays or its saves come back: an advisory `flock` on `copy-busy/<key>`, so it works across the
+/// launcher's and the player's processes and goes with a process that dies (no stale lock).
+#[derive(Debug)]
+pub struct GameLock {
+    _file: std::fs::File,
+}
+
+/// The lock of `key` if nobody holds it now; `Ok(None)` while a game plays or its restore runs.
+pub fn try_lock_game(data: &Path, key: &str) -> std::io::Result<Option<GameLock>> {
+    use std::os::fd::AsRawFd;
+    if !is_key(key) {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "not a game key"));
+    }
+    let dir = data.join(BUSY);
+    std::fs::create_dir_all(&dir)?;
+    let file = std::fs::File::options().create(true).truncate(false).write(true).open(dir.join(key))?;
+    if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+        return Ok(Some(GameLock { _file: file }));
+    }
+    let e = std::io::Error::last_os_error();
+    if e.kind() == std::io::ErrorKind::WouldBlock { Ok(None) } else { Err(e) }
+}
+
+/// The lock of `key`, waiting up to `wait` for a restore that holds it; `Ok(None)` when it is still held then. An error
+/// (no file handle free, say) is tried again within the wait; the last one is returned.
+pub fn lock_game(data: &Path, key: &str, wait: std::time::Duration) -> std::io::Result<Option<GameLock>> {
+    let until = std::time::Instant::now() + wait;
+    loop {
+        let tried = try_lock_game(data, key);
+        if let Ok(Some(lock)) = tried {
+            return Ok(Some(lock));
+        }
+        if std::time::Instant::now() >= until {
+            return tried;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
+
 // ---- Restoring -----------------------------------------------------------------------------------------------------
 
 /// The key a copy's game has here: its own when the library has it, else the one game of the same console, file and core.
@@ -538,7 +781,7 @@ fn bring_back(data: &Path, store: &dyn Store, dir: &str, target: &str, manifest:
         for (rel, info) in &manifest.files {
             let to = part.join(rel);
             std::fs::create_dir_all(to.parent().unwrap_or(&part)).map_err(|e| Trouble::Failed(e.to_string()))?;
-            store.get(dir, rel, &to)?;
+            store.get(dir, &info.place(rel), &to)?;
             let size = std::fs::metadata(&to).map_or(u64::MAX, |m| m.len());
             if size != info.size || sha256(&to).ok().as_deref() != Some(info.sha.as_str()) {
                 return Err(Trouble::Failed(format!("{rel} of the copy is not whole")));
@@ -591,9 +834,10 @@ pub fn restore(data: &Path, known: &[Known], store: &dyn Store, now: u64) -> Rep
                 continue;
             }
         }
-        let text = match store.manifest(dir) {
-            Ok(Some(text)) => text,
-            Ok(None) => continue, // not one of ours
+        let listed = match read_list(store, dir) {
+            Ok(Listed::Whole(manifest, _)) => Some(manifest),
+            Ok(Listed::Unreadable) => None,
+            Ok(Listed::Nothing) => continue, // not one of ours
             Err(Trouble::Failed(why)) => {
                 report.log.push(format!("save copy: {dir}: list not read: {why}"));
                 report.unreadable += 1;
@@ -604,7 +848,7 @@ pub fn restore(data: &Path, known: &[Known], store: &dyn Store, now: u64) -> Rep
                 break;
             }
         };
-        let Some(manifest) = parse_manifest(&text).filter(|m| is_key(&m.key)) else {
+        let Some(manifest) = listed.filter(|m| is_key(&m.key)) else {
             report.log.push(format!("save copy: the list of {dir} is not readable or is from a newer pocket-ui"));
             report.unreadable += 1;
             continue;
@@ -624,9 +868,23 @@ pub fn restore(data: &Path, known: &[Known], store: &dyn Store, now: u64) -> Rep
         let local = local_infos(data, &target, index.games.get(&target).map(|s| &s.files));
         let local_sha: BTreeMap<String, FileInfo> = local.iter().map(|(rel, (info, _))| (rel.clone(), info.clone())).collect();
         if local.is_empty() {
+            // Not while the game plays: its core started with no save and would write over what comes back.
+            let _lock = match try_lock_game(data, &target) {
+                Ok(Some(lock)) => lock,
+                Ok(None) => {
+                    report.log.push(format!("save copy: {name} is playing; its copy in {dir} is brought back later"));
+                    report.busy += 1;
+                    continue;
+                }
+                Err(e) => {
+                    report.log.push(format!("save copy: {name} not restored from {dir}: no lock: {e}"));
+                    report.failed += 1;
+                    continue;
+                }
+            };
             match bring_back(data, store, dir, &target, &manifest) {
                 Ok(()) => {
-                    index.games.insert(target.clone(), Synced { dir: dir.clone(), files: manifest.files.clone() });
+                    index.games.insert(target.clone(), Synced { dir: dir.clone(), files: manifest.files.clone(), unfinished: false });
                     index.conflicts.remove(&target);
                     report.restored_games += 1;
                     report.log.push(format!("save copy: {name} has its saves back from {dir}"));
@@ -641,7 +899,7 @@ pub fn restore(data: &Path, known: &[Known], store: &dyn Store, now: u64) -> Rep
                 }
             }
         } else if same_sha(&local_sha, &manifest.files) {
-            index.games.insert(target.clone(), Synced { dir: dir.clone(), files: manifest.files.clone() });
+            index.games.insert(target.clone(), Synced { dir: dir.clone(), files: manifest.files.clone(), unfinished: false });
             index.conflicts.remove(&target);
         } else {
             let base = index.games.get(&target).map(|s| &s.files);
@@ -691,13 +949,43 @@ mod tests {
         puts: Cell<usize>,
         /// Stop (as a killed app would) after this many files.
         die_after: Cell<Option<usize>>,
+        /// Every write (file, list, removal) counted; at `cut_at` half of it lands and that write and all after fail,
+        /// as when the card is pulled or the app killed there.
+        writes: Cell<usize>,
+        cut_at: Cell<Option<usize>>,
+        /// After the cut every write fails too (the card is out, the app is gone); else only that one failed.
+        cut_dead: Cell<bool>,
+        /// copy.json can't be read just now (the provider lists it but won't open it).
+        main_unreadable: Cell<bool>,
+        /// The next copy.json write fails (after copy.next.json went through).
+        main_write_fails: Cell<bool>,
     }
     impl Dir {
         fn new(root: &Path) -> Dir {
-            Dir { root: root.join(FOLDER), trouble: RefCell::new(None), puts: Cell::new(0), die_after: Cell::new(None) }
+            Dir { root: root.join(FOLDER), trouble: RefCell::new(None), puts: Cell::new(0), die_after: Cell::new(None), writes: Cell::new(0), cut_at: Cell::new(None), cut_dead: Cell::new(true), main_unreadable: Cell::new(false), main_write_fails: Cell::new(false) }
         }
         fn check(&self) -> Result<(), Trouble> {
             self.trouble.borrow().clone().map_or(Ok(()), Err)
+        }
+        /// Ok(true): this write is cut (half of it lands, then Err).
+        fn write_step(&self) -> Result<bool, Trouble> {
+            let n = self.writes.get();
+            self.writes.set(n + 1);
+            match self.cut_at.get() {
+                Some(cut) if n > cut && self.cut_dead.get() => Err(Trouble::Gone),
+                Some(cut) if n > cut => Ok(false),
+                Some(cut) => Ok(n == cut),
+                None => Ok(false),
+            }
+        }
+        fn write_file(&self, to: &Path, bytes: &[u8]) -> Result<(), Trouble> {
+            std::fs::create_dir_all(to.parent().unwrap()).map_err(|e| Trouble::Failed(e.to_string()))?;
+            if self.write_step()? {
+                // Opened for truncation, half of it written.
+                std::fs::write(to, &bytes[..bytes.len() / 2]).unwrap();
+                return Err(Trouble::Gone);
+            }
+            std::fs::write(to, bytes).map_err(|e| Trouble::Failed(e.to_string()))
         }
     }
     impl Store for Dir {
@@ -706,9 +994,12 @@ mod tests {
             let Ok(read) = std::fs::read_dir(&self.root) else { return Ok(Vec::new()) };
             Ok(read.flatten().filter(|e| e.path().is_dir()).filter_map(|e| e.file_name().to_str().map(str::to_string)).collect())
         }
-        fn manifest(&self, dir: &str) -> Result<Option<String>, Trouble> {
+        fn manifest(&self, dir: &str, name: &str) -> Result<Option<String>, Trouble> {
             self.check()?;
-            Ok(std::fs::read_to_string(self.root.join(dir).join(MANIFEST)).ok())
+            if name == MANIFEST && self.main_unreadable.get() && self.root.join(dir).join(name).exists() {
+                return Err(Trouble::Failed("can't be opened".into()));
+            }
+            Ok(std::fs::read_to_string(self.root.join(dir).join(name)).ok())
         }
         fn put(&self, dir: &str, rel: &str, from: &Path) -> Result<(), Trouble> {
             self.check()?;
@@ -721,14 +1012,21 @@ mod tests {
                 return Err(Trouble::Failed("killed".into()));
             }
             self.puts.set(self.puts.get() + 1);
-            let to = self.root.join(dir).join(rel);
-            std::fs::create_dir_all(to.parent().unwrap()).map_err(|e| Trouble::Failed(e.to_string()))?;
-            std::fs::copy(from, to).map(|_| ()).map_err(|e| Trouble::Failed(e.to_string()))
+            self.write_file(&self.root.join(dir).join(rel), &std::fs::read(from).map_err(|e| Trouble::Failed(e.to_string()))?)
         }
-        fn put_manifest(&self, dir: &str, text: &str) -> Result<(), Trouble> {
+        fn put_manifest(&self, dir: &str, name: &str, text: &str) -> Result<(), Trouble> {
             self.check()?;
-            std::fs::create_dir_all(self.root.join(dir)).map_err(|e| Trouble::Failed(e.to_string()))?;
-            std::fs::write(self.root.join(dir).join(MANIFEST), text).map_err(|e| Trouble::Failed(e.to_string()))
+            if name == MANIFEST && self.main_write_fails.replace(false) {
+                return Err(Trouble::Failed("copy.json not written".into()));
+            }
+            self.write_file(&self.root.join(dir).join(name), text.as_bytes())
+        }
+        fn remove(&self, dir: &str, rel: &str) -> Result<(), Trouble> {
+            self.check()?;
+            self.write_step()?;
+            let path = self.root.join(dir).join(rel);
+            let _ = if path.is_dir() { std::fs::remove_dir_all(path) } else { std::fs::remove_file(path) };
+            Ok(())
         }
         fn get(&self, dir: &str, rel: &str, to: &Path) -> Result<(), Trouble> {
             self.check()?;
@@ -801,7 +1099,88 @@ mod tests {
         write(phone.path(), &format!("saves/{ZELDA}/Zelda.srm"), b"more hearts", 7_000);
         let report = copy_games(phone.path(), &known(), Some(&[ZELDA.to_string()]), &store, 8_000);
         assert_eq!((report.copied_games, report.copied_files, report.conflicts.len()), (1, 1, 0), "{report:?}");
-        assert_eq!(read(&store.root, &format!("{}/saves/Zelda.srm", dir_of(&store, ZELDA))).as_deref(), Some(&b"more hearts"[..]));
+        // The new save went to its other place; the old one went once the list named the new one.
+        let zelda = dir_of(&store, ZELDA);
+        assert_eq!(read(&store.root, &format!("{zelda}/{ALT}/saves/Zelda.srm")).as_deref(), Some(&b"more hearts"[..]));
+        assert_eq!(read(&store.root, &format!("{zelda}/saves/Zelda.srm")), None);
+        // Played on once more: back to the first place, and the other one is gone with its folder.
+        write(phone.path(), &format!("saves/{ZELDA}/Zelda.srm"), b"all hearts", 9_000);
+        copy_games(phone.path(), &known(), Some(&[ZELDA.to_string()]), &store, 10_000);
+        assert_eq!(read(&store.root, &format!("{zelda}/saves/Zelda.srm")).as_deref(), Some(&b"all hearts"[..]));
+        assert!(!store.root.join(&zelda).join(ALT).exists());
+        let fresh = tempfile::tempdir().unwrap();
+        assert_eq!(restore(fresh.path(), &known(), &store, 11_000).restored_games, 2);
+        assert_eq!(read(fresh.path(), &format!("saves/{ZELDA}/Zelda.srm")).as_deref(), Some(&b"all hearts"[..]));
+    }
+
+    /// Sol review 03.12.2026 #3: a restore ran in the launcher while the player started the same game. The core loaded
+    /// an empty save folder, the restore then put the old save in, and the game's next save replaced it. A playing game
+    /// holds its lock: the restore leaves it alone (its copy stays in the folder) and brings it back after the game.
+    #[test]
+    fn a_restore_leaves_a_game_that_plays_alone_and_brings_it_back_after() {
+        let (phone, shared) = (played(), folder());
+        let store = Dir::new(shared.path());
+        copy_games(phone.path(), &known(), None, &store, 5_000);
+        let fresh = tempfile::tempdir().unwrap();
+        // The player started Zelda on the new install: its folders are there, empty, and it holds the game's lock.
+        std::fs::create_dir_all(fresh.path().join(format!("saves/{ZELDA}"))).unwrap();
+        let playing = lock_game(fresh.path(), ZELDA, std::time::Duration::ZERO).unwrap().expect("nobody else has it");
+        let report = restore(fresh.path(), &known(), &store, 9_000);
+        assert_eq!((report.restored_games, report.busy, report.failed), (1, 1, 0), "{report:?}");
+        assert_eq!(read(fresh.path(), &format!("saves/{ZELDA}/Zelda.srm")), None, "nothing moves under the running game");
+        assert_eq!(read(fresh.path(), &format!("states/{MARIO}/Mario.pstate.auto.z")).as_deref(), Some(&b"world 4"[..]), "other games come back");
+        assert!(read(&store.root, &format!("{}/saves/Zelda.srm", dir_of(&store, ZELDA))).is_some(), "the copy stays in the folder");
+        // The game ends without a save of its own: the next look brings Zelda back.
+        drop(playing);
+        let after = restore(fresh.path(), &known(), &store, 10_000);
+        assert_eq!((after.restored_games, after.busy), (1, 0), "{after:?}");
+        assert_eq!(read(fresh.path(), &format!("saves/{ZELDA}/Zelda.srm")).as_deref(), Some(&b"hearts"[..]));
+    }
+
+    /// The other order of #3: the restore has the game's lock while its files come in, so a start in that moment waits
+    /// (`lock_game`) and its core sees the save that came back; a start whose wait runs out is refused with our sentence.
+    #[test]
+    fn a_start_waits_while_the_restore_of_its_game_moves_files() {
+        struct Watched<'a> {
+            dir: &'a Dir,
+            data: &'a Path,
+            seen: Cell<Option<bool>>,
+        }
+        impl Store for Watched<'_> {
+            fn games(&self) -> Result<Vec<String>, Trouble> { self.dir.games() }
+            fn manifest(&self, dir: &str, name: &str) -> Result<Option<String>, Trouble> { self.dir.manifest(dir, name) }
+            fn put(&self, dir: &str, rel: &str, from: &Path) -> Result<(), Trouble> { self.dir.put(dir, rel, from) }
+            fn put_manifest(&self, dir: &str, name: &str, text: &str) -> Result<(), Trouble> { self.dir.put_manifest(dir, name, text) }
+            fn remove(&self, dir: &str, rel: &str) -> Result<(), Trouble> { self.dir.remove(dir, rel) }
+            fn get(&self, dir: &str, rel: &str, to: &Path) -> Result<(), Trouble> {
+                // A player starting Zelda now (another process: another open file) can't have the lock.
+                if key_of_dir(dir) == Some(ZELDA) && self.seen.get().is_none() {
+                    self.seen.set(Some(lock_game(self.data, ZELDA, std::time::Duration::from_millis(120)).unwrap().is_some()));
+                }
+                self.dir.get(dir, rel, to)
+            }
+        }
+        let (phone, shared) = (played(), folder());
+        let dir = Dir::new(shared.path());
+        copy_games(phone.path(), &known(), None, &dir, 5_000);
+        let fresh = tempfile::tempdir().unwrap();
+        let store = Watched { dir: &dir, data: fresh.path(), seen: Cell::new(None) };
+        let report = restore(fresh.path(), &known(), &store, 9_000);
+        assert_eq!(report.restored_games, 2, "{report:?}");
+        assert_eq!(store.seen.get(), Some(false), "a start during the restore of its game doesn't get the lock");
+        // Once the restore is done, the start goes on, and the save is there for its core.
+        assert!(lock_game(fresh.path(), ZELDA, std::time::Duration::from_secs(1)).unwrap().is_some());
+        assert_eq!(read(fresh.path(), &format!("saves/{ZELDA}/Zelda.srm")).as_deref(), Some(&b"hearts"[..]));
+        // A restore that takes a while: the start waits for it and then has the lock.
+        let held = try_lock_game(fresh.path(), MARIO).unwrap().unwrap();
+        let release = std::thread::spawn(move || { std::thread::sleep(std::time::Duration::from_millis(200)); drop(held); });
+        let at = std::time::Instant::now();
+        assert!(lock_game(fresh.path(), MARIO, std::time::Duration::from_secs(5)).unwrap().is_some());
+        assert!(at.elapsed() >= std::time::Duration::from_millis(150), "it waited for the restore");
+        release.join().unwrap();
+        // The player's sentence for a wait that runs out is ours (translated, `save_trouble::shown`).
+        assert_eq!(crate::save_trouble::shown(RESTORE_RUNNING, crate::save_trouble::START_FAILED), RESTORE_RUNNING);
+        assert!(try_lock_game(fresh.path(), "../../etc").is_err(), "only a game key names a lock");
     }
 
     #[test]
@@ -899,6 +1278,96 @@ mod tests {
         assert_eq!(read(&store.root, &format!("{zelda}/saves/Zelda.srm")).as_deref(), Some(&b"elsewhere"[..]));
     }
 
+    /// Sol review 03.12.2026 #7: two phones with the same agreed copy both played Zelda. Phone B's write lands in the
+    /// same place right after phone A's (the places are not per phone), before A publishes. A must not publish a list
+    /// for bytes that are no longer its own: the folder's list always matches its bytes, so a fresh install restores.
+    #[test]
+    fn two_phones_copying_the_same_game_at_once_never_publish_a_list_for_the_others_bytes() {
+        struct Between<'a> {
+            dir: &'a Dir,
+            /// Runs once, right after this phone's last file is written.
+            meanwhile: RefCell<Option<Box<dyn FnOnce(&str, &str) + 'a>>>,
+        }
+        impl Store for Between<'_> {
+            fn games(&self) -> Result<Vec<String>, Trouble> { self.dir.games() }
+            fn manifest(&self, dir: &str, name: &str) -> Result<Option<String>, Trouble> { self.dir.manifest(dir, name) }
+            fn put(&self, dir: &str, rel: &str, from: &Path) -> Result<(), Trouble> {
+                self.dir.put(dir, rel, from)?;
+                if let Some(other) = self.meanwhile.borrow_mut().take() {
+                    other(dir, rel);
+                }
+                Ok(())
+            }
+            fn put_manifest(&self, dir: &str, name: &str, text: &str) -> Result<(), Trouble> { self.dir.put_manifest(dir, name, text) }
+            fn remove(&self, dir: &str, rel: &str) -> Result<(), Trouble> { self.dir.remove(dir, rel) }
+            fn get(&self, dir: &str, rel: &str, to: &Path) -> Result<(), Trouble> { self.dir.get(dir, rel, to) }
+        }
+        // The other phone only wrote its file so far, or it wrote it and published its list.
+        for publishes in [false, true] {
+            let (a, shared) = (played(), folder());
+            let dir = Dir::new(shared.path());
+            copy_games(a.path(), &known(), None, &dir, 5_000);
+            let b = tempfile::tempdir().unwrap();
+            assert_eq!(restore(b.path(), &known(), &dir, 6_000).restored_games, 2);
+            write(a.path(), &format!("saves/{ZELDA}/Zelda.srm"), b"phone a", 20_000);
+            write(b.path(), &format!("saves/{ZELDA}/Zelda.srm"), b"phone b", 21_000);
+            let zelda = dir_of(&dir, ZELDA);
+            let between = Between {
+                dir: &dir,
+                meanwhile: RefCell::new(Some(Box::new(|folder: &str, place: &str| {
+                    if publishes {
+                        let report = copy_games(b.path(), &known(), Some(&[ZELDA.to_string()]), &dir, 22_000);
+                        assert_eq!(report.copied_files, 1, "{report:?}");
+                    } else {
+                        assert_eq!(folder, zelda);
+                        std::fs::write(dir.root.join(folder).join(place), b"phone b").unwrap();
+                    }
+                }))),
+            };
+            let report = copy_games(a.path(), &known(), Some(&[ZELDA.to_string()]), &between, 23_000);
+            assert_eq!((report.conflicts.len(), report.copied_games), (1, 0), "publishes {publishes}: {report:?}");
+            if !publishes {
+                // B goes on and publishes its own copy.
+                assert_eq!(copy_games(b.path(), &known(), Some(&[ZELDA.to_string()]), &dir, 24_000).copied_files, 1);
+            }
+            // Whatever the folder's list names, its bytes are there: a fresh install gets phone B's save back.
+            let fresh = tempfile::tempdir().unwrap();
+            let back = restore(fresh.path(), &known(), &dir, 30_000);
+            assert_eq!((back.restored_games, back.failed), (2, 0), "publishes {publishes}: {back:?}");
+            assert_eq!(read(fresh.path(), &format!("saves/{ZELDA}/Zelda.srm")).as_deref(), Some(&b"phone b"[..]), "publishes {publishes}");
+            assert_eq!(read(a.path(), &format!("saves/{ZELDA}/Zelda.srm")).as_deref(), Some(&b"phone a"[..]), "A's own save stays");
+            assert!(!a.path().join("copy-check.part").exists());
+        }
+    }
+
+    /// The check before publishing can't read back what it wrote (a full disk here, a provider that doesn't answer):
+    /// that is a trouble tried again next time, not a conflict, and nothing is published (Sol review of the fix).
+    #[test]
+    fn a_read_back_that_fails_is_tried_again_and_never_taken_for_a_conflict() {
+        struct NoReading<'a>(&'a Dir);
+        impl Store for NoReading<'_> {
+            fn games(&self) -> Result<Vec<String>, Trouble> { self.0.games() }
+            fn manifest(&self, dir: &str, name: &str) -> Result<Option<String>, Trouble> { self.0.manifest(dir, name) }
+            fn put(&self, dir: &str, rel: &str, from: &Path) -> Result<(), Trouble> { self.0.put(dir, rel, from) }
+            fn put_manifest(&self, dir: &str, name: &str, text: &str) -> Result<(), Trouble> { self.0.put_manifest(dir, name, text) }
+            fn remove(&self, dir: &str, rel: &str) -> Result<(), Trouble> { self.0.remove(dir, rel) }
+            fn get(&self, _: &str, _: &str, _: &Path) -> Result<(), Trouble> { Err(Trouble::Failed("no room to read it back".into())) }
+        }
+        let (phone, shared) = (played(), folder());
+        let dir = Dir::new(shared.path());
+        copy_games(phone.path(), &known(), None, &dir, 5_000);
+        let zelda = dir_of(&dir, ZELDA);
+        let list_before = std::fs::read_to_string(dir.root.join(&zelda).join(MANIFEST)).unwrap();
+        write(phone.path(), &format!("saves/{ZELDA}/Zelda.srm"), b"later hearts", 20_000);
+        let report = copy_games(phone.path(), &known(), Some(&[ZELDA.to_string()]), &NoReading(&dir), 21_000);
+        assert!(report.conflicts.is_empty(), "{report:?}");
+        assert_eq!(report.copied_games, 0, "{report:?}");
+        assert_eq!(std::fs::read_to_string(dir.root.join(&zelda).join(MANIFEST)).unwrap(), list_before, "nothing published");
+        // Next time, with the folder answering again, the copy goes through.
+        let again = copy_games(phone.path(), &known(), Some(&[ZELDA.to_string()]), &dir, 22_000);
+        assert_eq!((again.copied_games, again.conflicts.len()), (1, 0), "{again:?}");
+    }
+
     #[test]
     fn without_access_nothing_is_copied_and_the_player_is_told() {
         let (phone, shared) = (played(), folder());
@@ -914,6 +1383,122 @@ mod tests {
         *store.trouble.borrow_mut() = Some(Trouble::Gone);
         let report = restore(tempfile::tempdir().unwrap().path(), &known(), &store, 5_000);
         assert_eq!(report.sentence().unwrap(), GONE);
+    }
+
+    /// What a new install gets back from the folder, by file, and what the restore said.
+    fn restored(store: &Dir) -> (Report, BTreeMap<String, Vec<u8>>) {
+        let fresh = tempfile::tempdir().unwrap();
+        let report = restore(fresh.path(), &known(), store, 90_000);
+        let mut all = BTreeMap::new();
+        for folder in FOLDERS {
+            let mut found = Vec::new();
+            files_under(&fresh.path().join(folder), &mut Vec::new(), &mut found);
+            for (parts, path) in found {
+                all.insert(format!("{folder}/{}", parts.join("/")), std::fs::read(path).unwrap());
+            }
+        }
+        (report, all)
+    }
+    fn of_game(files: &BTreeMap<String, Vec<u8>>, key: &str) -> BTreeMap<String, Vec<u8>> {
+        files.iter().filter(|(rel, _)| rel.split('/').nth(1) == Some(key)).map(|(r, b)| (r.clone(), b.clone())).collect()
+    }
+    /// Zelda's battery save and moment and Mario's moment, played on in session `n`.
+    fn play_on(phone: &Path, n: u64) {
+        let at = 10_000 + n * 1_000;
+        write(phone, &format!("saves/{ZELDA}/Zelda.srm"), format!("hearts {n}").as_bytes(), at);
+        write(phone, &format!("states/{ZELDA}/Zelda.pstate.auto.z"), format!("moment {n}").as_bytes(), at);
+        write(phone, &format!("states/{MARIO}/Mario.pstate.auto.z"), format!("world {n}").as_bytes(), at);
+    }
+    /// A phone and its folder after the first copy and `sessions` more, each copied.
+    fn copied(sessions: u64) -> (tempfile::TempDir, tempfile::TempDir, Dir) {
+        let (phone, shared) = (played(), folder());
+        let store = Dir::new(shared.path());
+        assert_eq!(copy_games(phone.path(), &known(), None, &store, 5_000).copied_games, 2);
+        for n in 0..sessions {
+            play_on(phone.path(), n);
+            let report = copy_games(phone.path(), &known(), None, &store, 6_000 + n);
+            assert_eq!((report.copied_games, report.failed, report.conflicts.len()), (2, 0, 0), "{report:?}");
+        }
+        (phone, shared, store)
+    }
+
+    #[test]
+    fn a_refresh_of_the_copy_cut_at_any_step_keeps_the_last_whole_copy_readable() {
+        // 0: the first refresh writes the other places; 1: back into the first ones; 2: once more.
+        for sessions in 0..3 {
+            let (_phone, _folder, store) = copied(sessions);
+            let (said, before) = restored(&store);
+            assert_eq!(said.restored_games, 2, "{said:?}");
+            // How many writes a whole refresh takes, and what it leaves.
+            let (phone, _shared, store) = copied(sessions);
+            play_on(phone.path(), sessions);
+            let start = store.writes.get();
+            copy_games(phone.path(), &known(), None, &store, 7_000);
+            let steps = store.writes.get() - start;
+            let (_, after) = restored(&store);
+            assert_ne!(before, after);
+            assert!(steps >= 5, "3 files and a list for each game: {steps}");
+            for (cut_at, dead) in (0..steps).flat_map(|n| [(n, true), (n, false)]) {
+                let (phone, _shared, store) = copied(sessions);
+                play_on(phone.path(), sessions);
+                store.cut_dead.set(dead);
+                store.cut_at.set(Some(store.writes.get() + cut_at));
+                copy_games(phone.path(), &known(), None, &store, 7_000);
+                store.cut_at.set(None);
+                // Reinstalled now: every game comes back, each as its last whole copy or as the new one.
+                let (said, got) = restored(&store);
+                assert_eq!((said.restored_games, said.failed, said.unreadable), (2, 0, 0), "{sessions}/{cut_at}/{dead}: {said:?}");
+                for key in [ZELDA, MARIO] {
+                    let game = of_game(&got, key);
+                    assert!(game == of_game(&before, key) || game == of_game(&after, key), "{sessions}/{cut_at}/{dead} {key}: {game:?}");
+                }
+                // The next copy (the card is back) finishes it.
+                let next = copy_games(phone.path(), &known(), None, &store, 8_000);
+                assert_eq!((next.failed, next.conflicts.len(), next.trouble.clone()), (0, 0, None), "{sessions}/{cut_at}/{dead}: {next:?}");
+                assert_eq!(restored(&store).1, after, "{sessions}/{cut_at}");
+            }
+            // A whole refresh leaves one place per file: the other one is gone.
+            let game = store_files(&store, &dir_of(&store, ZELDA));
+            assert_eq!(game.iter().filter(|f| f.ends_with("Zelda.srm")).count(), 1, "{game:?}");
+        }
+    }
+    #[test]
+    fn a_list_that_cant_be_read_just_now_is_read_from_its_twin_and_never_written_over() {
+        let (phone, _folder, store) = copied(1);
+        let zelda = dir_of(&store, ZELDA);
+        let list = std::fs::read(store.root.join(&zelda).join(MANIFEST)).unwrap();
+        store.main_unreadable.set(true);
+        // A new install still gets every game back.
+        let (said, _) = restored(&store);
+        assert_eq!((said.restored_games, said.failed), (2, 0), "{said:?}");
+        // A copy writes nothing for a game whose list it could not read, and says so.
+        play_on(phone.path(), 5);
+        let report = copy_games(phone.path(), &known(), None, &store, 9_000);
+        assert_eq!((report.copied_games, report.failed), (0, 2), "{report:?}");
+        assert_eq!(std::fs::read(store.root.join(&zelda).join(MANIFEST)).unwrap(), list, "copy.json untouched");
+        store.main_unreadable.set(false);
+        assert_eq!(copy_games(phone.path(), &known(), None, &store, 9_500).copied_games, 2);
+    }
+    #[test]
+    fn a_copy_whose_second_list_was_not_written_is_finished_and_not_taken_for_another_phones() {
+        let (phone, _folder, store) = copied(1);
+        play_on(phone.path(), 2);
+        store.main_write_fails.set(true);
+        let cut = copy_games(phone.path(), &known(), Some(&[ZELDA.to_string()]), &store, 9_000);
+        assert_eq!(cut.failed, 1, "{cut:?}");
+        // Played on before the next copy: still this phone's own copy moving on, no conflict.
+        play_on(phone.path(), 3);
+        let next = copy_games(phone.path(), &known(), None, &store, 9_500);
+        assert_eq!((next.copied_games, next.conflicts.len(), next.copy_newer.len(), next.failed), (2, 0, 0, 0), "{next:?}");
+        let (said, got) = restored(&store);
+        assert_eq!(said.restored_games, 2);
+        assert_eq!(got[&format!("saves/{ZELDA}/Zelda.srm")], b"hearts 3");
+    }
+
+    fn store_files(store: &Dir, dir: &str) -> Vec<String> {
+        let mut found = Vec::new();
+        files_under(&store.root.join(dir), &mut Vec::new(), &mut found);
+        found.into_iter().map(|(parts, _)| parts.join("/")).collect()
     }
 
     #[test]
@@ -963,7 +1548,7 @@ mod tests {
             files: [("saves/../../escape".to_string(), FileInfo::default())].into(),
             ..Default::default()
         };
-        store.put_manifest(&dir, &serde_json::to_string(&manifest).unwrap()).unwrap();
+        store.put_manifest(&dir, MANIFEST, &serde_json::to_string(&manifest).unwrap()).unwrap();
         let fresh = tempfile::tempdir().unwrap();
         let report = restore(fresh.path(), &known(), &store, 1);
         assert_eq!((report.restored_games, report.unreadable), (0, 1));

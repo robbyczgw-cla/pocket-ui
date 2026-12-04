@@ -1,7 +1,7 @@
 """pixellab_i2p.py <in.png> <out.png> <out_w> <out_h> [--strength N] [--fixer] [--seed N]: one PixelLab v2
 image-to-pixelart conversion of a prepared photo (the way assets/systems/*.png were made, tools/prep.py first). Appends
 the request (without the picture and never the key) and its usage to pixellab-log.jsonl next to <out.png>, and the credits
-to ~/pocket-review/PIXELLAB-BUDGET.tsv's line `fotoalbum`. The key is read from ~/.config/pixellab/api-key."""
+to line `fotoalbum` of the budget file ($PIXELLAB_BUDGET, default ~/.config/pixellab/budget.tsv). The key is read from ~/.config/pixellab/api-key."""
 import base64, json, os, sys, time, urllib.error, urllib.request
 from PIL import Image
 
@@ -40,7 +40,7 @@ with open(os.path.join(os.path.dirname(os.path.abspath(out)), "pixellab-log.json
 cost = 1
 if isinstance(usage, dict):
     cost = usage.get("credits") or usage.get("generations") or 1
-budget = os.path.expanduser("~/pocket-review/PIXELLAB-BUDGET.tsv")
+budget = os.environ.get("PIXELLAB_BUDGET", os.path.expanduser("~/.config/pixellab/budget.tsv"))
 import fcntl
 with open(budget, "r+") as f:
     fcntl.flock(f, fcntl.LOCK_EX)

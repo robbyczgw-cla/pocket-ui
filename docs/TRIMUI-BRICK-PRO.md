@@ -14,7 +14,7 @@ About shows **TrimUI Brick Pro (experimental)**. No new diagnostic mode or separ
 | Stick clicks / F keys | [Brick Pro Fn-key project](https://github.com/nezyuske/trimui-brick-pro-fnkey-mod/blob/b3a17e65a3fe11c1348cc66e3e4c372234fbf46c/README.md) measured stock `TRIMUI Player1`: 317/318 L3/R3, 59/60 KEY_F1/KEY_F2. NextUI maps SDL indices 9/10 to L3/R3 and 11/12 to F1/F2 | 317/318 never become save/load with sticks; 59/60 are the separate configurable F keys |
 | Analog axes | NextUI platform.h: X/Y and RX/RY, up negative, roughly ±30k | Reuse the decoder's capability ranges, existing menu navigation and core input. Test actual centering, ranges and axis order with an owner |
 | Side switch / gpio243 | NextUI initializes and watches gpio243 on all three models; specification calls the Pro's switch a configurable FN lock. Neither proves our Brick mute polarity/semantics | No slider watcher or initial read (`BRICK_NO_SLIDER=1`); never treat an absent/unverified pin as muted |
-| Light zones | [NextUI platform.c](https://github.com/LoveRetro/NextUI/blob/5291344b3aceae5fa197437a70824afb41e2d338/workspace/tg5040/platform/platform.c): f1, f2, m, lr (sticks), rear (shoulders), with distinct brightness controls | Keep LEDs off; no Brick light-zone editor or 23-LED raw frame. The page exposes only F1/F2 assignments |
+| Light zones | [NextUI platform.c](https://github.com/LoveRetro/NextUI/blob/5291344b3aceae5fa197437a70824afb41e2d338/workspace/tg5040/platform/platform.c): f1, f2, m (top bar), lr (stick rings), rear (shoulders); brightness `max_scale`, `max_scale_f1f2`, `max_scale_lr`, `max_scale_rear`. [spruceOS BrickPro.sh](https://github.com/spruceUI/spruceOS/blob/main/spruce/scripts/platform/tina-stock/BrickPro.sh) names the same four brightness files (`l`/`r` for the single sticks). [MinUI-Zero](https://github.com/Zero-Labs-CFW/MinUI-Zero/blob/main/workspace/tg5040/install/boot.sh) read `max_scale_rear` 40 off a Brick Pro: the shoulders stayed lit with every other scale 0 | `BRICK_PRO_LAYOUT` in `brick_hw.rs`: **Lights** Off (default) / Colour / Battery & charging, one colour and brightness for all zones; every brightness file gets the same value, so which file dims which zone does not matter. Off: effect 0 on `l r lr m f1 f2 rear`, all four scales 0, `effect_enable` 0. No **Each light** (the Brick's five lights), no 23-LED raw frame (the Pro's LED count is unknown). `start.sh` and poweroff write the same dark state |
 | Standby | PR 836: stock inputd polls i2c-3; `/tmp/system_suspend` parks its threads; it reports 1030 interrupts/s without it and zero with it | Create marker, wait 200 ms, enter kernel, remove marker before network restart. Cleanup on refusal and handled signals; failure to create marker refuses sleep |
 | Boot hang/reset | [Issue 833](https://github.com/LoveRetro/NextUI/issues/833) reports intermittent boot hangs, resets and lost NextUI settings. Later comments report recurrence despite PR 837 | Unresolved. We use kernel poweroff, no direct PMIC I²C sequence; set printk 3 before inputd starts. This is not proof of a boot fix |
 
@@ -42,14 +42,18 @@ its known physical profile explicitly, while production checks stock identity on
 Settings → System → About → Report a problem adds input-device names and the last 60 lines of `logs/boot.log`, as on the
 Smart Pro. The log records the selected board, framebuffer size and chip/model evidence. If the screen stays black, send the
 card's `pocket-ui/logs` folder instead. Unknowns: first visible framebuffer/GPU output, input ranges and calibration, switch
-semantics, LEDs, motor feel, battery/mixer behaviour, real suspend/resume and the separate intermittent boot failure.
+semantics, which zone each light really is (the Lights row treats them all alike), motor feel, battery/mixer behaviour, real suspend/resume and the separate intermittent boot failure.
 
 - `brick_profile` fixtures cover MainUI, framebuffer, model/device-tree, i2c-3 and plain Brick / Smart Pro fallbacks.
 - `pad::decode`: raw 317/318 events through merged input and configured save/load hotkeys must produce L3/R3 and no actions;
   separate KEY_F1/F2 still work; sticks remain analog. Also run with the legacy `POCKETUI_DEVICE=brick` override; the real Brick input corpus must retain F1/F2.
 - `scripts/test-brickpro.py`: both dash and BusyBox ash; identity before framebuffer, pause marker at kernel entry, cleanup on
   success, refused suspend, marker-creation failure and termination; input restored before network services. Included in `scripts/test-brick-card.sh`.
-- `brick_settings_walk`: experimental name, both stick readouts and the separate F keys, with no unverified light or slider rows.
+- `brick_settings_walk`: experimental name, both stick readouts and the separate F keys; the Lights row (Off at first, Colour and
+  Brightness with Colour) without Each light or the mute slider. Reddit 03.12.2026: the page showed only F1/F2 and the rings and
+  F keys stayed lit, because `start.sh` zeroed only `max_scale` (the top bar).
+- `brick_hw` `the_brick_pros_lights_all_go_out_and_all_take_the_colour` and `scripts/test-brickpro.py` (start.sh and poweroff):
+  every zone and brightness file dark, a colour on all zones, the Brick's writes unchanged.
 
 Host tests cannot establish hardware safety or game performance. A community tester must validate the actual device before
 support can be described as tested.

@@ -211,6 +211,9 @@ pub const BACK_QUICK_HELP: &str = "Closes pocket-ui, EmulationStation comes back
 pub enum DialogKind {
     /// SELECT + START held or Escape on the shelf: Cancel, Restart pocket-ui, Report a problem, Open EmulationStation.
     Leave,
+    /// The same in Android's handheld view (`Leave` there, `DialogKind::here`): Cancel, Restart pocket-ui, Report a problem.
+    /// No EmulationStation; Android's Home leaves (night notes 03.12.2026: SELECT + START opened nothing on Android).
+    AndroidLeave,
     /// Settings → About and the rescue page: Cancel, Open EmulationStation.
     OpenEs,
     /// The rescue page's reset: Cancel, Reset.
@@ -218,9 +221,107 @@ pub enum DialogKind {
     /// Settings → Games → Shelf space switched on with this many places: Cancel, the games played last, the favourites
     /// (`shelf_space::Fill`, `app_crate`).
     ShelfSpace(u32),
-    /// Android: how to set up the Dolphin app that plays GameCube and Wii (`DOLPHIN_STEPS`). `start`: before the first such
-    /// game (Cancel, Start the game); else from the game's card (OK).
-    Dolphin { start: bool },
+    /// Android: how to set up an emulator app once (`SetupApp`: Dolphin, NetherSX2, DuckStation, Azahar). `start`: before the
+    /// first game in it (Cancel, Start the game); else from the game's card (OK).
+    AppSetup { app: SetupApp, start: bool },
+}
+
+/// Android (idea 4, 02.12.2026): the emulator apps whose pad, touch buttons and picture can't be set from a start, so a card
+/// names their own settings once, before the first game in them, and the game's card keeps it as a row. Their settings live
+/// in the app's private storage (shared_prefs, Android/data); intents carry only the game. Checked against the apps
+/// themselves: NetherSX2 and DuckStation in the APKs of the RG556 (their English labels; NetherSX2's paths seen on the
+/// RG556 on 03.12.2026: in a game, Back opens its menu, the controller icon its pad page with Touchscreen and Port 1, the
+/// gear General; DuckStation's APK has the same screens; `TouchscreenController/AutoHide` is
+/// off by default, `UI/EmulationActivityOrientation` "Use Device Setting"), Azahar in its source (azahar-emu/azahar,
+/// 02.12.2026: overlay on, `screen_orientation` 2 = Android's user turn, no auto-hide), Dolphin by hand on the Mini V2.
+/// ARMSX2 needs none: its touch buttons hide by themselves on a handheld with its pad ("Auto", ARMSX2 2.9 source), and the
+/// turn is held by the pause menu's service (`OrientationHold.java`), as for NetherSX2 and DuckStation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum SetupApp {
+    Dolphin,
+    NetherSx2,
+    DuckStation,
+    Azahar,
+}
+
+/// NetherSX2's card (`SetupApp::NetherSx2`).
+pub const NETHERSX2_TITLE: &str = "Setting up NetherSX2";
+pub const NETHERSX2_STEPS: [&str; 5] = [
+    "PS2 games play in the NetherSX2 app. Set it up once, there:",
+    "1. Pad: in a game, press Back, then the controller icon › Port 1 › Automatic Mapping, and choose your pad.",
+    "2. Touch buttons off: on the same page, Touchscreen, and turn on Hide With External Controller.",
+    "3. Picture: the gear icon › General › Emulation Screen Orientation: Landscape.",
+    "4. Back to the shelf: press Back and choose Exit Game.",
+];
+/// DuckStation's card (`SetupApp::DuckStation`).
+pub const DUCKSTATION_TITLE: &str = "Setting up DuckStation";
+pub const DUCKSTATION_STEPS: [&str; 5] = [
+    "PlayStation games play in the DuckStation app. Set it up once, there:",
+    "1. Pad: in a game, press Back, then the controller icon › Port 1, and let it map your pad automatically.",
+    "2. Touch buttons off: on the same page, Touchscreen, and turn on Auto-Hide Touchscreen Controller.",
+    "3. Picture: the gear icon › General › Emulation Screen Orientation: Landscape.",
+    "4. Back to the shelf: press Back and choose Exit Game.",
+];
+/// Azahar's card (`SetupApp::Azahar`).
+pub const AZAHAR_TITLE: &str = "Setting up Azahar";
+pub const AZAHAR_STEPS: [&str; 5] = [
+    "3DS games play in the Azahar app. Open it once to choose its folder, then set it up there:",
+    "1. Pad: Settings, Gamepad › Auto-Map Controller, then press each button it asks for.",
+    "2. Touch buttons off: in a game, press Back, then Overlay Options and turn off Show Controller Overlay.",
+    "3. Picture: Settings, Layout › Screen Orientation: Landscape.",
+    "4. Back to the shelf: press Back and choose Close Game.",
+];
+/// Under the row on the game's card, for every app's card.
+pub const SETUP_ROW_LINE: &str = DOLPHIN_ROW_LINE;
+
+impl SetupApp {
+    pub const ALL: [SetupApp; 4] = [SetupApp::Dolphin, SetupApp::NetherSx2, SetupApp::DuckStation, SetupApp::Azahar];
+
+    /// The app a package is, when it has a card. NetherSX2's Turnip builds keep its screens; AzaharPlus is Azahar's fork.
+    /// Lime3DS (older, its own labels) and ARMSX2 have none.
+    pub fn of_package(package: &str) -> Option<SetupApp> {
+        if is_dolphin(package) {
+            return Some(SetupApp::Dolphin);
+        }
+        match package {
+            "xyz.aethersx2.android" | "xyz.nethersx2.android" | "xyz.aethersx2.tturnip" | "xyz.aethersx2.cturnip" => Some(SetupApp::NetherSx2),
+            "com.github.stenzek.duckstation" => Some(SetupApp::DuckStation),
+            "org.azahar_emu.azahar" | "io.github.azaharplus.android" => Some(SetupApp::Azahar),
+            _ => None,
+        }
+    }
+
+    /// Its name in `--snapshot setup:<key>[-start]` and in the mark of `first_game::tell_setup_once`.
+    pub fn key(self) -> &'static str {
+        match self {
+            SetupApp::Dolphin => "dolphin",
+            SetupApp::NetherSx2 => "nethersx2",
+            SetupApp::DuckStation => "duckstation",
+            SetupApp::Azahar => "azahar",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<SetupApp> {
+        SetupApp::ALL.into_iter().find(|a| a.key() == key)
+    }
+
+    pub fn title(self) -> &'static str {
+        match self {
+            SetupApp::Dolphin => DOLPHIN_TITLE,
+            SetupApp::NetherSx2 => NETHERSX2_TITLE,
+            SetupApp::DuckStation => DUCKSTATION_TITLE,
+            SetupApp::Azahar => AZAHAR_TITLE,
+        }
+    }
+
+    pub fn steps(self) -> &'static [&'static str] {
+        match self {
+            SetupApp::Dolphin => &DOLPHIN_STEPS,
+            SetupApp::NetherSx2 => &NETHERSX2_STEPS,
+            SetupApp::DuckStation => &DUCKSTATION_STEPS,
+            SetupApp::Azahar => &AZAHAR_STEPS,
+        }
+    }
 }
 
 /// The Dolphin app's packages start with this (Dolphin and its builds): GameCube and Wii on Android are played there.
@@ -306,10 +407,9 @@ pub const ES_WARNING: [&str; 3] = [
 ];
 
 /// SELECT + START on the Brick's own card: there is no NextUI on it (docs/TRIMUI-BRICK-STANDALONE.md), and `start.sh` starts pocket-ui
-/// again whenever it ends. The dialog said "Back to NextUI?" and then came back to pocket-ui (settings walk 06.11.).
-#[cfg(feature = "brick")]
+/// again whenever it ends. The dialog said "Back to NextUI?" and then came back to pocket-ui (settings walk 06.11.). Android's
+/// handheld view says the same (`DialogKind::AndroidLeave`).
 const BRICK_CARD_LEAVE: &str = "Restart pocket-ui?";
-#[cfg(feature = "brick")]
 const BRICK_CARD_LEAVE_BODY: &str = "Restarts pocket-ui in seconds. Your games, saves and settings stay untouched.";
 
 /// A dialog over the page: a title, what to know, and a short list of choices; Cancel first and selected, so A
@@ -331,6 +431,17 @@ pub enum DialogOut {
     Chose(Choice),
 }
 
+impl DialogKind {
+    /// The kind a device shows for this one: SELECT + START's `Leave` is `AndroidLeave` in Android's handheld view
+    /// (`device::android_profile`), whose ways out are no Linux handheld's.
+    pub fn here(self, android: bool) -> DialogKind {
+        match self {
+            DialogKind::Leave if android => DialogKind::AndroidLeave,
+            k => k,
+        }
+    }
+}
+
 impl Dialog {
     pub fn new(kind: DialogKind) -> Dialog {
         Dialog { kind, sel: 0, backup: None }
@@ -340,10 +451,11 @@ impl Dialog {
         match self.kind {
             #[cfg(feature = "brick")] DialogKind::Leave if crate::device::brick() && crate::brick_profile::standalone() => BRICK_CARD_LEAVE, #[cfg(feature = "brick")] DialogKind::Leave if crate::device::brick() => "Back to NextUI?", #[cfg(feature = "brick")] DialogKind::Leave | DialogKind::OpenEs if crate::darkos::host() => crate::darkos::LEAVE_TITLE,
             DialogKind::Leave => "Leave pocket-ui?",
+            DialogKind::AndroidLeave => BRICK_CARD_LEAVE,
             DialogKind::OpenEs => "Open EmulationStation?",
             DialogKind::Reset => "Reset pocket-ui settings?",
             DialogKind::ShelfSpace(_) => "Which games go on the shelf?",
-            DialogKind::Dolphin { .. } => DOLPHIN_TITLE,
+            DialogKind::AppSetup { app, .. } => app.title(),
         }
     }
 
@@ -352,6 +464,7 @@ impl Dialog {
         match self.kind {
             #[cfg(feature = "brick")] DialogKind::Leave | DialogKind::OpenEs if crate::darkos::host() => vec![crate::darkos::LEAVE_BODY.to_string()], DialogKind::OpenEs => ES_WARNING.iter().map(|s| s.to_string()).collect(),
             #[cfg(feature = "brick")] DialogKind::Leave if crate::device::brick() && crate::brick_profile::standalone() => vec![BRICK_CARD_LEAVE_BODY.to_string()], #[cfg(feature = "brick")] DialogKind::Leave if crate::device::brick() => vec!["Back to NextUI. Your games, saves and settings stay as they are.".to_string()],
+            DialogKind::AndroidLeave => vec![BRICK_CARD_LEAVE_BODY.to_string()],
             DialogKind::Leave => std::iter::once(format!("Restart pocket-ui starts it afresh. {}", ES_WARNING[0])).chain(ES_WARNING[1..].iter().map(|s| s.to_string())).collect(),
             DialogKind::Reset => vec![
                 format!(
@@ -364,7 +477,7 @@ impl Dialog {
             DialogKind::ShelfSpace(n) => vec![format!(
                 "Your shelf holds {n} games; the rest wait in the crate below. Open Crate on Home to swap games in or out."
             )],
-            DialogKind::Dolphin { .. } => DOLPHIN_STEPS.iter().map(|s| s.to_string()).collect(),
+            DialogKind::AppSetup { app, .. } => app.steps().iter().map(|s| s.to_string()).collect(),
         }
     }
 
@@ -372,11 +485,12 @@ impl Dialog {
         match self.kind {
             #[cfg(feature = "brick")] DialogKind::Leave if crate::device::brick() && crate::brick_profile::standalone() => &[Choice::Cancel, Choice::RestartUi], #[cfg(feature = "brick")] DialogKind::Leave if crate::device::brick() => &[Choice::Cancel, Choice::BackToNextui], #[cfg(feature = "brick")] DialogKind::Leave if crate::darkos::host() => &[Choice::Cancel, Choice::OpenEs],
             DialogKind::Leave => &[Choice::Cancel, Choice::RestartUi, Choice::Report, Choice::OpenEs],
+            DialogKind::AndroidLeave => &[Choice::Cancel, Choice::RestartUi, Choice::Report],
             DialogKind::OpenEs => &[Choice::Cancel, Choice::OpenEs],
             DialogKind::Reset => &[Choice::Cancel, Choice::Reset],
             DialogKind::ShelfSpace(_) => &[Choice::Cancel, Choice::FillRecent, Choice::FillFavourites],
-            DialogKind::Dolphin { start: true } => &[Choice::Cancel, Choice::StartGame],
-            DialogKind::Dolphin { start: false } => &[Choice::Ok],
+            DialogKind::AppSetup { start: true, .. } => &[Choice::Cancel, Choice::StartGame],
+            DialogKind::AppSetup { start: false, .. } => &[Choice::Ok],
         }
     }
 
@@ -557,13 +671,13 @@ mod tests {
     /// or Cancel starts nothing; from the game's card it is read and closed with OK. The steps name Dolphin's own settings.
     #[test]
     fn dolphin_s_card_starts_the_game_or_just_closes() {
-        let mut d = Dialog { sel: 1, ..Dialog::new(DialogKind::Dolphin { start: true }) };
+        let mut d = Dialog { sel: 1, ..Dialog::new(DialogKind::AppSetup { app: SetupApp::Dolphin, start: true }) };
         assert_eq!(d.choices(), &[Choice::Cancel, Choice::StartGame]);
         assert_eq!(d.press(Button::South, Button::South, Button::East), DialogOut::Chose(Choice::StartGame));
         assert_eq!(d.press(Button::East, Button::South, Button::East), DialogOut::Close);
         d.sel = 0;
         assert_eq!(d.press(Button::South, Button::South, Button::East), DialogOut::Close, "Cancel starts nothing");
-        let mut read = Dialog::new(DialogKind::Dolphin { start: false });
+        let mut read = Dialog::new(DialogKind::AppSetup { app: SetupApp::Dolphin, start: false });
         assert_eq!(read.choices(), &[Choice::Ok]);
         assert_eq!(read.press(Button::South, Button::South, Button::East), DialogOut::Close);
         let body = read.body().join(" ");
@@ -571,6 +685,38 @@ mod tests {
             assert!(body.contains(name), "{name}: {body}");
         }
         assert!(is_dolphin("org.dolphinemu.dolphinemu") && is_dolphin("org.dolphinemu.mmjr") && !is_dolphin("com.armsx2"));
+    }
+
+    /// The apps with a setup card (02.12.2026: NetherSX2 on the RG556 came up turned, with its touch buttons over the
+    /// game): every package the handheld view starts them by has one; ARMSX2 (hides its touch buttons by itself), PPSSPP,
+    /// RetroArch and hakuX have none. Each card has the four steps (pad, touch buttons, picture, the way back).
+    #[test]
+    fn the_emulator_apps_that_need_it_have_a_setup_card() {
+        for (package, app) in [
+            ("org.dolphinemu.dolphinemu", SetupApp::Dolphin),
+            ("xyz.aethersx2.android", SetupApp::NetherSx2),
+            ("xyz.nethersx2.android", SetupApp::NetherSx2),
+            ("xyz.aethersx2.tturnip", SetupApp::NetherSx2),
+            ("com.github.stenzek.duckstation", SetupApp::DuckStation),
+            ("org.azahar_emu.azahar", SetupApp::Azahar),
+            ("io.github.azaharplus.android", SetupApp::Azahar),
+        ] {
+            assert_eq!(SetupApp::of_package(package), Some(app), "{package}");
+        }
+        for package in ["com.armsx2", "come.nanodata.armsx2", "org.ppsspp.ppsspp", "com.retroarch.aarch64", "com.rfandango.haku_x", "io.github.lime3ds.android"] {
+            assert_eq!(SetupApp::of_package(package), None, "{package}");
+        }
+        for app in SetupApp::ALL {
+            assert_eq!(SetupApp::from_key(app.key()), Some(app));
+            let steps = app.steps();
+            assert_eq!(steps.len(), 5, "{app:?}");
+            for (i, start) in ["1. Pad:", "2. Touch buttons off:", "3. Picture:", "4. Back to the shelf:"].iter().enumerate() {
+                assert!(steps[i + 1].starts_with(start), "{app:?}: {}", steps[i + 1]);
+            }
+            let d = Dialog::new(DialogKind::AppSetup { app, start: true });
+            assert_eq!(d.title(), app.title());
+            assert_eq!(d.choices(), &[Choice::Cancel, Choice::StartGame]);
+        }
         assert_eq!(exit_code(Choice::StartGame), None);
     }
     use crate::testutil::TestDir;
@@ -713,6 +859,27 @@ mod tests {
         assert_eq!(Dialog::new(DialogKind::OpenEs).choices(), [Choice::Cancel, Choice::OpenEs]);
         assert_eq!(exit_code(Choice::OpenEs), Some(77));
         assert_eq!(exit_code(Choice::RestartUi), Some(0));
+    }
+
+    /// Android's handheld view (night notes 03.12.2026: SELECT + START held opened nothing there): its own dialog, Cancel
+    /// first, Restart and Report, never EmulationStation; the Linux handhelds keep theirs.
+    #[test]
+    fn select_start_on_android_asks_to_restart_or_report() {
+        assert_eq!(DialogKind::Leave.here(false), DialogKind::Leave);
+        assert_eq!(DialogKind::OpenEs.here(true), DialogKind::OpenEs, "only SELECT + START's dialog changes");
+        let mut d = Dialog::new(DialogKind::Leave.here(true));
+        assert_eq!(d.kind, DialogKind::AndroidLeave);
+        assert_eq!(d.choices(), [Choice::Cancel, Choice::RestartUi, Choice::Report]);
+        assert_eq!(d.title(), "Restart pocket-ui?");
+        assert!(d.body().iter().all(|p| !p.contains("EmulationStation") && !p.contains("Pocket")), "no Linux way out: {:?}", d.body());
+        assert_eq!(d.press(A, A, B), DialogOut::Close, "A at once is Cancel");
+        d.press(Button::Down, A, B);
+        assert_eq!(d.press(A, A, B), DialogOut::Chose(Choice::RestartUi));
+        d.press(Button::Down, A, B);
+        assert_eq!(d.press(A, A, B), DialogOut::Chose(Choice::Report));
+        assert_eq!(d.press(Button::Down, A, B), DialogOut::Stay, "wraps around");
+        assert_eq!(d.sel, 0);
+        assert_eq!(d.press(B, A, B), DialogOut::Close);
     }
 
     #[test]

@@ -41,16 +41,68 @@ fn retry_flash_write<T>(mut act: impl FnMut() -> io::Result<T>, mount: impl Fn(&
 }
 
 /// Renames, or copies when `to` is on another file system: `/storage/roms` can be the GAMES drive or a games card, and
-/// the emulators' own folders are on STORAGE.
+/// the emulators' own folders are on STORAGE. The copy goes to a temporary file beside `to`, is synced and renamed over
+/// it, as [`write_atomic`] does, and only then is `from` removed: a full card or a power cut during the copy leaves the
+/// old `to` and `from` whole (review 03.12.: the copy went straight into `to`).
 pub fn move_file(from: &Path, to: &Path) -> io::Result<()> {
-    if std::fs::rename(from, to).is_ok() {
+    if rename_for_move(from, to).is_ok() {
         return Ok(());
     }
     if std::fs::symlink_metadata(to).is_ok_and(|m| !m.is_file()) {
         return Err(io::Error::other("not a file"));
     }
-    std::fs::copy(from, to)?;
+    let mut src = File::open(from)?;
+    let (tmp, mut out) = create_temp(to)?;
+    let copied = (|| {
+        copy_bytes(&mut src, &mut out)?;
+        out.sync_all()?;
+        drop(out);
+        fs::rename(&tmp, to)
+    })();
+    if let Err(e) = copied {
+        let _ = fs::remove_file(&tmp);
+        return Err(e);
+    }
+    // The rename has to be on the card too before the only other copy goes (review 03.12.: a dropped EIO here lost it).
+    if let Some(dir) = parent_dir(to) {
+        sync_dir_checked(dir)?;
+    }
     std::fs::remove_file(from)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Tests: `move_file`'s rename on this thread answers EXDEV (two file systems), and its copy stops with ENOSPC after
+    /// this many bytes (a card that fills up during the copy).
+    static MOVE_ACROSS: std::cell::Cell<(bool, Option<u64>)> = const { std::cell::Cell::new((false, None)) };
+}
+
+/// Tests: see `MOVE_ACROSS`.
+#[cfg(test)]
+pub(crate) fn moves_cross_devices(across: bool, full_after: Option<u64>) {
+    MOVE_ACROSS.set((across, full_after));
+}
+
+fn rename_for_move(from: &Path, to: &Path) -> io::Result<()> {
+    #[cfg(test)]
+    if MOVE_ACROSS.get().0 {
+        return Err(io::Error::from_raw_os_error(libc::EXDEV));
+    }
+    fs::rename(from, to)
+}
+
+/// `io::copy`, with the test seam of a card that fills up (`MOVE_ACROSS`).
+fn copy_bytes(from: &mut File, to: &mut File) -> io::Result<u64> {
+    #[cfg(test)]
+    if let Some(limit) = MOVE_ACROSS.get().1 {
+        let n = io::copy(&mut io::Read::take(&mut *from, limit), to)?;
+        let mut rest = [0u8; 1];
+        if io::Read::read(from, &mut rest)? > 0 {
+            return Err(io::Error::from_raw_os_error(libc::ENOSPC));
+        }
+        return Ok(n);
+    }
+    io::copy(from, to)
 }
 
 /// Renames `from` to `to` only if nothing is at `to`, as one step: what arrives at any moment before stays, and the answer is
@@ -377,6 +429,32 @@ pub fn flush_all() {
 pub fn sync_dir(dir: &Path) {
     if let Ok(d) = File::open(dir) {
         let _ = d.sync_all();
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Tests: syncing a folder on this thread fails with EIO, as on a card with a writeback error.
+    static DIR_SYNC_FAILS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Tests: see `DIR_SYNC_FAILS`.
+#[cfg(test)]
+pub(crate) fn dir_syncs_fail(fail: bool) {
+    DIR_SYNC_FAILS.set(fail);
+}
+
+/// [`sync_dir`] for a caller that is about to remove the only other copy: a folder sync the file system doesn't do
+/// (EINVAL, ENOTSUP, EBADF, EROFS, or a folder it won't open) is fine, a real error (EIO) is returned.
+pub fn sync_dir_checked(dir: &Path) -> io::Result<()> {
+    #[cfg(test)]
+    if DIR_SYNC_FAILS.get() {
+        return Err(io::Error::from_raw_os_error(libc::EIO));
+    }
+    let Ok(d) = File::open(dir) else { return Ok(()) };
+    match d.sync_all() {
+        Err(e) if matches!(e.raw_os_error(), Some(libc::EINVAL | libc::ENOTSUP | libc::EBADF | libc::EROFS)) => Ok(()),
+        other => other,
     }
 }
 
@@ -799,6 +877,45 @@ pub fn wait_new_version(path: &Path, before: Option<Stamp>, within: std::time::D
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A move between two file systems (a Dolphin or Azahar state from STORAGE to the games card, `standalone`) that fails
+    /// half way, a full card: the file already at the destination (the slot's earlier state) stays whole, the one moved
+    /// stays where it was, and nothing else is left. Before, the copy went straight into the destination, cut it short,
+    /// and the caller then removed the source too (review 03.12., Neon); no test crossed file systems.
+    #[test]
+    fn a_move_across_file_systems_that_fails_keeps_both_files() {
+        let d = crate::testutil::TestDir::new("fsutil-move-across");
+        std::fs::create_dir_all(&*d).unwrap();
+        let (from, to) = (d.join("new.state"), d.join("slot.state"));
+        fs::write(&from, vec![b'N'; 4096]).unwrap();
+        fs::write(&to, b"the earlier state").unwrap();
+        moves_cross_devices(true, Some(1000));
+        let moved = move_file(&from, &to);
+        moves_cross_devices(false, None);
+        assert!(moved.is_err());
+        assert_eq!(fs::read(&to).unwrap(), b"the earlier state");
+        assert_eq!(fs::read(&from).unwrap(), vec![b'N'; 4096]);
+        let mut left: Vec<_> = fs::read_dir(&*d).unwrap().flatten().map(|e| e.file_name().into_string().unwrap()).collect();
+        left.sort();
+        assert_eq!(left, ["new.state", "slot.state"], "no temporary file left");
+        // The same move that works: the destination is replaced whole and the source is gone.
+        moves_cross_devices(true, None);
+        let moved = move_file(&from, &to);
+        moves_cross_devices(false, None);
+        moved.unwrap();
+        assert_eq!(fs::read(&to).unwrap(), vec![b'N'; 4096]);
+        assert!(!from.exists());
+        assert_eq!(fs::read_dir(&*d).unwrap().count(), 1);
+        // The folder sync after the rename fails for real (EIO): the source stays, the only copy known to be on the card.
+        fs::write(&from, b"newer state").unwrap();
+        moves_cross_devices(true, None);
+        dir_syncs_fail(true);
+        let moved = move_file(&from, &to);
+        dir_syncs_fail(false);
+        moves_cross_devices(false, None);
+        assert_eq!(moved.unwrap_err().raw_os_error(), Some(libc::EIO));
+        assert_eq!(fs::read(&from).unwrap(), b"newer state", "the source is kept");
+    }
     use crate::testutil::TestDir;
     use std::time::Duration;
 

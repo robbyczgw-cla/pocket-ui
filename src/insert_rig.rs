@@ -36,6 +36,9 @@ pub const TURN_MS: (f32, f32) = (180.0, 460.0);
 pub const LIT_AFTER: (f32, f32) = (110.0, 270.0);
 /// The power light starts coming up this long (ms) after the game is in, as its switch is slid on (`insert_scene::switch_on_cue`).
 pub const LED_AFTER_MS: u64 = 90;
+/// How long a console's light takes to come on after its lid, tray or door has shut (`pose_of`'s `led`): quick, the launch
+/// fade follows the clunk (Neon 03.12.: over 150 ms it was swallowed by the fade).
+const LED_RISE_MS: f32 = 40.0;
 /// A console that turned round to its back for its game (the PSP) turns back to its front once its door has shut, as long as
 /// the turn there (`TURN_MS`) and in the same motion, before its display lights: its power light and display come this much
 /// later, and so do the fade and the game's window (16.11., Alex: the PSP's display lights too, a little longer start).
@@ -78,9 +81,10 @@ pub struct Lid {
     pub up: V,
     /// How far it opens, degrees past shut.
     pub open_deg: f32,
-    /// The hinge sits this far (art pixels, straight down the picture) behind the console's rear wall: what of the lid is
-    /// behind the hinge goes down behind that wall as the lid opens (a real lid is hinged under its rear lip, so it stands
-    /// up out of the console instead of floating above it). Needs the lid drawn behind the console while it is open.
+    /// The hinge sits this far (art pixels, straight down the picture) in from the lid's rear edge, on the rim of the
+    /// opening: what of the lid is behind the hinge goes down into the console as the lid opens (a real lid is hinged under
+    /// its rear lip, so it stands up out of the console instead of floating above it). Open, that part is left out
+    /// ([`Lid::trimmed`]) and the rest drawn over the console: its foot stands on the top, never behind the console.
     #[serde(default)]
     pub tuck: f32,
     /// The medium goes in behind it: the PSP-1000's UMD slides down into its cover, which stands open a little, and the
@@ -123,6 +127,32 @@ impl Lid {
         let (u, v) = (map((1.0, 0.0)), map((0.0, 1.0)));
         let o = add(hinge.0, map(sub(self.at, hinge.0)));
         LidMap { o, u, v, under: cross(a, f_now) * det < 0.0, turned: sin.abs() }
+    }
+
+    /// `px` (a `w` wide picture lying where `top.png` lies, `top` or `under`) without what lies behind the hinge
+    /// ([`Lid::tuck`]): that part goes down into the console as the lid opens. `None` without a tuck.
+    pub fn trimmed(self, px: &[u32], w: usize) -> Option<Vec<u32>> {
+        self.trimmed_to(px, w, 1.0)
+    }
+
+    /// [`Lid::trimmed`] `part` (0-1) of the way: the cut from the lid's rear edge (`hinge` untucked) to its hinge, as the
+    /// part behind it goes down behind the console's rear lip while the lid starts to open.
+    pub fn trimmed_to(self, px: &[u32], w: usize, part: f32) -> Option<Vec<u32>> {
+        if self.tuck <= 0.0 || w == 0 {
+            return None;
+        }
+        let h0 = add(self.hinge.0, (0.0, self.tuck * part.clamp(0.0, 1.0)));
+        let a = sub(self.hinge.1, self.hinge.0);
+        let ahead = cross(a, self.front);
+        Some(
+            px.iter()
+                .enumerate()
+                .map(|(i, &p)| {
+                    let at = add(self.at, ((i % w) as f32 + 0.5, (i / w) as f32 + 0.5));
+                    if cross(a, sub(at, h0)) * ahead >= 0.0 { p } else { 0 }
+                })
+                .collect(),
+        )
     }
 
     /// Where the lid's other face is at `open`, from the face the map shows (art pixels): the lid is a slab
@@ -578,7 +608,14 @@ pub fn pose_of(kind: Kind, t: Duration, back: bool) -> Pose {
     let fly = ease_in_out(phase(ms, 420.0, 900.0));
     let after = ms - in_at;
     let lights = if back { in_at + TURN_BACK.as_secs_f32() * 1000.0 } else { in_at };
-    let led = phase(ms, lights + LED_AFTER_MS as f32, lights + 240.0);
+    // A console with a lid, tray or door lights once it is shut, with the clunk (03.12.: its light came on while the
+    // PlayStation's lid was still half open); a handheld as its game is in (its switch's sound waits for it, `switch_on_cue`).
+    let led = if !back && matches!(kind, Kind::Lid | Kind::Tray | Kind::Door) {
+        let shut = in_at + SHUT_AFTER.as_secs_f32() * 1000.0;
+        phase(ms, shut, shut + LED_RISE_MS)
+    } else {
+        phase(ms, lights + LED_AFTER_MS as f32, lights + 240.0)
+    };
     let lit = ease_in_out(phase(ms, lights + LIT_AFTER.0, lights + LIT_AFTER.1));
     let landed = if ms >= in_at { 1.0 } else { 0.0 };
     if kind == Kind::Cart {
@@ -660,7 +697,7 @@ const RIGS: &[Row] = &[
     (&["psp"], bytes!("psp", "rig.json"), bytes!("psp", "base.png"), None, Some(bytes!("psp", "top.png")), Some(bytes!("psp", "under.png"))),
     (&["pcengine"], bytes!("pcengine", "rig.json"), bytes!("pcengine", "base.png"), Some(bytes!("pcengine", "over.png")), None, None),
     (&["mastersystem"], bytes!("mastersystem", "rig.json"), bytes!("mastersystem", "base.png"), Some(bytes!("mastersystem", "over.png")), None, None),
-    (&["neogeo", "neogeoaes"], bytes!("neogeo", "rig.json"), bytes!("neogeo", "base.png"), None, None, None),
+    (&["neogeo", "neogeoaes"], bytes!("neogeo", "rig.json"), bytes!("neogeo", "base.png"), Some(bytes!("neogeo", "over.png")), None, None),
     (&["atarilynx", "lynx"], bytes!("atarilynx", "rig.json"), bytes!("atarilynx", "base.png"), None, None, None),
     (&["wonderswan", "wonderswancolor"], bytes!("wonderswan", "rig.json"), bytes!("wonderswan", "base.png"), None, None, None),
     (&["nes"], bytes!("nes", "rig.json"), bytes!("nes", "base.png"), Some(bytes!("nes", "over.png")), Some(bytes!("nes", "top.png")), Some(bytes!("nes", "under.png"))),
@@ -772,6 +809,11 @@ mod tests {
             assert!(at(kind, in_ms + 60).open > 0.95, "{kind:?}: still open while the disc rests");
             assert!(at(kind, shut).open.abs() < 0.01, "{kind:?}: {:?}", at(kind, shut));
         }
+        // Its light comes on with the clunk, never while the lid, tray or door still moves.
+        for kind in [Kind::Lid, Kind::Tray, Kind::Door] {
+            assert_eq!(at(kind, shut - 1).led, 0.0, "{kind:?}: lit before it is shut");
+            assert!(at(kind, shut + 50).led >= 1.0, "{kind:?}: lit soon after the clunk, before the launch fade darkens it");
+        }
         // The launch fade runs after the clunk, and the game's window comes when the fade is done (`launch_fade_at`).
         let fade_starts = crate::cabinet::FADE_AT_COZY.as_millis() as u64 + 250 * 55 / 100;
         assert!(fade_starts >= shut, "{fade_starts} {shut}");
@@ -830,7 +872,8 @@ mod tests {
         // to seat, rear occlusion, and which face a player in front of the console sees.
         let expected = [
             ("psx", Kind::Lid, false, (0, 1), false),
-            ("ps2", Kind::Tray, false, (1, -1), false),
+            // Laid on its open tray from above (03.12., Neon: it came from below the tray, at the floor, and slid up onto it).
+            ("ps2", Kind::Tray, false, (0, 1), false),
             ("gamecube", Kind::Lid, false, (-1, 1), false),
             ("snes", Kind::Cart, false, (0, 1), false),
             ("snes-us", Kind::Cart, false, (0, 1), false),
@@ -848,7 +891,7 @@ mod tests {
             ("megadrive", Kind::Cart, false, (0, 1), false),
             ("dreamcast", Kind::Lid, false, (0, 1), false),
             ("saturn", Kind::Lid, false, (0, 1), false),
-            ("xbox", Kind::Tray, false, (1, -1), false),
+            ("xbox", Kind::Tray, false, (0, 1), false),
             ("nds", Kind::Cart, true, (-1, 1), true),
             ("3ds", Kind::Cart, true, (-1, 1), true),
             // The Neo Geo Pocket's cartridge goes into the top at the back, label to the back, like the GBA's.

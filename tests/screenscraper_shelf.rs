@@ -65,12 +65,12 @@ fn spine_png(path: &Path) {
 /// The picture of `state` with the library's data folder and `settings` merged into its settings.json; `photo`: one
 /// SNES spine photo in `boxsides/`.
 fn shot(tmp: &Path, lib: &Path, stub: &Option<Stub>, name: &str, state: &str, screenscraper: bool, photo: bool) -> Vec<u8> {
-    shot_noted(tmp, lib, stub, name, state, screenscraper, photo, "")
+    shot_noted(tmp, lib, stub, name, state, screenscraper, photo, "", &|_| {})
 }
 
 /// `shot` with the shelf's line of a run (`POCKETUI_SCREENSCRAPER_NOTE`: `spines:34:120`, `tomorrow`; empty: none).
 #[allow(clippy::too_many_arguments)]
-fn shot_noted(tmp: &Path, lib: &Path, stub: &Option<Stub>, name: &str, state: &str, screenscraper: bool, photo: bool, note: &str) -> Vec<u8> {
+fn shot_noted(tmp: &Path, lib: &Path, stub: &Option<Stub>, name: &str, state: &str, screenscraper: bool, photo: bool, note: &str, more: &dyn Fn(&Path)) -> Vec<u8> {
     let data = tmp.join(format!("data-{name}"));
     let status = Command::new("cp").args(["-r", lib.join("data").to_str().unwrap(), data.to_str().unwrap()]).status().unwrap();
     assert!(status.success());
@@ -81,6 +81,7 @@ fn shot_noted(tmp: &Path, lib: &Path, stub: &Option<Stub>, name: &str, state: &s
     if photo {
         spine_png(&data.join("boxsides/snes/Donkey Kong Country (USA) (Rev 2).png"));
     }
+    more(&data);
     let png = tmp.join(format!("{name}.png"));
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_pocket-ui"));
     if let Some(s) = stub {
@@ -155,11 +156,62 @@ fn the_shelf_tells_spines_coming_in_and_more_tomorrow_only_while_it_is_on() {
     let plain = shot(&tmp, &lib, &stub, "plain", state, true, false);
     let width = 640 * 3;
     for note in ["spines:34:120", "tomorrow"] {
-        let noted = shot_noted(&tmp, &lib, &stub, &format!("noted-{}", &note[..5]), state, true, false, note);
+        let noted = shot_noted(&tmp, &lib, &stub, &format!("noted-{}", &note[..5]), state, true, false, note, &|_| {});
         let rows: Vec<usize> = (0..480).filter(|y| plain[y * width..(y + 1) * width] != noted[y * width..(y + 1) * width]).collect();
         assert!(!rows.is_empty(), "{note}: a line shows on the shelf");
         assert!(rows.iter().all(|&y| y < 110), "{note}: only in the top corner, by the clock (rows {rows:?})");
-        let off = shot_noted(&tmp, &lib, &stub, &format!("off-{}", &note[..5]), state, false, false, note);
+        let off = shot_noted(&tmp, &lib, &stub, &format!("off-{}", &note[..5]), state, false, false, note, &|_| {});
         assert!(off == shot(&tmp, &lib, &stub, &format!("offplain-{}", &note[..5]), state, false, false), "{note}: Off shows no line at all");
+    }
+}
+
+/// A disc case's spine as ScreenScraper sends it (`box-2D-side`): lying, long and thin (a PlayStation jewel case's
+/// 1024x60, a DVD case's 1024x76), a dark band with a coloured block where its logo and title stand.
+fn disc_spine_png(path: &Path, w: u32, h: u32, colour: [u8; 3]) {
+    let mut px = Vec::with_capacity((w * h * 3) as usize);
+    for y in 0..h {
+        for x in 0..w {
+            let logo = x < w / 8;
+            let title = x > w / 5 && x < w * 3 / 4 && y > h / 4 && y < h * 3 / 4;
+            px.extend_from_slice(if logo { &[235, 235, 235] } else if title { &colour } else { &[20, 20, 24] });
+        }
+    }
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let mut enc = png::Encoder::new(std::fs::File::create(path).unwrap(), w, h);
+    enc.set_color(png::ColorType::Rgb);
+    enc.set_depth(png::BitDepth::Eight);
+    enc.write_header().unwrap().write_image_data(&px).unwrap();
+}
+
+/// Disc games (0.8.3: looked up by their serial, docs/SCREENSCRAPER.md "Discs") stand with their real spines on their
+/// shelf just as cartridges do: a PlayStation and a PlayStation 2 shelf with two spine photos each, in the Shelf and the
+/// Cabinet look; the games without one keep their painted spines beside them. `POCKETUI_SHOTS_OUT`: a folder the pictures
+/// are copied to, to look at them.
+#[test]
+fn disc_games_stand_with_their_real_spines_too() {
+    let _tmp_guard = tempfile::tempdir().unwrap();
+    let tmp = _tmp_guard.path().to_path_buf();
+    let stub = wayland(&tmp);
+    let lib = library(&tmp);
+    let photos = |data: &Path| {
+        // Not the first game: the Cabinet lifts the chosen one off the shelf into its box.
+        disc_spine_png(&data.join("boxsides/psx/Chrono Trigger (Japan).png"), 1024, 60, [230, 40, 40]);
+        disc_spine_png(&data.join("boxsides/psx/Crash Team Racing (USA).png"), 1024, 60, [40, 60, 230]);
+        disc_spine_png(&data.join("boxsides/ps2/Burnout 3 - Takedown (USA).png"), 1024, 76, [230, 40, 40]);
+        disc_spine_png(&data.join("boxsides/ps2/Gran Turismo 4 (USA).png"), 1024, 76, [40, 60, 230]);
+    };
+    for (i, state) in ["shelf:psx:shelf:games:0", "shelf:psx:cabinet:games:0", "shelf:ps2:shelf:games:0"].into_iter().enumerate() {
+        let painted = shot(&tmp, &lib, &stub, &format!("disc-painted-{i}"), state, true, false);
+        let real = shot_noted(&tmp, &lib, &stub, &format!("disc-real-{i}"), state, true, false, "", &photos);
+        if let Some(dir) = std::env::var_os("POCKETUI_SHOTS_OUT") {
+            let _ = std::fs::create_dir_all(&dir);
+            let _ = std::fs::copy(tmp.join(format!("disc-real-{i}.png")), Path::new(&dir).join(format!("disc-real-{i}.png")));
+            let _ = std::fs::copy(tmp.join(format!("disc-painted-{i}.png")), Path::new(&dir).join(format!("disc-painted-{i}.png")));
+        }
+        let changed: Vec<&[u8]> = painted.chunks(3).zip(real.chunks(3)).filter(|(a, b)| a != b).map(|(_, b)| b).collect();
+        assert!(changed.len() > 200, "{state}: the discs with a spine photo show it ({} pixels changed)", changed.len());
+        assert!(changed.len() * 4 < painted.len() / 3, "{state}: the other spines stay painted ({} pixels changed)", changed.len());
+        assert!(changed.iter().any(|p| p[0] as i32 > p[2] as i32 + 80), "{state}: the red title block shows");
+        assert!(changed.iter().any(|p| p[2] as i32 > p[0] as i32 + 80), "{state}: the blue title block shows");
     }
 }

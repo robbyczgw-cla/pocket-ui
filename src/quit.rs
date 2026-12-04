@@ -61,7 +61,12 @@ const SETTLE: Duration = Duration::from_secs(3);
 /// Before a power off: whether to go on waiting for the game to end. `POWER_OFF_WAIT`, and as long as it is still writing its exit
 /// save up to `SAVE_LIMIT`: switching off under a writer loses what Quit keeps.
 pub fn power_off_waits(waited: Duration, alive: bool, saving: bool) -> bool {
-    alive && (waited < POWER_OFF_WAIT || (saving && waited < SAVE_LIMIT))
+    power_off_waits_for(POWER_OFF_WAIT, waited, alive, saving)
+}
+
+/// `power_off_waits` with `wait` in place of `POWER_OFF_WAIT` (tests wait a second, not 25).
+pub fn power_off_waits_for(wait: Duration, waited: Duration, alive: bool, saving: bool) -> bool {
+    alive && (waited < wait || (saving && waited < SAVE_LIMIT))
 }
 
 /// How long the game gets after Quit before it is stopped.

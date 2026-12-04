@@ -1137,6 +1137,25 @@ mod pine {
 
 /// ROCKNIX's pad hotkeys in Dolphin nogui (patch 000-hotkeys), pressed through InputPlumber. Wii games too:
 /// the patch reads the GameCube pad of port 1, which start_dolphin_wii.sh configures for exactly that.
+/// Moves a state an emulator just saved into its slot (`from`) to its place `to` (`fsutil::move_file`, which never damages
+/// `to`). When the move fails, the state is kept beside the slot (`<slot>.pocket-ui-unmoved-<time>`) before the slot's own
+/// state is put back over it, so it is never gone from both places (Sol review 03.12.: the callers removed it). True when
+/// it reached `to`.
+fn move_saved_state(from: &Path, to: &Path) -> bool {
+    let Err(e) = crate::fsutil::move_file(from, to) else { return true };
+    if from.symlink_metadata().is_err() {
+        eprintln!("standalone: {} to {}: {e}", from.display(), to.display());
+        return false;
+    }
+    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let aside = PathBuf::from(format!("{}.pocket-ui-unmoved-{secs}", from.display()));
+    match std::fs::rename(from, &aside) {
+        Ok(()) => eprintln!("standalone: {} not moved to {} ({e}); kept as {}", from.display(), to.display(), aside.display()),
+        Err(e2) => eprintln!("standalone: {} not moved to {} ({e}), nor kept aside ({e2})", from.display(), to.display()),
+    }
+    false
+}
+
 mod dolphin {
     use std::path::Path;
     use std::process::Command;
@@ -1217,8 +1236,10 @@ mod dolphin {
     pub fn through_transit_save(transit: &Path, dest: &Path, guide: bool) -> bool {
         let Ok(backup) = super::azahar::park(transit) else { return false };
         // Parked: whatever appears in the transit slot now is the state just asked for.
-        let ok = in_slot(0, Action::Save, guide) && super::wait_written(super::Emu::Dolphin, transit, None) && crate::fsutil::move_file(transit, dest).is_ok();
-        if !ok {
+        let saved = in_slot(0, Action::Save, guide) && super::wait_written(super::Emu::Dolphin, transit, None);
+        let ok = saved && super::move_saved_state(transit, dest);
+        // Only a save that never finished goes; one that didn't move is kept aside (`move_saved_state`).
+        if !saved {
             let _ = std::fs::remove_file(transit);
         }
         super::azahar::unpark(transit, backup);
@@ -1476,8 +1497,10 @@ mod azahar {
             return in_front(false, || super::chord(SAVE) && super::wait_written(super::Emu::Azahar, quick, before));
         };
         let Ok(backup) = park(quick) else { return false };
-        let ok = in_front(true, || super::chord(SAVE) && super::wait_written(super::Emu::Azahar, quick, None)) && crate::fsutil::move_file(quick, to).is_ok();
-        if !ok {
+        let saved = in_front(true, || super::chord(SAVE) && super::wait_written(super::Emu::Azahar, quick, None));
+        let ok = saved && super::move_saved_state(quick, to);
+        // Only a save that never finished goes; one that didn't move is kept aside (`move_saved_state`).
+        if !saved {
             let _ = std::fs::remove_file(quick);
         }
         unpark(quick, backup);
@@ -2271,6 +2294,35 @@ mod tests {
     use super::defaults::ini_set;
     use super::*;
     use crate::testutil::TestDir;
+
+    /// A Dolphin or Azahar state saved through the emulator's slot that can't move to its place (a full games card across
+    /// file systems): it is kept beside the slot, the slot gets the player's own state back, and the place keeps its
+    /// earlier state. Before, the callers removed the slot's file on any failure, so the new state was gone from both
+    /// places (Sol review 03.12.); no test reached the failure path, it needs the emulator's hotkeys.
+    #[test]
+    fn a_saved_state_that_cannot_move_is_kept_aside() {
+        let d = TestDir::new("standalone-unmoved");
+        std::fs::create_dir_all(&*d).unwrap();
+        let (slot, dest) = (d.join("GAME.s00"), d.join("dest.state"));
+        std::fs::write(&slot, b"the player's slot").unwrap();
+        std::fs::write(&dest, b"earlier state").unwrap();
+        let parked = azahar::park(&slot).unwrap();
+        std::fs::write(&slot, vec![b'N'; 4096]).unwrap();
+        crate::fsutil::moves_cross_devices(true, Some(100));
+        let moved = move_saved_state(&slot, &dest);
+        crate::fsutil::moves_cross_devices(false, None);
+        assert!(!moved);
+        azahar::unpark(&slot, parked);
+        assert_eq!(std::fs::read(&slot).unwrap(), b"the player's slot");
+        assert_eq!(std::fs::read(&dest).unwrap(), b"earlier state");
+        let aside: Vec<_> = std::fs::read_dir(&*d).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().contains(".pocket-ui-unmoved-")).collect();
+        assert_eq!(aside.len(), 1);
+        assert_eq!(std::fs::read(aside[0].path()).unwrap(), vec![b'N'; 4096], "the new state is kept");
+        // A move that works: the state is at its place and nothing is left beside the slot.
+        std::fs::write(d.join("again.s00"), b"new").unwrap();
+        assert!(move_saved_state(&d.join("again.s00"), &dest));
+        assert_eq!(std::fs::read(&dest).unwrap(), b"new");
+    }
 
     #[test]
     fn file_source_rule_standalone_game_headers() {

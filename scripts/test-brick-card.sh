@@ -280,6 +280,7 @@ make_card() { # dir
   cp "$ROOT/deploy/brick/boot.sh" "$c/pocket-ui/start.sh"; cp "$ROOT/deploy/brick/start.sh" "$p/start.sh"; mkdir -p "$c/trimui/app"
   cp "$ROOT/deploy/brick/entries/updater" "$c/.tmp_update/updater"
   cp "$ROOT/deploy/brick/entries/MainUI" "$ROOT/deploy/brick/entries/premainui.sh" "$ROOT/deploy/brick/entries/preload.sh" "$c/trimui/app/"
+  mkdir -p "$c/System/starts"; cp "$ROOT/deploy/brick/entries/pocket-ui-splash.sh" "$c/System/starts/"
   cp "$ROOT"/deploy/brick/msg/* "$p/msg/"; cp "$ROOT/deploy/brick/es_systems.cfg" "$ROOT/deploy/brick/asoundrc" "$p/"
   cp "$ROOT"/deploy/brick/hwroot/usr/bin/* "$p/hwroot/usr/bin/"
   for core in gambatte mgba nestopia snes9x pcsx_rearmed gpsp fceumm picodrive beetle_ngp beetle_wswan beetle_pce_fast handy stella prosystem fbneo mupen64plus_next ppsspp flycast gearsystem beetle_supergrafx pokemini beetle_vb fake08 tic80 melondsds dsperate dosbox_pure scummvm yabause; do : >"$p/cores/${core}_libretro.so"; done
@@ -289,11 +290,13 @@ make_card() { # dir
 # the bridge: with --picture it writes down which picture; else it makes the two sockets and waits
 echo "pocket-fb $*" >>"$BRICK_TEST_LOG"
 case "$1" in
-  --picture) echo "$$ $2" >>"$BRICK_TEST_LOG.pictures"; exec sleep "${4:-0}" ;;
+  --picture) echo "$$ $2" >>"$BRICK_TEST_LOG.pictures"; sleep "${4:-0}"; exit 0 ;; # no exec: its name stays pocket-fb (/proc/PID/comm)
   --message) exec sleep "${4:-0}" ;;
 esac
 exec python3 -I - "$2" "$4" <<'PY'
-import socket, sys, time, os
+import socket, sys, time, os, signal
+if os.environ.get("BRICK_TEST_FB_IGNORE_TERM"):
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
 socks = []
 for p in sys.argv[1:3]:
     s = socket.socket(socket.AF_UNIX); s.bind(p); s.listen(1); socks.append(s)
@@ -325,8 +328,8 @@ echo "trimui_inputd" >>"$BRICK_TEST_LOG"; exec sleep 600
 X
   chmod +x "$WORK/fw/bin/trimui_inputd"
 }
-fake_pocket_ui() { # card, script body [, program folder]
-  printf '#!/bin/sh\n[ "$1" = --version ] && { echo "${BRICK_TEST_VERSION:-pocket-ui test}"; exit 0; }\n%s\n' "$2" >"$1/pocket-ui/${3:-app}/bin/pocket-ui"; chmod +x "$1/pocket-ui/${3:-app}/bin/pocket-ui"
+fake_pocket_ui() { # card, script body [, program folder]; notes its first picture as pocket-ui does unless BRICK_TEST_NO_FRAME
+  printf '#!/bin/sh\n[ "$1" = --version ] && { echo "${BRICK_TEST_VERSION:-pocket-ui test}"; exit 0; }\n[ -n "$POCKETUI_FRAME_FILE" ] && [ -z "$BRICK_TEST_NO_FRAME" ] && : >"$POCKETUI_FRAME_FILE"\n%s\n' "$2" >"$1/pocket-ui/${3:-app}/bin/pocket-ui"; chmod +x "$1/pocket-ui/${3:-app}/bin/pocket-ui"
 }
 run_updater() { # shell card seconds -> exit code; the environment moves every path
   sh=$1; c=$2; limit=$3
@@ -565,6 +568,36 @@ for SH in dash "busybox ash"; do
   rc=$(SHOW_FOR_TEST=30 BRICK_FAST_END=1 run_updater "$SHBIN" "$C" 6)
   check "boot picture: shown, and gone before pocket-ui starts" "grep -q 'starting.png' $WORK/log.pictures && grep -q '^ui start' $WORK/log && ! grep -q 'starting picture alive' $WORK/log"
 
+  # 5d. TrimUI's own firmware runs System/starts/*.sh before its services: our entry there only puts the start picture up and returns;
+  # the start through MainUI takes that picture over (no second picture, no blink) and ends it before pocket-ui starts.
+  make_card "$C"; rm -f "$WORK/log.pictures" "$WORK/run/starting.pid"; : >"$WORK/log"
+  fake_pocket_ui "$C" 'for p in $(cut -d" " -f1 "$BRICK_TEST_LOG.pictures" 2>/dev/null); do kill -0 "$p" 2>/dev/null && echo "starting picture alive" >>"$BRICK_TEST_LOG"; done; echo "ui start" >>"$BRICK_TEST_LOG"; sleep 2'
+  BRICK_TEST_LOG=$WORK/log BRICK_CARD=$C BRICK_FB=$WORK/fb BRICK_FBSYS=$WORK/fbsys BRICK_RUN=$WORK/run BRICK_FIRMWARE=$WORK/fw BRICK_FB_MODE=8x2x32 \
+    BRICK_MODEL_FILE=$WORK/etc-model BRICK_DT=$WORK/dt BRICK_CPUINFO=$WORK/cpuinfo BRICK_I2C3=$WORK/i2c-3 BRICK_EARLY_HOLD=30 \
+    setsid timeout 5 $SHBIN "$C/System/starts/pocket-ui-splash.sh" >/dev/null 2>&1
+  early_rc=$?
+  early=$(cat "$WORK/run/starting.pid" 2>/dev/null)
+  check "early entry: returns at once with the start picture up, its PID kept" "[ $early_rc = 0 ] && [ -n '$early' ] && kill -0 '$early' 2>/dev/null && grep -q 'starting.png' $WORK/log.pictures && [ \$(wc -l <$WORK/log.pictures) = 1 ]"
+  rc=$(SHOW_FOR_TEST=30 BRICK_FAST_END=1 ENTRY=trimui/app/MainUI run_updater "$SHBIN" "$C" 6)
+  check "early picture taken over: no second picture, gone before pocket-ui starts" "[ \$(wc -l <$WORK/log.pictures) = 1 ] && grep -q '^ui start' $WORK/log && ! grep -q 'starting picture alive' $WORK/log && grep -q 'took over the early start picture' $C/pocket-ui/logs/boot.log && [ ! -e $WORK/run/starting.pid ]"
+  [ -n "$early" ] && kill "$early" 2>/dev/null
+  # A stale PID (the picture ended, the number is another program's now) is never taken over or killed.
+  make_card "$C"; rm -f "$WORK/log.pictures"; mkdir -p "$WORK/run"; sleep 30 & other=$!; echo "$other" >"$WORK/run/starting.pid"
+  fake_pocket_ui "$C" 'echo "ui start" >>"$BRICK_TEST_LOG"; sleep 2'
+  rc=$(SHOW_FOR_TEST=30 BRICK_FAST_END=1 run_updater "$SHBIN" "$C" 6)
+  check "a stale PID file: its own picture instead, the other program untouched" "grep -q 'starting.png' $WORK/log.pictures && kill -0 $other 2>/dev/null && ! grep -q 'took over' $C/pocket-ui/logs/boot.log"
+  kill "$other" 2>/dev/null
+  # The Brick Pro shows its own name; the Smart Pro its 1280x720 picture.
+  make_card "$C"; rm -f "$WORK/log.pictures"; : >"$WORK/i2c-3"
+  fake_pocket_ui "$C" 'echo "ui start" >>"$BRICK_TEST_LOG"; sleep 1'
+  rc=$(SHOW_FOR_TEST=30 BRICK_FAST_END=1 run_updater "$SHBIN" "$C" 5)
+  check "Brick Pro: its own start picture" "grep -q 'starting-brickpro.png' $WORK/log.pictures"
+  rm -f "$WORK/i2c-3"
+  # Without its entry on the card (or without pocket-ui), the early entry does nothing.
+  make_card "$C"; rm -f "$WORK/log.pictures" "$WORK/run/starting.pid" "$C/trimui/app/MainUI"
+  BRICK_TEST_LOG=$WORK/log BRICK_CARD=$C BRICK_RUN=$WORK/run setsid timeout 5 $SHBIN "$C/System/starts/pocket-ui-splash.sh" >/dev/null 2>&1
+  check "early entry without the MainUI entry: no picture" "[ ! -e $WORK/log.pictures ] && [ ! -e $WORK/run/starting.pid ]"
+
   # 6. The same through TrimUI's own firmware's entry (trimui/app/MainUI): same script, same result, the log says which entry.
   make_card "$C"; fake_pocket_ui "$C" 'echo "ui start" >>"$BRICK_TEST_LOG"; exit 3'
   rc=$(ENTRY=trimui/app/MainUI run_updater "$SHBIN" "$C" 40)
@@ -593,6 +626,35 @@ for SH in dash "busybox ash"; do
   rm "$C/pocket-ui/gl-off"; rm -f "$C/pocket-ui/app/bin/brick-egl"; rc=$(BRICK_FAST_END=1 run_updater "$SHBIN" "$C" 6)
   check "gpu: without brick-egl the card still starts, on the CPU copy" "! grep -q -- '--gl' $WORK/log && grep -q 'GL: no bin/brick-egl' $C/pocket-ui/logs/boot.log && grep -q '^pocket-fb --wayland' $WORK/log"
 done
+
+# Sol review #5: once the bridge's sockets were there, the launcher waited for pocket-ui for ever: one that never showed a
+# picture kept the Brick on a black screen (no crash count, no Safe mode) and still became the known good version after
+# STABLE_SECS; a bridge that ignored TERM held every restart. The fixtures' pocket-ui and bridge always ended, so no test saw it.
+for SH in dash bash "busybox ash"; do
+  echo "== black screen guard and bridge stop under $SH"
+  # app/start.sh itself under the shell named (through boot.sh it would run under plain sh).
+  C=$WORK/black; make_card "$C"; fake_pocket_ui "$C" 'echo "ui start $*" >>"$BRICK_TEST_LOG"; sleep 30'
+  rm -f "$WORK"/run/pocket-ui.*   # earlier cases ended by `timeout` leave theirs
+  rc=$(BRICK_TEST_NO_FRAME=1 BRICK_FIRST_FRAME_SECS=2 BRICK_FAST_END=1 BRICK_STABLE_SECS=1 BRICK_STOP_SECS=1 POCKET_BRICK_GL=0 ENTRY=pocket-ui/app/start.sh run_updater "$SH" "$C" 40)
+  check "$SH: sockets but no picture: ended after the deadline, three crashes, then Safe mode, then the failure picture" \
+    "[ $rc = 1 ] && [ \"\$(grep -c '^ui start \$' $WORK/log)\" = 3 ] && grep -q '^ui start --safe' $WORK/log && grep -q 'no picture 2 s after the start' $C/pocket-ui/logs/boot.log && grep -q 'picture .*/msg/crashed.png' $WORK/log"
+  check "$SH: a run without a picture never becomes the known good version" "[ ! -e $C/pocket-ui/storage/pocket-ui/known-good ]"
+  check "$SH: each run's files are gone after it" "[ -z \"\$(ls $WORK/run/pocket-ui.*.frame $WORK/run/pocket-ui.*.pid $WORK/run/pocket-ui.*.black 2>/dev/null)\" ]"
+  # With the GPU on, the first black screen is the GPU's fallback (CPU copy), not a crash; then the CPU copy counts.
+  make_card "$C"; fake_pocket_ui "$C" 'echo "ui start $*" >>"$BRICK_TEST_LOG"; sleep 30'
+  rc=$(BRICK_TEST_NO_FRAME=1 BRICK_FIRST_FRAME_SECS=2 BRICK_FAST_END=1 BRICK_STABLE_SECS=1 BRICK_STOP_SECS=1 ENTRY=pocket-ui/app/start.sh run_updater "$SH" "$C" 50)
+  check "$SH: a black screen with the GPU on: the CPU copy next, not a crash; then three crashes and Safe mode" \
+    "[ $rc = 1 ] && grep -q 'GL: no picture with the GPU on' $C/pocket-ui/logs/boot.log && [ \"\$(grep -c '^ui start \$' $WORK/log)\" = 4 ] && [ \"\$(grep -c '^pocket-fb --wayland .* --gl' $WORK/log)\" = 1 ] && grep -q '^ui start --safe' $WORK/log"
+  # The same pocket-ui with a picture: known good after STABLE_SECS (only a run that showed something counts).
+  make_card "$C"; fake_pocket_ui "$C" 'echo "ui start $*" >>"$BRICK_TEST_LOG"; sleep 30'
+  rc=$(BRICK_FIRST_FRAME_SECS=2 BRICK_STABLE_SECS=1 POCKET_BRICK_GL=0 ENTRY=pocket-ui/app/start.sh run_updater "$SH" "$C" 5)
+  check "$SH: a run with a picture is the known good version after STABLE_SECS" "[ \"\$(cat $C/pocket-ui/storage/pocket-ui/known-good 2>/dev/null)\" = 1 ] && ! grep -q 'no picture' $C/pocket-ui/logs/boot.log"
+  # A bridge that ignores TERM: pocket-ui installed an update (75), the launcher still ends (KILL after STOP_SECS).
+  make_card "$C"; fake_pocket_ui "$C" 'echo "ui start" >>"$BRICK_TEST_LOG"; exit 75'
+  rc=$(BRICK_TEST_FB_IGNORE_TERM=1 BRICK_STOP_SECS=1 POCKET_BRICK_GL=0 ENTRY=pocket-ui/app/start.sh run_updater "$SH" "$C" 15)
+  check "$SH: a bridge that ignores TERM is killed and the launcher goes on (exit 75)" "[ $rc = 75 ] && grep -q '^ui start' $WORK/log"
+done
+check "the black screen deadline is 300 s by default, overridable" "grep -q 'FIRST_FRAME_SECS=\${BRICK_FIRST_FRAME_SECS:-300}' $ROOT/deploy/brick/start.sh"
 
 echo "== the card's zip (built from stand-in parts): folders are folders"
 CZ=$WORK/cardzip; mkdir -p "$CZ/bins" "$CZ/libs" "$CZ/cores/cores" "$CZ/cores/licences" "$CZ/cores/sources"
@@ -1271,10 +1333,11 @@ for n in starting missing crashed; do
   check "message $n.png is 1024x768 (Brick)" "[ \"\$(png_size $ROOT/deploy/brick/msg/$n.png)\" = 1024x768 ]"
   check "message $n-wide.png is 1280x720 (Smart Pro)" "[ \"\$(png_size $ROOT/deploy/brick/msg/$n-wide.png)\" = 1280x720 ]"
 done
+check "start picture starting-brickpro.png is 1024x768 (Brick Pro)" "[ \"\$(png_size $ROOT/deploy/brick/msg/starting-brickpro.png)\" = 1024x768 ]"
 check "missing.raw is one 1024x768 frame, missing-wide.raw one 1280x720 frame" "[ \$(wc -c <$ROOT/deploy/brick/msg/missing.raw) = 3145728 ] && [ \$(wc -c <$ROOT/deploy/brick/msg/missing-wide.raw) = 3686400 ]"
 if PYTHONPATH=${PILLOW_PATH:-} python3 -c 'import PIL' 2>/dev/null; then
   mkdir -p "$WORK/msgs"; PYTHONPATH=${PILLOW_PATH:-} python3 "$ROOT/scripts/brick-messages.py" "$WORK/msgs" >/dev/null
-  check "the committed message pictures are what scripts/brick-messages.py draws" "diff -rq $WORK/msgs $ROOT/deploy/brick/msg"
+  check "the committed message pictures are what scripts/brick-messages.py draws (the start pictures: pocket-splash, src/splash.rs)" "diff -rq -x 'starting*' $WORK/msgs $ROOT/deploy/brick/msg"
 else
   echo "skip   message pictures against the generator (no Pillow; PILLOW_PATH=<folder with Pillow> to run it)"
 fi

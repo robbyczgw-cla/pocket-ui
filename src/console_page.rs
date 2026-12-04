@@ -217,15 +217,16 @@ impl Page {
         let mut h = if self.sources.is_some() {
             vec![("B", "Back")]
         } else {
-            vec![("B", "Back"), ("A", "Games"), ("X", "Credits"), ("Y", "Sources"), ("START", "Emulator")]
+            vec![("B", "Back"), ("A", "Games"), ("X", "Credits"), ("Y", "Sources"), ("START", "Runs on")]
         };
         if self.sources.is_none() && !self.has_credits() {
             h.retain(|(k, _)| *k != "X");
         }
-        // The bar shows four hints at most (`kit::top_hints`). With Credits and Sources START's goes: it is the one that
-        // can be reached another way (a game's card, START → Runs on), and the touch keys of the other two stay.
+        // The bar shows four hints at most (`kit::top_hints`). With Credits and Sources, Sources' goes (Y still opens them,
+        // and the line of sources over the bar names them): START Runs on stays, the way to choose the console's emulator
+        // (Alex 02.12.2026: it was "extremely hidden", the bar left it out on every console with credits).
         if h.len() > crate::kit::MAX_HINTS {
-            h.retain(|(k, _)| *k != "START");
+            h.retain(|(k, _)| *k != "Y");
         }
         if self.scrollable() {
             h.push(("L1 R1", "Scroll"));
@@ -296,7 +297,10 @@ impl Page {
             }
             // Where the facts come from; Y lists the pages.
             let names = text.fit(Face::Body, 21, &names, full_w);
-            text.draw(c, Face::Body, 21, MARGIN, crate::kit::hint_bar_top(c.h) - 12, pal().dust, &names);
+            let line_base = crate::kit::hint_bar_top(c.h) - 12;
+            text.draw(c, Face::Body, 21, MARGIN, line_base, pal().dust, &names);
+            // A tap on the line opens them, as Y: the bar may leave Y out for START Runs on (`hints`).
+            hits.buttons.push((Area::new(MARGIN, line_base - 30, text.width(Face::Body, 21, &names).max(1), 40), Button::West));
             body_gap = gap;
         }
         let (at, max, top, bottom) = match self.sources {
@@ -706,7 +710,20 @@ mod tests {
         page.press(Button::West);
         page.press(Button::West);
         assert!(page.sources.is_none(), "Y closes them too");
-        assert_eq!(page.hints()[..4], [("B", "Back"), ("A", "Games"), ("X", "Credits"), ("Y", "Sources")]);
+        assert_eq!(page.hints()[..4], [("B", "Back"), ("A", "Games"), ("X", "Credits"), ("START", "Runs on")], "START Runs on stays in the bar; Y gives way");
+    }
+
+    /// Alex 02.12.2026: choosing the emulator was "extremely hidden". Every console page's bar names START Runs on, also with
+    /// Credits (the bar's four places dropped START there before), and Y Sources can still be tapped on the line of sources.
+    #[test]
+    fn every_console_page_names_start_runs_on() {
+        for con in consoles::all() {
+            let mut page = Page::new(data(&con.id));
+            let shown = crate::kit::top_hints(&page.hints(), crate::kit::MAX_HINTS);
+            assert!(shown.contains(&("START", "Runs on")), "{}: {shown:?}", con.id);
+            let (_, hits) = paint(&mut page);
+            assert!(hits.buttons.iter().any(|(_, b)| *b == Button::Start), "{}: START can be tapped", con.id);
+        }
     }
 
     fn credits(id: &str) -> CreditsData {

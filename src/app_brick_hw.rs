@@ -40,7 +40,10 @@ impl State {
     }
 
     pub(crate) fn load(data_dir: &std::path::Path) -> State {
-        let lights = brick_hw::Lights::load(data_dir);
+        // Each light's choices are the Brick's (`Board::each_light`): elsewhere (a Brick Pro, a file from a Brick's backup) the lights
+        // follow the page alone, so no saved battery or colour-cycle light keeps a zone lit past Off.
+        let each = pocket_ui::brick_profile::board().is_none_or(|b| b.each_light());
+        let lights = if each { brick_hw::Lights::load(data_dir) } else { brick_hw::Lights::default() };
         brick_hw::set_lights(lights);
         State { keys: FKeys::load(data_dir), slider: brick_hw::Slider::load(data_dir), lights, light: 0, detail: false, led_last: None, led_next: None, led_dark: None }
     }

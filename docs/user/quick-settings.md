@@ -1,7 +1,5 @@
 # Quick settings, sleep and power
 
-On the RG556's Linux card, Brightness appears when the system has a backlight driver.
-
 ## Quick settings
 
 Tap **HOME** on the shelf (or press **START** inside the pause menu, not in Android's player) to slide open Quick settings while your game stays
@@ -10,7 +8,7 @@ these two). Rows, top to bottom:
 
 | Row | Left/Right and A |
 |---|---|
-| **Brightness** | Adjust with Left/Right. Going below 5% drops into **Extra dim 1**, **2** and **3** for late-night play ([Extra dim](#extra-dim)) |
+| **Brightness** | Adjust with Left/Right. Going below 5% drops into **Extra dim 1**, **2** and **3** for late-night play ([Extra dim](#extra-dim)). On the RG556's Linux card (pre-alpha, at your own risk) it appears when the system has a backlight driver |
 | **Volume** | Adjust with Left/Right. Muted audio reads "5%, muted". The label beside it shows your active output: Speaker, Headphones, Bluetooth (with device name), USB audio or HDMI ([Where the sound goes](#where-the-sound-goes)) |
 | **Wi-Fi** | Press A to toggle Wi-Fi based on the radio's real live state (matching Settings → Connections → Wi-Fi). If Wi-Fi was enabled in your settings but blocked at boot, pocket-ui turns it back on once automatically; Wi-Fi you turned off stays off. If toggling fails, it warns "Couldn't turn Wi-Fi on. Try again." Turning Wi-Fi off ends any active remote session |
 | **Bluetooth** | Press A to switch Bluetooth on or off (takes a few seconds). To pair pads or headphones, see [Bluetooth](bluetooth.md) |
@@ -92,10 +90,13 @@ Sleep works in two stages, both configurable under Settings → System → **Sle
   start** and shows "Switched off after 3 h asleep to save the battery." It never shuts off while charging, waking early
   works normally, and if a game can't save a Continue state (such as RetroArch) or saving fails, it stays safely asleep
   instead. When **Off**, no wake alarm is ever scheduled.
-- **Low battery:** at 5% on battery, a brief alert appears on the shelf and in pocket-core games. At 2%, your Pocket
-  saves the running game and powers off cleanly, even from light sleep, so progress is never lost to a dead battery.
-  Skipped while charging. The safeguard also ignores a reading of 2% or less if the battery still reads
-  3.70 V or higher (3.30 V on an R36S).
+- **Low battery:** at 5% on battery (10% on the RG Rotate, pre-alpha, at your own risk), a brief alert appears on the shelf and in pocket-core
+  games. At 2% (5% on the RG Rotate), your Pocket saves the running game and powers off cleanly, even from light sleep,
+  so progress is never lost to a dead battery. Switched on with an empty battery, it says "Battery empty" and asks for
+  the charger, then saves and switches off about a minute later. Skipped while charging, also when you plug in the
+  charger just before it would switch off. While the battery still reads 3.70 V or higher (3.30 V on an R36S), it
+  never switches off; a low reading still brings the note, except a reading of 0%, which the battery gauge sometimes
+  shows by mistake.
 - If an OS sleep block prevents suspend, the screen stays dark (press any button to wake); pressing Power still suspends
   manually.
 - If suspend fails, the screen stays dark and retries after 4, 8, 16, then every 30 minutes.
@@ -109,7 +110,7 @@ by default) while dark on battery.
 If a reboot ever comes up dark with lost brightness settings, pocket-ui restores a dim visible level so you can readjust
 in Quick settings.
 
-**Charging while switched off (RG556).** Switch the RG556 off with the charger plugged in and, after about a minute, it
+**Charging while switched off (RG556, pre-alpha, at your own risk).** Switch the RG556 off with the charger plugged in and, after about a minute, it
 shows a calm charging screen: the battery and its percentage, with Wi-Fi off and no games running. The screen goes
 dark after 10 seconds; press Power to see it again. Hold Power for 2 seconds to start pocket-ui as usual. Unplug the
 charger and it switches off again.
@@ -123,7 +124,7 @@ with Large text, the list scrolls cleanly above the description and hint bar.
 | Row | Choices (default in bold) |
 |---|---|
 | **Screen off after** | Never, 30 s, 1 min, **2 min**, 5 min idle before light sleep (screen dark, game paused). Never keeps the screen on until you press Power |
-| **Sleep after** | Never, 1 min, **2 min**, 5 min, 15 min in light sleep before deep sleep (saves first; stays in light sleep if the OS blocks suspend). Never stays awake with the screen dark (drains battery, still auto-saves and shuts down at 2%) |
+| **Sleep after** | Never, 1 min, **2 min**, 5 min, 15 min in light sleep before deep sleep (saves first; stays in light sleep if the OS blocks suspend). Never stays awake with the screen dark (drains battery, still auto-saves and shuts down at 2%, 5% on the RG Rotate) |
 | **Switch off after sleeping** | **Off**, 1 h, 3 h, 8 h asleep on battery before auto-saving and powering off cleanly (details above) |
 | **Short press** | **Sleep**, Screen off: action for a brief Power button press |
 | **Hold** | **Power menu**, Sleep: action for holding Power (~1 second) |
@@ -131,7 +132,7 @@ with Large text, the list scrolls cleanly above the description and hint bar.
 - **Short press: Screen off:** turns off the screen while audio keeps playing, handy for listening to a game soundtrack.
   Any non-volume button wakes the screen. In pocket-core, rendering pauses and buttons are ignored while dark (including
   the wake press) so pocket bumps can't mess up your game. RetroArch and standalone emulators keep running and receiving
-  inputs, so wake them with Power. Games kept running this way won't auto-sleep (still auto-saving at 2% battery). On
+  inputs, so wake them with Power. Games kept running this way won't auto-sleep (still auto-saving at 2% battery, 5% on the RG Rotate). On
   the shelf or pause menu, Screen off behaves just like normal light sleep and counts toward Sleep after.
 - **Hold: Sleep:** holding Power puts your Pocket to sleep on release; the power menu remains available via Quick
   settings → **Power…**.

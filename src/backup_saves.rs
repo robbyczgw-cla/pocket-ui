@@ -2,9 +2,11 @@
 //! a card again is the only way back from a bad system update, and it erases what is on that card.
 //!
 //! What goes in is decided by one function, [`wanted`], for a backup and for a restore alike: battery saves and states
-//! beside the games, `savestates/`, and the standalone emulators' save folders as Sync knows them (`sync::Share`). No game
-//! and no BIOS file. A folder holds `files/` and a `saves.json` listing every file's place and time. That list has its
-//! own name and the folders their own place, so settings backups don't list them and Storage's clean-up never deletes one.
+//! beside the games, `savestates/`, the standalone emulators' save folders as Sync knows them (`sync::Share`), the PSP
+//! memory stick's `PSP/SAVEDATA`, Flycast's Dreamcast memory cards in `bios/dc`, and dArkOS's own saves folder
+//! (`/storage/saves`). No game and no BIOS file. A folder holds `files/` and a `saves.json` listing every file's place and
+//! time. That list has its own name and the folders their own place, so settings backups don't list them and Storage's
+//! clean-up never deletes one.
 //! A file name the backup's file system can't hold (a second card in exFAT) gets another name there, the list has the real one.
 //!
 //! A restore never overwrites what is newer: that file stays, and the backup's copy stays in the backup. What it does replace
@@ -133,20 +135,76 @@ pub fn wanted(rel: &str) -> bool {
     if rel.strip_prefix(scummvm_saves()).is_some_and(|sub| sub.starts_with('/') && sub.len() > 1) {
         return true;
     }
+    // dArkOS's own saves folder (`POCKET_CORE_SAVE_DIR=/storage/saves`, deploy/darkos/start.sh): `<system>/<game>.srm`, and
+    // its `psp` the PPSSPP memory stick. Its `backup` holds the older saves (`save_history`), never taken as active ones.
+    if let Some(rest) = rel.strip_prefix(OWN_SAVES).and_then(|s| s.strip_prefix('/')) {
+        let (top, _) = rest.split_once('/').unwrap_or(("", rest));
+        if top.is_empty() || NEVER.iter().any(|n| n.eq_ignore_ascii_case(top)) || top.starts_with('.') {
+            return false;
+        }
+        return psp_savedata(rest) || is_save_name(Path::new(rest).file_name().and_then(|n| n.to_str()).unwrap_or(""));
+    }
     let Some(rest) = rel.strip_prefix("roms/") else { return false };
     let (top, below) = rest.split_once('/').unwrap_or(("", rest));
     if top == "savestates" {
         return true;
     }
+    // Dreamcast: Flycast's memory cards lie among the BIOS files (`vfs::share_flycast_vmus`), and only they count there.
+    if top.eq_ignore_ascii_case("bios") {
+        return below.split_once('/').is_some_and(|(dir, name)| dir.eq_ignore_ascii_case("dc") && is_flycast_vmu(name));
+    }
     // Beside the games. BIOS files and the 3DS's installed games have their own rule above, and nothing else of them counts.
     if NEVER.iter().any(|n| n.eq_ignore_ascii_case(top))
-        || top.eq_ignore_ascii_case("bios")
         || top.starts_with('.')
         || rest.starts_with("3ds/azahar/")
     {
         return false;
     }
-    is_save_name(Path::new(below).file_name().and_then(|n| n.to_str()).unwrap_or(""))
+    psp_savedata(rest) || is_save_name(Path::new(below).file_name().and_then(|n| n.to_str()).unwrap_or(""))
+}
+
+/// dArkOS's saves folder relative to `/storage` (`POCKET_CORE_SAVE_DIR`). Nothing lives there on ROCKNIX.
+const OWN_SAVES: &str = "saves";
+
+/// A file of a PSP game's save on the memory stick: `psp/PSP/SAVEDATA/<game>/<file>`, or the same below any folder of
+/// games (dArkOS's `psp/ppsspp`, the saves beside games in folders of their own at any depth, `hostsys::psp_memory_stick`;
+/// an archived copy is taken too: losing a save is worse than copying one twice). All of a save's files belong to it
+/// (`DATA.BIN`, `PARAM.SFO`, its picture); nothing else of the stick (the games, PPSSPP's settings) counts.
+fn psp_savedata(rest: &str) -> bool {
+    psp_slot_parts(rest).is_some()
+}
+
+/// How many parts of `rest` name the PSP save's slot folder (`psp/PSP/SAVEDATA/<game>`: 4), if it is a file of one.
+fn psp_slot_parts(rest: &str) -> Option<usize> {
+    let parts: Vec<&str> = rest.split('/').collect();
+    if !parts.first().is_some_and(|t| t.eq_ignore_ascii_case("psp")) {
+        return None;
+    }
+    (1..parts.len()).find_map(|i| {
+        let stick = parts.get(i).is_some_and(|p| p.eq_ignore_ascii_case("PSP")) && parts.get(i + 1).is_some_and(|p| p.eq_ignore_ascii_case("SAVEDATA"));
+        (stick && parts.len() >= i + 4).then_some(i + 3)
+    })
+}
+
+/// The slot folder of a PSP save file relative to `/storage` (`roms/psp/PSP/SAVEDATA/ULUS10041`), which a restore puts back
+/// as one: a game reads `DATA.BIN` and `PARAM.SFO` together.
+fn psp_slot(rel: &str) -> Option<&str> {
+    let (base, rest) = rel.split_once('/')?;
+    if base != "roms" && base != OWN_SAVES {
+        return None;
+    }
+    let n = psp_slot_parts(rest)?;
+    let end = rest.split('/').take(n).map(str::len).sum::<usize>() + n - 1;
+    Some(&rel[..base.len() + 1 + end])
+}
+
+/// A Dreamcast memory card as Flycast names it: `<game id>_vmu_save_A1.bin` (one per game) or `vmu_save_A1.bin`.
+fn is_flycast_vmu(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    let Some(stem) = lower.strip_suffix(".bin") else { return false };
+    let Some((before, slot)) = stem.rsplit_once("vmu_save_") else { return false };
+    let b = slot.as_bytes();
+    b.len() == 2 && (b'a'..=b'd').contains(&b[0]) && (b'1'..=b'2').contains(&b[1]) && (before.is_empty() || before.ends_with('_'))
 }
 
 /// ScummVM's save folder relative to `/storage`, outside the games.
@@ -158,13 +216,43 @@ fn seconds(m: &std::fs::Metadata) -> u64 {
     m.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs())
 }
 
+/// Each file once, sorted: one reached by two ways (dArkOS shows the PSP memory stick read only in `roms/psp/ppsspp` and
+/// writable in `saves/psp`, deploy/darkos/start.sh) is kept under the writable one, `saves/`, or else the first by name.
+fn dedup(items: Vec<Item>, ids: Vec<(u64, u64)>) -> Vec<Item> {
+    let mut pairs: Vec<(Item, (u64, u64))> = items.into_iter().zip(ids).collect();
+    pairs.sort_by(|a, b| a.0.path.cmp(&b.0.path));
+    let mut at: std::collections::HashMap<(u64, u64), usize> = std::collections::HashMap::new();
+    let mut out: Vec<Option<Item>> = Vec::with_capacity(pairs.len());
+    for (item, id) in pairs {
+        match at.get(&id) {
+            Some(&i) => {
+                let first = out[i].as_ref().is_some_and(|f| f.path.starts_with("saves/"));
+                if !first && item.path.starts_with("saves/") {
+                    out[i] = None;
+                    at.insert(id, out.len());
+                    out.push(Some(item));
+                }
+            }
+            None => {
+                at.insert(id, out.len());
+                out.push(Some(item));
+            }
+        }
+    }
+    let mut out: Vec<Item> = out.into_iter().flatten().collect();
+    out.sort_by(|a, b| a.path.cmp(&b.path));
+    out
+}
+
 /// All that `wanted` takes under `storage`, sorted, and how many entries could not be looked at or named. Names only, a
 /// `stat` for what is taken: a card full of games costs its folder listings.
 fn walk(storage: &Path) -> (Vec<Item>, usize) {
     let mut stack: Vec<String> = vec!["roms".into()];
     stack.extend(crate::sync::Share::Dolphin.dirs().iter().map(|d| d.path.trim_start_matches(STORAGE).trim_start_matches('/').to_string()).filter(|p| !p.starts_with("roms/")));
     stack.push(scummvm_saves().to_string());
+    stack.push(OWN_SAVES.to_string());
     let (mut out, mut skipped) = (Vec::new(), 0);
+    let mut ids: Vec<(u64, u64)> = Vec::new();
     while let Some(rel) = stack.pop() {
         let rd = match std::fs::read_dir(storage.join(&rel)) {
             Ok(rd) => rd,
@@ -187,19 +275,22 @@ fn walk(storage: &Path) -> (Vec<Item>, usize) {
             let child = format!("{rel}/{name}");
             let Ok(kind) = e.file_type() else { continue };
             if kind.is_dir() {
-                if rel != "roms" || !(NEVER.iter().any(|n| n.eq_ignore_ascii_case(name)) || name.starts_with('.')) {
+                if (rel != "roms" && rel != OWN_SAVES) || !(NEVER.iter().any(|n| n.eq_ignore_ascii_case(name)) || name.starts_with('.')) {
                     stack.push(child);
                 }
             } else if kind.is_file() && wanted(&child) {
                 match e.metadata() {
-                    Ok(m) => out.push(Item { path: child, stored: String::new(), bytes: m.len(), modified: seconds(&m) }),
+                    Ok(m) => {
+                        use std::os::unix::fs::MetadataExt;
+                        ids.push((m.dev(), m.ino()));
+                        out.push(Item { path: child, stored: String::new(), bytes: m.len(), modified: seconds(&m) });
+                    }
                     Err(_) => skipped += 1,
                 }
             }
         }
     }
-    out.sort_by(|a, b| a.path.cmp(&b.path));
-    (out, skipped)
+    (dedup(out, ids), skipped)
 }
 
 /// Every save and state a backup would take under `storage` (paths relative to it), sorted, and how many entries could not
@@ -282,8 +373,10 @@ enum CopyError {
     Target(std::io::Error),
 }
 
-/// Copies one file and gives the copy the time `modified`, or the source's. Returns the source's size and time as read.
-fn copy_file(from: &Path, to: &Path, modified: Option<u64>) -> Result<(u64, u64), CopyError> {
+/// Copies one file to a new `to` and gives the copy the time `modified`, or the source's. Returns the source's size and time
+/// as read. `durable`: the copy is on the card before this returns (a restore renames it over a save next). Whatever went
+/// wrong, no part of a copy is left at `to`.
+fn copy_file(from: &Path, to: &Path, modified: Option<u64>, durable: bool) -> Result<(u64, u64), CopyError> {
     #[cfg(feature = "brick")]
     let _idle = crate::update::brick_io::IdleIo::enter().map_err(CopyError::Target)?;
     #[cfg(feature = "brick")]
@@ -293,7 +386,15 @@ fn copy_file(from: &Path, to: &Path, modified: Option<u64>) -> Result<(u64, u64)
     if let Some(parent) = to.parent() {
         std::fs::create_dir_all(parent).map_err(CopyError::Target)?;
     }
-    let mut dst = std::fs::File::create(to).map_err(CopyError::Target)?;
+    // Made new, never through a link or over what lies there.
+    let mut dst = {
+        use std::os::unix::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new().write(true).create_new(true).custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC).open(to).map_err(CopyError::Target)?
+    };
+    let failed = |e: CopyError| {
+        let _ = std::fs::remove_file(to);
+        e
+    };
     let mut buf = vec![0u8; 256 * 1024];
     let mut total = 0;
     loop {
@@ -301,31 +402,59 @@ fn copy_file(from: &Path, to: &Path, modified: Option<u64>) -> Result<(u64, u64)
             Ok(0) => break,
             Ok(n) => n,
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(e) => {
-                drop(dst);
-                let _ = std::fs::remove_file(to);
-                return Err(CopyError::Source(e));
-            }
+            Err(e) => return Err(failed(CopyError::Source(e))),
         };
         #[cfg(feature = "brick")]
         let written = pacer.write(&buf[..n], &mut dst);
         #[cfg(not(feature = "brick"))]
         let written = dst.write_all(&buf[..n]);
-        written.map_err(CopyError::Target)?;
+        written.map_err(|e| failed(CopyError::Target(e)))?;
         total += n as u64;
     }
     let time = modified.unwrap_or_else(|| seconds(&meta));
     // A file system that can't keep the time only makes the next comparison ask for the bytes.
     let _ = dst.set_modified(UNIX_EPOCH + Duration::from_secs(time));
+    if durable {
+        sync_seam(to).and_then(|()| dst.sync_all()).map_err(|e| failed(CopyError::Target(e)))?;
+    }
     Ok((total, seconds(&meta)))
 }
 
-/// Everything written to the file system of `path` is on the card.
-fn flush(path: &Path) {
-    if let Ok(f) = std::fs::File::open(path) {
-        // SAFETY: the descriptor is open for the length of the call.
-        #[cfg(not(target_os = "emscripten"))] unsafe { libc::syncfs(std::os::fd::AsRawFd::as_raw_fd(&f)) };
+#[cfg(test)]
+thread_local! {
+    /// Tests: every sync under this folder on this thread fails, as a card's writeback error (EIO) does.
+    static SYNCS_FAIL_UNDER: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Tests: makes every sync of a file or file system under `dir` on this thread fail with EIO (None: they work again).
+#[cfg(test)]
+fn syncs_fail_under(dir: Option<&Path>) {
+    SYNCS_FAIL_UNDER.with(|d| *d.borrow_mut() = dir.map(Path::to_path_buf));
+}
+
+/// The test seam's answer for a sync of `path`; nothing in other builds.
+fn sync_seam(path: &Path) -> std::io::Result<()> {
+    #[cfg(test)]
+    if SYNCS_FAIL_UNDER.with(|d| d.borrow().as_ref().is_some_and(|d| path.starts_with(d))) {
+        return Err(std::io::Error::from_raw_os_error(libc::EIO));
     }
+    let _ = path;
+    Ok(())
+}
+
+/// Everything written to the file system of `fs` (a folder `path` on it, opened before the first copy) is on the card.
+/// Err: the card said it isn't (a writeback error, EIO), and what was copied must not count as kept (review 03.12.: the
+/// answer used to be dropped). The same descriptor from the start: `syncfs` reports a writeback error only to descriptors
+/// open when it happened.
+fn flush(fs: &std::fs::File, path: &Path) -> std::io::Result<()> {
+    sync_seam(path)?;
+    // SAFETY: the descriptor is open for the length of the call.
+    #[cfg(not(target_os = "emscripten"))]
+    if unsafe { libc::syncfs(std::os::fd::AsRawFd::as_raw_fd(fs)) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    let _ = fs;
+    Ok(())
 }
 
 /// Counts what was written and flushes `path`'s file system every `FLUSH_EVERY`.
@@ -333,12 +462,13 @@ fn flush(path: &Path) {
 struct Pace(u64);
 
 impl Pace {
-    fn wrote(&mut self, bytes: u64, path: &Path) {
+    fn wrote(&mut self, bytes: u64, fs: &std::fs::File, path: &Path) -> std::io::Result<()> {
         self.0 += bytes;
         if self.0 >= FLUSH_EVERY {
-            flush(path);
             self.0 = 0;
+            flush(fs, path)?;
         }
+        Ok(())
     }
 }
 
@@ -363,6 +493,8 @@ pub fn create(storage: &Path, root: &Path, items: &[Item], reason: Reason, now: 
     }
     let tmp = root.join(format!("{MAKING}{}", std::process::id()));
     std::fs::create_dir_all(&tmp).map_err(|e| format!("The backup couldn't be written ({e}). Nothing was changed."))?;
+    // Open before the first copy and kept to the end: every flush asks the file system through it (`flush`).
+    let fs = std::fs::File::open(&tmp).map_err(|e| format!("The backup couldn't be written ({e}). Nothing was changed."))?;
     progress.total.store(items.len(), Ordering::Relaxed);
     progress.done.store(0, Ordering::Relaxed);
     let made = (|| {
@@ -374,9 +506,9 @@ pub fn create(storage: &Path, root: &Path, items: &[Item], reason: Reason, now: 
                 return Err("Stopped. No backup was made.".to_string());
             }
             let stored = stored_name(&item.path, &mut used);
-            match copy_file(&storage.join(&item.path), &tmp.join(&stored), None) {
+            match copy_file(&storage.join(&item.path), &tmp.join(&stored), None, false) {
                 Ok((bytes, modified)) => {
-                    pace.wrote(bytes, &tmp);
+                    pace.wrote(bytes, &fs, &tmp).map_err(|e| format!("The backup couldn't be written ({e}). Nothing was changed."))?;
                     held.push(Item { path: item.path.clone(), stored, bytes, modified });
                 }
                 Err(CopyError::Source(e)) => {
@@ -390,10 +522,14 @@ pub fn create(storage: &Path, root: &Path, items: &[Item], reason: Reason, now: 
         let manifest = Manifest { version: 1, created: now, reason, app: app.to_string(), items: held, unreadable };
         let json = serde_json::to_vec_pretty(&manifest).map_err(|e| format!("{MANIFEST}: {e}"))?;
         crate::fsutil::write_atomic(&tmp.join(MANIFEST), &json).map_err(|e| format!("The backup couldn't be written ({e}). Nothing was changed."))?;
-        flush(&tmp);
+        // Only a copy the card has whole gets its name: a writeback error here ends it like a failed write.
+        flush(&fs, &tmp).map_err(|e| format!("The backup couldn't be written ({e}). Nothing was changed."))?;
         let dir = crate::backup::folder_name(root, now);
         std::fs::rename(&tmp, &dir).map_err(|e| format!("The backup couldn't be written ({e}). Nothing was changed."))?;
-        flush(root);
+        if let Err(e) = flush(&fs, root) {
+            let _ = std::fs::remove_dir_all(&dir);
+            return Err(format!("The backup couldn't be written ({e}). Nothing was changed."));
+        }
         Ok(SavesBackup { dir, manifest })
     })();
     if made.is_err() {
@@ -483,12 +619,35 @@ pub fn compare(backup: &Path, storage: &Path, root: &Path) -> Result<RestorePlan
             plan.replace.push(item);
         }
     }
+    // A PSP save with a file that stays (newer on the card) stays whole: no older DATA.BIN beside a newer PARAM.SFO.
+    let held: HashSet<String> = plan.keep.iter().filter_map(|p| psp_slot(p)).map(str::to_string).collect();
+    let more = hold_slots(&mut plan.new, &mut plan.replace, &held);
+    plan.keep.extend(more);
     // The copies of what is replaced go to `root`, the new versions in place. Both on one card is the common case, counted so.
     if let Some((free, cluster)) = room(root) {
         plan.free = Some(free);
         plan.needed = needed(&plan.new, cluster) + 2 * needed(&plan.replace, cluster);
     }
     Ok(plan)
+}
+
+/// Takes the files of the PSP save slots in `held` out of `new` and `replace`: the game reads a slot's files together, so a
+/// slot of which one file stays on the card stays whole. The paths taken out, for `keep`.
+fn hold_slots(new: &mut Vec<Item>, replace: &mut Vec<Item>, held: &HashSet<String>) -> Vec<String> {
+    let mut out = Vec::new();
+    if held.is_empty() {
+        return out;
+    }
+    for list in [new, replace] {
+        list.retain(|i| {
+            let hold = psp_slot(&i.path).is_some_and(|s| held.contains(s));
+            if hold {
+                out.push(i.path.clone());
+            }
+            !hold
+        });
+    }
+    out
 }
 
 /// Whether the file at `to` is no older than the backup's copy now, by `compare`'s rule (or isn't a file any more): it is kept.
@@ -509,89 +668,157 @@ pub struct Restored {
     pub before: Option<SavesBackup>,
 }
 
-/// Puts a compared backup back. A file goes in under a temporary name and is renamed, so a power cut leaves the old or
-/// the new one. A file that can't be written (a name exFAT refuses) is named in the result and the others go on.
+/// Puts a compared backup back. A file goes in under a temporary name, synced, and is renamed, so a power cut leaves the
+/// old or the new one. A file that can't be written (a name exFAT refuses), can't be synced, or no longer has the size the
+/// backup's list gives (changed since the comparison) is named in the result and the others go on.
 pub fn restore(plan: &RestorePlan, storage: &Path, root: &Path, now: u64, app: &str, progress: &Progress) -> Result<Restored, String> {
-    // The save may have changed since the comparison (Syncthing, another game): what is newer now stays.
-    let mut replace: Vec<Item> = plan.replace.iter().filter(|i| !newer_here(&storage.join(&i.path), i)).cloned().collect();
+    // The save may have changed since the comparison (Syncthing, another game): what is newer now stays, with the rest of
+    // its PSP save slot (`hold_slots`).
+    let mut new: Vec<Item> = plan.new.clone();
+    let (mut replace, newer): (Vec<Item>, Vec<Item>) = plan.replace.iter().cloned().partition(|i| !newer_here(&storage.join(&i.path), i));
+    let held: HashSet<String> = newer.iter().filter_map(|i| psp_slot(&i.path)).map(str::to_string).collect();
+    let mut kept = plan.keep.len() + newer.len() + hold_slots(&mut new, &mut replace, &held).len();
     let before = if replace.is_empty() {
         None
     } else {
         let b = create(storage, root, &replace, Reason::BeforeRestore, now, app, progress)?;
-        // What could not be copied away is not overwritten.
-        replace.retain(|i| !b.manifest.unreadable.contains(&i.path));
+        // What could not be copied away is not overwritten, nor the rest of its PSP save slot.
+        let (keep, unreadable): (Vec<Item>, Vec<Item>) = std::mem::take(&mut replace).into_iter().partition(|i| !b.manifest.unreadable.contains(&i.path));
+        replace = keep;
+        let held: HashSet<String> = unreadable.iter().filter_map(|i| psp_slot(&i.path)).map(str::to_string).collect();
+        kept += unreadable.len() + hold_slots(&mut new, &mut replace, &held).len();
         Some(b)
     };
-    let kept = plan.keep.len() + plan.replace.len() - replace.len();
-    let all: Vec<&Item> = plan.new.iter().chain(&replace).collect();
+    let all: Vec<&Item> = new.iter().chain(&replace).collect();
     progress.total.store(all.len(), Ordering::Relaxed);
     progress.done.store(0, Ordering::Relaxed);
     let (mut put, mut replaced, mut failed, mut stopped) = (0, 0, Vec::new(), false);
-    let mut kept = kept;
-    let mut pace = Pace::default();
     // Names this restore has put back: one that is "there already" because of them is a twin on a file system without case.
     let mut back: HashSet<String> = HashSet::new();
+    // A PSP save is one slot folder of files the game reads together (`DATA.BIN`, `PARAM.SFO`): all of them are copied and
+    // checked before the first is renamed, and a stop waits for the slot. Every other file is a unit of its own.
+    let mut units: Vec<Vec<usize>> = Vec::new();
+    let mut slot_unit: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
     for (i, item) in all.iter().enumerate() {
+        match psp_slot(&item.path) {
+            Some(slot) if slot_unit.contains_key(slot) => units[slot_unit[slot]].push(i),
+            slot => {
+                if let Some(slot) = slot {
+                    slot_unit.insert(slot, units.len());
+                }
+                units.push(vec![i]);
+            }
+        }
+    }
+    /// Why a unit was not put back as a whole.
+    enum Left {
+        /// There now, or newer now: it stays (`twin`: a name this restore just put back, on a file system without case).
+        Stays { twin: bool },
+        Failed,
+    }
+    for unit in units {
         if progress.cancel.load(Ordering::Relaxed) {
             stopped = true;
             break;
         }
-        let to = storage.join(&item.path);
-        let tmp = to.with_file_name(format!(".pocket-restore-{}", std::process::id()));
-        let is_new = i < plan.new.len();
-        // Compared as missing, and there now: a save that arrived (Syncthing) stays. On a file system without case it may be
-        // this file's twin that just came back: that one is named, as this file didn't get back.
-        if is_new && to.symlink_metadata().is_ok() {
-            if back.contains(&item.path.to_lowercase()) {
-                failed.push(item.path.clone());
-            } else {
-                kept += 1;
+        // 1. Every file of the unit copied beside its place, synced and checked.
+        let mut staged: Vec<(&Item, PathBuf, PathBuf, bool)> = Vec::new();
+        let mut left: Option<Left> = None;
+        for (k, &i) in unit.iter().enumerate() {
+            let item = all[i];
+            let to = storage.join(&item.path);
+            let tmp = to.with_file_name(if k == 0 { format!(".pocket-restore-{}", std::process::id()) } else { format!(".pocket-restore-{}-{k}", std::process::id()) });
+            let is_new = i < new.len();
+            // Compared as missing, and there now: a save that arrived (Syncthing) stays. On a file system without case it may
+            // be this file's twin that just came back: that one is named, as this file didn't get back.
+            if is_new && to.symlink_metadata().is_ok() {
+                left = Some(Left::Stays { twin: back.contains(&item.path.to_lowercase()) });
+                break;
             }
-            progress.done.fetch_add(1, Ordering::Relaxed);
+            // What a power cut left under this name (pids repeat after a start): the copy is made new.
+            if tmp.symlink_metadata().is_ok() {
+                let _ = std::fs::remove_file(&tmp);
+            }
+            // On the card before it can replace anything (`copy_file`'s sync): a power cut leaves the old save or the new one.
+            match copy_file(&plan.dir.join(&item.stored), &tmp, Some(item.modified), true) {
+                // The backup's file changed since the comparison (cut short over the file share): not what was compared.
+                Ok((bytes, _)) if bytes != item.bytes => {
+                    let _ = std::fs::remove_file(&tmp);
+                    eprintln!("backup: {}: {bytes} bytes in the backup, {} listed", item.path, item.bytes);
+                    left = Some(Left::Failed);
+                }
+                Ok(_) => staged.push((item, to, tmp, is_new)),
+                Err(CopyError::Source(e)) | Err(CopyError::Target(e)) => {
+                    eprintln!("backup: {}: {e}", item.path);
+                    left = Some(Left::Failed);
+                }
+            }
+            if left.is_some() {
+                break;
+            }
+            // Looked at again as late as it can be: the copy took time, and a save may have arrived during it.
+            if !is_new && newer_here(&staged.last().unwrap().1, item) {
+                left = Some(Left::Stays { twin: false });
+                break;
+            }
+        }
+        if let Some(left) = left {
+            for (_, _, tmp, _) in &staged {
+                let _ = std::fs::remove_file(tmp);
+            }
+            for &i in &unit {
+                match left {
+                    Left::Stays { twin: false } => kept += 1,
+                    Left::Stays { twin: true } | Left::Failed => failed.push(all[i].path.clone()),
+                }
+            }
+            progress.done.fetch_add(unit.len(), Ordering::Relaxed);
             continue;
         }
-        let result = match copy_file(&plan.dir.join(&item.stored), &tmp, Some(item.modified)) {
-            Ok((bytes, _)) => {
-                pace.wrote(bytes, to.parent().unwrap_or(storage));
-                // Looked at again as late as it can be: the copy took time, and a save may have arrived during it.
-                if !is_new && newer_here(&to, item) {
+        // 2. Renamed into place, then each folder synced: a folder the card can't sync for real (EIO) doesn't count.
+        let mut renamed: Vec<(&Item, PathBuf, bool)> = Vec::new();
+        for (item, to, tmp, is_new) in staged {
+            // A file compared as missing has no copy in Before restore: what arrived during the copy can't be replaced at all.
+            let result = if is_new { crate::fsutil::rename_no_replace(&tmp, &to) } else { std::fs::rename(&tmp, &to) };
+            match result {
+                Ok(()) => renamed.push((item, to, is_new)),
+                Err(e) if is_new && e.kind() == std::io::ErrorKind::AlreadyExists => {
                     let _ = std::fs::remove_file(&tmp);
-                    kept += 1;
-                    progress.done.fetch_add(1, Ordering::Relaxed);
-                    continue;
+                    if back.contains(&item.path.to_lowercase()) {
+                        failed.push(item.path.clone());
+                    } else {
+                        kept += 1;
+                    }
                 }
-                // A file compared as missing has no copy in Before restore: what arrived during the copy can't be replaced at all.
-                if is_new {
-                    crate::fsutil::rename_no_replace(&tmp, &to)
-                } else {
-                    std::fs::rename(&tmp, &to)
-                }
-            }
-            Err(CopyError::Source(e)) | Err(CopyError::Target(e)) => Err(e),
-        };
-        match result {
-            Ok(()) if is_new => {
-                put += 1;
-                back.insert(item.path.to_lowercase());
-            }
-            Ok(()) => replaced += 1,
-            Err(e) if is_new && e.kind() == std::io::ErrorKind::AlreadyExists => {
-                let _ = std::fs::remove_file(&tmp);
-                if back.contains(&item.path.to_lowercase()) {
+                Err(e) => {
+                    let _ = std::fs::remove_file(&tmp);
+                    eprintln!("backup: {}: {e}", item.path);
                     failed.push(item.path.clone());
-                } else {
-                    kept += 1;
                 }
-            }
-            Err(e) => {
-                let _ = std::fs::remove_file(&tmp);
-                eprintln!("backup: {}: {e}", item.path);
-                failed.push(item.path.clone());
             }
         }
-        progress.done.fetch_add(1, Ordering::Relaxed);
+        let mut synced: std::collections::HashMap<PathBuf, bool> = std::collections::HashMap::new();
+        for (item, to, is_new) in renamed {
+            let dir = to.parent().unwrap_or(storage).to_path_buf();
+            let ok = *synced.entry(dir.clone()).or_insert_with(|| match crate::fsutil::sync_dir_checked(&dir) {
+                Ok(()) => true,
+                Err(e) => {
+                    eprintln!("backup: {}: {e}", dir.display());
+                    false
+                }
+            });
+            if !ok {
+                failed.push(item.path.clone());
+            } else if is_new {
+                put += 1;
+                back.insert(item.path.to_lowercase());
+            } else {
+                replaced += 1;
+            }
+        }
+        progress.done.fetch_add(unit.len(), Ordering::Relaxed);
     }
-    // Saves can lie on two file systems (the Wii's, a second card's).
+    // Each file was synced before its rename; saves can lie on two file systems (the Wii's, a second card's).
     crate::fsutil::flush_all();
     Ok(Restored { put, replaced, kept, failed, stopped, before })
 }
@@ -646,6 +873,17 @@ mod tests {
         ".config/dolphin-emu/Wii/title/00010004/52534245/data/banner.bin",
         ".local/share/scummvm/saves/monkey.s01",
         ".local/share/scummvm/saves/atlantis.012",
+        // The emulators' own save places (review 03.12.: none of these was in a backup). PSP: the memory stick, also an
+        // old one beside games in a folder of their own; Dreamcast: Flycast's cards among the BIOS files; dArkOS's saves.
+        "roms/psp/PSP/SAVEDATA/ULUS10041000/DATA.BIN",
+        "roms/psp/PSP/SAVEDATA/ULUS10041000/PARAM.SFO",
+        "roms/psp/RPG/PSP/SAVEDATA/ULES00151/DATA.BIN",
+        "roms/psp/RPG/Japan/Disc 1/PSP/SAVEDATA/ULJS00001/DATA.BIN",
+        "roms/bios/dc/MK-5111750_vmu_save_A1.bin",
+        "roms/bios/dc/vmu_save_B2.bin",
+        "saves/gba/Game.srm",
+        "saves/gb/Pokemon.rtc",
+        "saves/psp/PSP/SAVEDATA/ULUS10041000/DATA.BIN",
     ];
     const NOT_SAVES: &[&str] = &[
         "roms/gba/Game.gba",
@@ -666,6 +904,19 @@ mod tests {
         ".config/dolphin-emu/Wii/title/00010000/52534245/content/game.wad",
         ".config/pocket-ui/settings.sav",
         ".local/share/scummvm/scummvm.log",
+        "roms/psp/Game.iso",
+        "roms/psp/PSP/GAME/Homebrew/EBOOT.PBP",
+        "roms/psp/PSP/SYSTEM/ppsspp.ini",
+        "roms/psp/PSP/SAVEDATA/loose.bin",
+        "roms/bios/dc/dc_boot.bin",
+        "roms/bios/dc/dc_flash.bin",
+        "roms/bios/dc/MK-5111750_vmu_save_A1.bin.pocket-core.bak",
+        "roms/bios/vmu_save_A1.bin",
+        "saves/backup/pocket-ui-history/saves/gba/A-0123/1000-0.srm",
+        "saves/.hidden/Game.srm",
+        "saves/gba/Game.gba",
+        "saves/psp/PSP/SYSTEM/ppsspp.ini",
+        "saves/psp/PSP/PPSSPP_STATE/x.ini",
     ];
 
     #[test]
@@ -1055,6 +1306,174 @@ mod tests {
         let again = compare(&b.dir, &on_card, &root).unwrap();
         assert_eq!(again.same, 1, "{again:?}");
         assert!(again.replace.is_empty(), "{again:?}");
+    }
+
+    /// A backup whose copy the card couldn't write back (EIO from the file system's sync) is no backup: none is listed and
+    /// the page says it failed. Before, the sync's answer was dropped and the folder published as whole (review 03.12.,
+    /// Sol #10); no test made a sync fail.
+    #[test]
+    fn a_backup_the_card_could_not_write_back_is_not_published() {
+        let d = TestDir::new("saves-sync-eio");
+        let (storage, root) = (d.join("s"), d.join("backups"));
+        put(&storage, "roms/gba/A.srm", "save", WHEN);
+        let items = measure(&storage, &root, false).items;
+        syncs_fail_under(Some(&root));
+        let made = create(&storage, &root, &items, Reason::Manual, WHEN, "1", &Progress::default());
+        syncs_fail_under(None);
+        assert!(made.is_err(), "{made:?}");
+        assert!(list(&root).is_empty());
+        assert_eq!(std::fs::read_dir(&root).map_or(0, |r| r.count()), 0, "nothing left behind");
+    }
+
+    /// A restore's copy that the card can't write back never replaces the save: the save stays as it was, the file is named,
+    /// and no temporary file is left beside it. Before, the copy went in unsynced and was renamed over the save.
+    #[test]
+    fn a_restored_copy_that_could_not_be_synced_never_replaces_the_save() {
+        let d = TestDir::new("saves-sync-restore");
+        let (storage, root) = (d.join("s"), d.join("backups"));
+        put(&storage, "roms/gba/A.srm", "from the backup", WHEN);
+        let items = measure(&storage, &root, false).items;
+        let b = create(&storage, &root, &items, Reason::Manual, WHEN, "1", &Progress::default()).unwrap();
+        put(&storage, "roms/gba/A.srm", "older", WHEN - 3600);
+        let plan = compare(&b.dir, &storage, &root).unwrap();
+        assert_eq!(plan.replace.len(), 1);
+        syncs_fail_under(Some(&storage.join("roms")));
+        let done = restore(&plan, &storage, &root, WHEN, "1", &Progress::default());
+        syncs_fail_under(None);
+        let done = done.unwrap();
+        assert_eq!((done.replaced, done.failed.as_slice()), (0, &["roms/gba/A.srm".to_string()][..]), "{done:?}");
+        assert_eq!(std::fs::read_to_string(storage.join("roms/gba/A.srm")).unwrap(), "older");
+        let left: Vec<_> = std::fs::read_dir(storage.join("roms/gba")).unwrap().flatten().map(|e| e.file_name()).collect();
+        assert_eq!(left, ["A.srm"], "no temporary file left");
+    }
+
+    /// A backup's file that changed after the comparison (cut short over the file share) is not put back: the save on the
+    /// card stays, a missing one stays missing, and the file is named. Before, the restore took whatever the copy read
+    /// (review 03.12., Sol #9); the tests only changed files before the comparison.
+    #[test]
+    fn a_backup_file_cut_short_after_the_comparison_is_not_put_back() {
+        let d = TestDir::new("saves-cut-short");
+        let (storage, root) = (d.join("s"), d.join("backups"));
+        put(&storage, "roms/gba/Old.srm", "the backup's whole save", WHEN);
+        put(&storage, "roms/gba/Gone.srm", "the backup's whole save", WHEN);
+        let items = measure(&storage, &root, false).items;
+        let b = create(&storage, &root, &items, Reason::Manual, WHEN, "1", &Progress::default()).unwrap();
+        put(&storage, "roms/gba/Old.srm", "older", WHEN - 3600);
+        std::fs::remove_file(storage.join("roms/gba/Gone.srm")).unwrap();
+        let plan = compare(&b.dir, &storage, &root).unwrap();
+        assert_eq!((plan.new.len(), plan.replace.len()), (1, 1));
+        for rel in ["files/roms/gba/Old.srm", "files/roms/gba/Gone.srm"] {
+            put(&b.dir, rel, "cut", WHEN);
+        }
+        let done = restore(&plan, &storage, &root, WHEN, "1", &Progress::default()).unwrap();
+        assert_eq!((done.put, done.replaced), (0, 0), "{done:?}");
+        assert_eq!(done.failed, ["roms/gba/Gone.srm", "roms/gba/Old.srm"]);
+        assert_eq!(std::fs::read_to_string(storage.join("roms/gba/Old.srm")).unwrap(), "older");
+        assert!(!storage.join("roms/gba/Gone.srm").exists());
+        let left: Vec<_> = std::fs::read_dir(storage.join("roms/gba")).unwrap().flatten().map(|e| e.file_name()).collect();
+        assert_eq!(left, ["Old.srm"], "no temporary file left");
+    }
+
+    /// dArkOS shows its PSP memory stick twice: read only in `roms/psp/ppsspp` and writable in `saves/psp` (a hard link
+    /// stands for the bind mount). The backup takes each save once, under the writable name, so a restore can put it back.
+    /// Before, both went in and the restore named the read-only one as failed (review 03.12., Sol on the first fix).
+    #[test]
+    fn a_save_seen_in_two_places_is_backed_up_once_under_the_writable_one() {
+        let d = TestDir::new("saves-alias");
+        let slot = "PSP/SAVEDATA/ULUS10041000/DATA.BIN";
+        put(&d, &format!("saves/psp/{slot}"), "psp", WHEN);
+        std::fs::create_dir_all(d.join("roms/psp/ppsspp/PSP/SAVEDATA/ULUS10041000")).unwrap();
+        std::fs::hard_link(d.join(format!("saves/psp/{slot}")), d.join(format!("roms/psp/ppsspp/{slot}"))).unwrap();
+        put(&d, "roms/gba/Game.srm", "gba", WHEN);
+        let got: Vec<String> = walk(&d).0.into_iter().map(|i| i.path).collect();
+        assert_eq!(got, ["roms/gba/Game.srm".to_string(), format!("saves/psp/{slot}")]);
+    }
+
+    /// A PSP save is a slot folder whose files the game reads together: when one of them can't be put back (cut short in the
+    /// backup after the comparison), none is, so the card never holds a new `DATA.BIN` with an old `PARAM.SFO`. Before, the
+    /// files went one by one (review 03.12., Sol on the first fix).
+    #[test]
+    fn a_psp_save_is_restored_whole_or_not_at_all() {
+        let d = TestDir::new("saves-psp-slot");
+        let (storage, root) = (d.join("s"), d.join("backups"));
+        let slot = "roms/psp/PSP/SAVEDATA/ULUS10041000";
+        put(&storage, &format!("{slot}/DATA.BIN"), "backup data", WHEN);
+        put(&storage, &format!("{slot}/PARAM.SFO"), "backup param", WHEN);
+        put(&storage, &format!("{slot}/ICON0.PNG"), "backup icon", WHEN);
+        let items = measure(&storage, &root, false).items;
+        let b = create(&storage, &root, &items, Reason::Manual, WHEN, "1", &Progress::default()).unwrap();
+        for name in ["DATA.BIN", "PARAM.SFO", "ICON0.PNG"] {
+            put(&storage, &format!("{slot}/{name}"), "older", WHEN - 3600);
+        }
+        let plan = compare(&b.dir, &storage, &root).unwrap();
+        assert_eq!(plan.replace.len(), 3);
+        put(&b.dir, &format!("files/{slot}/PARAM.SFO"), "cut", WHEN);
+        let done = restore(&plan, &storage, &root, WHEN, "1", &Progress::default()).unwrap();
+        assert_eq!(done.replaced, 0, "{done:?}");
+        assert_eq!(done.failed.len(), 3, "{done:?}");
+        for name in ["DATA.BIN", "PARAM.SFO", "ICON0.PNG"] {
+            assert_eq!(std::fs::read_to_string(storage.join(format!("{slot}/{name}"))).unwrap(), "older", "{name}");
+        }
+        assert_eq!(std::fs::read_dir(storage.join(slot)).unwrap().count(), 3, "no temporary file left");
+        // Whole, it comes back whole.
+        put(&b.dir, &format!("files/{slot}/PARAM.SFO"), "backup param", WHEN);
+        let plan = compare(&b.dir, &storage, &root).unwrap();
+        let done = restore(&plan, &storage, &root, WHEN, "1", &Progress::default()).unwrap();
+        assert_eq!((done.replaced, done.failed.len()), (3, 0), "{done:?}");
+        assert_eq!(std::fs::read_to_string(storage.join(format!("{slot}/PARAM.SFO"))).unwrap(), "backup param");
+    }
+
+    /// A PSP save slot with one file newer on the card (PARAM.SFO) and one older (DATA.BIN) stays as it is: the comparison
+    /// keeps the whole slot, and so does a restore that finds one file got newer after the comparison. Before, the older
+    /// DATA.BIN was replaced beside the newer PARAM.SFO, a mix the game never wrote (review 03.12., Sol recheck).
+    #[test]
+    fn a_psp_save_slot_with_a_newer_file_on_the_card_stays_whole() {
+        let d = TestDir::new("saves-psp-newer");
+        let (storage, root) = (d.join("s"), d.join("backups"));
+        let slot = "roms/psp/PSP/SAVEDATA/ULUS10041000";
+        put(&storage, &format!("{slot}/DATA.BIN"), "backup data", WHEN);
+        put(&storage, &format!("{slot}/PARAM.SFO"), "backup param", WHEN);
+        put(&storage, "roms/gba/A.srm", "backup", WHEN);
+        let items = measure(&storage, &root, false).items;
+        let b = create(&storage, &root, &items, Reason::Manual, WHEN, "1", &Progress::default()).unwrap();
+        put(&storage, &format!("{slot}/DATA.BIN"), "older data", WHEN - 3600);
+        put(&storage, &format!("{slot}/PARAM.SFO"), "newer param", WHEN + 3600);
+        put(&storage, "roms/gba/A.srm", "older", WHEN - 3600);
+        let plan = compare(&b.dir, &storage, &root).unwrap();
+        assert_eq!(plan.replace.iter().map(|i| i.path.as_str()).collect::<Vec<_>>(), ["roms/gba/A.srm"]);
+        let mut keep = plan.keep.clone();
+        keep.sort();
+        assert_eq!(keep, [format!("{slot}/DATA.BIN"), format!("{slot}/PARAM.SFO")]);
+        let done = restore(&plan, &storage, &root, WHEN, "1", &Progress::default()).unwrap();
+        assert_eq!((done.replaced, done.kept, done.failed.len()), (1, 2, 0), "{done:?}");
+        assert_eq!(std::fs::read_to_string(storage.join(format!("{slot}/DATA.BIN"))).unwrap(), "older data");
+
+        // Both older at the comparison, PARAM.SFO newer by the time of the restore: the slot stays whole too.
+        put(&storage, &format!("{slot}/PARAM.SFO"), "older param", WHEN - 3600);
+        let plan = compare(&b.dir, &storage, &root).unwrap();
+        assert_eq!(plan.replace.len(), 2, "{plan:?}");
+        put(&storage, &format!("{slot}/PARAM.SFO"), "newer param", WHEN + 3600);
+        let done = restore(&plan, &storage, &root, WHEN, "1", &Progress::default()).unwrap();
+        assert_eq!((done.replaced, done.kept), (0, 2), "{done:?}");
+        assert_eq!(std::fs::read_to_string(storage.join(format!("{slot}/DATA.BIN"))).unwrap(), "older data");
+    }
+
+    /// The folder sync after a restore's rename fails for real (EIO): that file is named as failed, not counted as put back
+    /// (review 03.12., Sol on the first fix: the folder sync's answer was dropped).
+    #[test]
+    fn a_restored_file_whose_folder_could_not_be_synced_is_not_counted() {
+        let d = TestDir::new("saves-dir-sync");
+        let (storage, root) = (d.join("s"), d.join("backups"));
+        put(&storage, "roms/gba/A.srm", "from the backup", WHEN);
+        let items = measure(&storage, &root, false).items;
+        let b = create(&storage, &root, &items, Reason::Manual, WHEN, "1", &Progress::default()).unwrap();
+        put(&storage, "roms/gba/A.srm", "older", WHEN - 3600);
+        let plan = compare(&b.dir, &storage, &root).unwrap();
+        crate::fsutil::dir_syncs_fail(true);
+        let done = restore(&plan, &storage, &root, WHEN, "1", &Progress::default());
+        crate::fsutil::dir_syncs_fail(false);
+        let done = done.unwrap();
+        assert_eq!((done.replaced, done.failed.as_slice()), (0, &["roms/gba/A.srm".to_string()][..]), "{done:?}");
     }
 
     #[test]

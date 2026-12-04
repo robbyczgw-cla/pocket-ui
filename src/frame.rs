@@ -65,6 +65,8 @@ pub struct Stages {
     pub damaged_rows: u32,
 }
 
+// Not in the Mobile view's module set (`android_modules.rs`): it draws through `native_surface` and has no softbuffer.
+#[cfg(not(all(target_os = "android", not(feature = "handheld"))))]
 impl<D: raw_window_handle::HasDisplayHandle, W: raw_window_handle::HasWindowHandle> Target for softbuffer::Surface<D, W> {
     fn resize(&mut self, w: NonZeroU32, h: NonZeroU32) -> Result<(), FrameError> {
         softbuffer::Surface::resize(self, w, h).map_err(|e| FrameError(e.to_string()))

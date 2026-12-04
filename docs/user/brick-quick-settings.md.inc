@@ -43,6 +43,10 @@ Without a choice, F1 stays Quick save and F2 stays Quick load. A new game uses t
 Lights are Off by default. Colour lights go out while the screen is dark and return with the same colour and brightness
 when it wakes. A deliberately chosen Battery & charging indication, including one under Each light, can stay on.
 
+On the TrimUI Brick Pro (experimental), **Lights** sets all its lights together (stick rings, shoulders, top bar, F1 and
+F2 keys): Off, Colour with **Colour** and **Brightness**, or Battery & charging. It has no **Each light** row and no mute
+slider. The TrimUI Smart Pro (experimental) has no **Lights & buttons** page: its lights stay off.
+
 ## Sleep and power
 
 A short press of the power key either turns the screen off or puts the Brick to sleep, as **Short press** under Sleep & power
@@ -63,8 +67,10 @@ choose your brightness again in Quick settings.
   selected one, even if the buttons stop responding.
 - **Held 6 seconds:** the Brick switches off, after the running game has written its save.
 - **Low battery.** At 5% a note says so; at 2% the Brick saves the running game and switches itself off, so the game is not lost
-  when the battery runs out. On the charger, none of this happens. The safeguard ignores a reading of 2% or less
-  if the battery still reads 3.70 V or higher.
+  when the battery runs out. Switched on with an empty battery, it says "Battery empty" and asks for the charger first.
+  On the charger, none of this happens, also when you plug it in just before the switch-off. While the battery still
+  reads 3.70 V or higher, it never switches off; a reading of 2% or less still brings the note, except a reading of 0%,
+  which the battery gauge sometimes shows by mistake.
 
 ### Sleep & power settings
 

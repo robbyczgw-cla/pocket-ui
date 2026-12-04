@@ -92,9 +92,18 @@ impl Board {
         self == Board::Brick
     }
 
-    /// Lights pocket-ui drives (`brick_hw`'s zones, read on the Brick). The Smart Pro's rings are the same driver with other zones;
-    /// until a tester has mapped them they stay off (start.sh writes them black) and Settings has no lights page.
+    /// Lights pocket-ui drives (`brick_hw`'s zones). The Brick's were read on the Brick. The Brick Pro's (stick rings `lr`, shoulders
+    /// `rear`, top bar `m`, `f1`, `f2`, each group with its own `max_scale*`) come from NextUI, spruceOS and MinUI-Zero, which read them
+    /// on the device: one colour and brightness for all of them, no light one by one (`each_light`). Reddit, 03.12.2026: a Brick Pro
+    /// had no Lights row and its rings stayed lit. The Smart Pro's rings are the same driver with other zones and one `max_scale`;
+    /// start.sh writes them off and Settings has no lights there.
     pub fn leds(self) -> bool {
+        matches!(self, Board::Brick | Board::BrickPro)
+    }
+
+    /// Settings › Lights & buttons › Each light: the Brick's five lights, read on the Brick. Not on the Brick Pro, whose lights
+    /// nobody of ours has seen one by one.
+    pub fn each_light(self) -> bool {
         self == Board::Brick
     }
 
@@ -578,7 +587,9 @@ mod tests {
         assert_eq!((dev.screen(), dev.has_sticks(), dev.has_touch(), dev.has_fan()), ((1024,768),true,false,false));
         let b = Board::BrickPro;
         assert!(b.fkeys() && b.sticks() && b.experimental());
-        assert!(!b.slider() && !b.leds() && !b.larger_small_type());
+        // Its lights are ours to put out and colour (Reddit 03.12.2026: they stayed lit), all together: no Each light.
+        assert!(!b.slider() && b.leds() && !b.each_light() && !b.larger_small_type());
+        assert!(Board::Brick.each_light() && !Board::SmartPro.leds());
         assert_eq!(dev.about_line().as_deref(), Some("TrimUI Brick Pro (experimental)"));
         let d = TestDir::new("brickpro-report");
         std::fs::write(d.join("devices"), "N: Name=TRIMUI Player1").unwrap();

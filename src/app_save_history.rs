@@ -63,7 +63,7 @@ impl App {
         self.save_history_page = Some(SaveHistoryPage::loading(target));
         let proxy = self.proxy.clone();
         std::thread::spawn(move || {
-            let _ = save_history::drain_spool(&save_history::default_spool_dir());
+            let _ = save_history::drain_spools();
             let entries = save_history::list_entries(
                 &save_history::default_root(),
                 &save_history::default_save_root(),

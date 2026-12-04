@@ -6,16 +6,17 @@
 # Bundles the payloads where they were built (seconds), runs the release's own pocket-ui in one test tree per family, payload and
 # device on the aarch64 build host (its Linux container, chroot) and compares with scripts/release-routes.json. Exit 0 green, 1 a wrong
 # route, 2 bad inputs, 3 no build-host slot. The receipt: WORKDIR/target/air/release-routes-VERSION.json.
-# Env: ROUTE_BASES (the base listings, `release-routes.py base`; default $HOME/pocket-review/route-bases),
-#      AIR_BUILD (default $HOME/pocket-review/tools/air-build.sh), ROUTES_ALLOW_MISSING=1 (skip families without payloads),
+# Env: ROUTE_BASES (the base listings, `release-routes.py base`; default route-bases in the folder that holds this checkout),
+#      AIR_BUILD (the build-host wrapper; default tools/air-build.sh in that same folder), ROUTES_ALLOW_MISSING=1 (skip families without payloads),
 #      ROUTES_PROBE_ROCKNIX / ROUTES_PROBE_BRICK (tests of the check only: another pocket-ui than the payloads', said in the receipt;
 #      the Brick one also stands in for dArkOS's, the same `--features brick` build).
 set -eu
 [ $# -ge 3 ] || { sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
 V=$1; W=$2; shift 2
 HERE=$(cd "$(dirname "$0")" && pwd)
-BASES=${ROUTE_BASES:-$HOME/pocket-review/route-bases}
-AIR_BUILD=${AIR_BUILD:-$HOME/pocket-review/tools/air-build.sh}
+WS=$(cd "$HERE/../.." && pwd)  # the workspace folder that holds this checkout
+BASES=${ROUTE_BASES:-$WS/route-bases}
+AIR_BUILD=${AIR_BUILD:-$WS/tools/air-build.sh}
 t0=$(date +%s)
 mkdir -p "$W"
 W=$(cd "$W" && pwd)

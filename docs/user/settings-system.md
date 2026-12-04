@@ -65,17 +65,18 @@ Settings → **System** covers updates, language, sleep/power, battery stats, cl
 | **Back to EmulationStation** | pocket-ui beta for dArkOS only ([DARKOS.md](../DARKOS.md)): closes pocket-ui immediately and returns to dArkOS's own menu with no extra prompt (saving and closing any running game first). Also in Quick settings; holding SELECT + START still opens its dialog |
 | **Updates** | Download and install pocket-ui updates over Wi-Fi or from your SD card. See [Updates](updates.md) |
 | **Language** | Switch menus, hints and notices between **English**, **Deutsch**, **Español**, **Português (Brasil)**, **Français**, **Italiano**, **한국어**, **简体中文**, **Tiếng Việt** and **日本語**. See [Language](language.md) |
-| **View** | pocket-ui for Android only: flip between **Handheld** (controller-first shelf) and **Mobile** (touch-first view). First start opens Handheld; your chosen view is remembered |
+| **View** | pocket-ui for Android only: flip between **Handheld** (controller-first shelf) and **Mobile** (touch-first view). First start opens Handheld; your chosen view is remembered. Your first switch to Mobile keeps your language and look, and only asks you to pick your games folder again for Android |
 | **Home app** | pocket-ui for Android only: **On** makes pocket-ui your handheld's Home app (Android asks once), so it starts on the shelf after switching on, and the Home button in a game brings you back to its pause menu. A on **On** opens Android's list of Home apps to choose another |
 | **Android extras** | pocket-ui for Android only, optional: more of Android with a one-time ADB grant, Shizuku or root (no pop-up notifications, no animations, screen on while charging, pocket-ui's pause menu over other emulator apps). Off until you set it up. See [Android extras](android-mvp.md#android-extras) |
 | **Sleep & power** | Screen-off timeout, sleep timer, auto-power-off after sleeping and Power button actions (shows current screen-off time, e.g. "2 min"). See [Sleep & power](#sleep--power) |
 | **Cartridge mode** | Handhelds with a second card slot: a games card holding exactly one game starts that game when you power on, and quitting it powers off, like a cartridge console (**Shelf** in the pause menu, or holding a button such as B or SELECT at power on, opens your shelf instead): **Off** (default) or **On**. Toggle with A or Left/Right. See [Cartridge mode](#cartridge-mode) |
 | **Battery** | Live charge, runtime estimate, 48-hour graph and per-console battery draw. See [Battery](#battery) |
 | **Time** | Time zone search, network time sync and manual clock setup. See [Time](#time) |
-| **Storage** | Space breakdown across games, saves, states, art and hidden games (shows free space, e.g. "41.2 GB free"). See [Storage](storage.md) |
+| **Storage** | Space breakdown across games, saves, states, art and hidden games (shows free space, e.g. "41.2 GB free"). On Android's Handheld view it has only **Hidden games**. See [Storage](storage.md) |
+| **Save backup** | pocket-ui for Android only: **Export saves** writes the saves and save states of the games you play in pocket-ui (not those of other emulator apps) into one `pocket-ui-saves-<date>.zip` where you choose (Android asks), **Import saves** brings them back from one. Android deletes an app's saves when it is removed, so make one first. See [Save backup](android-mvp.md#save-backup) |
 | **Backup & reset** | Back up or restore saves and settings to your SD card, or reset settings to defaults. See [Backup & reset](#backup--reset) |
 | **Run in background** | pocket-ui for Android only: **On** takes pocket-ui off Android's battery optimisation (Android asks once, no USB debugging), so Android doesn't hold it back in the background, for example a download with the screen off. Android can still close it when it needs the memory. Your progress is saved every time you leave a game either way. A on **On** opens pocket-ui's App info in Android, where **App battery usage** sets it back |
-| **Kids mode** | Curated, PIN-locked shelf for kids with daily play limits and max volume. See [Kids mode](kids-mode.md) |
+| **Kids mode** | Curated, PIN-locked shelf for kids with daily play limits and max volume (pocket-ui OS and TrimUI Brick). See [Kids mode](kids-mode.md) |
 
 ### Time
 
@@ -131,7 +132,7 @@ Settings → System → **Battery** shows your current charge, estimated runtime
 - **Time left:** this page is the one place that shows it: "About 1 h 30 min left" on battery, "Full in about 45 min"
   while charging, or "Plugged in" when connected below 95% without charging. Everywhere else (the power menu, the pause
   menu, a game's card) shows the charge in percent or what a game uses an hour, never a guess at the time.
-  - Where the battery reports its current and its size (such as the RG556 and the Retroid Pocket Mini V2), the
+  - Where the battery reports its current and its size (such as the Retroid Pocket Mini V2, and the RG556: pre-alpha, at your own risk), the
     time comes from the draw of the last few minutes ("At the current draw of 850 mA, averaged over the last 10 min"):
     start a big game and the time follows within about three minutes. It counts down to the low-battery switch-off.
   - Elsewhere it comes from how fast the percentage falls ("At the current rate: 15% an hour, measured over the last
@@ -167,7 +168,7 @@ Settings → System → **Backup & reset**:
 ![Backup & reset: back up saves or settings, and the backups made so far](pictures/backup.webp)
 
 - **Back up saves:** copies battery saves, save states (all of `savestates` plus states beside ROMs), PS2/GameCube
-  memory cards, Wii/3DS saves and ScummVM saves into a timestamped folder under `/storage/roms/backup/pocket-ui-saves`
+  memory cards, Dreamcast memory cards, PSP saves, Wii/3DS saves and ScummVM saves into a timestamped folder under `/storage/roms/backup/pocket-ui-saves`
   (no ROMs or BIOS files). First A calculates size vs free space; second A copies while you stay on the page (B cancels
   cleanly without leftovers). Refuses to start if space is too tight.
 - **Before re-flashing your OS card:** flashing wipes internal backups too (unless your games live on TF2). Copy
@@ -199,8 +200,8 @@ Settings → **Help & tools** holds this manual, the Tour, setup profiles, ROCKN
 | **How you like to play** | One-click presets (The shelf, Easy, Enthusiast or Choose for yourself) for pocket-ui's extras. See [How you like to play](#how-you-like-to-play) |
 | **First-start setup** | Re-run the welcome wizard (language, Wi-Fi on Linux, games, layout) without touching games, saves or settings. See [Getting started](getting-started.md#3-first-start) |
 | **Tools** | Launch ROCKNIX utilities: emulator menus, RetroArch, gamepad test/calibration, file manager, terminal and installed tools. See [Tools](#tools) |
-| **Report a problem** | Jumps to About with Report a problem highlighted; press A to save a diagnostic bundle into `reports` on the games share ([Report a problem](troubleshooting.md#report-a-problem)). Also available from SELECT + START held |
-| **About** | Version, base OS (e.g. "pocket-ui OS 0.8.2 · built on ROCKNIX 20261001 (SM8250)" on SD images, or ROCKNIX version on add-on installs), game count, free space, IP, battery, log paths and open-source licences (`/storage/pocket-ui/licences`). Marks experimental Retroid models ([Other handhelds](other-handhelds.md#other-retroid-devices)). Includes **Report a problem** and **Open EmulationStation…** (with warning, [Safe mode](safe-mode.md#opening-rocknixs-own-menu); omitted on TrimUI Brick) |
+| **Report a problem** | Jumps to About with Report a problem highlighted; press A to save a diagnostic bundle into `reports` on the games share ([Report a problem](troubleshooting.md#report-a-problem)); on Android it is **Share the report** or **Copy the report**. Also available from SELECT + START held |
+| **About** | Version, base OS (e.g. "pocket-ui OS 0.8.3 · built on ROCKNIX 20261001 (SM8250)" on SD images, or ROCKNIX version on add-on installs), game count, free space, IP, battery, log paths and open-source licences (`/storage/pocket-ui/licences`). Marks experimental Retroid models ([Other handhelds](other-handhelds.md#other-retroid-devices)). Includes **Report a problem** and **Open EmulationStation…** (with warning, [Safe mode](safe-mode.md#opening-rocknixs-own-menu); omitted on TrimUI Brick and Android) |
 
 ### How you like to play
 

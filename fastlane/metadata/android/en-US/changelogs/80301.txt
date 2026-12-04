@@ -1,0 +1,6 @@
+• Real ScreenScraper spines & art for disc games (PS1, PS2, PSP, Saturn, Dreamcast, GameCube, Wii)
+• Refreshed console art & solid disc lids during game launch
+• Settings → Games → Emulators lists every console, plus fixed pause menu over PS2/GameCube apps on RG556
+• Continue widget, app shortcuts & Quick Settings tile
+• Runs on 64-bit Android TV & Google TV boxes
+• Save backup in Handheld view, safer backups & smoother 90/120/144 Hz play

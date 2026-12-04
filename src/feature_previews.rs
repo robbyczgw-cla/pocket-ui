@@ -335,6 +335,7 @@ fn card(c: &mut Canvas, text: &mut Text, focus: usize) {
         port: None,
         port_update: false,
         app_game: false,
+        console_page: false,
         keys: None,
         surprise: None,
         look_up: true,

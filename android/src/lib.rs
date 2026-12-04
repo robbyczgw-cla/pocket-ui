@@ -174,7 +174,9 @@ struct App {
     upright_asked: bool,
     ui: Ui,
     window: Option<Rc<Window>>,
-    surface: Option<softbuffer::Surface<Rc<Window>, Rc<Window>>>,
+    /// The window without softbuffer (as the Handheld view's, `native_surface`): its canvas is kept between frames and
+    /// goes into the window in one vector pass, no zeroed frame and no byte-wise colour swap per frame.
+    surface: Option<pocket_ui::native_surface::NativeSurface>,
     text: Text,
     pixels: Vec<u32>,
     scaled: Vec<u32>,
@@ -228,6 +230,9 @@ struct App {
     copy_look: Instant,
     copy_started: bool,
     copy_restore_due: bool,
+    /// A copy was left because its game was playing: the restore looks again from then on, every half minute while the
+    /// shelf is shown, until no game holds one back (Sol recheck 03.12.2026).
+    copy_restore_retry: Option<Instant>,
     /// The notes' newest time when the folder last failed: nothing is tried again until a newer game note or a new choice.
     copy_blocked: Option<std::time::SystemTime>,
     copy_manual: bool,
@@ -760,7 +765,7 @@ impl App {
         ];
         let (tx, rx) = mpsc::channel();
         let spawned = std::thread::Builder::new().name("report".into()).spawn(move || {
-            let facts = report::Facts { device: bridge("deviceReport", &[]), settings, systems, downloads, log: bridge("recentLog", &[]) };
+            let facts = report::Facts { device: bridge("deviceReport", &[]), settings, systems, downloads, downloads_unknown: false, log: bridge("recentLog", &[]) };
             let text = report::build(&facts, &games);
             let title = ui::tr("Share the report");
             let outcome = bridge(if share { "shareReport" } else { "copyReport" }, &[&text, &title]);
@@ -812,6 +817,10 @@ impl App {
         let noted = pocket_ui::save_copy::pending(&data);
         let stamp = noted.iter().filter_map(|k| std::fs::metadata(data.join(pocket_ui::save_copy::PENDING).join(k)).and_then(|m| m.modified()).ok()).max();
         let blocked = self.copy_blocked.is_some() && self.copy_blocked >= stamp;
+        if self.copy_restore_retry.is_some_and(|at| Instant::now() >= at) {
+            self.copy_restore_retry = None;
+            self.copy_restore_due = true;
+        }
         if !self.copy_started {
             // The start: copies to bring back, and games whose files were never copied (a game killed with the app).
             self.copy_started = true;
@@ -858,9 +867,13 @@ impl App {
         }
         let report = &done.report;
         log::info!(
-            "save copy: {} games copied ({} files, {} bytes), {} restored, {} conflicts, {} failed, {:?} in {:.1} s",
-            report.copied_games, report.copied_files, report.bytes, report.restored_games, report.conflicts.len(), report.failed, report.trouble, done.seconds
+            "save copy: {} games copied ({} files, {} bytes), {} restored, {} conflicts, {} failed, {} playing, {:?} in {:.1} s",
+            report.copied_games, report.copied_files, report.bytes, report.restored_games, report.conflicts.len(), report.failed, report.busy, report.trouble, done.seconds
         );
+        // A copy whose game was playing is looked at again later (`save_copy::try_lock_game`).
+        if report.busy > 0 {
+            self.copy_restore_retry = Some(Instant::now() + Duration::from_secs(30));
+        }
         let manual = std::mem::take(&mut self.copy_manual);
         // A folder that fails, or a write that fails, is said (a toast now, the page's words later) and not tried again
         // until a game ends again or the folder is chosen again: no loop, no silence.
@@ -964,7 +977,17 @@ impl App {
             "import-failed" => Some(saves_page::FAILED_READ.to_string()),
             "no-room" => Some(saves_page::NO_ROOM.to_string()),
             "cancelled" => Some(saves_page::STOPPED.to_string()),
-            "imported" => Some(self.saves.plan.take().map_or_else(String::new, |p| p.sentence())),
+            // Every file is unpacked beside the saves: the folders swap here, the phone's own kept until all are in.
+            "unpacked" => Some(match self.saves.plan.take() {
+                Some(plan) => match save_transfer::commit_import(&pocket_ui::platform::data_dir(), &plan) {
+                    Ok(()) => plan.sentence(),
+                    Err(e) => {
+                        log::warn!("saves import: not put in place: {e}");
+                        saves_page::FAILED_READ.to_string()
+                    }
+                },
+                None => saves_page::FAILED_READ.to_string(),
+            }),
             "listed" => {
                 let listing: serde_json::Value = serde_json::from_str(rest).unwrap_or_default();
                 let names: Vec<String> = listing["names"].as_array().map(|a| a.iter().filter_map(|n| n.as_str().map(str::to_string)).collect()).unwrap_or_default();
@@ -1020,8 +1043,8 @@ impl App {
         if (from.2, from.3) != (front.w, front.h) {
             front = front.scaled_smooth(from.2, from.3);
         }
+        let backdrop = self.take_page();
         let cover = self.cover.as_ref().filter(|_| self.cover_key == game.key);
-        let backdrop = std::mem::take(&mut self.scaled);
         let mut launch = insert::Launch::new(game, front, from, backdrop, (v.w, v.h), (painted_size.width, painted_size.height), cover, self.ui.prefs.extras.printed_discs, cozy, &mut self.text);
         launch.trace = bridge("diagnosticAudio", &[]) == "true";
         launch.set_power_on(self.ui.prefs.extras.tv_switch_on && bridge("batterySaver", &[]) != "true", cozy);
@@ -1101,7 +1124,7 @@ impl App {
             return;
         };
         let page = eject::Page {
-            pixels: self.scaled.clone(),
+            pixels: self.page().to_vec(),
             size: (v.w, v.h),
             window: (painted_size.width, painted_size.height),
             offset: (v.left as i32, v.top as i32),
@@ -1150,14 +1173,7 @@ impl App {
         let margin = ej.margin(now);
         self.eject = Some(ej);
         let Some(surface) = &mut self.surface else { return Ok(()) };
-        surface.resize(NonZeroU32::new(size.width).unwrap(), NonZeroU32::new(size.height).unwrap()).map_err(|e| e.to_string())?;
-        let mut buffer = surface.buffer_mut().map_err(|e| e.to_string())?;
-        buffer.fill(margin);
-        for (y, row) in self.pixels.chunks_exact(v.w as usize).enumerate() {
-            let at = (y + v.top as usize) * size.width as usize + v.left as usize;
-            buffer[at..at + v.w as usize].copy_from_slice(row);
-        }
-        buffer.present().map_err(|e| e.to_string())?;
+        present(surface, (size.width, size.height), (v.left, v.top, v.w, v.h), &self.pixels, margin)?;
         self.log_back(true);
         // The first frame is on screen: the page and the scene for the frames after it.
         self.eject_scene();
@@ -1331,16 +1347,9 @@ impl App {
         let Some(size) = self.page_frame() else { return Ok(()) };
         let Viewport { left, top, w, h, lw, .. } = self.viewport;
         let Some(surface) = &mut self.surface else { return Ok(()) };
-        surface
-            .resize(NonZeroU32::new(size.width).unwrap(), NonZeroU32::new(size.height).unwrap())
-            .map_err(|e| e.to_string())?;
-        let mut buffer = surface.buffer_mut().map_err(|e| e.to_string())?;
-        buffer.fill(pocket_ui::palette::pal().void);
-        for (y, row) in self.scaled.chunks_exact(w as usize).enumerate() {
-            let at = (y + top as usize) * size.width as usize + left as usize;
-            buffer[at..at + w as usize].copy_from_slice(row);
-        }
-        buffer.present().map_err(|e| e.to_string())?;
+        // The phone layout's canvas is the screen's own pixels: then it goes to the window as it is, without the scaler.
+        let rows = if (lw, self.viewport.lh) == (w, h) { &self.pixels } else { &self.scaled };
+        present(surface, (size.width, size.height), (left, top, w, h), rows, pocket_ui::palette::pal().void)?;
         self.log_back(false);
         let lh = self.viewport.lh;
         let regions:Vec<_>=self.ui.regions.iter().enumerate().map(|(id,r)|serde_json::json!({"id":id,"label":r.label,"selected":self.ui.selected_region(r),"x":left+r.area.x.max(0) as u32*w/lw,"y":top+r.area.y.max(0) as u32*h/lh,"w":r.area.w.max(0) as u32*w/lw,"h":r.area.h.max(0) as u32*h/lh})).collect();
@@ -1374,20 +1383,30 @@ impl App {
         let (margin, trace, elapsed) = (launch.margin(now), launch.trace, launch.elapsed(now));
         self.insert = Some(launch);
         let Some(surface) = &mut self.surface else { return Ok(()) };
-        surface.resize(NonZeroU32::new(size.width).unwrap(), NonZeroU32::new(size.height).unwrap()).map_err(|e| e.to_string())?;
-        let mut buffer = surface.buffer_mut().map_err(|e| e.to_string())?;
-        buffer.fill(margin);
-        for (y, row) in self.pixels.chunks_exact(v.w as usize).enumerate() {
-            let at = (y + v.top as usize) * size.width as usize + v.left as usize;
-            buffer[at..at + v.w as usize].copy_from_slice(row);
+        if let Err(e) = present(surface, (size.width, size.height), (v.left, v.top, v.w, v.h), &self.pixels, margin) {
+            // Not on screen: the start's end frame is painted again next time (`insert_tick` asks while it isn't shown).
+            if let Some(launch) = self.insert.as_mut() {
+                launch.not_shown();
+            }
+            return Err(e);
         }
-        buffer.present().map_err(|e| e.to_string())?;
         if trace {
             log::info!("insert-frame {:.1} {:.1}", pocket_ui::platform::android::monotonic_ms(), elapsed.as_secs_f64() * 1000.0);
         }
         Ok(())
     }
-    /// The page in `self.scaled` at the screen's pixels, not yet on screen. None without a window.
+    /// The page as the screen shows it (the viewport's pixels): the canvas itself when it has the viewport's size (no
+    /// scaling pass then, `page_frame`), else the scaled copy. The start's and the way back's scenes take it as backdrop.
+    fn page(&self) -> &[u32] {
+        let v = self.viewport;
+        if (v.lw, v.lh) == (v.w, v.h) { &self.pixels } else { &self.scaled }
+    }
+    /// [`App::page`], taken (the start's backdrop).
+    fn take_page(&mut self) -> Vec<u32> {
+        let v = self.viewport;
+        if (v.lw, v.lh) == (v.w, v.h) { self.pixels.clone() } else { std::mem::take(&mut self.scaled) }
+    }
+    /// The page in `self.pixels` (and, scaled, in `self.scaled`) at the screen's pixels, not yet on screen. None without a window.
     fn page_frame(&mut self) -> Option<winit::dpi::PhysicalSize<u32>> {
         let window = self.window.as_ref()?;
         let size = window.inner_size();
@@ -1414,8 +1433,12 @@ impl App {
         self.pixels.resize((lw * lh) as usize, 0);
         let mut c = Canvas::new(&mut self.pixels, lw, lh);
         self.ui.paint(&mut c, &mut self.text, self.cover.as_ref());
-        self.scaled.resize((w * h) as usize, 0);
-        self.scaler.downscale(&self.pixels, (lw, lh), &mut self.scaled, (w, h));
+        // Same size (the phone layout, sized in dp): no scaling pass, `paint` takes the canvas itself. It ran a full
+        // two-pass filter at 1:1 on every frame, about a quarter of the view's time (Air emulator, 02.12.2026).
+        if (lw, lh) != (w, h) {
+            self.scaled.resize((w * h) as usize, 0);
+            self.scaler.downscale(&self.pixels, (lw, lh), &mut self.scaled, (w, h));
+        }
         Some(size)
     }
 }
@@ -1436,9 +1459,9 @@ impl ApplicationHandler<BridgeEvent> for App {
                 return;
             }
         };
-        match softbuffer::Context::new(window.clone()).and_then(|c| softbuffer::Surface::new(&c, window.clone())) {
+        match pocket_ui::native_surface::NativeSurface::new(&*window) {
             Ok(s) => self.surface = Some(s),
-            Err(e) => log::error!("surface: {e}"),
+            Err(e) => log::error!("surface: {}", e.0),
         };
         self.window = Some(window);
         self.ui.message.clear();
@@ -1488,6 +1511,8 @@ impl ApplicationHandler<BridgeEvent> for App {
             self.ui.ajar = None;
         }
         self.persist();
+        // In the background Android may end the process at any time: what went to the card writer is on the disk first.
+        pocket_ui::fsutil::settle();
         self.surface = None;
         self.window = None;
         self.finger = None;
@@ -1496,6 +1521,7 @@ impl ApplicationHandler<BridgeEvent> for App {
         match event {
             WindowEvent::CloseRequested => {
                 self.persist();
+                pocket_ui::fsutil::settle();
                 event_loop.exit();
             }
             WindowEvent::Resized(_) => {
@@ -1504,7 +1530,10 @@ impl ApplicationHandler<BridgeEvent> for App {
             }
             WindowEvent::RedrawRequested => {
                 if let Err(e) = self.paint() {
+                    // A buffer the window wasn't ready to hand over (just resized or resumed): the next frame is asked
+                    // for, else an idle page could keep the old picture (Sol, 02.12.2026).
                     log::error!("paint: {e}");
+                    self.redraw();
                 }
             }
             WindowEvent::Touch(t) => {
@@ -1979,6 +2008,11 @@ fn android_main(android: AndroidApp) {
         log::info!("android_main: the handheld view is chosen, the Mobile view does not start");
         return;
     }
+    // An import of saves a kill interrupted is finished before anything can start a game (`save_transfer::commit_import`;
+    // the handheld view does the same at its start, the lock keeps the two apart).
+    if let Err(e) = pocket_ui::save_transfer::recover_import(&pocket_ui::platform::data_dir()) {
+        log::error!("saves import: not finished: {e}");
+    }
     let prefs: Preferences = ui::load_preferences(&pocket_ui::platform::data_dir());
     i18n::set(prefs.chosen_language().unwrap_or_else(|| i18n::Lang::from_system_locale(&bridge("language", &[]))));
     prefs.apply_look();
@@ -2072,6 +2106,7 @@ fn android_main(android: AndroidApp) {
         copy_look: Instant::now(),
         copy_started: false,
         copy_restore_due: true,
+        copy_restore_retry: None,
         copy_blocked: None,
         copy_manual: false,
         core_run: None,
@@ -2184,3 +2219,16 @@ fn emulator_f_key(key: &PhysicalKey) -> bool {
         ) | PhysicalKey::Unidentified(NativeKeyCode::Android(131..=142))
     )
 }
+
+/// One frame into the window: `rows` (the viewport's width) at the viewport, `margin` around it (the cutout and the
+/// system bars' room). Only the margin is filled; the viewport's rows are copied once.
+fn present(surface: &mut pocket_ui::native_surface::NativeSurface, size: (u32, u32), viewport: (u32, u32, u32, u32), rows: &[u32], margin: u32) -> Result<(), String> {
+    use pocket_ui::frame::Target;
+    let (Some(w), Some(h)) = (NonZeroU32::new(size.0), NonZeroU32::new(size.1)) else { return Ok(()) };
+    surface.resize(w, h).map_err(|e| e.0)?;
+    surface.paint_present(size.0, &mut |canvas| {
+        pocket_ui::rgbx::place(canvas, size, viewport, rows, margin);
+        pocket_ui::damage::Rows::All
+    }).map_err(|e| e.0)
+}
+

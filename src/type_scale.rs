@@ -164,8 +164,8 @@ fn on_brick() -> bool {
 /// The Brick's Normal for a design size `px`: the small notes' 18 to 21 px are four pixels larger (the
 /// small note's 21 is 25, 1.6 mm high), 22 to 28 three (Body 28 is 31, 1.97 mm; facts and counters at 24 are 27); the
 /// Settings family's 30 (hint pill, explanations) is 32; its rows' 36, the titles (37 and up) and the pause menu's 46 are
-/// comfortable already and stay.
-#[cfg(feature = "brick")]
+/// comfortable already and stay. A TV's Normal too (`tv_mode`): from three metres a 1080p TV's 18 px note was under
+/// Android TV's own smallest size (12 sp, 24 px); the Brick's floor is the one every page was already fitted to.
 pub(crate) fn brick_base(px: u32) -> u32 {
     match px {
         18..=21 => px + 4,
@@ -210,9 +210,11 @@ fn wide_px(px: u32, sized: u32) -> u32 {
 /// `px` without a wide page's factor (`panel`).
 #[inline]
 fn sized_px(px: u32) -> u32 {
-    if (get() != TextSize::Normal || SYSTEM.with(|s| s.get()) != 1.0 || on_brick()) && !FIXED.with(|f| f.get()) {
-        // On the Brick no size is smaller than its Normal (Medium's 31 is 32 there), and Large stays as it was.
-        let floor = brick_floor(px);
+    let tv = crate::tv_mode::on();
+    if (get() != TextSize::Normal || SYSTEM.with(|s| s.get()) != 1.0 || on_brick() || tv) && !FIXED.with(|f| f.get()) {
+        // On the Brick no size is smaller than its Normal (Medium's 31 is 32 there), and Large stays as it was. A TV has the
+        // same floor (`brick_base`).
+        let floor = if tv { brick_base(px).max(brick_floor(px)) } else { brick_floor(px) };
         grown_in(get(), px).max(floor).max(SYSTEM.with(|s| (px as f32 * s.get()).round() as u32))
     } else {
         px

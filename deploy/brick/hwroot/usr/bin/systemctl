@@ -32,10 +32,18 @@ case "${verb:-}" in
     # The lights go out with the Brick (the driver keeps its last effect on while the board powers down otherwise).
     LA=${BRICK_LED_ANIM:-/sys/class/led_anim}
     zones="l r lr m f1 f2"
-    [ "${POCKETUI_DEVICE:-brick}" != brickpro ] || zones="f1 f2 m lr rear"
+    if [ "${POCKETUI_DEVICE:-brick}" = brickpro ]; then
+      # Its zones as start.sh puts them out (the single sticks l and r too), only the files its driver has.
+      for z in l r lr m f1 f2 rear; do [ ! -e "$LA/effect_$z" ] || echo 0 >"$LA/effect_$z" 2>/dev/null; done
+      zones=
+    fi
     for z in $zones; do echo 0 >"$LA/effect_$z" 2>/dev/null; done
     echo 0 >"$LA/effect_enable" 2>/dev/null
     echo 0 >"$LA/max_scale" 2>/dev/null
+    # The Brick Pro's other brightness files (stick rings, F keys, shoulders: docs/TRIMUI-BRICK-PRO.md).
+    if [ "${POCKETUI_DEVICE:-brick}" = brickpro ]; then
+      for s in max_scale_lr max_scale_f1f2 max_scale_rear; do [ ! -e "$LA/$s" ] || echo 0 >"$LA/$s" 2>/dev/null; done
+    fi
     # and the driver's raw picture, which glows on past the effects (23 LEDs; 03.11.)
     echo 0 >"$LA/anim_frames_enable" 2>/dev/null
     [ "${POCKETUI_DEVICE:-brick}" = brick ] && [ -e "$LA/frame_hex" ] && printf '%s' '000000 000000 000000 000000 000000 000000 000000 000000 000000 000000 000000 000000 000000 000000 000000 000000 000000 000000 000000 000000 000000 000000 000000 ' >"$LA/frame_hex" 2>/dev/null

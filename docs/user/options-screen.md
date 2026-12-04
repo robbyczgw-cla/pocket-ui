@@ -37,7 +37,7 @@ automatically if the game changes resolution. Because standard Integer scaling l
 grilles, knobs and antennas can show.
 
 **The power light.** DMG, GB Pocket, GBA SP, GBA, PSP, Auto's WonderSwan frame and the Game Gear/Lynx lenses feature a
-live power LED that behaves like real hardware: Game Boy and Pocket red LEDs dim at Battery low (5%), GBA and SP turn
+live power LED that behaves like real hardware: Game Boy and Pocket red LEDs dim at Battery low (5%, 10% on the RG Rotate, pre-alpha, at your own risk), GBA and SP turn
 from green to red, PSP blinks orange and Game Gear flashes red. It also double-blinks briefly whenever you save a state
 (manual or auto). Turn off Settings → Look → Cozy extras → **Power lights** if you prefer a steady light.
 

@@ -162,6 +162,18 @@ pub enum Row {
     StayAwake,
 }
 
+/// Settings › Games › Emulators' first row on Android (Alex 02.12.2026: the pause menu over emulator apps was too hidden):
+/// "On" with Save and Load, "On · no Save/Load" without Shizuku or root (or on Android 12 and older), "Off"; "" before
+/// Android answered.
+pub fn pause_menu_value(status: Option<&Status>) -> &'static str {
+    match status {
+        None => "",
+        Some(s) if !s.watch => "Off",
+        Some(s) if s.can_save() => "On",
+        Some(_) => "On · no Save/Load",
+    }
+}
+
 /// The rows for this Android: Hide system bars only where Android still has the setting (10 and older).
 pub fn rows(status: &Status) -> Vec<Row> {
     let mut rows = vec![Row::Level, Row::Shizuku, Row::AdbGrant, Row::Root, Row::PauseMenu, Row::NoPopups, Row::NoAnimations];
@@ -594,6 +606,21 @@ pub mod root;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Settings › Games › Emulators' pause menu row (02.12.2026): says whether the menu shows over emulator apps and whether
+    /// Save and Load work there, as the extras page would.
+    #[test]
+    fn the_emulators_pause_menu_row_says_on_off_and_what_is_missing() {
+        assert_eq!(pause_menu_value(None), "", "before Android answered: the angle alone");
+        let off = Status { sdk: 34, ..Default::default() };
+        assert_eq!(pause_menu_value(Some(&off)), "Off");
+        let on = Status { sdk: 34, watch: true, ..Default::default() };
+        assert_eq!(pause_menu_value(Some(&on)), "On · no Save/Load", "no Shizuku or root: no Save and Load over the app");
+        let full = Status { sdk: 34, watch: true, shizuku: "ready".into(), ..Default::default() };
+        assert_eq!(pause_menu_value(Some(&full)), "On");
+        let old = Status { sdk: 32, watch: true, shizuku: "ready".into(), ..Default::default() };
+        assert_eq!(pause_menu_value(Some(&old)), "On · no Save/Load", "Android 12: no targeted key");
+    }
 
     /// Take back through Shizuku, the app briefly in the background: the refresh on resume waits for the press's answer
     /// (its state and note count), then runs; answers to an earlier page are dropped (Sol's check of 86a5affe7).

@@ -22,7 +22,9 @@ import java.util.zip.ZipOutputStream;
 final class SaveBackup {
     static final String MANIFEST = "pocket-ui-saves.json";
     private static final String TAG = "PocketMvp";
-    private static final int MOST_ENTRIES = 20000;
+    // Every entry of a whole export (the manifest and up to save_transfer::MAX_LISTED files): a listing cut short would be
+    // refused as an incomplete backup.
+    private static final int MOST_ENTRIES = 100001;
     private SaveBackup() {}
 
     /** "exported" or "export-failed". */
@@ -104,11 +106,19 @@ final class SaveBackup {
     }
 
     /**
-     * "imported", "no-room" or "import-failed". Everything is unpacked beside the saves first (import.part); only when
-     * every listed file is there do the phone's sets go and the backup's move in, a game's folder at a time.
+     * "unpacked", "no-room" or "import-failed". Every file the plan takes is unpacked beside the saves (import.part) and
+     * nothing of the phone's is touched: on "unpacked" Rust puts the folders in place (save_transfer::commit_import),
+     * keeping the phone's own until all of the backup's are in, and finishes an interrupted one at the next start.
      */
     static String apply(ContentResolver resolver, Uri source, File root, String planJson, BooleanSupplier cancelled) {
         File part = new File(root, "import.part");
+        // An import a kill interrupted is finished at the start (save_transfer::recover_import): its unpacked files are
+        // still needed, so nothing here touches them.
+        if (new File(root, "import.commit").exists()) {
+            android.util.Log.w(TAG, "saves import: an earlier import is not finished");
+            return "import-failed";
+        }
+        boolean unpacked = false;
         try {
             deleteTree(part);
             JSONObject plan = new JSONObject(planJson);
@@ -128,11 +138,12 @@ final class SaveBackup {
                     File folder = target.getParentFile();
                     if (folder == null || (!folder.isDirectory() && !folder.mkdirs())) throw new IOException("No folder for " + target.getName());
                     if (root.getUsableSpace() < (64L << 20)) return "no-room";
-                    try (OutputStream out = new FileOutputStream(target)) {
+                    try (FileOutputStream out = new FileOutputStream(target)) {
                         for (int n; (n = zip.read(buffer)) > 0; ) {
                             if (cancelled.getAsBoolean()) throw new IOException("cancelled");
                             out.write(buffer, 0, n);
                         }
+                        out.getFD().sync(); // on the disk before the phone's own saves move aside
                     }
                     long written = file.optLong("written", 0);
                     // A moment older than the in-game save is not resumed: the files' order in time comes back with them.
@@ -141,21 +152,16 @@ final class SaveBackup {
             }
             if (!take.isEmpty()) throw new IOException("The backup lacks " + take.size() + " of its listed files");
             if (cancelled.getAsBoolean()) throw new IOException("cancelled");
-            JSONArray remove = plan.getJSONArray("remove"), place = plan.getJSONArray("place");
-            for (int i = 0; i < remove.length(); i++) deleteTree(gameFolder(root, remove.getString(i)));
-            for (int i = 0; i < place.length(); i++) {
-                File from = gameFolder(part, place.getString(i)), to = gameFolder(root, place.getString(i));
-                deleteTree(to);
-                File parent = to.getParentFile();
-                if (parent == null || (!parent.isDirectory() && !parent.mkdirs()) || !from.renameTo(to)) throw new IOException("Could not move in " + place.getString(i));
-            }
-            return "imported";
+            JSONArray place = plan.getJSONArray("place");
+            for (int i = 0; i < place.length(); i++) if (!gameFolder(part, place.getString(i)).isDirectory()) throw new IOException("Not unpacked: " + place.getString(i));
+            unpacked = true;
+            return "unpacked";
         } catch (Exception e) {
             android.util.Log.w(TAG, "saves import", e);
             String why = String.valueOf(e.getMessage());
             return why.contains("ENOSPC") || why.contains("No space left") ? "no-room" : "import-failed";
         } finally {
-            deleteTree(part);
+            if (!unpacked) deleteTree(part);
         }
     }
     /** `saves/<16 hex>` or `states/<16 hex>` under `base`, and nothing else. */

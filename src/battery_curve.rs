@@ -13,7 +13,7 @@
 //!   [`KEEP`] observations, so an older battery or a new firmware moves it. Only drops after [`Curve::upto`] are taken,
 //!   so a history walked again counts nothing twice.
 //! * [`Curve::usable`] is the share of the usable charge left at a reading, 100 at full and 0 at the low-battery
-//!   switch-off (`low_battery::CRITICAL_AT`); points not learned yet count as the mean of those learned. Under
+//!   switch-off (`low_battery::limits`); points not learned yet count as the mean of those learned. Under
 //!   [`MIN_POINTS`] learned points there is no curve and the estimate stays the straight line.
 //!
 //! The file (`battery-curve.json`, about 2 kB) is written with the battery per game, through `fsutil`.
@@ -99,7 +99,12 @@ impl Curve {
     /// The share of the usable charge left at `capacity`, 0..=100 (0 at the low-battery switch-off); None while too
     /// little is learned.
     pub fn usable(&self, capacity: u8) -> Option<f32> {
-        let floor = crate::low_battery::CRITICAL_AT as usize;
+        self.usable_above(capacity, crate::low_battery::limits().critical)
+    }
+
+    /// [`Curve::usable`] with the switch-off at `floor` % (the handheld's `low_battery::limits_for`).
+    pub fn usable_above(&self, capacity: u8, floor: u8) -> Option<f32> {
+        let floor = floor as usize;
         let learned: Vec<f32> = (floor + 1..100).filter(|&p| self.seen.get(p).is_some_and(|&n| n > 0)).map(|p| self.charge[p]).collect();
         if learned.len() < MIN_POINTS {
             return None;
@@ -122,18 +127,24 @@ mod tests {
         Sample { t: T0 + min * 60, capacity, charging: false, full: false, mv: 3800, ma, temp: None, tag: 0 }
     }
 
-    /// A gauge whose points 40..=21 go twice as fast as the rest, at a steady 400 mA: a sample a minute.
+    /// The low-battery switch-off, where the night ends (`low_battery::limits`).
+    fn off() -> u8 {
+        crate::low_battery::limits().critical
+    }
+
+    /// A gauge whose points 40..=21 go twice as fast as the rest, at a steady 400 mA: a sample a minute, down to the
+    /// switch-off.
     fn steep_night() -> Vec<Sample> {
         let mut v = Vec::new();
         let mut t = 0;
-        for cap in (3..=99u8).rev() {
+        for cap in (off() + 1..=99u8).rev() {
             let minutes = if (21..=40).contains(&cap) { 3 } else { 6 };
             for _ in 0..minutes {
                 v.push(s(t, cap, 400));
                 t += 1;
             }
         }
-        v.push(s(t, 2, 400));
+        v.push(s(t, off(), 400));
         v
     }
 
@@ -142,10 +153,11 @@ mod tests {
         let mut c = Curve::default();
         assert!(c.learn(&steep_night()));
         let at40 = c.usable(40).unwrap();
-        // Points 3..=20 hold 6 minutes each, 21..=40 three: 18*6 + 20*3 = 168 of 18*6 + 20*3 + 59*6 + 6 (100, the mean).
-        let want = 100.0 * 168.0 / (168.0 + 59.0 * 6.0 + 6.0);
+        // Points off()+1..=20 hold 6 minutes each, 21..=40 three; then 41..=99 six each and 100 the mean (6).
+        let below = (20 - off() as u32) as f32 * 6.0 + 20.0 * 3.0;
+        let want = 100.0 * below / (below + 59.0 * 6.0 + 6.0);
         assert!((at40 - want).abs() < 0.5, "{at40} vs {want}");
-        assert_eq!(c.usable(2), Some(0.0), "the switch-off");
+        assert_eq!(c.usable(off()), Some(0.0), "the switch-off");
         assert!((c.usable(100).unwrap() - 100.0).abs() < 0.01);
     }
 
@@ -157,7 +169,7 @@ mod tests {
         let mut c = Curve::default();
         c.learn(&night);
         let at = night.iter().position(|x| x.capacity == 40).unwrap();
-        let real = night.iter().find(|x| x.capacity == 2).unwrap().t - night[at].t;
+        let real = night.iter().find(|x| x.capacity == off()).unwrap().t - night[at].t;
         let secs = |curve: Option<&Curve>| match crate::battery_estimate::estimate_with(&night[..=at], night[at].t, curve) {
             Some(crate::battery_estimate::Estimate::Left { secs, basis, .. }) => (secs, basis == crate::battery_estimate::Basis::Curve),
             other => panic!("{other:?}"),
@@ -180,7 +192,7 @@ mod tests {
         let mut c = Curve::default();
         c.learn(&night);
         let at = night.iter().position(|x| x.capacity == 40).unwrap();
-        let real = (night.iter().find(|x| x.capacity == 2).unwrap().t - night[at].t) as f64;
+        let real = (night.iter().find(|x| x.capacity == off()).unwrap().t - night[at].t) as f64;
         // The ledger as the sampler feeds it: points, and usable charge through the curve.
         let mut ledger = crate::battery_games::Ledger::default();
         let key = crate::battery_games::Key::new("gba", std::path::Path::new("a.gba"), "pocket-core");
@@ -198,6 +210,22 @@ mod tests {
         };
         assert!((time(Some(&c)) - real).abs() / real < 0.05, "curve {} s, real {real} s", time(Some(&c)));
         assert!((time(None) - real).abs() / real > 0.3, "the straight line {} s, real {real} s", time(None));
+    }
+
+    /// The RG Rotate's switch-off is at 5 %, every other handheld's at 2 % (`low_battery::limits_for`): the usable charge
+    /// ends there on each, whatever model the test host reads as.
+    #[test]
+    fn the_usable_charge_ends_at_each_handhelds_switch_off() {
+        use crate::device::Model;
+        let mut c = Curve::default();
+        assert!(c.learn(&steep_night()));
+        for (model, floor) in [(Some(Model::RgRotate), 5), (Some(Model::MiniV2), 2), (None, 2)] {
+            let floor_of = crate::low_battery::limits_for(model).critical;
+            assert_eq!(floor_of, floor, "{model:?}");
+            assert_eq!(c.usable_above(floor_of, floor_of), Some(0.0), "{model:?}: nothing left at the switch-off");
+            assert!(c.usable_above(floor_of + 1, floor_of).unwrap() > 0.0, "{model:?}");
+        }
+        assert!(c.usable_above(4, 5).unwrap() == 0.0 && c.usable_above(4, 2).unwrap() > 0.0, "4 % is empty only on the Rotate");
     }
 
     #[test]

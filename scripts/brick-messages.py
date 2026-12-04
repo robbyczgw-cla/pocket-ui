@@ -2,7 +2,9 @@
 """Draws the on-screen messages of the TrimUI standalone card (docs/TRIMUI-BRICK-STANDALONE.md): what the player sees when
 something is missing or pocket-ui will not start. English first, German second (every line in both), big and plain. Two sizes, because pocket-fb
 shows a picture top left without scaling: <name>.png is 1024x768 (Brick), <name>-wide.png is 1280x720 (Smart Pro); start.sh picks
-by the screen. No other frontend's name goes into a message (scripts/test-brick-card.sh scans this file).
+by the screen. No other frontend's name goes into a message (scripts/test-brick-card.sh scans this file). The start pictures
+(starting.png, starting-brickpro.png, starting-wide.png) are not drawn here: they are pocket-ui's boot picture with the handheld's
+name, made by pocket-splash (docs/BOOT-SPLASH.md "On the TrimUI card"; src/splash.rs tests that they match).
 
     PYTHONPATH=<folder with Pillow> python3 scripts/brick-messages.py deploy/brick/msg
 
@@ -18,11 +20,6 @@ BG, FG, DIM, ACCENT = (16, 19, 26), (240, 242, 246), (150, 158, 172), (255, 190,
 
 # English first (big title, then its lines), German second (small title, then its lines): most players read English.
 MESSAGES = {
-    "starting": {
-        "colour": ACCENT,
-        "en": ("pocket-ui is starting", ["Please wait a moment."]),
-        "de": ("pocket-ui startet", ["Einen Moment bitte."]),
-    },
     "missing": {
         "colour": (255, 110, 100),
         "en": ("Files are missing", [

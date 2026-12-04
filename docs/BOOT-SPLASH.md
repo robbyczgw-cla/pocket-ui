@@ -23,14 +23,21 @@ Now:
 3. When the display driver is up (3.50 s on the first measured boot; the program itself starts with systemd at
    2.47 s and waits): **pocket-splash**. On true black, pocket-ui's mark fades in (400 ms): the cartridge with the
    "p" on its label (`ui_art::Art::Logo`, the logo pack's pixel art, whole pixels: two screen pixels a pixel at 480
-   lines, three at 720, four from 960) over the "pocket-ui" wordmark in Barlow Condensed (Title 50, 67 from 960
-   lines, Chalk), in the
-   middle of the screen (since 2026-10-30; before, one spine of the shelf with the wordmark). A 6 px bar as wide as
+   lines, three at 720, four from 960) over the "pocket-ui" wordmark in Barlow Condensed (Title, Chalk), in the
+   middle of the screen (since 2026-10-30; before, one spine of the shelf with the wordmark). A bar as wide as
    the wordmark sits under it and holds each console colour for 1.2 s, then crossfades to the next in 400 ms (NES, GB,
    GBC, GBA, SNES, N64, round again). Nothing else moves; there is no progress bar, because there is no honest
    progress to show.
+   - Sizes (`splash::Metrics`, since 2026-12-02 after a design review): the 480-line design of the RG35XX Plus (wordmark
+     50 px, bar 6, device line 24, note 22) grows with the screen height by height/480, at most 2x (Brick 1024x768:
+     wordmark 80, line 38; 1080 lines: 100 and 48); only the cartridge keeps whole pixels. So the picture takes about the
+     Plus's share of the height everywhere (Brick 47 %, before 38 %; Plus 49 %), checked per resolution by
+     `splash::tests::the_picture_takes_the_pluss_share_of_every_screen`. The Android start icon keeps the old sizes.
    - The first start after setting up a card (no `/storage/.configured`) says "Getting ready for the first start…"
-     in Dust at the bottom left, where the hints go.
+     in Dust, centred, its baseline a tenth of the height above the bottom (bottom left until 2026-12-02).
+   - Under the bar, in Dust and smaller than the wordmark, a line names the handheld: "for Anbernic RG35XX Plus", "for
+     Retroid Pocket Mini V2", "for R36S" (`splash::device_label`: "for " and `Model::name`, from the device tree as on the
+     About page). On a handheld pocket-ui does not know there is no line, and the picture is as before.
    - After a minute without sway it says "Still starting…". It never just goes blank.
    - After about three minutes the bar holds still (nothing more to draw, no more CPU) until the end.
    - Settings → Look → Motion: Off shows the picture still, with no fades; Reduced keeps the fades (nothing on
@@ -40,6 +47,59 @@ Now:
 
 Snapshots (`pocket-splash --snapshot`, below): the normal picture, the first start's line, the late line at 1920x1080,
 and a frame of the fade-out.
+
+## The early picture
+
+On the ROCKNIX cards the same picture comes up seconds earlier, from the initramfs (2026-12, [I] from the research in
+`notes/boot-splash-early-neon.md`, not yet timed on a device): ROCKNIX's init sources the card's `/flash/post-flash.sh` right
+after mounting the FAT partition (its step `mount_flash`, before the system, STORAGE and the first start's resize). The hook
+runs `pocket-ui-splash/pocket-splash-early`, a 4.7 KB program without any library (`deploy/image/early-splash/early_splash.c`,
+the RG556 stage-1 splash made general): console in graphics mode, the screen cleared to black, the picture drawn as fbcon's
+rotate turns it, `FBIOPAN_DISPLAY`, done in a few milliseconds. On the H700, RK3566 and RK3326 cards nothing lights the panel
+before it (their U-Boot draws nothing), so pocket-ui's picture is the first one after power on.
+
+- **The art** is this module's first frame, made ahead (`pocket-splash --early-art-all deploy/image/early-splash`, from
+  `cards.txt`: every card of the image kit and the handheld it names) and kept as runs of one colour (`splash::EarlyArt`,
+  `art/*.rle`, 12 to 35 KB each). `splash::tests` fail when the art is not the current picture. A card for one handheld
+  carries its own (`card.rle`); the RK3566 card for several carries one per row of its table and an index, and the program
+  picks by the device tree's model, then its compatible entries (as `device::rk3566_board`); an unknown handheld gets the
+  picture without a line. Art made for another screen size is drawn in the middle.
+- **The hand-over:** when the picture is up, the hook writes `/run/pocket-splash-early` (ROCKNIX moves /run into the system),
+  holding the uptime it was drawn at. pocket-splash claims it once (reads, logs "after the early picture (drawn at N s)",
+  removes it) and starts at full strength (`Timeline::after_early`): its first frame is the same picture, pixel for pixel (art made on another kind of CPU can be a shade apart on a pixel
+  or two: measured one pixel, one shade, x86 against aarch64),
+  so there is no dip to black and no fade in; the bar starts changing colour after its first hold as always. If its own
+  picture then fails, it puts the console back to text (the early program had changed it).
+- **Never holding up the start:** the hook runs the program in the background and waits about two seconds at most (it needs
+  milliseconds); a hung frame buffer or card read means no picture and no marker, and init goes on.
+- **First start:** the hook's `load_splash` (after STORAGE is mounted) adds "Getting ready for the first start…" when
+  `/storage/.configured` is missing, the same rule as pocket-splash. ROCKNIX's resize of STORAGE then runs under the
+  picture (its text stays hidden) and restarts; pocket-splash itself does not run during that start.
+- **When the console must speak:** a system update ROCKNIX installs at this start (`check_update` shows its progress as
+  text), init's debug shell after an error, and "Unable to find …, powering off": the console goes back to text first
+  (`pocket-splash-early --text`), the marker goes, and the message shows as before.
+- **No frame buffer yet:** on the SM8250 cards (Mini V2, Pocket 5, Flip 2) the display driver binds only after the
+  initramfs (3.50 s on the first measured boot), so the program finds no `/dev/fb0` and ends; the start is as before (the
+  text line below, never painted because pocket-splash puts the console in graphics mode first). The SM8550 cards' kernel
+  has simpledrm, so the picture may come early there ([I], a device test tells).
+- **Not here:** the bootloaders (Retroid's and AYN's logos, the RG556's LK logo, the RG Rotate's U-Boot "Booting..." line),
+  GRUB's GOP and the TrimUI firmware's own logo stay as they are.
+- **The program is pinned:** `deploy/image/early-splash/build.sh` builds it reproducibly (Ubuntu 24.04's aarch64 GCC 13.3)
+  and holds its sha256; the kit copies the committed binary only when it matches (`scripts/image/early-splash.sh`), and the
+  image checks compare every file of `pocket-ui-splash/` with the repository.
+- **Undo on a card:** put back the previous `post-flash.sh` and delete `pocket-ui-splash/` on the FAT partition (any
+  computer can); the next start is as before.
+
+## On the TrimUI card
+
+The Brick card's start picture (`deploy/brick/msg/starting.png`, `starting-brickpro.png`, `starting-wide.png` for the Smart
+Pro) is this picture with the handheld's name, made by `pocket-splash --snapshot --size WxH --subtitle "for TrimUI Brick"
+--after-early --at 0` (`splash::tests` check they match). `pocket-fb` shows it as the first thing `start.sh` does. On TrimUI's
+own firmware it comes earlier: that firmware runs the card's `System/starts/*.sh` before its own services, and
+`System/starts/pocket-ui-splash.sh` there runs `start.sh picture`, which only puts the picture up; the real start through
+`trimui/app/MainUI` takes that picture over (its PID in `/tmp/pocket-ui/starting.pid`, checked to still be `pocket-fb`), so
+there is one picture from the first moment to the shelf. Nothing outside the card is touched (the firmware's boot logo on the
+handheld's own storage stays). docs/TRIMUI-BRICK-STANDALONE.md has the two firmware paths.
 
 ## Quiet start
 
@@ -133,6 +193,14 @@ opened at boot.
   turns sway by it, pocket-ui turns touch by it): 1 on both Minis (the 1080x1240 panel shows a 1240x1080 picture, its
   top left corner at the panel's top right), 3 on the Pocket 5 and Flip 2. The picture is painted landscape and turned
   in software; any size works (the picture sits in the middle; the first-start line 72 px from the left).
+- **The RG Rotate's swivel.** Its fbcon/rotate stays 0; sway's output turns with the swivel (ROCKNIX's `lid-rotate`,
+  `system.lid.transform_closed`, default 90 = the turn of fbcon 1) and pocket-ui's U-Boot picture turns the same way.
+  Both pictures read the swivel's level once when they start (`SW_LID` of the first input node that has it: the
+  built-in gpio-keys-system, there seconds before `/init`) and turn as sway will: pocket-splash with the transforms in
+  system.cfg (`Turn::with_swivel`), the early picture with the default (system.cfg is not mounted yet). Only the device
+  tree's model "Anbernic RG Rotate" turns this way; another handheld's lid (the Flip 2's) never turns the picture.
+  Measured 03.12.2026 on the alpha card: started closed, the U-Boot picture was upright and both later pictures were
+  turned a quarter wrong for ~10 s until the shelf.
 - **Only what changes.** Frames are painted only when the picture changes (the fades and crossfades), at most 30 a
   second, and nothing while a colour holds. While only the bar's colour moves, only the bar is repainted. Only
   the frame buffer rows that changed are written, in one write: the bar's columns of the picture are the rows on the
@@ -247,8 +315,20 @@ over 300 ms, as the shelf does after pocket-splash: on Android every start of it
   never started, kept on a second run, removed by uninstall and `--keep-programs`, a foreign unit left alone).
 - `scripts/image/check.sh`: the image's kernel line, no `echo`, no `fbcon=`; the unit and link in `.pocket-seed`, the
   program in the release, an aarch64 program.
-- Snapshots: `pocket-splash --snapshot OUT.png [--size WxH] [--at S] [--stop-at S] [--first-start] [--motion off]`
-  (the picture landscape, without a screen).
+- `splash::tests` for the line and the early picture: the line under the bar, inside the screen and clear of the note on
+  every known handheld at its size (no dashes, "for R36S"); no fade in after the early picture; the art decoded back is the
+  first frame pixel for pixel (and with the note over it, the first start's frame); `art/` is what `cards.txt` makes (exact place and size, pixels within
+  a shade or two, as text drawn on x86 and aarch64 may differ that much); every
+  card of the kit (`scripts/image/pins*.sh`) has its line; the Brick's start pictures are the current picture.
+- `deploy/image/test-early-splash.sh` (shell lane): the program built for the computer with a file as frame buffer against
+  the art (32 and 16 bit, padded rows, a page further down, every fbcon rotate, another size in the middle, the note over the
+  picture, the RK3566 card's picks by model and compatible, damaged art), the pinned aarch64 build rebuilt and compared, the
+  kit's files for every card of `cards.txt`, and `post-flash.sh` under bash, dash and BusyBox sh (drawn and marker, first
+  start, an update waiting, no frame buffer, no folder, the debug shell and the power off).
+- `scripts/test-brick-card.sh`: the early entry puts the picture up and returns; the start takes it over (one picture, gone
+  before pocket-ui); a stale PID is never taken or killed; the Brick Pro's own picture.
+- Snapshots: `pocket-splash --snapshot OUT.png [--size WxH] [--at S] [--stop-at S] [--first-start] [--motion off]
+  [--device KEY | --subtitle TEXT] [--after-early]` (the picture landscape, without a screen).
 
 ## Device test (for the person at the device)
 
@@ -283,7 +363,8 @@ On the owner's card, after `scripts/dev.sh deploy` and `scripts/boot-quiet.sh ap
   sway runs ([I] from the kernel's `drm_fb_helper_pan_display`), and whether graphics mode set before the frame
   buffer console binds keeps its buffered text unpainted on this kernel (7.2). The next reboot's video tells.
 - With HDMI connected at boot, ROCKNIX sets fbcon's rotation to 0: the splash then draws unturned on whatever fb0 is.
-- Starting it from the initramfs (about a second earlier, image only) was not done; the research's step 3 needs the
-  owner's OK.
-- On a card with ROCKNIX's own boot, ROCKNIX's logo still shows from the initramfs before the splash (the image's
-  `post-flash.sh` replaces it with one line of text).
+- The early picture on a device (above): host tests only so far. Per family: that it comes up, how early, the right way
+  up, no blink at the hand-over, the first start's line during the resize, and that `setfont` (init's next step) leaves a
+  graphics-mode console alone ([I]; the RG556's stage 1 showed it with the same order).
+- On an install-package card (ROCKNIX's own boot, `deploy/package/install.sh` does not touch `/flash`), ROCKNIX's logo
+  still shows from the initramfs before the splash.

@@ -1,4 +1,4 @@
-# The handheld view on Android (prototype, docs: ~/pocket-review/ANDROID-LINUX-UI.md): the Linux app itself (../../src/main.rs
+# The handheld view on Android (prototype): the Linux app itself (../../src/main.rs
 # with the Linux module set, feature `handheld`) as a second native library in the APK, libpocket_handheld.so, started by
 # HandheldActivity. A manifest of its own, as web/Cargo.toml: the root Cargo.toml and Cargo.lock and the launcher's
 # (android/Cargo.toml) stay exactly as they are. Built with `cargo build --release --example pocket_handheld`.
@@ -44,6 +44,8 @@ miniz_oxide = "0.8"
 crc32fast = "1"
 # 7z games (`seven_zip`), as the root Cargo.toml.
 sevenz-rust2 = { version = "0.25", default-features = false, features = ["ppmd"] }
+# CHD disc images (`chd`), as the root Cargo.toml.
+lzma-rust2 = { version = "0.25", default-features = false, features = ["std", "optimization"] }
 glow = "0.14"
 raw-window-handle = "0.6"
 qrcode = { version = "0.14.1", default-features = false }

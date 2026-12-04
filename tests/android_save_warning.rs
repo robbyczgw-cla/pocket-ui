@@ -24,3 +24,30 @@ fn every_player_flush_checks_whether_the_save_reached_storage() {
         }
     }
 }
+
+/// Neon review 03.12.2026, 2c: Android may end a process in the background without another call. Every way into the
+/// background or out of a game first waits for the card writer (`fsutil::write_json_soon` → `settle`), so core options,
+/// recents and play time are not lost with a process killed after `onPause`.
+#[test]
+fn every_android_way_into_the_background_settles_the_card_writer() {
+    let player = include_str!("../android/src/player.rs");
+    let shell = include_str!("../android/src/lib.rs");
+    let handheld = include_str!("../android/handheld/app_android.rs");
+    let body = |source: &str, start: &str| -> String {
+        let at = source.find(start).unwrap_or_else(|| panic!("{start} is gone"));
+        let rest = &source[at..];
+        // Up to the next top-level item or method.
+        let end = rest[1..].find("\n    pub(crate) fn ").into_iter().chain(rest[1..].find("\n    fn ")).chain(rest[1..].find("\n#[no_mangle]")).min().unwrap_or(rest.len() - 1);
+        rest[..end + 1].to_string()
+    };
+    for (what, source, start) in [
+        ("player suspend", player, "fn Java_xyz_pocketui_app_PlayerActivity_nativeSuspend"),
+        ("Handheld view into the background", handheld, "pub(crate) fn android_suspended"),
+        ("Mobile view into the background", shell, "fn suspended(&mut self"),
+    ] {
+        assert!(body(source, start).contains("fsutil::settle()"), "{what} must wait for the card writer");
+    }
+    // A game's end: the player drops and settles before the launcher's note.
+    let end = player.find("if let Some(player) = slot.take()").expect("the game's end");
+    assert!(player[end..end + 400].contains("fsutil::settle()"), "the game's end must wait for the card writer");
+}

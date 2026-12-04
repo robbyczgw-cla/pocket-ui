@@ -2,29 +2,67 @@
 //! failing, or `<data>/no-autosuspend` while testing) or played on until the cell is empty used to run until the
 //! battery browned out, with the game in memory lost. Now a reading every [`EVERY`]:
 //!
-//! - at [`WARN_AT`] % or less on battery: one warning (a notice on the shelf, the level pill over a pocket-core
+//! - at [`Limits::warn`] % or less on battery: one warning (a notice on the shelf, the level pill over a pocket-core
 //!   game), again only after the battery has been charged above it;
-//! - at [`CRITICAL_AT`] % or less on battery, [`CONFIRM`] readings in a row without a voltage veto: the game is saved and quit,
+//! - at [`Limits::critical`] % or less on battery, [`CONFIRM`] readings in a row without a voltage veto: the game is saved and quit,
 //!   the resume note left and the device powered off, as the power menu's Power off does (`Sleep::shut_down`).
 //!
 //! On external power nothing happens, so a device on the charger stays up as long as it likes
 //! (`no-autosuspend` overnight on the charger). The guard uses the same reading as the Battery page.
 //!
 //! The reading runs on its own thread; the UI thread only hears of a crossing.
+//!
+//! The levels per handheld ([`limits_for`], `Device::battery_limits`): 5 % and 2 % ([`HANDHELD`]) as always, and on the
+//! RG Rotate 10 % and 5 % ([`SMALL_CELL`], 0.8.3, only there since 03.12.2026). At 2 % the gauge of its small cell
+//! (1900 mAh) can already be past the PMIC's hard cut, which loses the game in memory and can leave the ext4 card
+//! unclean. The idea of these two levels comes from plorpOS v2.0.1 (Thwonp, MIT, https://github.com/thwonp/plorpOS); the
+//! code here is our own. Android's player keeps [`ANDROID_PLAYER`] (5 % / 2 %): an app can't switch the handheld off,
+//! it only closes the game, and Android itself shuts down cleanly at 0 %.
 
 #[cfg(not(all(target_os = "android", not(feature = "handheld"))))]
 use std::path::Path;
 use std::time::Duration;
 
-/// At or below this percentage (on battery) the player is warned once.
-pub const WARN_AT: u8 = 5;
-/// At or below this percentage (on battery) the game is saved and the device switched off.
-pub const CRITICAL_AT: u8 = 2;
+/// The two levels a guard acts on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Limits {
+    /// At or below this percentage (on battery) the player is warned once.
+    pub warn: u8,
+    /// At or below this percentage (on battery) the game is saved and the device switched off (Android's player: closed).
+    pub critical: u8,
+}
+
+/// The Linux handhelds pocket-ui reads the battery on (ROCKNIX, the Brick's card, dArkOS), as until 0.8.2.
+pub const HANDHELD: Limits = Limits { warn: 5, critical: 2 };
+/// A small cell whose gauge runs past the PMIC's cut near 2 %: the RG Rotate (1900 mAh).
+pub const SMALL_CELL: Limits = Limits { warn: 10, critical: 5 };
+/// Android's player (`android/src/player_battery.rs`): it closes the game, Android switches off by itself.
+pub const ANDROID_PLAYER: Limits = Limits { warn: 5, critical: 2 };
+
+/// The levels of a handheld model (`None`: unknown, the usual ones).
+pub fn limits_for(model: Option<crate::device::Model>) -> Limits {
+    match model {
+        Some(crate::device::Model::RgRotate) => SMALL_CELL,
+        _ => HANDHELD,
+    }
+}
+
+/// The levels of this handheld (`device::current`, read once).
+#[cfg(not(all(target_os = "android", not(feature = "handheld"))))]
+pub fn limits() -> Limits {
+    crate::device::current().battery_limits()
+}
+
+/// Android's player (its own library, no `device::current`): its levels.
+#[cfg(all(target_os = "android", not(feature = "handheld")))]
+pub fn limits() -> Limits {
+    ANDROID_PLAYER
+}
 /// How often the battery is read.
 pub const EVERY: Duration = Duration::from_secs(30);
 /// Critical readings in a row before switching off: one stray reading of the gauge is no reason.
 pub const CONFIRM: u32 = 2;
-/// The warning comes again only after the battery was above `WARN_AT` by this much.
+/// The warning comes again only after the battery was above `Limits::warn` by this much.
 const REARM: u8 = 2;
 /// The Brick and RG35XX Plus logged at most 3.425 V and 3.427 V at 2% or less on battery.
 /// The Mini V2's ROCKNIX device tree gives 3.60 V as its design minimum. Leave margin above
@@ -42,6 +80,23 @@ pub struct Level {
     pub external_power: bool,
 }
 
+impl Level {
+    /// The battery in a status corner (Android's player's pause menu, `player_battery::last`): on a charger and not full
+    /// it charges. Android's `EXTRA_PLUGGED` says a supply is there, not whether the battery takes from it: a full battery
+    /// on the charger says no more than its figure.
+    pub fn corner(self) -> crate::status_corner::Battery {
+        crate::status_corner::Battery { percent: self.percent, charging: self.external_power && self.percent < 100 }
+    }
+}
+
+/// A reading for the guard on a Linux handheld ([`read_for_guard`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Reading {
+    pub level: Level,
+    /// The cell voltage contradicts a critical percentage: no switch-off on this reading (the warning still comes).
+    pub vetoed: bool,
+}
+
 /// What a reading calls for.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Alert {
@@ -51,29 +106,59 @@ pub enum Alert {
     Critical(u8),
 }
 
-/// The decision from one reading to the next (unit-tested; no I/O).
-#[derive(Debug, Default)]
+/// The decision from one reading to the next (unit-tested; no I/O). `Guard::default()` is the usual Linux handheld's ([`HANDHELD`]); the RG Rotate's comes from [`limits_for`].
+#[derive(Debug)]
 pub struct Guard {
+    limits: Limits,
     warned: bool,
     critical_in_a_row: u32,
     fired: bool,
 }
 
+impl Default for Guard {
+    fn default() -> Guard {
+        Guard::new(HANDHELD)
+    }
+}
+
 impl Guard {
+    pub fn new(limits: Limits) -> Guard {
+        Guard { limits, warned: false, critical_in_a_row: 0, fired: false }
+    }
+
     /// One reading (None: the battery couldn't be read, which never counts as low).
     pub fn observe(&mut self, level: Option<Level>) -> Option<Alert> {
-        let Some(level) = level else {
+        self.observe_reading(level.map(|level| Reading { level, vetoed: false }))
+    }
+
+    /// One reading with the voltage's word on it. A vetoed reading never counts toward the switch-off and breaks a run of
+    /// critical readings, but it warns as any low reading does (lead 03.12.2026: starting at 3 to 5 % with the voltage
+    /// still high used to give no warning at all, then "Battery empty" out of the blue). A vetoed 0 % is the gauge's
+    /// known false zero (the Brick at 4.10 V, the Plus at 3.70 V, the Mini V2 at 4.135 V): no warning for it.
+    pub fn observe_reading(&mut self, reading: Option<Reading>) -> Option<Alert> {
+        let Some(Reading { level, vetoed }) = reading else {
             self.critical_in_a_row = 0;
             return None;
         };
-        if level.external_power {
-            *self = Guard::default();
+        if vetoed {
+            self.critical_in_a_row = 0;
+            if level.external_power || level.percent == 0 {
+                return None;
+            }
+            if level.percent <= self.limits.warn && !self.warned {
+                self.warned = true;
+                return Some(Alert::Low(level.percent));
+            }
             return None;
         }
-        if level.percent > WARN_AT.saturating_add(REARM) {
+        if level.external_power {
+            *self = Guard::new(self.limits);
+            return None;
+        }
+        if level.percent > self.limits.warn.saturating_add(REARM) {
             self.warned = false;
         }
-        if level.percent <= CRITICAL_AT {
+        if level.percent <= self.limits.critical {
             self.critical_in_a_row += 1;
             if self.critical_in_a_row >= CONFIRM && !self.fired {
                 self.fired = true;
@@ -83,7 +168,7 @@ impl Guard {
             self.critical_in_a_row = 0;
             self.fired = false;
         }
-        if level.percent <= WARN_AT && !self.warned {
+        if level.percent <= self.limits.warn && !self.warned {
             self.warned = true;
             return Some(Alert::Low(level.percent));
         }
@@ -102,12 +187,12 @@ pub fn read(dir: &Path) -> Option<Level> {
     })
 }
 
-/// A critical percentage contradicted by the cell voltage is unreadable for the guard.
+/// The battery for the guard; a critical percentage contradicted by the cell voltage is marked vetoed (`Reading`).
 #[cfg(not(all(target_os = "android", not(feature = "handheld"))))]
-pub fn read_for_guard(dir: &Path, model: Option<crate::device::Model>) -> Option<Level> {
+pub fn read_for_guard(dir: &Path, model: Option<crate::device::Model>) -> Option<Reading> {
     let level = read(dir)?;
-    if level.external_power || level.percent > CRITICAL_AT {
-        return Some(level);
+    if level.external_power || level.percent > limits_for(model).critical {
+        return Some(Reading { level, vetoed: false });
     }
     let threshold = if model.is_some_and(crate::device::Model::is_rk3326) {
         R36S_CRITICAL_VETO_UV
@@ -126,24 +211,44 @@ pub fn read_for_guard(dir: &Path, model: Option<crate::device::Model>) -> Option
     };
     // The RK817 driver exports voltage_avg on ROCKNIX.
     let voltage = voltage_uv("voltage_now").or_else(|| voltage_uv("voltage_avg"));
-    if voltage.is_some_and(|uv| uv >= threshold) {
-        return None;
-    }
-    Some(level)
+    Some(Reading { level, vetoed: voltage.is_some_and(|uv| uv >= threshold) })
 }
 
-/// What the shelf says at the warning.
+/// Whether the switch-off the guard asked for still goes ahead, from a reading taken right before it starts: a charger
+/// plugged in since the critical reading (up to [`EVERY`] old, or older after a suspend) keeps the device on. An
+/// unreadable battery doesn't stop it.
+pub fn still_switch_off(fresh: Option<Level>) -> bool {
+    !fresh.is_some_and(|level| level.external_power)
+}
+
+/// What the shelf says at the warning, with this handheld's switch-off level.
 pub fn warning_text(percent: u8) -> String {
-    format!("Battery low ({percent}%). At {CRITICAL_AT}% the game is saved and the Pocket switches off.")
+    warning_text_at(percent, limits().critical)
 }
 
-/// The warning in Android's player: an app can't switch the handheld off, so at [`CRITICAL_AT`] % the game is saved and
-/// the player goes back to the shelf (`android/src/player_battery.rs`).
+/// The warning for a switch-off at `critical` %. Already at or under it (switched on with an empty battery and no
+/// charger): it says to connect the charger; the switch-off needs CONFIRM critical readings in a row without a voltage veto
+/// (lead 03.12.2026).
+pub fn warning_text_at(percent: u8, critical: u8) -> String {
+    if percent <= critical {
+        // No "in a minute": a reading the voltage vetoes warns too and doesn't switch off (Sol 03.12.).
+        format!("Battery empty ({percent}%). Connect the charger.")
+    } else {
+        format!("Battery low ({percent}%). At {critical}% the game is saved and the Pocket switches off.")
+    }
+}
+
+/// The last words before the guard's switch-off (`Sleep::shut_down_for`), instead of "Switching off…".
+pub const EMPTY_OFF_TEXT: &str = "Battery empty. Connect the charger.";
+
+/// The warning in Android's player: an app can't switch the handheld off, so at [`ANDROID_PLAYER`]'s critical level the
+/// game is saved and the player goes back to the shelf (`android/src/player_battery.rs`).
 pub fn closing_warning_text(percent: u8) -> String {
-    format!("Battery low ({percent}%). At {CRITICAL_AT}% the game is saved and closed.")
+    let critical = ANDROID_PLAYER.critical;
+    format!("Battery low ({percent}%). At {critical}% the game is saved and closed.")
 }
 
-/// What the player says over the game in the moment before it saves and closes at [`CRITICAL_AT`] % (the words
+/// What the player says over the game in the moment before it saves and closes at its critical level (the words
 /// pocket-core says before it switches off, `sleep.rs`).
 pub const EMPTY_TEXT: &str = "Battery empty. Saving…";
 
@@ -243,11 +348,26 @@ mod tests {
         }
     }
 
+    /// Android's player shows the battery in its pause menu's corner from the guard's reading: sysfs is closed to an app
+    /// there, and the corner stood without a battery on every modern Android (Neon's Android analysis 02.12.2026).
+    #[test]
+    fn androids_player_corner_shows_the_guards_reading() {
+        use crate::status_corner::Battery;
+        assert_eq!(parse_android("87,0").unwrap().corner(), Battery { percent: 87, charging: false });
+        assert_eq!(parse_android("87,1").unwrap().corner().label(), "87%, charging");
+        assert_eq!(parse_android("100,1").unwrap().corner().label(), "100%", "full on the charger charges no more");
+        let player = include_str!("../android/src/player.rs");
+        let corner = &player[player.find("fn player_corner()").expect("player_corner")..];
+        let corner = &corner[..corner.find("\n}\n").unwrap()];
+        assert!(!corner.contains("/sys/class/power_supply"), "Android closes sysfs to the app:\n{corner}");
+        assert!(corner.contains("player_battery::last()"), "the guard's last reading:\n{corner}");
+    }
+
     #[test]
     fn androids_player_warns_at_5_and_saves_and_closes_at_2_percent() {
         // The whole way of Android's player: readings as Java gives them, the guard, the news to the GL thread, the act.
         let news = News::new();
-        let mut guard = Guard::default();
+        let mut guard = Guard::new(ANDROID_PLAYER);
         let mut acts = Vec::new();
         for line in ["40,0", "6,0", "5,0", "4,0", "3,0", "2,0", "2,0", "1,0"] {
             if let Some(alert) = guard.observe(parse_android(line)) {
@@ -263,7 +383,7 @@ mod tests {
         ]);
         assert_eq!(news.take(), None, "taken once");
         // A charger plugged in before the GL thread took the news: nothing closes.
-        let mut guard = Guard::default();
+        let mut guard = Guard::new(ANDROID_PLAYER);
         for line in ["2,0", "2,0"] {
             if let Some(alert) = guard.observe(parse_android(line)) { news.put(alert); }
         }
@@ -273,34 +393,86 @@ mod tests {
 
     #[test]
     fn androids_warning_says_the_game_closes_not_that_the_pocket_switches_off() {
-        let line = closing_warning_text(WARN_AT);
+        let line = closing_warning_text(ANDROID_PLAYER.warn);
         assert!(line.contains("5%") && line.contains("2%") && line.contains("closed"), "{line}");
         assert!(!line.contains("switches off"), "{line}");
     }
 
     #[test]
     fn warns_once_then_switches_off_at_the_critical_level() {
-        let mut g = Guard::default();
+        let mut g = Guard::new(SMALL_CELL);
         assert_eq!(g.observe(bat(40)), None);
+        assert_eq!(g.observe(bat(11)), None);
+        assert_eq!(g.observe(bat(10)), Some(Alert::Low(10)));
+        assert_eq!(g.observe(bat(8)), None, "warned once");
         assert_eq!(g.observe(bat(6)), None);
-        assert_eq!(g.observe(bat(5)), Some(Alert::Low(5)));
-        assert_eq!(g.observe(bat(4)), None, "warned once");
-        assert_eq!(g.observe(bat(3)), None);
         // One critical reading is not enough (the gauge can dip under load).
-        assert_eq!(g.observe(bat(2)), None);
-        assert_eq!(g.observe(bat(2)), Some(Alert::Critical(2)));
-        assert_eq!(g.observe(bat(1)), None, "asked once");
+        assert_eq!(g.observe(bat(5)), None);
+        assert_eq!(g.observe(bat(5)), Some(Alert::Critical(5)));
+        assert_eq!(g.observe(bat(4)), None, "asked once");
+    }
+
+    /// 03.12.2026: the RG Rotate (1900 mAh, its gauge past the PMIC's cut near 2 %) warns at 10 % and saves and
+    /// switches off at 5 %; every other Linux handheld keeps 5 % and 2 % as until 0.8.2 (many players, no reason to
+    /// change there). Until then no test asked for the levels themselves, only for the order warn-then-off.
+    #[test]
+    fn the_rg_rotate_warns_at_10_and_switches_off_at_5_and_every_other_handheld_at_5_and_2() {
+        use crate::device::Model;
+        let others = [Model::Rg556, Model::MiniV2, Model::PocketClassic, Model::Pocket5].into_iter().map(Some).chain([None]);
+        let cases = [(Some(Model::RgRotate), (10, 5))].into_iter().chain(others.map(|m| (m, (5, 2))));
+        for (model, (warn, critical)) in cases {
+            assert_eq!(limits_for(model), Limits { warn, critical }, "{model:?}");
+            let root = TestDir::new("lowbat-levels");
+            let battery = root.join("battery");
+            std::fs::create_dir(&battery).unwrap();
+            std::fs::write(battery.join("type"), "Battery").unwrap();
+            std::fs::write(battery.join("status"), "Discharging").unwrap();
+            // A cell nearly empty: no voltage veto.
+            std::fs::write(battery.join("voltage_now"), "3450000").unwrap();
+            let mut guard = Guard::new(limits_for(model));
+            let mut alerts = Vec::new();
+            for percent in [12, 11, 10, 9, 6, 5, 5, 4, 3, 2, 2] {
+                std::fs::write(battery.join("capacity"), percent.to_string()).unwrap();
+                if let Some(alert) = guard.observe_reading(read_for_guard(&battery, model)) {
+                    alerts.push(alert);
+                }
+            }
+            assert_eq!(alerts, vec![Alert::Low(warn), Alert::Critical(critical)], "{model:?}");
+            // The veto watches the same switch-off level: 4 % at 3.80 V is vetoed on the Rotate only.
+            std::fs::write(battery.join("capacity"), "4").unwrap();
+            std::fs::write(battery.join("voltage_now"), "3800000").unwrap();
+            assert_eq!(read_for_guard(&battery, model).unwrap().vetoed, critical >= 4, "{model:?}");
+        }
+        let line = warning_text_at(10, 5);
+        assert!(line.contains("(10%)") && line.contains("At 5%") && line.contains("switches off"), "{line}");
+        let line = warning_text_at(5, 2);
+        assert!(line.contains("(5%)") && line.contains("At 2%"), "{line}");
+    }
+
+    /// Switched on with an empty battery and no charger (lead 03.12.2026): the first reading is already at the
+    /// switch-off level. The note says so and asks for the charger, not "At 2% it switches off" at 1 %.
+    #[test]
+    fn switched_on_empty_the_note_asks_for_the_charger() {
+        for limits in [HANDHELD, SMALL_CELL] {
+            let mut g = Guard::new(limits);
+            let first = g.observe(bat(1));
+            assert_eq!(first, Some(Alert::Low(1)));
+            let line = warning_text_at(1, limits.critical);
+            assert!(line.contains("Battery empty") && line.contains("Connect the charger"), "{line}");
+            assert_eq!(g.observe(bat(1)), Some(Alert::Critical(1)), "the switch-off follows at the second reading");
+        }
+        assert!(EMPTY_OFF_TEXT.contains("Connect the charger"));
     }
 
     #[test]
     fn a_stray_critical_reading_does_not_switch_off() {
-        let mut g = Guard::default();
-        assert_eq!(g.observe(bat(2)), Some(Alert::Low(2)));
-        assert_eq!(g.observe(bat(3)), None);
-        assert_eq!(g.observe(bat(2)), None);
+        let mut g = Guard::new(SMALL_CELL);
+        assert_eq!(g.observe(bat(5)), Some(Alert::Low(5)));
+        assert_eq!(g.observe(bat(6)), None);
+        assert_eq!(g.observe(bat(5)), None);
         assert_eq!(g.observe(None), None, "an unreadable gauge breaks the run");
-        assert_eq!(g.observe(bat(2)), None);
-        assert_eq!(g.observe(bat(1)), Some(Alert::Critical(1)));
+        assert_eq!(g.observe(bat(5)), None);
+        assert_eq!(g.observe(bat(4)), Some(Alert::Critical(4)));
     }
 
     #[test]
@@ -320,12 +492,12 @@ mod tests {
 
     #[test]
     fn the_warning_comes_again_after_charging_above_it() {
-        let mut g = Guard::default();
-        assert_eq!(g.observe(bat(5)), Some(Alert::Low(5)));
-        assert_eq!(g.observe(bat(7)), None, "a gauge wobbling around the line warns once");
-        assert_eq!(g.observe(bat(5)), None);
-        assert_eq!(g.observe(bat(8)), None);
-        assert_eq!(g.observe(bat(5)), Some(Alert::Low(5)));
+        let mut g = Guard::new(SMALL_CELL);
+        assert_eq!(g.observe(bat(10)), Some(Alert::Low(10)));
+        assert_eq!(g.observe(bat(12)), None, "a gauge wobbling around the line warns once");
+        assert_eq!(g.observe(bat(10)), None);
+        assert_eq!(g.observe(bat(13)), None);
+        assert_eq!(g.observe(bat(10)), Some(Alert::Low(10)));
     }
 
     #[test]
@@ -388,7 +560,7 @@ mod tests {
         std::fs::write(battery.join("capacity"), "0").unwrap();
         std::fs::write(&voltage, high).unwrap();
         let alerts: Vec<_> = (0..CONFIRM)
-            .filter_map(|_| guard.observe(read_for_guard(&battery, model)))
+            .filter_map(|_| guard.observe_reading(read_for_guard(&battery, model)))
             .collect();
         assert!(!alerts.contains(&Alert::Critical(0)),
             "{battery_name}: false 0% at {high} triggered shutdown");
@@ -396,18 +568,18 @@ mod tests {
 
         std::fs::write(battery.join("capacity"), "1").unwrap();
         std::fs::write(&voltage, low).unwrap();
-        assert_eq!(guard.observe(read_for_guard(&battery, model)), Some(Alert::Low(1)));
+        assert_eq!(guard.observe_reading(read_for_guard(&battery, model)), Some(Alert::Low(1)));
         // A high-voltage reading breaks the sequence of critical readings.
         std::fs::write(&voltage, high).unwrap();
-        assert_eq!(guard.observe(read_for_guard(&battery, model)), None);
+        assert_eq!(guard.observe_reading(read_for_guard(&battery, model)), None);
         std::fs::write(&voltage, low).unwrap();
-        assert_eq!(guard.observe(read_for_guard(&battery, model)), None);
-        assert_eq!(guard.observe(read_for_guard(&battery, model)), Some(Alert::Critical(1)));
+        assert_eq!(guard.observe_reading(read_for_guard(&battery, model)), None);
+        assert_eq!(guard.observe_reading(read_for_guard(&battery, model)), Some(Alert::Critical(1)));
 
         std::fs::remove_file(voltage).unwrap();
         let mut guard = Guard::default();
-        assert_eq!(guard.observe(read_for_guard(&battery, model)), Some(Alert::Low(1)));
-        assert_eq!(guard.observe(read_for_guard(&battery, model)), Some(Alert::Critical(1)));
+        assert_eq!(guard.observe_reading(read_for_guard(&battery, model)), Some(Alert::Low(1)));
+        assert_eq!(guard.observe_reading(read_for_guard(&battery, model)), Some(Alert::Critical(1)));
     }
 
     #[test]
@@ -445,7 +617,7 @@ mod tests {
             std::fs::write(battery.join("capacity"), percent.to_string()).unwrap();
             std::fs::write(battery.join(voltage_file), "4000000\n").unwrap();
             for _ in 0..CONFIRM {
-                let alert = guard.observe(read_for_guard(&battery, model));
+                let alert = guard.observe_reading(read_for_guard(&battery, model));
                 assert!(!matches!(alert, Some(Alert::Critical(_))), "{percent}% at 4.0 V triggered shutdown");
             }
             std::fs::remove_file(battery.join(voltage_file)).unwrap();
@@ -453,14 +625,15 @@ mod tests {
         std::fs::write(battery.join("voltage_avg"), "4000000\n").unwrap();
         for invalid in [b"".as_slice(), b"0", b"400", b"-4000000", b"400?", b"\xff"] {
             std::fs::write(battery.join("voltage_now"), invalid).unwrap();
-            assert_eq!(read_for_guard(&battery, model), None, "fall back to the high average voltage");
+            assert!(read_for_guard(&battery, model).unwrap().vetoed, "fall back to the high average voltage");
         }
         std::fs::remove_file(battery.join("voltage_now")).unwrap();
         std::fs::write(battery.join("voltage_avg"), "3240000\n").unwrap();
-        assert_eq!(guard.observe(read_for_guard(&battery, model)), Some(Alert::Low(2)));
-        assert_eq!(guard.observe(read_for_guard(&battery, model)), Some(Alert::Critical(2)));
+        // Warned already at the vetoed 1 % and 2 % (a vetoed reading still warns, only 0 % doesn't).
+        assert_eq!(guard.observe_reading(read_for_guard(&battery, model)), None);
+        assert_eq!(guard.observe_reading(read_for_guard(&battery, model)), Some(Alert::Critical(2)));
         std::fs::remove_file(battery.join("voltage_avg")).unwrap();
-        assert_eq!(read_for_guard(&battery, model), bat(2));
+        assert_eq!(read_for_guard(&battery, model), bat(2).map(|level| Reading { level, vetoed: false }));
     }
 
     #[test]
@@ -475,13 +648,56 @@ mod tests {
         std::fs::write(battery.join("capacity"), "0\n").unwrap();
         std::fs::write(battery.join("voltage_avg"), "3600000\n").unwrap();
         for _ in 0..CONFIRM {
-            let alert = guard.observe(read_for_guard(&battery, model));
+            let alert = guard.observe_reading(read_for_guard(&battery, model));
             assert!(!matches!(alert, Some(Alert::Critical(_))), "0% at 3.60 V triggered shutdown");
         }
 
         std::fs::write(battery.join("capacity"), "1\n").unwrap();
         std::fs::write(battery.join("voltage_avg"), "3200000\n").unwrap();
-        assert_eq!(guard.observe(read_for_guard(&battery, model)), Some(Alert::Low(1)));
-        assert_eq!(guard.observe(read_for_guard(&battery, model)), Some(Alert::Critical(1)));
+        assert_eq!(guard.observe_reading(read_for_guard(&battery, model)), Some(Alert::Low(1)));
+        assert_eq!(guard.observe_reading(read_for_guard(&battery, model)), Some(Alert::Critical(1)));
+    }
+
+    /// Lead 03.12.2026 (Sol's review of the 10 %/5 % levels): a Pocket started at 4 % with the cell still at 3.75 V gave
+    /// no warning at all, the veto dropped the whole reading; later, the voltage down, it switched off with nothing said
+    /// before. Now the veto only holds the switch-off back: the warning comes. A vetoed 0 % stays silent (false zero).
+    #[test]
+    fn a_vetoed_low_reading_still_warns_but_never_switches_off() {
+        let root = TestDir::new("lowbat-veto-warns");
+        let battery = root.join("battery");
+        std::fs::create_dir(&battery).unwrap();
+        std::fs::write(battery.join("type"), "Battery").unwrap();
+        std::fs::write(battery.join("status"), "Discharging").unwrap();
+        let model = Some(crate::device::Model::RgRotate);
+        let mut guard = Guard::new(SMALL_CELL);
+        std::fs::write(battery.join("capacity"), "4").unwrap();
+        std::fs::write(battery.join("voltage_now"), "3750000").unwrap();
+        let alerts: Vec<_> = (0..4).filter_map(|_| guard.observe_reading(read_for_guard(&battery, model))).collect();
+        assert_eq!(alerts, vec![Alert::Low(4)], "warned once, never switched off at 3.75 V");
+        // The voltage falls: two readings in a row and the switch-off.
+        std::fs::write(battery.join("voltage_now"), "3550000").unwrap();
+        assert_eq!(guard.observe_reading(read_for_guard(&battery, model)), None);
+        assert_eq!(guard.observe_reading(read_for_guard(&battery, model)), Some(Alert::Critical(4)));
+        // A false zero at a full cell says nothing.
+        let mut fresh = Guard::default();
+        std::fs::write(battery.join("capacity"), "0").unwrap();
+        std::fs::write(battery.join("voltage_now"), "4100000").unwrap();
+        assert_eq!((0..4).filter_map(|_| fresh.observe_reading(read_for_guard(&battery, model))).count(), 0);
+    }
+
+    /// Lead 03.12.2026: a charger plugged in after the critical reading but before the switch-off starts keeps the
+    /// handheld on; an unreadable battery doesn't stop the switch-off.
+    #[test]
+    fn a_charger_plugged_in_before_the_switch_off_starts_keeps_the_handheld_on() {
+        assert!(!still_switch_off(plugged(4)));
+        assert!(still_switch_off(bat(4)));
+        assert!(still_switch_off(None));
+        // The guard never saw that charger (plugged in and out between two readings): it said Critical once and stays
+        // quiet. Started over (`Sleep`'s and the player's re-arm), it asks again after CONFIRM readings.
+        let mut g = Guard::default();
+        assert_eq!((0..CONFIRM).filter_map(|_| g.observe(bat(1))).last(), Some(Alert::Critical(1)));
+        assert_eq!(g.observe(bat(1)), None, "asked once");
+        let mut g = Guard::default();
+        assert_eq!((0..CONFIRM).filter_map(|_| g.observe(bat(1))).last(), Some(Alert::Critical(1)), "asks again");
     }
 }

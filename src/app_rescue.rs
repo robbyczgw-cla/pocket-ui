@@ -292,14 +292,15 @@ impl App {
         self.exit_since = None;
         // Usually not behind a running game: the pause menu has the pad then (the FIFO can ask at any time). Never in
         // Kids Mode: its way out is the PIN, and a keyboard's Escape comes here without passing `kids_pad`.
-        // Nor in Android's handheld view: its ways out (EmulationStation, restarting the app) are a Linux handheld's;
-        // Android has Home (review of 12.11.2026, #12).
-        if self.running.is_some() || self.kids_live() || pocket_ui::device::android_profile() {
+        if self.running.is_some() || self.kids_live() {
             return;
         }
         self.select_alone = false;
         self.start_tap.disarm();
-        self.leave = Some(Dialog::new(kind));
+        // Android's handheld view has its own (`DialogKind::AndroidLeave`: Restart pocket-ui, Report a problem): the Linux
+        // ways out (EmulationStation) are none there, Android has Home (review of 12.11.2026, #12). Until 03.12.2026 SELECT +
+        // START opened nothing there at all.
+        self.leave = Some(Dialog::new(kind.here(pocket_ui::device::android_profile())));
         self.request_redraw();
     }
 
@@ -322,12 +323,12 @@ impl App {
             DialogOut::Stay => {}
             DialogOut::Close => {
                 self.leave = None;
-                self.dolphin_launch = None;
+                self.setup_launch = None;
             }
             DialogOut::Chose(rescue::Choice::StartGame) => {
-                // Dolphin's card before the first GameCube or Wii game: now the game (`open_dolphin_card`).
+                // An emulator app's setup card before the first game in it: now the game (`open_setup_card`).
                 self.leave = None;
-                if let Some((system, name, path)) = self.dolphin_launch.take() {
+                if let Some((system, name, path)) = self.setup_launch.take() {
                     self.queue_launch(system, name, path);
                 }
             }
@@ -346,7 +347,16 @@ impl App {
                 // Report a problem: Settings → System → About, where the sheet says where the file went.
                 if c == rescue::Choice::Report {
                     self.settings_page = self.open_about();
-                    self.write_report();
+                    // Android's handheld view: the share sheet, as its Report a problem row (`app_report::android_report`).
+                    if pocket_ui::device::android_profile() { self.android_report(true) } else { self.write_report() }
+                    self.request_redraw();
+                    return true;
+                }
+                // Android's handheld view restarts through Android: the view ends as it always ends and opens again
+                // (`HandheldActivity.restartView`, `RestartView`); an exit code means nothing there.
+                if c == rescue::Choice::RestartUi && pocket_ui::device::android_profile() {
+                    let said = crate::app_report::bridge("restartView", &[]);
+                    println!("rescue: restart pocket-ui's view on Android: {}", if said == "ok" { "on its way" } else { "not available" });
                     self.request_redraw();
                     return true;
                 }
@@ -373,10 +383,17 @@ impl App {
     pub(crate) fn leave_snapshot(&mut self, state: &str) -> bool {
         let (name, row) = state.split_once(':').unwrap_or((state, "0"));
         let kind = match name {
-            "leave" => DialogKind::Leave,
-            // "dolphin[:<row>]" from a game's card, "dolphin-start[:<row>]" before the first GameCube or Wii game.
-            "dolphin" => DialogKind::Dolphin { start: false },
-            "dolphin-start" => DialogKind::Dolphin { start: true },
+            "leave" => DialogKind::Leave.here(pocket_ui::device::android_profile()),
+            // "dolphin[:<row>]" from a game's card, "dolphin-start[:<row>]" before the first GameCube or Wii game; the same
+            // for every app with a setup card as "setup-<app>" and "setup-<app>-start" (`rescue::SetupApp::key`).
+            "dolphin" => DialogKind::AppSetup { app: rescue::SetupApp::Dolphin, start: false },
+            "dolphin-start" => DialogKind::AppSetup { app: rescue::SetupApp::Dolphin, start: true },
+            n if n.starts_with("setup-") => {
+                let key = &n["setup-".len()..];
+                let (key, start) = key.strip_suffix("-start").map_or((key, false), |k| (k, true));
+                let Some(app) = rescue::SetupApp::from_key(key) else { return false };
+                DialogKind::AppSetup { app, start }
+            }
             "about-es" => {
                 self.settings_page = Some(super::SettingsPage::About);
                 DialogKind::OpenEs
@@ -856,6 +873,28 @@ pub(crate) fn snapshot(data_dir: PathBuf, args: &[String]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Night notes 03.12.2026: SELECT + START held opened nothing in Android's handheld view (`open_leave` returned there).
+    /// It opens Android's dialog now (`DialogKind::AndroidLeave`, rescue.rs), and its Restart goes through Android: the view
+    /// ends as it always ends and `RestartView`, in the app's main process, opens it again.
+    #[test]
+    fn select_start_opens_android_s_own_dialog_and_restarts_through_android() {
+        let src = include_str!("app_rescue.rs");
+        let open = &src[src.find("pub(crate) fn open_leave(").unwrap()..];
+        let open = &open[..open.find("\n    }\n").unwrap()];
+        assert!(!open.contains("android_profile() {\n            return;"), "no early return on Android");
+        assert!(open.contains("Dialog::new(kind.here(pocket_ui::device::android_profile()))"), "Android's own dialog");
+        assert!(src.contains("c == rescue::Choice::RestartUi && pocket_ui::device::android_profile()") && src.contains("bridge(\"restartView\", &[])"));
+        assert!(src.contains("\"leave\" => DialogKind::Leave.here(pocket_ui::device::android_profile())"), "the snapshot shows what the device shows");
+        let java = include_str!("../android/java/xyz/pocketui/app/HandheldActivity.java");
+        assert!(java.contains("public String restartView()") && java.contains("RestartView.class") && java.contains("finish();"));
+        let restart = include_str!("../android/java/xyz/pocketui/app/RestartView.java");
+        assert!(restart.contains("getPackageName() + \":handheld\"") && restart.contains("Views.open(this, Views.HANDHELD)"), "waits for the view's process, then opens it");
+        let manifest = include_str!("../android/AndroidManifest.xml");
+        assert!(manifest.contains("android:process=\":handheld\""), "the view has a process of its own, so RestartView outlives it");
+        let entry = manifest.lines().find(|l| l.contains("android:name=\".RestartView\"")).expect("RestartView in the manifest");
+        assert!(entry.contains("android:exported=\"false\"") && !entry.contains("android:process="), "not exported, in the main process: {entry}");
+    }
 
     /// The crash-loop door: a keyboard's keys go where the pad's go, so no press reaches the hidden page.
     #[test]

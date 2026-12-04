@@ -236,6 +236,20 @@ impl Image {
         ((self.w as f32 * scale) as i32, (self.h as f32 * scale) as i32)
     }
 
+    /// The part (x, y, w, h) of the picture (pocket-core's rectangle of the game in its picture of the screen); None when
+    /// it is empty or not inside.
+    pub fn part(&self, (x, y, w, h): (u32, u32, u32, u32)) -> Option<Image> {
+        if w == 0 || h == 0 || x.checked_add(w)? > self.w || y.checked_add(h)? > self.h {
+            return None;
+        }
+        let mut px = Vec::with_capacity((w * h) as usize);
+        for row in y..y + h {
+            let at = (row * self.w + x) as usize;
+            px.extend_from_slice(&self.px[at..at + w as usize]);
+        }
+        Some(Image { w, h, px })
+    }
+
     /// The picture at `aspect` (width / height), as the game is shown: a core's pixels needn't be square (Nestopia's NES
     /// picture is far wider than it is shown, night QA 27.11.2026). The height stays. None when there is nothing to do
     /// (no aspect, or the same shape within a pixel).
@@ -311,6 +325,16 @@ pub fn load_image(path: &Path) -> Option<Image> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The square pause menu's Save copies the game alone out of pocket-core's picture of the screen (`app_save_media`):
+    /// the rectangle's pixels, nothing outside it; a rectangle not inside gives nothing.
+    #[test]
+    fn a_part_is_the_rectangles_pixels() {
+        let img = Image { w: 4, h: 3, px: (0..12).collect() };
+        let p = img.part((1, 1, 2, 2)).unwrap();
+        assert_eq!((p.w, p.h, p.px), (2, 2, vec![5, 6, 9, 10]));
+        assert!(img.part((3, 0, 2, 1)).is_none() && img.part((0, 0, 0, 1)).is_none() && img.part((u32::MAX, 0, 2, 1)).is_none());
+    }
     use crate::testutil::TestDir;
     use std::time::Instant;
 

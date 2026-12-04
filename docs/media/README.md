@@ -22,10 +22,11 @@ these files. Run it again after a change to the screens.
 | ![Cozy extras](cozy-extras.png) | Settings, Look, Cozy extras: each little touch on or off, with Sealed new games and Progress from saves |
 | ![Look](theme.png) | Settings → Look: layout, colours, style and more, as rows |
 
-The README's hero and the six pictures under "Real boxes from ScreenScraper" show the released 0.8.0 with real box art from ScreenScraper.
-They are frames of the real 0.8.0 app from the 0.8 video takes (frame dumps), not made by `readme-shots.sh`: all but the
-last in the TrimUI Brick's 1024×768 profile, the hero and the Retro shelf in the Retro look with Cocoa colours, the
-series shelf in the default look; the last is the 0.8.0 update card in the Retroid Pocket Mini V2's 1240×1080 profile.
+The README's hero and the six pictures under "Real boxes from ScreenScraper" show the real app with real box art from
+ScreenScraper. They are frames from the 0.8 video takes (frame dumps), not made by `readme-shots.sh`: the hero and the first four pictures in
+the TrimUI Brick's 1024×768 profile (the hero and the Retro shelf in the Retro look with Cocoa colours); the series shelf
+(0.8.2, Retro look) and the Real box pictures card (0.8.0, its "New in" header line painted out) in the Retroid Pocket
+Mini V2's 1240×1080 profile.
 
 | Picture | Screen |
 |---|---|
@@ -35,4 +36,4 @@ series shelf in the default look; the last is the 0.8.0 update card in the Retro
 | ![Real box back](readme-back-pokemon.webp) | The real back of the Pokemon Crystal box with the progress line read from the save |
 | ![Real manual](readme-manual-gba.webp) | Page 1 of the real Metroid Fusion manual |
 | ![Series](readme-series.webp) | Home by series: The Legend of Zelda with a stack of its boxes |
-| ![Real box pictures](readme-screenscraper.webp) | The Real box pictures card of the 0.8.0 update, with Tobu Tobu Girl as the example |
+| ![Real box pictures](readme-screenscraper.webp) | The Real box pictures card, with Tobu Tobu Girl as the example |

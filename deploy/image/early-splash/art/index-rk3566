@@ -1,0 +1,18 @@
+model rg353m Anbernic RG353M
+model rg353p Anbernic RG353P
+compatible rg353p anbernic,rg353p
+model rg353ps Anbernic RG353PS
+compatible rg353ps anbernic,rg353ps
+model rg353v Anbernic RG353V
+compatible rg353v anbernic,rg353v
+model rg353vs Anbernic RG353VS
+compatible rg353vs anbernic,rg353vs
+model rg503 Anbernic RG503
+compatible rg503 anbernic,rg503
+model rgb30 Powkiddy RGB30
+compatible rgb30 powkiddy,rgb30
+model rgb20sx Powkiddy RGB20SX
+compatible rgb20sx powkiddy,rgb20sx
+model rk2023 Powkiddy RK2023
+compatible rk2023 powkiddy,rk2023
+model miniloong MINILOONG Pocket1

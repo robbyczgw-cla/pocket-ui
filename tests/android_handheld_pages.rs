@@ -109,6 +109,28 @@ fn about_shows_what_android_has_and_not_a_linux_card() {
     }
 }
 
+/// SELECT + START held on the shelf (night notes 03.12.2026: nothing opened on Android): Android's own dialog, Restart
+/// pocket-ui and Report a problem, never EmulationStation; in the menu's language. Linux keeps its four rows.
+#[test]
+fn select_start_asks_to_restart_or_report_on_android() {
+    let card = Card::new();
+    let page = card.screen_default("leave", true);
+    for want in ["Restart pocket-ui?", "Cancel", "Restart pocket-ui", "Report a problem"] {
+        assert!(sees(&page, want), "{want} is missing: {page}");
+    }
+    for gone in ["EmulationStation", "Leave pocket-ui?", "Factory reset"] {
+        assert!(!sees(&page, gone), "{gone} on Android's SELECT + START: {page}");
+    }
+    let de = card.paint("leave", true, "de");
+    for want in ["pocket-ui neu starten?", "Abbrechen"] {
+        assert!(sees(&de, want), "{want} is missing in German: {de}");
+    }
+    let linux = card.screen_default("leave", false);
+    for want in ["Leave pocket-ui?", "Open EmulationStation", "Report a problem"] {
+        assert!(sees(&linux, want), "{want} is missing on Linux: {linux}");
+    }
+}
+
 /// "This game" on Android: the picture rows, Controls and Runs on; none of the pocket-core rows the Android player has no
 /// switch for (Rewind, Earlier states, the shortcuts ...). Linux's page keeps them.
 #[test]

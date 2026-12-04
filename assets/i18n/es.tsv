@@ -176,6 +176,7 @@ No facts for this game	Sin datos de este juego
 Now: {t}	Ahora: {t}
 None of these	Ninguno
 Could not save: is the SD card full?	No se pudo guardar: ¿está llena la tarjeta SD?
+Could not save: is this device full?	No se pudo guardar: ¿está lleno este dispositivo?
 
 # --- Curator
 # pocket-ui's own names keep their word (docs/i18n-glossary.md); as lines, so a list of them is translated whole.
@@ -1262,6 +1263,22 @@ Fan	Ventilador
 Cuts 1–2 frames of input lag by predicting ahead.	El juego responde a tus botones 1 o 2 fotogramas antes.
 Auto-disables if a game can't keep full speed.	Se desactiva solo donde un juego no puede seguir el ritmo.
 Which emulator plays this console's games.	Qué emulador ejecuta los juegos de esta consola.
+Which emulator plays each console's games. For one game: X on it, then START.	Qué emulador ejecuta los juegos de cada consola. Para un solo juego: X sobre él y luego START.
+Pick a console to choose what plays all its games. For one game: X on the game, then START.	Elige una consola para decidir qué ejecuta todos sus juegos. Para un solo juego: X sobre el juego y luego START.
+No games yet, so no emulators to choose. Put games on the card: Settings › Games › Add games.	Aún no hay juegos, así que no hay emuladores que elegir. Pon juegos en la tarjeta: Ajustes › Juegos › Añadir juegos.
+No emulator on this handheld plays this console yet.	Todavía no hay en este dispositivo ningún emulador para esta consola.
+No games yet, so no emulators to choose. Settings › Games › Add games shows where they go.	Aún no hay juegos, así que no hay emuladores que elegir. Ajustes › Juegos › Añadir juegos te muestra dónde van.
+All default	Todo por defecto
+Default · {t}	Por defecto · {t}
+Console page	Página de la consola
+Leave unchanged	Dejar sin cambios
+Your change goes: games start with what was saved before.	Tu cambio se descarta: los juegos empiezan con lo que estaba guardado antes.
+Keep your change? · {s}	¿Guardar tu cambio? · {s}
+Pause menu in emulator apps	Menú de pausa en apps de emulador
+First row: pocket-ui's pause menu over the emulator apps too. Then pick a console to choose what plays all its games.	Primera fila: el menú de pausa de pocket-ui también sobre las apps de emulador. Luego elige una consola para decidir qué ejecuta todos sus juegos.
+On · no Save/Load	Sí · sin Guardar/Cargar
+{n} chosen	{n} elegidos
+No emulator yet	Aún sin emulador
 Save states don't carry over to another one.	Los estados guardados no pasan a otro.
 Achievement unlocked · {n} points	Logro desbloqueado · {n} puntos
 First lap	Primera vuelta
@@ -3686,6 +3703,7 @@ Back on the built-in screen	De vuelta en la pantalla integrada
 # --- Storage, hide and delete (Settings > System > Storage, the game card's Hide or delete, app_storage.rs)
 Storage	Almacenamiento
 What takes up space on the SD card, and what can go.	Qué ocupa espacio en la tarjeta SD y qué se puede borrar.
+Games you hid from your shelf, and how to bring them back.	Juegos que ocultaste del estante y cómo recuperarlos.
 Time, updates, storage, backup and reset, the Tour, the manual, about.	Hora, actualizaciones, almacenamiento, copia y restablecer, el Recorrido, el manual, acerca de.
 Free on the SD card	Libre en la tarjeta SD
 What takes the room on the card, and what can go.	Qué ocupa sitio en la tarjeta y qué se puede borrar.
@@ -3740,6 +3758,7 @@ Delete 1 old backup?	¿Borrar 1 copia antigua?
 Shown again: {s}	Mostrado de nuevo: {s}
 Taken off the list: {s}	Quitado de la lista: {s}
 {s} · not on the SD card	{s} · no está en la tarjeta SD
+{s} · file not found	{s} · archivo no encontrado
 No hidden games	Sin juegos ocultos
 Hide one from its card: X on a game, then Hide from the shelf.	Oculta uno desde su ficha: X sobre un juego y luego Ocultar del estante.
 No games on the SD card	Sin juegos en la tarjeta SD
@@ -3748,6 +3767,7 @@ Largest first. To delete a game, open its card (X on the game), then Delete from
 Hidden games vanish from the shelf, lists, search, Curator and web companion.	Los juegos que ocultas salen del estante, las listas, la búsqueda, Curator y el compañero web.
 Press A to restore it to the shelf, lists, search, Curator and web companion.	A muestra el juego de nuevo: en el estante, las listas, la búsqueda, Curator y el compañero web.
 The SD card is nearly full: {s} left. Settings › System › Storage shows what takes up space.	La tarjeta SD está casi llena: quedan {s}. Ajustes › Sistema › Almacenamiento muestra qué ocupa espacio.
+This device is nearly full: {s} left. Android's storage settings show what takes up space.	Este dispositivo está casi lleno: quedan {s}. Los ajustes de almacenamiento de Android muestran qué ocupa espacio.
 {n} could not be deleted. Is the SD card read-only?	No se pudieron borrar {n}. ¿La tarjeta SD es de solo lectura?
 Hide from the shelf	Ocultar del estante
 Delete from the card	Borrar de la tarjeta
@@ -3986,6 +4006,9 @@ Hide	Ocultar
 pocket-ui hasn't been tested on a {s} yet. Most things should work; if something doesn't, Settings › Help & tools › Report a problem.	pocket-ui aún no se ha probado en un {s}. La mayoría debería funcionar; si algo no va, Ajustes › Ayuda y herramientas › Informar de un problema.
 pocket-ui hasn't been tested on an {s} yet. Most things should work; if something doesn't, Settings › Help & tools › Report a problem.	pocket-ui aún no se ha probado en un {s}. La mayoría debería funcionar; si algo no va, Ajustes › Ayuda y herramientas › Informar de un problema.
 pocket-ui on the {s} is a beta. Most things work; if something doesn't, Settings › Help & tools › Report a problem.	pocket-ui en la {s} es una beta. Casi todo funciona; si algo no va, Ajustes › Ayuda y herramientas › Informar de un problema.
+pocket-ui hasn't been tested on an {s} yet. Most things should work; if something doesn't, tell us on GitHub or in #help on Discord.	pocket-ui aún no se ha probado en un {s}. La mayoría debería funcionar; si algo no va, cuéntanoslo en GitHub o en #help en Discord.
+pocket-ui hasn't been tested on a {s} yet. Most things should work; if something doesn't, tell us on GitHub or in #help on Discord.	pocket-ui aún no se ha probado en un {s}. La mayoría debería funcionar; si algo no va, cuéntanoslo en GitHub o en #help en Discord.
+pocket-ui on the {s} is in beta. Most things work; if something doesn't, tell us on GitHub or in #help on Discord.	pocket-ui en la {s} es una beta. Casi todo funciona; si algo no va, cuéntanoslo en GitHub o en #help en Discord.
 
 # --- The boot screen (pocket-splash, src/splash.rs; docs/BOOT-SPLASH.md)
 Getting ready for the first start…	Preparando el primer inicio…
@@ -5088,6 +5111,7 @@ Of these, already with saves on this phone: {n}	De ellos, ya con partidas en est
 This file is not a pocket-ui save backup.	Este archivo no es una copia de partidas de pocket-ui.
 This backup was made by a newer pocket-ui. Update the app first.	Esta copia la hizo un pocket-ui más reciente. Actualiza primero la app.
 This backup holds no saves.	Esta copia no contiene partidas.
+This backup is incomplete and was not used. Nothing was changed.	Esta copia está incompleta y no se ha usado. No se ha cambiado nada.
 No saves yet. They appear here after you have played.	Aún no hay partidas. Aparecen aquí cuando hayas jugado.
 1 game has its saves back.	1 juego ha recuperado sus partidas.
 {n} games have their saves back.	{n} juegos han recuperado sus partidas.
@@ -5116,6 +5140,7 @@ Show the pick	Mostrar el juego
 Experimental	Experimental
 Experimental: compatibility, sound and saves are still being tested.	Experimental: la compatibilidad, el sonido y las partidas guardadas siguen en pruebas.
 The emulator's files could not be prepared.	No se pudieron preparar los archivos del emulador.
+Your saves for this game are still coming back from your folder. Try again in a moment.	Tus partidas de este juego aún están volviendo desde tu carpeta. Inténtalo de nuevo en un momento.
 This game plays in RetroArch, which isn't installed. Get it from retroarch.com or Google Play, then start the game again.	Este juego se juega en RetroArch, que no está instalado. Consíguelo en retroarch.com o en Google Play y vuelve a iniciar el juego.
 PlayStation 2 games play in ARMSX2, which isn't installed. Get it from github.com/ARMSX2/ARMSX2 (Releases), add your console's BIOS in it once, then start the game again.	Los juegos de PlayStation 2 se juegan en ARMSX2, que no está instalado. Consíguelo en github.com/ARMSX2/ARMSX2 (Releases), añade una vez la BIOS de tu consola y vuelve a iniciar el juego.
 GameCube and Wii games play in Dolphin, which isn't installed. Get it from F-Droid, Google Play or dolphin-emu.org, then start the game again.	Los juegos de GameCube y Wii se juegan en Dolphin, que no está instalado. Consíguelo en F-Droid, Google Play o dolphin-emu.org y vuelve a iniciar el juego.
@@ -5360,7 +5385,7 @@ Left stick: the D-pad moves the left stick, for games that need one. Automatic d
 Screen size	Tamaño de pantalla
 The phone screen the game was made for. Automatic reads it from the game.	La pantalla de móvil para la que se hizo el juego. Automático la lee del juego.
 Java phone games (J2ME)	Juegos Java de móvil (J2ME)
-Press A to install it, B to close. pocket-ui closes after the update; open it again.	Pulsa A para instalarla, B para cerrar. pocket-ui se cierra tras la actualización; ábrelo de nuevo.
+Install it any time in Settings › System › Updates. pocket-ui closes after the update; open it again.	Instálala cuando quieras en Ajustes › Sistema › Actualizaciones. pocket-ui se cierra tras la actualización; ábrelo de nuevo.
 Press B to cancel.	Pulsa B para cancelar.
 Downloading the update… {n}%	Descargando la actualización… {n} %
 Step {n} of {m}: Downloading the update… {n2}%	Paso {n} de {m}: Descargando la actualización… {n2} %
@@ -5684,6 +5709,22 @@ GameCube and Wii games play in the Dolphin app. Set it up once, there:	Los juego
 2. Touch buttons off: in a game, press Back, then Overlay Controls › Toggle Controls › Toggle All.	2. Quitar los botones táctiles: en un juego, pulsa Atrás y luego Overlay Controls › Toggle Controls › Toggle All.
 3. Picture: Screen Orientation During Emulation: Landscape, and Graphics Settings, Aspect Ratio: Auto.	3. Imagen: Screen Orientation During Emulation: Landscape, y Graphics Settings, Aspect Ratio: Auto.
 4. Back to the shelf: hold Back, or press Back and choose Exit Emulation.	4. Volver a la estantería: mantén Atrás, o pulsa Atrás y elige Exit Emulation.
+Setting up NetherSX2	Configurar NetherSX2
+PS2 games play in the NetherSX2 app. Set it up once, there:	Los juegos de PS2 se juegan en la app NetherSX2. Configúrala una vez, allí:
+1. Pad: in a game, press Back, then the controller icon › Port 1 › Automatic Mapping, and choose your pad.	1. Mando: en un juego, pulsa Atrás, luego el icono del mando › Port 1 › Automatic Mapping, y elige tu mando.
+2. Touch buttons off: on the same page, Touchscreen, and turn on Hide With External Controller.	2. Botones táctiles fuera: en esa misma página, Touchscreen, y activa Hide With External Controller.
+3. Picture: the gear icon › General › Emulation Screen Orientation: Landscape.	3. Imagen: el engranaje › General › Emulation Screen Orientation: Landscape.
+4. Back to the shelf: press Back and choose Exit Game.	4. Volver a la estantería: pulsa Atrás y elige Exit Game.
+Setting up DuckStation	Configurar DuckStation
+PlayStation games play in the DuckStation app. Set it up once, there:	Los juegos de PlayStation se juegan en la app DuckStation. Configúrala una vez, allí:
+1. Pad: in a game, press Back, then the controller icon › Port 1, and let it map your pad automatically.	1. Mando: en un juego, pulsa Atrás, luego el icono del mando › Port 1, y deja que asigne tu mando solo.
+2. Touch buttons off: on the same page, Touchscreen, and turn on Auto-Hide Touchscreen Controller.	2. Botones táctiles fuera: en esa misma página, Touchscreen, y activa Auto-Hide Touchscreen Controller.
+Setting up Azahar	Configurar Azahar
+3DS games play in the Azahar app. Open it once to choose its folder, then set it up there:	Los juegos de 3DS se juegan en la app Azahar. Ábrela una vez, elige su carpeta y configúrala allí:
+1. Pad: Settings, Gamepad › Auto-Map Controller, then press each button it asks for.	1. Mando: Settings, Gamepad › Auto-Map Controller, y pulsa cada botón que te pida.
+2. Touch buttons off: in a game, press Back, then Overlay Options and turn off Show Controller Overlay.	2. Botones táctiles fuera: en un juego, pulsa Atrás, luego Overlay Options y desactiva Show Controller Overlay.
+3. Picture: Settings, Layout › Screen Orientation: Landscape.	3. Imagen: Settings, Layout › Screen Orientation: Landscape.
+4. Back to the shelf: press Back and choose Close Game.	4. Volver a la estantería: pulsa Atrás y elige Close Game.
 Start the game	Iniciar el juego
 # --- Web companion: saves and Pocket Sync (src/web/page/saves.js)
 Cartridge clock	Reloj del cartucho
@@ -5922,7 +5963,7 @@ Loads your last save state.	Vuelve a la última partida guardada.
 Turns fast-forward on and off.	Activa y desactiva el avance rápido.
 Hold HOME + L2	Mantén HOME + L2
 Rewinds gameplay while held.	Juega hacia atrás mientras lo mantienes.
-A picture of the game, in Settings › Games › Screenshots.	Una imagen del juego, en Ajustes › Juegos › Capturas.
+A picture of the game, in Settings › Screen & sound › Screenshots.	Una imagen del juego, en Ajustes › Pantalla y sonido › Capturas.
 Shows RetroArch's frame rate in the corner, or hides it.	Muestra u oculta los FPS de RetroArch en la esquina.
 RetroArch's menu	Menú de RetroArch
 RetroArch's own settings.	Los ajustes propios de RetroArch.
@@ -6004,6 +6045,9 @@ Name the Nintendo console: NES or Famicom. One shelf holds the games of all its 
 Name the NEC console: PC Engine or TurboGrafx-16. One shelf holds the games of all its folders; the CD follows. Saves and pictures stay with each game.	Elige el nombre de la consola de NEC: PC Engine o TurboGrafx-16. Un estante reúne los juegos de todas sus carpetas; el CD la sigue. Las partidas y las imágenes se quedan con cada juego.
 Battery low ({n}%). At {m}% the game is saved and closed.	Batería baja ({n} %). Al llegar al {m} %, el juego se guarda y se cierra.
 Battery empty. Saving…	Batería agotada. Guardando…
+Battery empty	Batería agotada
+Battery empty. Connect the charger.	Batería agotada. Conecta el cargador.
+Battery empty ({n}%). Connect the charger.	Batería agotada ({n} %). Conecta el cargador.
 Read your games	Leer tus juegos
 The Handheld view reads your games straight from the ROMs folder (for example ROMs/gba, ROMs/snes). For that, Android asks for access to all files. pocket-ui only reads games and pictures there.	La interfaz portátil lee tus juegos directamente de la carpeta ROMs (por ejemplo ROMs/gba, ROMs/snes). Para eso Android le pide acceso a todos los archivos. pocket-ui solo lee juegos e imágenes ahí.
 Your saves live in the app's own folder; if the Mobile view has a games folder, a copy of them goes into its folder "pocket-ui saves" when a game ends.	Las partidas guardadas están en la carpeta de la app; si la interfaz móvil tiene una carpeta de juegos, al terminar cada juego se copia una a su carpeta «pocket-ui saves».
@@ -6372,3 +6416,25 @@ Your other saved moments of this game are for another emulator: choose it in Run
 pocket-ui's own host with armGBA: continues where you left off, eight save slots, Options and achievements. Saved moments stay with the emulator that made them; in-game saves are shared.	El host propio de pocket-ui con armGBA: continúa donde lo dejaste, ocho ranuras de guardado, Opciones y logros. Los momentos guardados pertenecen al emulador que los creó; las partidas guardadas en el juego son compartidas.
 # --- armGBA on Android: Settings → Plays with (android/src/plays_with_page.rs)
 armGBA is an optional emulator for the Game Boys in pocket-ui's player. Saved moments stay with their emulator; in-game saves are shared.	armGBA es un emulador opcional para las Game Boy en el reproductor de pocket-ui. Los momentos guardados pertenecen a su emulador; las partidas guardadas en el juego son compartidas.
+# --- Android: the home screen's Continue asked for a game that can't start now (android/handheld/app_android.rs)
+{s} isn't on your shelf right now.	{s} no está en tu estante ahora mismo.
+{s} didn't start: NetherSX2 can't open games from your folders. Allow it All files access in Android's settings, or choose ARMSX2 on the game's Runs on page.	{s} no se inició: NetherSX2 no puede abrir juegos de tus carpetas. Dale acceso a todos los archivos en los ajustes de Android o elige ARMSX2 en la página Funciona con del juego.
+{s} didn't start: DuckStation can't open games made of several files (.cue, .m3u) from your folders. Allow it All files access in Android's settings, or choose another emulator on the game's Runs on page.	{s} no se inició: DuckStation no puede abrir juegos de varios archivos (.cue, .m3u) de tus carpetas. Dale acceso a todos los archivos en los ajustes de Android o elige otro emulador en la página Funciona con del juego.
+# TV mode (src/tv_mode.rs, src/app_tv.rs): the sheet behind a held OK on a TV remote.
+More actions	Más acciones
+Hold OK	Mantén OK
+# SELECT + START's dialog in Android's handheld view and on the Brick's own card (src/rescue.rs `DialogKind::AndroidLeave`).
+Restart pocket-ui?	¿Reiniciar pocket-ui?
+Restarts pocket-ui in seconds. Your games, saves and settings stay untouched.	Solo pocket-ui se reinicia, en segundos. Tus juegos, partidas guardadas y ajustes se quedan como están.
+Not enough room on this device for the backup's saves. Nothing was changed.	No hay espacio suficiente en este dispositivo para las partidas de la copia. No se cambió nada.
+Keep the saves here	Conservar las de aquí
+Back up your saves and save states to one file, or bring them back. Removing the app deletes them.	Copia tus partidas y estados guardados en un archivo o recupéralos. Al quitar la app se borran.
+Choose the backup file when Android asks.	Elige el archivo de la copia cuando Android lo pida.
+Putting the backup's saves in place.	Colocando las partidas de la copia.
+No saves here yet. Play a game first, or import a backup.	Aún no hay partidas aquí. Juega algo primero o importa una copia.
+{n} of the {m} games in this backup already have saves here.	{n} de los {m} juegos de esta copia ya tienen partidas aquí.
+Keep those saves, or use the backup's? Games without saves here get the backup's either way.	¿Conservar esas partidas o usar las de la copia? Los juegos sin partidas aquí reciben las de la copia en cualquier caso.
+1 game kept its existing saves.	1 juego conservó sus partidas existentes.
+{n} games kept their existing saves.	{n} juegos conservaron sus partidas existentes.
+Finish the save import first: Settings › System › Save backup.	Termina primero la importación de partidas: Ajustes › Sistema › Copia de partidas.
+The game didn't quit. Save it, then switch off again.	El juego no se cerró. Guarda y vuelve a apagar.

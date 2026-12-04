@@ -85,11 +85,19 @@ pub(crate) fn rows(mode: Mode, detail: bool, light: &pocket_ui::brick_hw::LightP
         r.push(Row::LBrightness);
         return r;
     }
+    // The Brick Pro: the lights all in one colour (no Each light) and no mute slider (`brick_profile::Board`).
+    let board = pocket_ui::brick_profile::board();
     let mut r = vec![Row::Mode];
     if mode == Mode::Colour {
-        r.extend([Row::Colour, Row::Brightness, Row::Each]);
+        r.extend([Row::Colour, Row::Brightness]);
+        if board.is_none_or(|b| b.each_light()) {
+            r.push(Row::Each);
+        }
     }
-    r.extend([Row::F1, Row::F2, Row::Slider]);
+    r.extend([Row::F1, Row::F2]);
+    if board.is_none_or(|b| b.slider()) {
+        r.push(Row::Slider);
+    }
     r
 }
 

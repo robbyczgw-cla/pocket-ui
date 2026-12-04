@@ -2,7 +2,7 @@
 # Placeholders: {n} {m} {k} {n2}... a number, {s} {s2}... text kept as it is, {t} {t2}... text translated in turn.
 # How to add lines: docs/dev/translations.md "Translations". Terms: docs/i18n-glossary.md. Lines of a description that the
 # code draws line by line are separate entries.
-# Translated by Neon (24.11.2026), checked by a blind back-translation (Sol); Lang::Vi stays `complete: false` until
+# Translated (24.11.2026), checked by a blind back-translation; Lang::Vi stays `complete: false` until
 # Vietnamese is switched on. Vietnamese letters carry stacked
 # marks (ấ, ệ): Barlow has them all, Retro writes them in Departure Mono (76 letters added by
 # scripts/departure-vietnamese.py; Pixelify lacks them). Write them precomposed (NFC).
@@ -181,6 +181,7 @@ No facts for this game	Không có thông tin về game này
 Now: {t}	Hiện tại: {t}
 None of these	Không phải mục nào ở đây
 Could not save: is the SD card full?	Không lưu được: thẻ SD có bị đầy không?
+Could not save: is this device full?	Không lưu được: thiết bị này có bị đầy không?
 
 # --- Curator
 # pocket-ui's own names keep their word (docs/i18n-glossary.md); as lines, so a list of them is translated whole.
@@ -1260,6 +1261,22 @@ Fan	Quạt
 Cuts 1–2 frames of input lag by predicting ahead.	Giảm 1-2 khung hình độ trễ thao tác bằng cách dự đoán trước.
 Auto-disables if a game can't keep full speed.	Tự tắt nếu game không giữ được tốc độ tối đa.
 Which emulator plays this console's games.	Trình giả lập chạy game của hệ máy này.
+Which emulator plays each console's games. For one game: X on it, then START.	Trình giả lập chạy game của từng hệ máy. Một game riêng: X trên game, rồi START.
+Pick a console to choose what plays all its games. For one game: X on the game, then START.	Chọn một hệ máy để chọn thứ chạy mọi game của nó. Một game riêng: X trên game, rồi START.
+No games yet, so no emulators to choose. Put games on the card: Settings › Games › Add games.	Chưa có game nên chưa có trình giả lập để chọn. Chép game vào thẻ nhớ: Cài đặt › Trò chơi › Thêm game.
+No emulator on this handheld plays this console yet.	Máy cầm tay này chưa có trình giả lập nào chạy được hệ máy này.
+No games yet, so no emulators to choose. Settings › Games › Add games shows where they go.	Chưa có game nên chưa có trình giả lập để chọn. Cài đặt › Trò chơi › Thêm game chỉ chỗ để game.
+All default	Tất cả mặc định
+Default · {t}	Mặc định · {t}
+Console page	Trang hệ máy
+Leave unchanged	Giữ nguyên
+Your change goes: games start with what was saved before.	Thay đổi của bạn bị bỏ: game chạy với những gì đã lưu trước đó.
+Keep your change? · {s}	Giữ thay đổi? · {s}
+Pause menu in emulator apps	Menu tạm dừng trong app giả lập
+First row: pocket-ui's pause menu over the emulator apps too. Then pick a console to choose what plays all its games.	Dòng đầu: menu tạm dừng của pocket-ui cả trên các app giả lập. Sau đó chọn một hệ máy để chọn thứ chạy mọi game của nó.
+On · no Save/Load	Bật · không Lưu/Tải
+{n} chosen	Đã chọn {n}
+No emulator yet	Chưa có trình giả lập
 Save states don't carry over to another one.	Dữ liệu lưu trạng thái không dùng chung sang trình giả lập khác.
 Achievement unlocked · {n} points	Mở khóa thành tựu · {n} điểm
 First lap	Vòng đua đầu tiên
@@ -3684,6 +3701,7 @@ Back on the built-in screen	Đã quay lại màn hình máy
 # --- Storage, hide and delete (Settings > System > Storage, the game card's Hide or delete, app_storage.rs)
 Storage	Bộ nhớ
 What takes up space on the SD card, and what can go.	Những gì đang chiếm dung lượng trên thẻ SD và mục có thể dọn.
+Games you hid from your shelf, and how to bring them back.	Các game đã ẩn khỏi kệ game và cách hiện lại.
 Time, updates, storage, backup and reset, the Tour, the manual, about.	Thời gian, cập nhật, bộ nhớ, sao lưu và đặt lại, giới thiệu, hướng dẫn, thông tin.
 Free on the SD card	Trống trên thẻ SD
 What takes the room on the card, and what can go.	Những gì chiếm chỗ trên thẻ và mục có thể dọn.
@@ -3738,6 +3756,7 @@ Delete 1 old backup?	Xóa 1 bản sao lưu cũ?
 Shown again: {s}	Đã hiện lại: {s}
 Taken off the list: {s}	Đã bỏ khỏi danh sách: {s}
 {s} · not on the SD card	{s} · không có trên thẻ SD
+{s} · file not found	{s} · không tìm thấy tệp
 No hidden games	Không có game ẩn
 Hide one from its card: X on a game, then Hide from the shelf.	Ẩn game từ thẻ game: bấm X trên một game, rồi chọn Ẩn khỏi kệ.
 No games on the SD card	Không có game trên thẻ SD
@@ -3746,6 +3765,7 @@ Largest first. To delete a game, open its card (X on the game), then Delete from
 Hidden games vanish from the shelf, lists, search, Curator and web companion.	Game đã ẩn sẽ biến mất khỏi kệ game, danh sách, tìm kiếm, Curator và web đồng hành.
 Press A to restore it to the shelf, lists, search, Curator and web companion.	Bấm A để hiện lại game trên kệ game, danh sách, tìm kiếm, Curator và web đồng hành.
 The SD card is nearly full: {s} left. Settings › System › Storage shows what takes up space.	Thẻ SD sắp đầy: còn {s}. Xem mục chiếm dung lượng tại Cài đặt › Hệ thống › Bộ nhớ.
+This device is nearly full: {s} left. Android's storage settings show what takes up space.	Thiết bị sắp đầy: còn {s}. Xem mục chiếm dung lượng trong cài đặt bộ nhớ của Android.
 {n} could not be deleted. Is the SD card read-only?	Không xóa được {n} mục. Thẻ SD có đang ở chế độ chỉ đọc không?
 Hide from the shelf	Ẩn khỏi kệ
 Delete from the card	Xóa khỏi thẻ SD
@@ -3984,6 +4004,9 @@ Hide	Ẩn
 pocket-ui hasn't been tested on a {s} yet. Most things should work; if something doesn't, Settings › Help & tools › Report a problem.	pocket-ui chưa được thử nghiệm trên {s}. Hầu hết tính năng sẽ hoạt động; nếu có lỗi, vào Cài đặt › Trợ giúp & công cụ › Báo lỗi.
 pocket-ui hasn't been tested on an {s} yet. Most things should work; if something doesn't, Settings › Help & tools › Report a problem.	pocket-ui chưa được thử nghiệm trên {s}. Hầu hết tính năng sẽ hoạt động; nếu có lỗi, vào Cài đặt › Trợ giúp & công cụ › Báo lỗi.
 pocket-ui on the {s} is a beta. Most things work; if something doesn't, Settings › Help & tools › Report a problem.	pocket-ui trên {s} đang ở bản beta. Hầu hết tính năng đều hoạt động; nếu có lỗi, vào Cài đặt › Trợ giúp & công cụ › Báo lỗi.
+pocket-ui hasn't been tested on an {s} yet. Most things should work; if something doesn't, tell us on GitHub or in #help on Discord.	pocket-ui chưa được thử nghiệm trên {s}. Hầu hết tính năng sẽ hoạt động; nếu có lỗi, hãy báo cho chúng tôi trên GitHub hoặc kênh #help trên Discord.
+pocket-ui hasn't been tested on a {s} yet. Most things should work; if something doesn't, tell us on GitHub or in #help on Discord.	pocket-ui chưa được thử nghiệm trên {s}. Hầu hết tính năng sẽ hoạt động; nếu có lỗi, hãy báo cho chúng tôi trên GitHub hoặc kênh #help trên Discord.
+pocket-ui on the {s} is in beta. Most things work; if something doesn't, tell us on GitHub or in #help on Discord.	pocket-ui trên {s} đang ở bản beta. Hầu hết tính năng đều hoạt động; nếu có lỗi, hãy báo cho chúng tôi trên GitHub hoặc kênh #help trên Discord.
 
 # --- The boot screen (pocket-splash, src/splash.rs; docs/BOOT-SPLASH.md)
 Getting ready for the first start…	Đang chuẩn bị cho lần khởi động đầu tiên…
@@ -5096,6 +5119,7 @@ Of these, already with saves on this phone: {n}	Trong đó, đã có dữ liệu
 This file is not a pocket-ui save backup.	Tệp này không phải bản sao lưu dữ liệu game của pocket-ui.
 This backup was made by a newer pocket-ui. Update the app first.	Bản sao lưu này được tạo bởi phiên bản pocket-ui mới hơn. Hãy cập nhật ứng dụng trước.
 This backup holds no saves.	Bản sao lưu này không chứa dữ liệu lưu nào.
+This backup is incomplete and was not used. Nothing was changed.	Bản sao lưu này không đầy đủ nên không được dùng. Không có gì bị thay đổi.
 No saves yet. They appear here after you have played.	Chưa có dữ liệu lưu. Chúng sẽ xuất hiện ở đây sau khi bạn chơi.
 1 game has its saves back.	1 game đã khôi phục dữ liệu lưu.
 {n} games have their saves back.	{n} game đã khôi phục dữ liệu lưu.
@@ -5124,6 +5148,7 @@ Show the pick	Xem game đã chọn
 Experimental	Thử nghiệm
 Experimental: compatibility, sound and saves are still being tested.	Thử nghiệm: khả năng tương thích, âm thanh và dữ liệu lưu vẫn đang được kiểm tra.
 The emulator's files could not be prepared.	Không thể chuẩn bị các tệp của trình giả lập.
+Your saves for this game are still coming back from your folder. Try again in a moment.	Dữ liệu lưu của trò chơi này vẫn đang được lấy lại từ thư mục của bạn. Hãy thử lại sau giây lát.
 This game plays in RetroArch, which isn't installed. Get it from retroarch.com or Google Play, then start the game again.	Game này chạy bằng RetroArch nhưng chưa được cài. Tải từ retroarch.com hoặc Google Play, rồi mở lại game.
 PlayStation 2 games play in ARMSX2, which isn't installed. Get it from github.com/ARMSX2/ARMSX2 (Releases), add your console's BIOS in it once, then start the game again.	Game PlayStation 2 chạy bằng ARMSX2 nhưng chưa được cài. Tải từ github.com/ARMSX2/ARMSX2 (Releases), thêm BIOS hệ máy của bạn một lần trong đó, rồi mở lại game.
 GameCube and Wii games play in Dolphin, which isn't installed. Get it from F-Droid, Google Play or dolphin-emu.org, then start the game again.	Game GameCube và Wii chạy bằng Dolphin nhưng chưa được cài. Tải từ F-Droid, Google Play hoặc dolphin-emu.org, rồi mở lại game.
@@ -5368,7 +5393,7 @@ Left stick: the D-pad moves the left stick, for games that need one. Automatic d
 Screen size	Kích thước màn hình
 The phone screen the game was made for. Automatic reads it from the game.	Màn hình điện thoại mà game được thiết kế cho. Tự động sẽ đọc thông số từ game.
 Java phone games (J2ME)	Game điện thoại Java (J2ME)
-Press A to install it, B to close. pocket-ui closes after the update; open it again.	Nhấn A để cài đặt, B để đóng. pocket-ui sẽ đóng sau khi cập nhật; hãy mở lại.
+Install it any time in Settings › System › Updates. pocket-ui closes after the update; open it again.	Cài đặt bất cứ lúc nào trong Cài đặt › Hệ thống › Cập nhật. pocket-ui sẽ đóng sau khi cập nhật; hãy mở lại.
 Press B to cancel.	Nhấn B để hủy.
 Downloading the update… {n}%	Đang tải bản cập nhật… {n}%
 Step {n} of {m}: Downloading the update… {n2}%	Bước {n}/{m}: Đang tải bản cập nhật… {n2}%
@@ -5694,6 +5719,22 @@ GameCube and Wii games play in the Dolphin app. Set it up once, there:	Game Game
 2. Touch buttons off: in a game, press Back, then Overlay Controls › Toggle Controls › Toggle All.	2. Tắt nút cảm ứng: trong game, nhấn Quay lại, rồi chọn Overlay Controls › Toggle Controls › Toggle All.
 3. Picture: Screen Orientation During Emulation: Landscape, and Graphics Settings, Aspect Ratio: Auto.	3. Hình ảnh: đặt Screen Orientation During Emulation thành Landscape, và Aspect Ratio trong Graphics Settings là Auto.
 4. Back to the shelf: hold Back, or press Back and choose Exit Emulation.	4. Quay lại kệ: nhấn giữ Quay lại, hoặc nhấn Quay lại và chọn Exit Emulation.
+Setting up NetherSX2	Thiết lập NetherSX2
+PS2 games play in the NetherSX2 app. Set it up once, there:	Game PS2 chạy trong ứng dụng NetherSX2. Thiết lập một lần ở đó:
+1. Pad: in a game, press Back, then the controller icon › Port 1 › Automatic Mapping, and choose your pad.	1. Tay cầm: trong game, bấm Quay lại, rồi biểu tượng tay cầm › Port 1 › Automatic Mapping, và chọn tay cầm.
+2. Touch buttons off: on the same page, Touchscreen, and turn on Hide With External Controller.	2. Tắt nút cảm ứng: cùng trang đó, Touchscreen, bật Hide With External Controller.
+3. Picture: the gear icon › General › Emulation Screen Orientation: Landscape.	3. Hình: biểu tượng bánh răng › General › Emulation Screen Orientation: Landscape.
+4. Back to the shelf: press Back and choose Exit Game.	4. Về kệ: bấm Quay lại và chọn Exit Game.
+Setting up DuckStation	Thiết lập DuckStation
+PlayStation games play in the DuckStation app. Set it up once, there:	Game PlayStation chạy trong ứng dụng DuckStation. Thiết lập một lần ở đó:
+1. Pad: in a game, press Back, then the controller icon › Port 1, and let it map your pad automatically.	1. Tay cầm: trong game, bấm Quay lại, rồi biểu tượng tay cầm › Port 1, để nó tự gán tay cầm của bạn.
+2. Touch buttons off: on the same page, Touchscreen, and turn on Auto-Hide Touchscreen Controller.	2. Tắt nút cảm ứng: cùng trang đó, Touchscreen, bật Auto-Hide Touchscreen Controller.
+Setting up Azahar	Thiết lập Azahar
+3DS games play in the Azahar app. Open it once to choose its folder, then set it up there:	Game 3DS chạy trong ứng dụng Azahar. Mở nó một lần để chọn thư mục, rồi thiết lập ở đó:
+1. Pad: Settings, Gamepad › Auto-Map Controller, then press each button it asks for.	1. Tay cầm: Settings, Gamepad › Auto-Map Controller, rồi bấm từng nút nó hỏi.
+2. Touch buttons off: in a game, press Back, then Overlay Options and turn off Show Controller Overlay.	2. Tắt nút cảm ứng: trong game, bấm Quay lại, rồi Overlay Options và tắt Show Controller Overlay.
+3. Picture: Settings, Layout › Screen Orientation: Landscape.	3. Hình: Settings, Layout › Screen Orientation: Landscape.
+4. Back to the shelf: press Back and choose Close Game.	4. Về kệ: bấm Quay lại và chọn Close Game.
 Start the game	Bắt đầu chơi
 # --- Web companion: saves and Pocket Sync (src/web/page/saves.js)
 Cartridge clock	Đồng hồ băng game
@@ -5932,7 +5973,7 @@ Loads your last save state.	Tải trạng thái lưu gần nhất của bạn.
 Turns fast-forward on and off.	Bật và tắt tua nhanh.
 Hold HOME + L2	Giữ HOME + L2
 Rewinds gameplay while held.	Tua lại quá trình chơi khi đang giữ.
-A picture of the game, in Settings › Games › Screenshots.	Ảnh chụp của game, nằm trong Cài đặt › Trò chơi › Ảnh chụp màn hình.
+A picture of the game, in Settings › Screen & sound › Screenshots.	Ảnh chụp của game, nằm trong Cài đặt › Màn hình & âm thanh › Ảnh chụp màn hình.
 Shows RetroArch's frame rate in the corner, or hides it.	Hiện hoặc ẩn tốc độ khung hình của RetroArch ở góc màn hình.
 RetroArch's menu	Menu RetroArch
 RetroArch's own settings.	Cài đặt riêng của RetroArch.
@@ -6014,6 +6055,10 @@ Name the Nintendo console: NES or Famicom. One shelf holds the games of all its 
 Name the NEC console: PC Engine or TurboGrafx-16. One shelf holds the games of all its folders; the CD follows. Saves and pictures stay with each game.	Đặt tên cho hệ máy NEC: PC Engine hoặc TurboGrafx-16. Một kệ hiển thị game từ mọi thư mục của máy; bản CD đổi theo. Dữ liệu lưu và hình ảnh giữ nguyên với từng game.
 Battery low ({n}%). At {m}% the game is saved and closed.	Pin yếu ({n}%). Khi còn {m}%, game sẽ được lưu và đóng lại.
 Battery empty. Saving…	Hết pin. Đang lưu…
+Battery empty	Hết pin
+Battery empty. Connect the charger.	Hết pin. Hãy cắm sạc.
+Battery empty ({n}%). Connect the charger.	Hết pin ({n}%). Hãy cắm sạc.
+The game didn't quit. Save it, then switch off again.	Game chưa thoát. Hãy lưu rồi tắt máy lại.
 Read your games	Đọc game của bạn
 The Handheld view reads your games straight from the ROMs folder (for example ROMs/gba, ROMs/snes). For that, Android asks for access to all files. pocket-ui only reads games and pictures there.	Giao diện cầm tay đọc game thẳng từ thư mục ROMs (ví dụ ROMs/gba, ROMs/snes). Vì vậy Android cần quyền truy cập mọi tệp. pocket-ui chỉ đọc game và hình ảnh ở đó.
 Your saves live in the app's own folder; if the Mobile view has a games folder, a copy of them goes into its folder "pocket-ui saves" when a game ends.	Bản lưu nằm trong thư mục riêng của ứng dụng; nếu giao diện di động có thư mục game, một bản sao sẽ vào thư mục "pocket-ui saves" của nó khi game kết thúc.
@@ -6383,3 +6428,24 @@ Your other saved moments of this game are for another emulator: choose it in Run
 pocket-ui's own host with armGBA: continues where you left off, eight save slots, Options and achievements. Saved moments stay with the emulator that made them; in-game saves are shared.	Trình chạy riêng của pocket-ui với armGBA: tiếp tục chỗ bạn dừng, tám ô lưu, Tùy chọn và thành tựu. Khoảnh khắc đã lưu gắn liền với trình giả lập đã tạo ra nó; dữ liệu lưu trong game được dùng chung.
 # --- armGBA on Android: Settings → Plays with (android/src/plays_with_page.rs)
 armGBA is an optional emulator for the Game Boys in pocket-ui's player. Saved moments stay with their emulator; in-game saves are shared.	armGBA là trình giả lập tùy chọn cho các máy Game Boy trong trình phát của pocket-ui. Khoảnh khắc đã lưu đi theo trình giả lập tương ứng; dữ liệu lưu trong game được dùng chung.
+# --- Android: the home screen's Continue asked for a game that can't start now (android/handheld/app_android.rs)
+{s} isn't on your shelf right now.	{s} hiện không có trên kệ của bạn.
+{s} didn't start: NetherSX2 can't open games from your folders. Allow it All files access in Android's settings, or choose ARMSX2 on the game's Runs on page.	{s} không khởi động được: NetherSX2 không mở được trò chơi từ thư mục của bạn. Hãy cho phép nó truy cập tất cả tệp trong cài đặt Android, hoặc chọn ARMSX2 ở trang Chạy bằng của trò chơi.
+{s} didn't start: DuckStation can't open games made of several files (.cue, .m3u) from your folders. Allow it All files access in Android's settings, or choose another emulator on the game's Runs on page.	{s} không khởi động được: DuckStation không mở được trò chơi gồm nhiều tệp (.cue, .m3u) từ thư mục của bạn. Hãy cho phép nó truy cập tất cả tệp trong cài đặt Android, hoặc chọn trình giả lập khác ở trang Chạy bằng của trò chơi.
+# TV mode (src/tv_mode.rs, src/app_tv.rs): the sheet behind a held OK on a TV remote.
+More actions	Thêm thao tác
+Hold OK	Giữ OK
+# SELECT + START's dialog in Android's handheld view and on the Brick's own card (src/rescue.rs `DialogKind::AndroidLeave`).
+Restart pocket-ui?	Khởi động lại pocket-ui?
+Restarts pocket-ui in seconds. Your games, saves and settings stay untouched.	Khởi động lại pocket-ui trong vài giây. Game, dữ liệu lưu và cài đặt của bạn giữ nguyên.
+Not enough room on this device for the backup's saves. Nothing was changed.	Không đủ dung lượng trên máy này cho dữ liệu từ bản sao lưu. Chưa có gì thay đổi.
+Keep the saves here	Giữ dữ liệu máy này
+Back up your saves and save states to one file, or bring them back. Removing the app deletes them.	Sao lưu dữ liệu lưu và trạng thái lưu vào một tệp, hoặc lấy lại. Gỡ ứng dụng sẽ xóa chúng.
+Choose the backup file when Android asks.	Chọn tệp sao lưu khi Android hỏi.
+Putting the backup's saves in place.	Đang đặt dữ liệu lưu từ bản sao lưu vào chỗ.
+No saves here yet. Play a game first, or import a backup.	Chưa có dữ liệu lưu nào ở đây. Hãy chơi một game trước, hoặc nhập bản sao lưu.
+{n} of the {m} games in this backup already have saves here.	{n} trong {m} game của bản sao lưu này đã có dữ liệu lưu ở đây.
+Keep those saves, or use the backup's? Games without saves here get the backup's either way.	Giữ các dữ liệu lưu đó hay dùng của bản sao lưu? Game chưa có dữ liệu lưu ở đây đều nhận dữ liệu từ bản sao lưu.
+1 game kept its existing saves.	1 game giữ nguyên dữ liệu lưu sẵn có.
+{n} games kept their existing saves.	{n} game giữ nguyên dữ liệu lưu sẵn có.
+Finish the save import first: Settings › System › Save backup.	Hãy hoàn tất việc nhập dữ liệu lưu trước: Cài đặt › Hệ thống › Sao lưu dữ liệu lưu.

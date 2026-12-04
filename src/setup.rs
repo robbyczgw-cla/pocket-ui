@@ -1333,7 +1333,7 @@ impl Setup {
                 let (shown_name, shown_line) = (text.translated(&name).to_string(), text.translated(&line).to_string());
                 let top = top + text.lower_under((Face::Title, 37, &shown_name), (Face::Body, 24, &shown_line), 36);
                 text.draw(c, Face::Body, 24, x, top + 86, pal().dust, &line);
-                let (exts, bios) = systems_grid::details(sys, &crate::hostsys::bios_dir());
+                let (exts, bios) = systems_grid::details(sys, &crate::hostsys::bios_dirs());
                 text.draw(c, Face::Body, 24, x, top + 124, pal().dust, "Files");
                 let exts = if exts.is_empty() { "any".to_string() } else { exts };
                 let exts = text.fit(Face::Body, 24, &exts, w - label_w);
@@ -4209,11 +4209,11 @@ impl Setup {
         }
     }
 
-    /// The row "Your handheld" opens on: the Home app on a first start, Next when it runs again from Settings, so
-    /// clicking through with A changes nothing there (A on the Home app row brings up Android's Home question).
+    /// The row "Your handheld" opens on: Next, on a first start too, so clicking through with A changes nothing there
+    /// (A on the Home app row brings up Android's Home question: a choice made on purpose, never by A-mashing; walk
+    /// 03.12.2026, item 5: the first start opened on the Home app and A landed in Android's Home dialog).
     fn handheld_first_row(&self) -> usize {
-        let rows = self.handheld_rows();
-        if self.again { rows.iter().position(|r| *r == HandheldRow::Continue).unwrap_or(0) } else { 0 }
+        self.handheld_rows().iter().position(|r| *r == HandheldRow::Continue).unwrap_or(0)
     }
 
     /// The rows of "Your handheld": the Home app where the app has it, then Continue; none without the Home app (the
@@ -5294,8 +5294,7 @@ impl Setup {
             Step::Welcome => {
                 // pocket-ui's mark beside the handheld it runs on, above the welcome (`ui_art`; the Mini V2 where the
                 // device isn't known).
-                let model = crate::device::current().model.unwrap_or(crate::device::Model::MiniV2);
-                let row = [crate::ui_art::Art::Logo, crate::ui_art::Art::Device(model)];
+                let row: Vec<crate::ui_art::Art> = std::iter::once(crate::ui_art::Art::Logo).chain(crate::ui_art::this_device()).collect();
                 #[cfg_attr(not(feature = "brick"), allow(unused_mut))]
                 let mut lines = vec![
                     if crate::device::android_profile() && !self.handheld_rows().is_empty() {
@@ -5316,16 +5315,10 @@ impl Setup {
                 }
                 // On a handheld nobody on the project has played on: one calm line, once (this step is only on the
                 // first start; docs/DEVICES.md).
-                let untested = crate::device::current().model.filter(|m| m.experimental() && (m.beta() || !m.played_on())).map(|m| {
-                    let name = m.name();
-                    if m.beta() {
-                        format!("pocket-ui on the {} is a beta. Most things work; if something doesn't, Settings › Help & tools › Report a problem.", name)
-                    } else if name.starts_with(['A', 'E', 'I', 'O', 'U']) {
-                        format!("pocket-ui hasn't been tested on an {} yet. Most things should work; if something doesn't, Settings › Help & tools › Report a problem.", name)
-                    } else {
-                        format!("pocket-ui hasn't been tested on a {} yet. Most things should work; if something doesn't, Settings › Help & tools › Report a problem.", name)
-                    }
-                });
+                // Where to say it: Settings › Help & tools › Report a problem, or, where this view has no such row (Android's
+                // handheld view, `ANDROID_HIDES`), GitHub and Discord (walk 03.12.2026: the line pointed to a row that wasn't there).
+                let report_row = !crate::device::hides_in("report", false, false, crate::device::android_profile());
+                let untested = crate::device::current().model.filter(|m| m.experimental() && (m.beta() || !m.played_on())).map(|m| untested_line(m, report_row));
                 // The rows under the words end above the hint bar: where the untested line and the third row (For a child)
                 // would run into it (1024x768), the page moves up by what is missing.
                 let step = crate::type_scale::line(28, 12);
@@ -7517,6 +7510,21 @@ pub fn hints(c: &mut Canvas, text: &mut Text, items: &[(&str, &str)]) -> Vec<(cr
     crate::kit::page_hints(c, text, items)
 }
 
+/// The welcome's line on a handheld nobody on the project has played on (or a beta), with the way to say what doesn't work:
+/// Settings › Help & tools › Report a problem where this view has that row (`report_row`), else GitHub and Discord.
+fn untested_line(m: crate::device::Model, report_row: bool) -> String {
+    let name = m.name();
+    let an = name.starts_with(['A', 'E', 'I', 'O', 'U']);
+    match (m.beta(), an, report_row) {
+        (true, _, true) => format!("pocket-ui on the {} is a beta. Most things work; if something doesn't, Settings › Help & tools › Report a problem.", name),
+        (true, _, false) => format!("pocket-ui on the {} is in beta. Most things work; if something doesn't, tell us on GitHub or in #help on Discord.", name),
+        (false, true, true) => format!("pocket-ui hasn't been tested on an {} yet. Most things should work; if something doesn't, Settings › Help & tools › Report a problem.", name),
+        (false, true, false) => format!("pocket-ui hasn't been tested on an {} yet. Most things should work; if something doesn't, tell us on GitHub or in #help on Discord.", name),
+        (false, false, true) => format!("pocket-ui hasn't been tested on a {} yet. Most things should work; if something doesn't, Settings › Help & tools › Report a problem.", name),
+        (false, false, false) => format!("pocket-ui hasn't been tested on a {} yet. Most things should work; if something doesn't, tell us on GitHub or in #help on Discord.", name),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -8271,7 +8279,9 @@ mod tests {
         assert_eq!(s.at(), "your handheld");
         assert_eq!(s.step_of(), Some((2, stage_count())), "the games' stage still: no dot more");
         assert_eq!(stage_count(), 4);
-        press(&mut s, &[Button::East]);
+        // The page opens on Next (walk 03.12.2026): the Home app is one press up, chosen on purpose.
+        assert!(matches!(s.step, Step::Handheld { sel } if s.handheld_rows()[sel] == HandheldRow::Continue));
+        press(&mut s, &[Button::Up, Button::East]);
         assert!(s.take_home_app_ask(), "A on the Home app asks Android");
         assert!(!s.take_home_app_ask(), "once");
         assert_eq!(s.home_app, Some(false), "nothing set before Android's answer");
@@ -8305,6 +8315,8 @@ mod tests {
         assert!(!tap(&mut s, Target::Row(1)));
         assert_eq!(s.at(), "your handheld");
         assert!(!tap(&mut s, Target::Row(0)));
+        assert!(!s.take_home_app_ask(), "the first tap selects the Home app row (the page opens on Next)");
+        assert!(!tap(&mut s, Target::Row(0)));
         assert!(s.take_home_app_ask(), "a tap on the selected Home app row asks Android");
         assert!(!tap(&mut s, Target::Row(1)));
         assert!(!tap(&mut s, Target::Row(1)));
@@ -8323,7 +8335,8 @@ mod tests {
     /// Neon 0.8.2 #2: on Android, the first start run again opened "Your handheld" on the Home app row (A brought up
     /// Android's Home question) and took the emulator apps found, as "Use the apps found" stood On. The rule since
     /// ed30ab028/daa905d1c: clicking a rerun through with A changes nothing. Missed before: the Android walks were all
-    /// first starts. Now the rerun opens the page on Next and the apps switch Off; a first start keeps both as they were.
+    /// first starts. Now the rerun opens the page on Next and the apps switch Off; a first start takes the apps found and,
+    /// since the walk of 03.12.2026, opens on Next too.
     #[test]
     fn android_first_start_again_clicked_through_with_a_asks_and_takes_nothing() {
         if !crate::device::android_profile() {
@@ -8387,8 +8400,35 @@ mod tests {
                 assert_eq!(s.take_android_apps().map(|t| t.len()), Some(1), "On: the app found is taken");
             } else {
                 assert_eq!(taken, Some(vec!["com.armsx2".to_string()]), "a first start takes the apps found, as before");
-                assert_eq!(on, HandheldRow::HomeApp, "a first start opens on the Home app, as before");
+                assert_eq!(on, HandheldRow::Continue, "a first start opens on Next too (walk 03.12.2026)");
+                press(&mut s, &[Button::East]);
+                assert!(!s.take_home_app_ask(), "A on a first start never brings up Android's Home question");
+                assert_eq!(s.at(), "look");
+                press(&mut s, &[Button::South]);
+                press(&mut s, &[Button::Up, Button::East]);
+                assert!(s.take_home_app_ask(), "the Home app row asks Android when chosen on purpose");
             }
+        }
+    }
+
+    /// Walk 03.12.2026 (RG556): the welcome told an Android player to use Settings › Help & tools › Report a problem, a row
+    /// the handheld view hides. The line names that row only where it is there, else GitHub and Discord; it follows the row
+    /// on its own when Android's view gets it.
+    #[test]
+    fn the_untested_line_names_a_way_to_report_that_is_there() {
+        use crate::device::{hides_in, Model};
+        for android in [true, false] {
+            let row = !hides_in("report", false, false, android);
+            let line = untested_line(Model::Rg556, row);
+            assert!(line.starts_with("pocket-ui hasn't been tested on an Anbernic RG556 yet."), "{line}");
+            assert_eq!(line.contains("Report a problem"), row, "android {android}: {line}");
+            assert_eq!(line.contains("GitHub") && line.contains("Discord"), !row, "android {android}: {line}");
+        }
+        assert!(untested_line(Model::RgRotate, false).contains("on an Anbernic RG Rotate"));
+        let _de = crate::i18n::for_this_thread(crate::i18n::Lang::De);
+        for row in [true, false] {
+            let said = crate::i18n::tr(&untested_line(Model::Rg556, row));
+            assert!(said.starts_with("pocket-ui wurde auf einem Anbernic RG556"), "German: {said}");
         }
     }
 

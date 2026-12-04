@@ -70,6 +70,9 @@ pub struct Preferences {
     #[serde(deserialize_with = "lenient")]
     pub plays_with_game: std::collections::HashMap<String, String>,
     pub onboarding_done: bool,
+    /// The handheld view handed its choices over (Settings › System › View, `carry_setup_to_mobile`): the first start here
+    /// asks only for the games folder.
+    pub setup_carried: bool,
     pub core_catalog_url: String,
     pub selected_cores: HashSet<String>,
     pub core_download_consent: bool,

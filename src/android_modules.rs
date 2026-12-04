@@ -31,6 +31,10 @@ pub mod album_paint;
 pub mod album_eject;
 pub mod arcade_names;
 pub mod disc_serial;
+/// A few sectors out of a CHD disc image (`chd`): the serial `disc_serial` reads.
+pub mod chd;
+/// Opening a disc image of any format far enough to read its header (`disc_image`).
+pub mod disc_image;
 /// A game of several discs: the pause menu's Disc row (`disc`), Linux's.
 pub mod disc;
 pub mod archive;
@@ -88,6 +92,8 @@ pub mod play_time;
 pub mod game_box;
 
 pub mod kit;
+/// TV mode (`kit`'s hint bar asks it; the player's library is never on a TV page of its own).
+pub mod tv_mode;
 /// Where a page's main pictures stand, for tests/brick_proportions.rs (off unless POCKETUI_SHARES is set).
 pub mod shares;
 /// What a frame offers the D-pad, for tests/nav_explorer.rs (off unless POCKETUI_NAV_PROBE is set).
@@ -95,6 +101,12 @@ pub mod nav_probe;
 pub mod ui_status;
 pub mod ui_art;
 pub mod scaled_layout;
+/// The Mobile view's window as the Handheld view's: a canvas kept between frames, one vector pass into the window
+/// (`native_surface`, `rgbx`; `frame::Target`, `damage::Rows`).
+pub mod frame;
+pub mod damage;
+pub mod rgbx;
+pub mod native_surface;
 #[path = "touch_ui.rs"]
 pub mod touch;
 #[path = "platform/android_route.rs"]

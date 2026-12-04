@@ -593,8 +593,12 @@ pub fn check(free: Option<u64>, warned: Warned) -> Check {
     }
 }
 
-/// The notice on the shelf.
-pub fn low_notice(free: u64) -> String {
+/// The notice on the shelf. Android's storage is the device's, and its Storage page has only Hidden games: Android's own
+/// settings show what takes up space.
+pub fn low_notice(free: u64, android: bool) -> String {
+    if android {
+        return format!("This device is nearly full: {} left. Android's storage settings show what takes up space.", size_localized(free));
+    }
     format!("The SD card is nearly full: {} left. Settings › System › Storage shows what takes up space.", size_localized(free))
 }
 
@@ -879,7 +883,7 @@ mod tests {
         assert_eq!(check(Some(RECOVERED), w(true)), Check::Recovered);
         assert_eq!(check(Some(5_000_000_000), w(false)), Check::Fine);
         assert_eq!(check(None, w(false)), Check::Fine, "free space unknown: nothing");
-        assert_eq!(low_notice(812_000_000), "The SD card is nearly full: 812 MB left. Settings › System › Storage shows what takes up space.");
+        assert_eq!(low_notice(812_000_000, false), "The SD card is nearly full: 812 MB left. Settings › System › Storage shows what takes up space.");
     }
 
     /// VDEV-ROUND-2026-10-25 #11: files copied in over file sharing showed in Storage only after 10 minutes.

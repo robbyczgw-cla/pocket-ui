@@ -75,8 +75,6 @@ The emulator choice couldn't be saved on the card. Nothing was changed.	에뮬�
 Wireless pads and headphones. Connected headphones take all audio and hand it back to the speaker on disconnect.	컨트롤러 및 헤드폰. 헤드폰을 연결하면 게임과 메뉴 소리가 그리로 나가고, 해제하면 스피커로 돌아와요.
 
 # Settings walk 06.11.: the leave dialog on the Brick's own card
-Restart pocket-ui?	pocket-ui를 재시작할까요?
-Restarts pocket-ui in seconds. Your games, saves and settings stay untouched.	pocket-ui만 몇 초 만에 다시 시작돼요. 게임, 세이브, 설정은 그대로 유지돼요.
 User	사용자
 (unchanged)	(변경 없음)
 CPU speed limits for games and menus.	게임과 메뉴에서 프로세서 동작 속도를 설정해요.

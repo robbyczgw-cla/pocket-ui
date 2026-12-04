@@ -15,6 +15,54 @@ pub fn channel_url(json: &str, built_in: &str) -> String {
     }
 }
 
+/// Settings › System › View to the Mobile view (walk 03.12.2026, item 4): that view keeps its own choices in launcher.json and
+/// had its own first start (language and look again) as if pocket-ui were new. Before the switch the handheld's choices go
+/// into launcher.json, and the Mobile view's first start keeps only its games-folder step (`setup_carried`): Android asks
+/// that view for its folder itself. A Mobile view set up before keeps its own choices: `None`, nothing to write.
+/// The file as the Mobile view reads it: a cut-off launcher.json is its last good copy (`launcher.json.bak`), so a set-up
+/// Mobile view whose file broke is never taken for a new one (Sol 03.12.2026).
+pub fn carry_setup_to_mobile_in(files: &Path, s: &crate::settings::Settings) -> std::io::Result<bool> {
+    let path = files.join("launcher.json");
+    let launcher = crate::fsutil::read_json_or_backup::<serde_json::Value>(&path).map(|v| v.to_string()).unwrap_or_default();
+    match carry_setup_to_mobile(&launcher, s) {
+        Some(json) => crate::fsutil::write_atomic(&path, json.as_bytes()).map(|_| true),
+        None => Ok(false),
+    }
+}
+
+pub fn carry_setup_to_mobile(launcher: &str, s: &crate::settings::Settings) -> Option<String> {
+    let mut v: serde_json::Value = serde_json::from_str(launcher).ok().filter(serde_json::Value::is_object).unwrap_or_else(|| serde_json::json!({}));
+    if v["onboarding_done"].as_bool() == Some(true) {
+        return None;
+    }
+    let light = crate::appearance::wants_light_now(s.appearance);
+    let cozy = s.animations_or_default() == crate::settings::Animations::Cozy;
+    let carried = serde_json::json!({
+        "language": s.language,
+        "theme": s.theme,
+        "light": light,
+        "cozy": cozy,
+        "colours": s.colours,
+        "font": s.font,
+        "retro_colours": s.retro_colours,
+        "gba_model": s.gba_model,
+        "prompts": s.prompts,
+        "motion": s.motion,
+        "text_size": s.text_size,
+        "extras": s.extras,
+        "onboarding_step": 2,
+        "setup_carried": true,
+    });
+    let map = v.as_object_mut()?;
+    for (key, value) in carried.as_object()? {
+        if !value.is_null() {
+            map.insert(key.clone(), value.clone());
+        }
+    }
+    map.remove("german");
+    serde_json::to_string(&v).ok()
+}
+
 pub fn system_list(path: &Path) -> String {
     std::fs::read_to_string(path).unwrap_or_default()
 }
@@ -510,5 +558,46 @@ mod tests {
         let (back, _) = startup_recents(&d, "", SYSTEMS);
         let paths: Vec<&Path> = back.list.iter().map(|r| r.path.as_path()).collect();
         assert_eq!(paths, [Path::new(SECOND), Path::new("/storage/emulated/0/ROMs/gb/Older One.gb")], "an old note puts nothing back once the list was saved");
+    }
+
+    /// Walk 03.12.2026 item 4: Settings › System › View sent a handheld player into the Mobile view's own first start, which
+    /// asked for language and look again. The handheld's choices go along; a Mobile view set up before keeps its own.
+    #[test]
+    fn switching_to_the_mobile_view_carries_the_handhelds_choices_and_keeps_a_mobile_setup() {
+        let s = crate::settings::Settings {
+            language: Some(crate::i18n::Lang::De),
+            theme: crate::settings::Theme::Cabinet,
+            appearance: crate::settings::Appearance::Light,
+            animations: Some(crate::settings::Animations::Quick),
+            ..Default::default()
+        };
+        for before in ["", "not json", r#"{"onboarding_step":1,"german":true,"favorites":["k"]}"#] {
+            let v: serde_json::Value = serde_json::from_str(&carry_setup_to_mobile(before, &s).expect("a Mobile view not set up gets the choices")).unwrap();
+            assert_eq!(v["language"], "de", "{before}");
+            assert_eq!(v["theme"], "cabinet", "{before}");
+            assert_eq!(v["light"], true, "{before}");
+            assert_eq!(v["cozy"], false, "{before}");
+            assert_eq!(v["onboarding_step"], 2, "only the games folder is asked: {before}");
+            assert_eq!(v["setup_carried"], true, "{before}");
+            assert!(v.get("german").is_none(), "the old language field would win over nothing, but goes: {before}");
+        }
+        let kept: serde_json::Value = serde_json::from_str(&carry_setup_to_mobile(r#"{"onboarding_step":1,"favorites":["k"]}"#, &s).unwrap()).unwrap();
+        assert_eq!(kept["favorites"][0], "k", "the rest of the file stays");
+        assert_eq!(carry_setup_to_mobile(r#"{"onboarding_done":true,"language":"en"}"#, &s), None, "a Mobile view set up before keeps its own choices");
+        // Read as the Mobile view reads it: a cut-off file with a good backup is a set-up view, left alone (Sol 03.12.2026).
+        let d = TestDir::new("carry-mobile");
+        let file = d.join("launcher.json");
+        let set_up = r#"{"onboarding_done":true,"favorites":["k"]}"#;
+        std::fs::write(d.join("launcher.json.bak"), set_up).unwrap();
+        std::fs::write(&file, b"{\"onboarding_do").unwrap();
+        assert!(!carry_setup_to_mobile_in(&d, &s).unwrap(), "the backup says it is set up");
+        // A view never set up gets the choices in its file, the text size too.
+        std::fs::remove_file(d.join("launcher.json.bak")).unwrap();
+        std::fs::remove_file(&file).unwrap();
+        let big = crate::settings::Settings { text_size: crate::settings::TextSize::Large, ..s };
+        assert!(carry_setup_to_mobile_in(&d, &big).unwrap());
+        let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        assert_eq!((v["language"].as_str(), v["setup_carried"].as_bool()), (Some("de"), Some(true)));
+        assert_eq!(v["text_size"], serde_json::to_value(crate::settings::TextSize::Large).unwrap());
     }
 }

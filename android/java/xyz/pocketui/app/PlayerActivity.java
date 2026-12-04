@@ -41,7 +41,9 @@ public final class PlayerActivity extends Activity {
         final boolean connected=!now.isEmpty();
         orientFor(connected);
         sendRoster();
-        queuePlayer(()->nativeControllers(connected,interrupted));surface.requestRender();
+        // A TV never shows the touch controls, also once its last pad is gone (it has no touch screen, `hasGamepad`).
+        final boolean noTouch=connected||Tv.isTelevision(this);
+        queuePlayer(()->nativeControllers(noTouch,interrupted));surface.requestRender();
     }
     /** One line a gamepad (`id, descriptor, name, vendor, product`, tab-separated): who is which player is Rust's business (`android_pads`). */
     static String rosterLine(android.view.InputDevice d){
@@ -61,6 +63,12 @@ public final class PlayerActivity extends Activity {
     private void sendRoster(){rosterHandler.removeCallbacks(rosterJob);rosterHandler.postDelayed(rosterJob,250);}
     private native void nativeRoster(String roster);
     private native void nativeControllers(boolean connected,boolean interrupted);
+    /** Whether an accessibility service listens (TalkBack, Switch Access, UI tests): only then the player gathers what is on screen. */
+    private native void nativeAccessibility(boolean on);
+    private android.view.accessibility.AccessibilityManager accessibility;
+    private final android.view.accessibility.AccessibilityManager.AccessibilityStateChangeListener accessibilityListener=on->{nativeAccessibility(on);
+        // A paused game draws only when asked: a service that starts now gets the menu's tree at once (Sol 03.12.2026).
+        GLSurfaceView s=this.surface;if(s!=null)s.requestRender();};
     private int orientation=android.content.pm.ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR;
     /** As the launcher's `orientFor`: with a controller (a handheld's own counts) the game stays the long way round; a square panel follows the system (`Orientation`). UI thread. */
     private void orientFor(boolean controller){
@@ -136,6 +144,7 @@ public final class PlayerActivity extends Activity {
     }
     @Override protected void onDestroy(){
         rosterHandler.removeCallbacks(rosterJob);
+        if(accessibility!=null)accessibility.removeAccessibilityStateChangeListener(accessibilityListener);
         if(gameDocument!=null){try{gameDocument.close();}catch(java.io.IOException ignored){}gameDocument=null;}
         super.onDestroy();
     }
@@ -172,9 +181,12 @@ public final class PlayerActivity extends Activity {
     public String playerSettings(){String value=getIntent().getStringExtra("settings");return value==null?"":value;}
     /** A short tick for an on-screen button (the system's haptic setting decides whether it is felt). */
     public String haptic(){if(hapticsEnabled)runOnUiThread(()->getWindow().getDecorView().performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY));return "";}
+    /** "true" with a pad (the touch controls stay away), and always on a TV: it has no touch screen to show them on. */
     public String hasGamepad(){
+        if(Tv.isTelevision(this))return "true";
         for(int id:android.view.InputDevice.getDeviceIds()){
-            android.view.InputDevice device=android.view.InputDevice.getDevice(id);if(device==null)continue;
+            // A virtual device (the system's own key injector) is no pad: as controllersChanged counts them.
+            android.view.InputDevice device=android.view.InputDevice.getDevice(id);if(device==null||device.isVirtual())continue;
             int sources=device.getSources();
             if((sources&android.view.InputDevice.SOURCE_GAMEPAD)==android.view.InputDevice.SOURCE_GAMEPAD ||
                (sources&android.view.InputDevice.SOURCE_JOYSTICK)==android.view.InputDevice.SOURCE_JOYSTICK)return "true";
@@ -284,13 +296,21 @@ public final class PlayerActivity extends Activity {
         });
         if(android.os.Build.VERSION.SDK_INT>=30)getWindow().setDecorFitsSystemWindows(false);
         surface.setOnApplyWindowInsetsListener((view,insets)->{
-            int[] safe=SafeInsets.read(this,insets);safeLeft=safe[0];safeTop=safe[1];safeRight=safe[2];safeBottom=safe[3];
-            int[] hole=SafeInsets.cutout(insets);holeLeft=hole[0];holeTop=hole[1];holeRight=hole[2];holeBottom=hole[3];
+            int[] safe=SafeInsets.read(this,insets);
+            // A TV keeps 5 % clear on every edge, as the shelf does (src/tv_mode.rs, docs/ANDROID-TV.md): a TV that cuts its picture's edge cuts no menu.
+            if(Tv.isTelevision(this)){android.util.DisplayMetrics m=getResources().getDisplayMetrics();int x=m.widthPixels*5/100,y=m.heightPixels*5/100;safe[0]=Math.max(safe[0],x);safe[2]=Math.max(safe[2],x);safe[1]=Math.max(safe[1],y);safe[3]=Math.max(safe[3],y);}
+            safeLeft=safe[0];safeTop=safe[1];safeRight=safe[2];safeBottom=safe[3];
+            int[] hole=SafeInsets.cutout(insets);
+            // The pause menu keeps clear of only a phone's camera hole (player.rs `menu_view`): on a TV the same 5 % edge too.
+            if(Tv.isTelevision(this))for(int i=0;i<4;i++)hole[i]=Math.max(hole[i],safe[i]);
+            holeLeft=hole[0];holeTop=hole[1];holeRight=hole[2];holeBottom=hole[3];
             return insets;
         });
         setContentView(surface);
         inputs=(android.hardware.input.InputManager)getSystemService(INPUT_SERVICE);
         semantics=new SemanticView(this);addContentView(semantics,new android.view.ViewGroup.LayoutParams(-1,-1));
+        accessibility=(android.view.accessibility.AccessibilityManager)getSystemService(ACCESSIBILITY_SERVICE);
+        accessibility.addAccessibilityStateChangeListener(accessibilityListener);nativeAccessibility(accessibility.isEnabled());
         if(android.os.Build.VERSION.SDK_INT>=33)getOnBackInvokedDispatcher().registerOnBackInvokedCallback(android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT,this::backRequested);
     }
     public void publishSemantics(String json){runOnUiThread(()->{if(semantics!=null)semantics.publish(json);});}
@@ -309,6 +329,8 @@ public final class PlayerActivity extends Activity {
         // The volume keys step the media volume with pocket-ui's level bar over the game, as on Linux; Android's panel stays
         // away. Held, they repeat as Android repeats them. Should the game not answer (no levels), Android's own handling.
         if(key==VolumeCombo.START||key==VolumeCombo.MODE)volumeCombo.key(key,event.getAction()==KeyEvent.ACTION_DOWN);
+        // A TV's volume is the TV's or the sound bar's (HDMI-CEC), as on the shelf (docs/ANDROID-TV.md).
+        if((key==KeyEvent.KEYCODE_VOLUME_UP||key==KeyEvent.KEYCODE_VOLUME_DOWN)&&Tv.isTelevision(this))return super.dispatchKeyEvent(event);
         if(key==KeyEvent.KEYCODE_VOLUME_UP||key==KeyEvent.KEYCODE_VOLUME_DOWN){
             // START or HOME held: the brightness, as Linux's START + Vol and HOME + Vol, whatever the media volume allows.
             if(ready&&volumeCombo.brightness()){

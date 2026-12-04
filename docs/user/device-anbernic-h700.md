@@ -17,7 +17,7 @@ The Anbernic handhelds with the H700 chip: **RG35XX** (Plus, SP, H, Pro, 2024), 
   DDR3 memory.
 - **Models:** screen size, Wi-Fi, sticks, lid and lights of every model are in the table on
   [Anbernic H700 handhelds](other-handhelds.md#anbernic-h700-handhelds-experimental). All of them have 1 GB RAM, no
-  touchscreen and no fan, so the fan rows read "No fan".
+  touchscreen and no fan, so the fan rows are hidden (Performance in Settings, Speed & rumble in Options).
 - **RG28XX and RG35XX 2024 have no Wi-Fi:** on a 16 GB card or larger the first boot makes a **GAMES** drive that your
   computer opens like a USB stick ([The GAMES drive](games-drive.md)). Updates come as one zip on the card
   ([No Wi-Fi? Update from the card](updates.md#no-wi-fi-update-from-the-card)), box art from a computer

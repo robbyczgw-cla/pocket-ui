@@ -31,6 +31,9 @@ pub enum Row {
     Health,
 }
 
+/// Android's handheld view's list ([`Page::rows`]).
+pub const ANDROID_ROWS: [Row; 1] = [Row::Hidden];
+
 /// The main list, in order.
 pub const ROWS: [Row; 13] = [
     Row::Free,
@@ -47,6 +50,21 @@ pub const ROWS: [Row; 13] = [
     Row::Hidden,
     Row::Health,
 ];
+
+/// A hidden game's value in the Hidden games list: its system, and whether its file is gone. Android's games are not on a
+/// card of ours (`device::android_profile`).
+pub fn hidden_value(system: &str, there: bool, android: bool) -> String {
+    match (there, android) {
+        (true, _) => system.to_string(),
+        (false, true) => format!("{system} · file not found"),
+        (false, false) => format!("{system} · not on the SD card"),
+    }
+}
+
+/// What Hide from the shelf and Show again say when the hidden flag could not be written. Android's storage is the device's.
+pub fn save_failed(android: bool) -> &'static str {
+    if android { "Could not save: is this device full?" } else { "Could not save: is the SD card full?" }
+}
 
 /// Which list the page shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -149,7 +167,10 @@ impl StoragePage {
 
     /// The rows of the main list.
     pub fn rows(&self) -> &'static [Row] {
-        &ROWS
+        // Android's handheld view: Android owns the storage and its clean-ups; the page keeps what only pocket-ui knows, the
+        // games hidden from the shelf (Hide from the shelf on a card says "Storage brings it back"; until 0.8.3 a hidden game
+        // could never come back there).
+        if crate::device::android_profile() { &ANDROID_ROWS } else { &ROWS }
     }
 
     pub fn row(&self) -> Row {
@@ -364,6 +385,11 @@ impl StoragePage {
         if row == Row::Health {
             return health_details(self.health);
         }
+        // Known without counting, as its value: no "Scanning SD card usage" over it (Android's only row).
+        if row == Row::Hidden {
+            let line = if self.hidden.is_empty() { "No hidden games. Press X on any game, then choose Hide from the shelf." } else { "Games hidden from your shelf. Press A to view and unhide them." };
+            return ("Hidden games".into(), vec![line.into()], false);
+        }
         let Some(u) = &self.usage else {
             return ("Counting…".into(), vec!["Scanning SD card usage. Takes a few seconds.".into()], false);
         };
@@ -456,9 +482,7 @@ impl StoragePage {
                 }
             }
             Row::Kind(Kind::Other) => lines.push("BIOS files, music, PortMaster data and other files on the card.".into()),
-            Row::Hidden if self.hidden.is_empty() => lines.push("No hidden games. Press X on any game, then choose Hide from the shelf.".into()),
-            Row::Hidden => lines.push("Games hidden from your shelf. Press A to view and unhide them.".into()),
-            Row::Health => unreachable!("answered above"),
+            Row::Hidden | Row::Health => unreachable!("answered above"),
         }
         (label, lines, warn)
     }
@@ -784,6 +808,55 @@ mod tests {
             assert!(head.contains(&format!("3{sep}1 GB")), "{lang:?} confirm: {head}");
             p.event(Event::Cleaned(Cleanup::OldStates(6), Ok(3_100_000_000)));
             assert_eq!(p.message.as_ref().map(|m| m.0.as_str()), Some(format!("3{sep}1 GB freed.").as_str()));
+        }
+    }
+}
+
+#[cfg(test)]
+mod android_storage_tests {
+    /// Android's handheld view offers Hide from the shelf on a game's card ("Storage brings it back"), but hid the Storage
+    /// page until 0.8.3: a hidden game could never come back there. The page is shown with Hidden games, and only that.
+    #[test]
+    fn android_s_handheld_view_can_bring_hidden_games_back() {
+        assert!(!crate::device::ANDROID_HIDES.contains(&"storage"), "Settings › System › Storage is shown on Android");
+        assert_eq!(super::ANDROID_ROWS, [super::Row::Hidden]);
+        let src = include_str!("storage_page.rs");
+        assert!(src.contains("if crate::device::android_profile() { &ANDROID_ROWS } else { &ROWS }"));
+    }
+
+    /// Nothing on Android's Storage page names an SD card (Sol review 03.12.2026): Hidden games, its only row, said "Counting…
+    /// Scanning SD card usage" until a walk of the storage ended, a hidden game whose file is gone said "not on the SD card", and
+    /// the low-space notice named the SD card and sent you to a Storage page that has no sizes. The tests only looked at the
+    /// Settings row lines, never at the page's own lines or the notice.
+    #[test]
+    fn android_s_storage_texts_name_no_sd_card() {
+        use super::{hidden_value, Row, StoragePage};
+        let roots = crate::storage::Roots { roms: "/r".into(), data: "/d".into(), backups: "/b".into(), history: "/h".into() };
+        for hidden in [Vec::new(), vec![super::HiddenGame { name: "Demo".into(), system: "GBA".into(), path: "/r/gba/Demo.gba".into(), there: true }]] {
+            let mut p = StoragePage::new(roots.clone(), Vec::new(), hidden, crate::storage::now());
+            p.sel = super::ROWS.iter().position(|r| *r == Row::Hidden).unwrap();
+            assert!(p.usage.is_none(), "nothing counted yet");
+            let (head, lines, warn) = p.details();
+            assert_eq!(head, "Hidden games", "known without counting");
+            assert!(!warn && lines.len() == 1 && !lines[0].contains("SD card"), "{lines:?}");
+        }
+        assert_eq!(hidden_value("GBA", true, true), "GBA");
+        assert_eq!(hidden_value("GBA", false, true), "GBA · file not found");
+        assert_eq!(hidden_value("GBA", false, false), "GBA · not on the SD card", "Linux keeps its card");
+        let notice = crate::storage::low_notice(812_000_000, true);
+        assert!(!notice.contains("SD card") && !notice.contains("System › Storage") && notice.contains("812 MB"), "{notice}");
+        assert_eq!(super::save_failed(false), "Could not save: is the SD card full?", "Linux keeps its card");
+        let app = include_str!("app_storage.rs");
+        assert!(!app.contains("is the SD card full?") && app.contains("storage_page::save_failed(pocket_ui::device::android_profile())"));
+        assert!(app.contains("storage_page::hidden_value(&g.system, g.there, pocket_ui::device::android_profile())"), "the list asks for Android's line");
+        for line in [notice, hidden_value("GBA", false, true), super::save_failed(true).to_string()] {
+            for lang in crate::i18n::Lang::ALL.into_iter().filter(|l| l.complete()) {
+                let shown = crate::i18n::tr_in(lang, &line);
+                assert!(lang == crate::i18n::Lang::En || shown != line, "{lang:?} has no translation of {line:?}");
+                for word in ["SD", "Pocket", "Wi-Fi"] {
+                    assert!(!shown.contains(word), "{lang:?}: {shown:?} names {word}");
+                }
+            }
         }
     }
 }

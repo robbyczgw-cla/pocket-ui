@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The ledge the case stands on (Continue widget): a lit top edge over the wood, visible on a dim screen (Neon 03.12.). -->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item><shape android:shape="rectangle"><solid android:color="#463426" /><corners android:radius="1.5dp" /></shape></item>
+    <item android:bottom="3dp"><shape android:shape="rectangle"><solid android:color="#684F3C" /><corners android:radius="1.5dp" /></shape></item>
+</layer-list>

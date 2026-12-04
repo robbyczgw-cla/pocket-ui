@@ -24,8 +24,11 @@ use super::{stripe, system_short, App, Item, Screen, host_bin};
 pub(crate) struct OpenConsole {
     pub page: Page,
     pub system: usize,
-    /// The pages a link of Credits & links was followed from, newest last: B goes back to them.
-    pub back: Vec<(Page, usize)>,
+    /// The pages a link of Credits & links was followed from, newest last: B goes back to them, and to the game's card that
+    /// lay over one of them when its More › Console opened the next page (Sol's recheck 03.12.2026).
+    pub back: Vec<(Page, usize, Option<super::app_card::OpenCard>)>,
+    /// The game's card the page was opened from (X More › Console): the last B puts it back.
+    pub card: Option<super::app_card::OpenCard>,
 }
 
 /// How many console pages B can go back through.
@@ -34,7 +37,7 @@ const BACK_MAX: usize = 8;
 /// `--snapshot` draws the pages as on the device, where pocket-core is installed.
 pub(crate) static ASSUME_POCKET_CORE: AtomicBool = AtomicBool::new(false);
 
-fn pocket_core_installed() -> bool {
+pub(crate) fn pocket_core_installed() -> bool {
     ASSUME_POCKET_CORE.load(Ordering::Relaxed) || Path::new(host_bin()).exists()
 }
 
@@ -56,8 +59,36 @@ impl App {
 
     fn open_console(&mut self, s: usize) {
         if let Some(page) = self.console_page(s) {
-            self.console = Some(OpenConsole { page, system: s, back: Vec::new() });
+            self.console = Some(OpenConsole { page, system: s, back: Vec::new(), card: None });
         }
+    }
+
+    /// X More › Console on a game's card: its console page over the card, which comes back with the page's last B. The way to
+    /// a console (and its START Runs on) in the Cabinet, which has no console to select (Alex 02.12.2026).
+    pub(crate) fn open_console_from_card(&mut self) {
+        let Some(system) = self.card.as_ref().map(|o| o.system.clone()) else { return };
+        let Some(s) = self.systems.iter().position(|sys| pocket_ui::region_pairs::same_shelf(&sys.name, &system)) else {
+            pocket_ui::ui_sound::refuse();
+            return;
+        };
+        let Some(page) = self.console_page(s) else {
+            pocket_ui::ui_sound::refuse();
+            return;
+        };
+        let card = self.card.take();
+        // A card followed from Credits & links lies over a console page: the new page goes onto that page's way back
+        // (B returns to it, then to the card it was opened from), as a followed link does (Sol 02.12.2026).
+        if let Some(mut open) = self.console.take() {
+            let from = std::mem::replace(&mut open.page, page);
+            open.back.push((from, open.system, card));
+            if open.back.len() > BACK_MAX {
+                open.back.remove(0);
+            }
+            open.system = s;
+            self.console = Some(open);
+            return;
+        }
+        self.console = Some(OpenConsole { page, system: s, back: Vec::new(), card });
     }
 
     /// The console page of a system of the library, with what this Pocket knows about it.
@@ -71,7 +102,7 @@ impl App {
             played_secs: self.system_played_secs(s),
             last: self.system_last_played(s).map(|(name, at, _)| (name, at)),
             runs_on: self.system_runs_on(s),
-            bios: consoles::bios_status(&sys.name, &pocket_ui::hostsys::bios_dir()),
+            bios: consoles::bios_status(&sys.name, &pocket_ui::hostsys::bios_dirs()),
             achievements: self.console_achievements(s),
             colour: (!pocket_ui::system_art::colours_of(&sys.name).is_empty()).then(|| pocket_ui::system_art::colour_name(&sys.name)),
         };
@@ -213,7 +244,7 @@ impl App {
                 let Some(page) = self.console_page(s) else { return };
                 let Some(mut open) = self.console.take() else { return };
                 let from = std::mem::replace(&mut open.page, page);
-                open.back.push((from, open.system));
+                open.back.push((from, open.system, None));
                 if open.back.len() > BACK_MAX {
                     open.back.remove(0);
                 }
@@ -281,11 +312,22 @@ impl App {
             Out::None => {}
             // Back to the console a link was followed from (its Credits & links as they were), or to Home.
             Out::Back => match open.back.pop() {
-                Some((page, system)) => {
+                Some((page, system, card)) => {
                     open.page = page;
                     open.system = system;
+                    // The card whose More › Console opened the page B left: over the page it came from again.
+                    if card.is_some() {
+                        self.card = card;
+                    }
                 }
-                None => self.console = None,
+                // Opened from a game's card: back to it.
+                None => {
+                    let card = open.card.take();
+                    self.console = None;
+                    if card.is_some() {
+                        self.card = card;
+                    }
+                }
             },
             Out::Emulator => {
                 let s = open.system;

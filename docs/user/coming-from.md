@@ -158,7 +158,7 @@ the games themselves write next to themselves, the same files your previous syst
 **Going back:** switch off, put your old card back in the first slot. Your old system starts as before, with your games and the
 in-game progress you made in pocket-ui.
 
-**The R36S's own card:** since 0.7.0 there is a pocket-ui card for genuine R36S handhelds, as a beta, tested on an original R36S. It goes in TF1 and plays from your original card in TF2. Steps and download: [pocketui.xyz/install#r36s](https://pocketui.xyz/install#r36s).
+**The R36S's own card:** since 0.7.0 there is a pocket-ui card for genuine R36S handhelds, as a beta, tested on an original R36S. It goes in TF1 and plays from your original card in TF2. Steps and download: [pocketui.xyz/install#r36s](https://pocketui.xyz/install.html#r36s).
 
 ### Which one is for you?
 
@@ -174,7 +174,7 @@ On an R36S, R36XX or similar 640×480 handheld, you can run pocket-ui in two way
 | **Going back** | Power off and put your old card back in TF1. | Choose **Back to EmulationStation** anytime, or delete the port folder from `ports`. |
 | **Boards & clones** | Beta for genuine R36S units; the R36XX uses the same card. Other clones aren't covered. Newer screens need a panel file, picked automatically from your original card in TF2 or copied by hand from the [panel table](other-handhelds.md#r36s-beta). | dArkOS handles its own hardware: runs on 640×480 R36S, R36XX, R36H and clones already running dArkOS (720×720 Plus, Max and Ultra models aren't supported). |
 
-Want the full pocket-ui? Use [the card](https://pocketui.xyz/install#r36s). Want to keep your dArkOS setup and just try it? Use [the beta from Ports](https://pocketui.xyz/install#darkos).
+Want the full pocket-ui? Use [the card](https://pocketui.xyz/install.html#r36s). Want to keep your dArkOS setup and just try it? Use [the beta from Ports](https://pocketui.xyz/install.html#darkos).
 
 ## Coming from Android
 

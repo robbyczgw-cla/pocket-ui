@@ -40,7 +40,12 @@ BATTERY=${BRICK_BATTERY:-/sys/class/power_supply/axp2202-battery}
 SHOW_FOR=${BRICK_SHOW_FOR:-600}      # seconds a failure picture stays before the Brick switches itself off
 FAST_END=${BRICK_FAST_END:-20}       # a pocket-ui that ends within this many seconds counts as "did not start"
 MAX_FAST=${BRICK_MAX_FAST:-3}
-STABLE_SECS=${BRICK_STABLE_SECS:-120} # a run this long makes its version the card's known good one (ROCKNIX's launcher: known-good)
+STABLE_SECS=${BRICK_STABLE_SECS:-120} # a run this long, with a picture, makes its version the card's known good one (ROCKNIX's launcher: known-good)
+# The black screen guard (as ROCKNIX's run-pocket-ui.sh): a pocket-ui with no picture this long after its start is ended and
+# counts as a crash. Very generous, so that it only catches a real hang: a Brick without a cache scans the library and the
+# save evidence before its first picture (the cache is written only after it), on a slow card with a big library minutes.
+FIRST_FRAME_SECS=${BRICK_FIRST_FRAME_SECS:-300}
+STOP_SECS=${BRICK_STOP_SECS:-3}      # TERM, then this long before KILL (the bridge, a pocket-ui with a black screen)
 CRASH_RESET_SECS=${POCKETUI_CRASH_RESET_SECS:-600} # separate from the known-good timer
 LOG=$D/logs/boot.log
 STATE=$D/storage/.config/pocket-ui
@@ -53,8 +58,11 @@ say() { echo "$(date '+%H:%M:%S' 2>/dev/null) $*" >>"$LOG" 2>/dev/null; }
 # screen. The "starting" picture is only ever pocket-fb's: there is nothing to say about a start that has no bridge.
 # pocket-fb shows a picture top left without scaling, so every message has a size per screen: <name>.png is 1024x768 (Brick),
 # <name>-wide.png is 1280x720 (Smart Pro); the wide one is only used where it is on the card.
+# The Brick Pro has its own start picture (its name under the logo), <name>-brickpro.png, where it is on the card.
 msgfile() { # name extension
-  if [ "$BOARD" = smartpro ] && [ -r "$P/msg/$1-wide.$2" ]; then echo "$P/msg/$1-wide.$2"; else echo "$P/msg/$1.$2"; fi
+  if [ "$BOARD" = smartpro ] && [ -r "$P/msg/$1-wide.$2" ]; then echo "$P/msg/$1-wide.$2"
+  elif [ "$BOARD" = brickpro ] && [ -r "$P/msg/$1-brickpro.$2" ]; then echo "$P/msg/$1-brickpro.$2"
+  else echo "$P/msg/$1.$2"; fi
 }
 show() { # name seconds
   name=$1; secs=${2:-0}
@@ -132,11 +140,53 @@ STILL_GL=; GL_TRUST=
 if [ "$BOARD" = smartpro ] && [ "${POCKET_BRICK_GL:-1}" != 0 ] && [ ! -e "$D/gl-off" ]; then STILL_GL="--gl --gl-window ${POCKET_GL_WINDOW:-null}"; GL_TRUST=--gl-trust; fi
 # pocket-fb itself in the background, not `show` in a subshell: `$!` must be the picture's own PID, or the kills below end only
 # the subshell and the picture's pocket-fb holds the screen beside the real bridge for SHOW_FOR seconds (seen 08.11.).
-STARTING=
-if [ -x "$P/bin/pocket-fb" ] && [ -r "$(msgfile starting png)" ]; then
+#
+# The start picture is pocket-ui's boot picture with the handheld's name (msg/starting*.png, docs/BOOT-SPLASH.md "On the TrimUI
+# card"). On TrimUI's own firmware it comes up earlier still: that firmware runs the card's System/starts/*.sh before its own services,
+# and our pocket-ui-splash.sh there runs this file with "picture", which only puts the picture up and ends (its pocket-fb's PID in
+# $RUN/starting.pid). The real start then takes that picture over instead of starting a second one: no blink between the two.
+STARTING=; STARTING_ADOPTED=
+EARLY_PID=$RUN/starting.pid
+if [ "$ENTRY" = picture ]; then
+  mkdir -p "$RUN" 2>/dev/null
+  if [ -x "$P/bin/pocket-fb" ] && [ -r "$(msgfile starting png)" ]; then
+    LD_LIBRARY_PATH="$P/lib:$FW/lib" "$P/bin/pocket-fb" --picture "$(msgfile starting png)" --hold "${BRICK_EARLY_HOLD:-$SHOW_FOR}" --fb "$FB" ${BRICK_FB_MODE:+--mode "$BRICK_FB_MODE"} $STILL_GL >>"$LOG" 2>&1 &
+    echo $! >"$EARLY_PID"
+    say "early start picture up (pocket-fb $!), for the start to take over"
+  fi
+  exit 0
+fi
+early=$(cat "$EARLY_PID" 2>/dev/null)
+rm -f "$EARLY_PID"
+# Only that very picture (its program is pocket-fb, still running): a PID can be another program's by now.
+if [ -n "$early" ] && kill -0 "$early" 2>/dev/null && [ "$(cat "/proc/$early/comm" 2>/dev/null)" = pocket-fb ]; then
+  STARTING=$early; STARTING_ADOPTED=1
+  say "took over the early start picture (pocket-fb $early)"
+elif [ -x "$P/bin/pocket-fb" ] && [ -r "$(msgfile starting png)" ]; then
   LD_LIBRARY_PATH="$P/lib:$FW/lib" "$P/bin/pocket-fb" --picture "$(msgfile starting png)" --hold "$SHOW_FOR" --fb "$FB" ${BRICK_FB_MODE:+--mode "$BRICK_FB_MODE"} $STILL_GL >>"$LOG" 2>&1 &
   STARTING=$!
 fi
+# Ends the start picture and waits until it is gone (it puts the screen back as it was). The early one is not this shell's child:
+# it is signalled only while its PID is still a pocket-fb (it holds as long as this script's own picture, SHOW_FOR, so it does
+# not end by itself during the start), and polled until gone; after five seconds it is killed outright, so the bridge never
+# starts beside it (the bridge takes the screen and its page anyway).
+is_picture() { [ "$(cat "/proc/$1/comm" 2>/dev/null)" = pocket-fb ]; }
+stop_starting() {
+  [ -n "$STARTING" ] || return 0
+  if [ -n "$STARTING_ADOPTED" ]; then
+    is_picture "$STARTING" && kill "$STARTING" 2>/dev/null
+    n=0; while is_picture "$STARTING" && [ $n -lt 100 ]; do sleep 0.05; n=$((n + 1)); done
+    if is_picture "$STARTING"; then
+      say "the early start picture did not end: killed"
+      kill -KILL "$STARTING" 2>/dev/null
+      n=0; while is_picture "$STARTING" && [ $n -lt 20 ]; do sleep 0.05; n=$((n + 1)); done
+    fi
+  else
+    kill "$STARTING" 2>/dev/null
+    wait "$STARTING" 2>/dev/null
+  fi
+  STARTING=; STARTING_ADOPTED=
+}
 # A card copied over one of the older layout (before app/, up to brick-7f95a8fd) keeps that layout's program files beside app/: never
 # used, and pocket-ui/VERSION would name the old version. Only those go; storage/, logs/, authorized_keys and Roms stay.
 if [ -f "$D/bin/pocket-ui" ] && [ -f "$P/bin/pocket-ui" ]; then
@@ -152,7 +202,7 @@ done
 for c in gambatte mgba nestopia snes9x pcsx_rearmed gpsp fceumm picodrive beetle_ngp beetle_wswan beetle_pce_fast handy stella prosystem fbneo mupen64plus_next ppsspp flycast gearsystem beetle_supergrafx pokemini beetle_vb fake08 tic80 melondsds dsperate dosbox_pure scummvm yabause; do [ -e "$P/cores/${c}_libretro.so" ] || missing="$missing cores/${c}_libretro.so"; done
 if [ -n "$missing" ]; then
   say "missing:$missing"
-  kill "$STARTING" 2>/dev/null; wait "$STARTING" 2>/dev/null
+  stop_starting
   give_up missing
 fi
 
@@ -161,7 +211,7 @@ fi
 if out=$(LD_LIBRARY_PATH="$P/lib:$FW/lib" "$P/bin/pocket-ui" --version 2>&1) || :; case "$out" in *GLIBC*) true ;; *) false ;; esac; then
   say "the firmware's C library is too old for pocket-ui ($out)"
   echo "This handheld's firmware is too old for pocket-ui: update TrimUI's firmware to 1.0.4 or later (1.1.1 or later on a Smart Pro), then start again. ($out)" >"$D/logs/FIRMWARE-TOO-OLD.txt"
-  kill "$STARTING" 2>/dev/null; wait "$STARTING" 2>/dev/null
+  stop_starting
   give_up missing
 fi
 rm -f "$D/logs/FIRMWARE-TOO-OLD.txt" 2>/dev/null
@@ -169,7 +219,7 @@ rm -f "$D/logs/FIRMWARE-TOO-OLD.txt" 2>/dev/null
 # A chip this card is not made for: a note on the screen, nothing written to its hardware.
 if [ -n "$UNSUPPORTED" ]; then
   say "this is $UNSUPPORTED: pocket-ui does not run here yet, stopping before the hardware"
-  kill "$STARTING" 2>/dev/null; wait "$STARTING" 2>/dev/null
+  stop_starting
   if [ -x "$P/bin/pocket-fb" ] && LD_LIBRARY_PATH="$P/lib:$FW/lib" "$P/bin/pocket-fb" --message "pocket-ui does not run on|this handheld yet.|Take the card out to get|back to TrimUI's menu.||pocket-ui laeuft auf diesem|Geraet noch nicht.|Karte herausnehmen, dann|startet TrimUI's Menue." --hold "$SHOW_FOR" --fb "$FB" >>"$LOG" 2>&1; then :; else show missing "$SHOW_FOR"; fi
   say "showed the unsupported note for $SHOW_FOR s, powering off"
   sync
@@ -213,12 +263,20 @@ fi
 # does, and every interrupt is on CPU 0: a burst (Wi-Fi joining, the Wi-Fi chip starting again after a sleep) held off the sound
 # card's past its 21 ms buffer, an xrun each time (08.11.). Only critical messages go there now; dmesg and pstore keep them all.
 [ ! -w "${BRICK_PRINTK:-/proc/sys/kernel/printk}" ] || echo 3 >"${BRICK_PRINTK:-/proc/sys/kernel/printk}"
-echo 0 >/sys/class/led_anim/effect_enable 2>/dev/null
-# The Smart Pro's rings: nobody has mapped them for us, so they stay dark (one brightness for all of them there).
-[ "$BOARD" = brick ] || echo 0 >/sys/class/led_anim/max_scale 2>/dev/null
-# The driver's raw picture glows on past the effects (03.11.): black from the start, pocket-ui puts the choice on.
-echo 0 >/sys/class/led_anim/anim_frames_enable 2>/dev/null
-[ "$BOARD" = brick ] && [ -e /sys/class/led_anim/frame_hex ] && printf '%s' '000000 000000 000000 000000 000000 000000 000000 000000 000000 000000 000000 000000 000000 000000 000000 000000 000000 000000 000000 000000 000000 000000 000000 ' >/sys/class/led_anim/frame_hex 2>/dev/null
+LA=${BRICK_LED_ANIM:-/sys/class/led_anim}
+[ ! -e "$LA/effect_enable" ] || echo 0 >"$LA/effect_enable" 2>/dev/null
+# The Pro boards start dark: every zone's effect off and every brightness file 0 (the firmware's start glow, white rings and green F
+# keys, stays on otherwise). The Smart Pro's rings: nobody has mapped them for us, so they stay dark (one brightness for all of them
+# there). The Brick Pro has a brightness file per group (max_scale_lr the stick rings, _f1f2, _rear the shoulders; Reddit 03.12.2026:
+# only max_scale was written, its rings and F keys stayed lit); pocket-ui puts its Lights choice on. A file a board lacks is skipped.
+if [ "$BOARD" != brick ]; then
+  for z in l r lr m f1 f2 rear; do [ ! -e "$LA/effect_$z" ] || echo 0 >"$LA/effect_$z" 2>/dev/null; done
+  for z in max_scale max_scale_lr max_scale_f1f2 max_scale_rear; do [ ! -e "$LA/$z" ] || echo 0 >"$LA/$z" 2>/dev/null; done
+fi
+# The driver's raw picture glows on past the effects (03.11.): black from the start, pocket-ui puts the choice on. The 23 LEDs
+# are the Brick's; another board's raw picture is left alone (its LED count is unknown, docs/TRIMUI-BRICK-PRO.md).
+[ ! -e "$LA/anim_frames_enable" ] || echo 0 >"$LA/anim_frames_enable" 2>/dev/null
+[ "$BOARD" = brick ] && [ -e "$LA/frame_hex" ] && printf '%s' '000000 000000 000000 000000 000000 000000 000000 000000 000000 000000 000000 000000 000000 000000 000000 000000 000000 000000 000000 000000 000000 000000 000000 ' >"$LA/frame_hex" 2>/dev/null
 # Wi-Fi: on, unless pocket-ui's own switch put it off (the stand-in wifictl keeps that in $STATE/wifi-off). Not waited for.
 [ -e "$STATE/wifi-off" ] || [ ! -x "$P/hwroot/usr/bin/wifictl" ] || { BRICK_STATE=$STATE "$P/hwroot/usr/bin/wifictl" enable >>"$LOG" 2>&1 & }
 
@@ -239,7 +297,7 @@ if [ -d "$P/bios-data" ] && [ "$(cat "$CARD/Roms/bios/.pocket-ui-data" 2>/dev/nu
     say "BIOS-folder data of $(cat "$P/RELEASE" 2>/dev/null) checked in Roms/bios"
   else
     say "BIOS-folder data could not be prepared"
-    kill "$STARTING" 2>/dev/null; wait "$STARTING" 2>/dev/null
+    stop_starting
     give_up missing
   fi
 fi
@@ -412,7 +470,7 @@ if [ "${POCKET_BRICK_GL:-1}" = 0 ] || [ -e "$D/gl-off" ]; then say "GL: off by c
 elif [ ! -x "$P/bin/brick-egl" ]; then say "GL: no bin/brick-egl: CPU copy"
 else
   # Our pictures hold the GPU on the Smart Pro: the starting picture goes before the probe asks for it.
-  if [ -n "$STILL_GL" ] && [ -n "$STARTING" ]; then kill "$STARTING" 2>/dev/null; wait "$STARTING" 2>/dev/null; STARTING=; fi
+  if [ -n "$STILL_GL" ] && [ -n "$STARTING" ]; then stop_starting; fi
   "$P/bin/brick-egl" --probe --window "${POCKET_GL_WINDOW:-null}" >>"$LOG" 2>&1 &
   gp=$!
   ( sleep "${BRICK_GL_PROBE_SECONDS:-10}"; kill -KILL "$gp" 2>/dev/null ) >/dev/null 2>&1 &
@@ -423,10 +481,72 @@ else
   else say "GL: the probe failed (exit $gc): CPU copy"; fi
 fi
 
+# Each run's own files (run_ui): pocket-ui notes its first picture in the frame file (POCKETUI_FRAME_FILE,
+# `rescue::note_first_frame`, also in safe mode); the watcher reads its process id from the pid file and leaves the black
+# file when it ended a black screen. Named by this launcher and run, so no watcher ever reads another run's.
+# No TERM trap for the watcher: a trap would hold a TERM to the launcher until pocket-ui ends; the watcher instead ends
+# itself within a second of its launcher (watch_ui).
+RUNS=0; WATCHPID=
+# Ends the bridge: TERM, and KILL after STOP_SECS when it is still there (a bridge that ignores TERM used to keep the
+# launcher waiting for ever, Sol review #5). Bounded like the GL probe: a timer process, no `timeout` on the Brick.
+stop_bridge() {
+  kill "$FBPID" 2>/dev/null
+  ( sleep "$STOP_SECS"; kill -KILL "$FBPID" 2>/dev/null ) >/dev/null 2>&1 &
+  sk=$!
+  wait "$FBPID" 2>/dev/null
+  kill "$sk" 2>/dev/null
+}
+# Watches one run of pocket-ui (in the background; $1: the stage, $2: the launcher's process id). No picture
+# FIRST_FRAME_SECS after the start ends it (TERM, KILL after STOP_SECS) and leaves BLACK_FILE: a black screen is a crash for
+# the counter, Safe mode and the way back (Sol review #5), the first one with the GPU on its fallback to the CPU copy. A
+# normal run with a picture that lasts STABLE_SECS makes its version the card's known good one; one without never does.
+# It ends with its launcher.
+watch_ui() {
+  i=0
+  while :; do
+    sleep 1; i=$((i + 1))
+    kill -0 "$2" 2>/dev/null || return 0
+    pid=$(cat "$UI_PID_FILE" 2>/dev/null)
+    case $pid in '' | *[!0-9]*) continue ;; esac
+    kill -0 "$pid" 2>/dev/null || return 0
+    if [ ! -f "$FRAME_FILE" ]; then
+      if [ "$i" -ge "$FIRST_FRAME_SECS" ]; then
+        say "no picture $FIRST_FRAME_SECS s after the start (black screen): ending pocket-ui"
+        : >"$BLACK_FILE"
+        kill -TERM "$pid" 2>/dev/null
+        j=0; while kill -0 "$pid" 2>/dev/null && [ $j -lt $((STOP_SECS * 5)) ]; do sleep 0.2; j=$((j + 1)); done
+        kill -KILL "$pid" 2>/dev/null
+        return 0
+      fi
+    elif [ "$i" -ge "$STABLE_SECS" ]; then
+      if [ "$1" != safe ] && cp "$P/RELEASE" "$KNOWN_GOOD.new" 2>/dev/null && mv -f "$KNOWN_GOOD.new" "$KNOWN_GOOD"; then
+        say "$(cat "$P/RELEASE" 2>/dev/null) ran $STABLE_SECS s: the known good version on this card"
+      fi
+      return 0
+    fi
+  done
+}
+# One run of pocket-ui ($@: its arguments) in the foreground (a background job would start with SIGINT and SIGQUIT ignored
+# and pass that on to every game), its process id written down for the watcher. Sets rc, and black (1: the watcher ended
+# a black screen).
+run_ui() {
+  RUNS=$((RUNS + 1))
+  FRAME_FILE=$RUN/pocket-ui.$$.$RUNS.frame; UI_PID_FILE=$RUN/pocket-ui.$$.$RUNS.pid; BLACK_FILE=$RUN/pocket-ui.$$.$RUNS.black
+  rm -f "$FRAME_FILE" "$UI_PID_FILE" "$BLACK_FILE"
+  watch_ui "$stage" "$$" &
+  WATCHPID=$!
+  POCKETUI_FRAME_FILE=$FRAME_FILE sh -c 'echo $$ >"$1"; shift; exec "$@"' run-ui "$UI_PID_FILE" "$P/bin/pocket-ui" "$@" >>"$LOG" 2>&1
+  rc=$?
+  kill "$WATCHPID" 2>/dev/null; wait "$WATCHPID" 2>/dev/null; WATCHPID=
+  black=; [ -e "$BLACK_FILE" ] && black=1
+  rm -f "$FRAME_FILE" "$UI_PID_FILE" "$BLACK_FILE"
+}
+
 fast=0; crashes=0; stage=normal
 while :; do
+  black=
   # The "starting" picture goes before the bridge takes the screen (the picture's end puts the screen back as it was).
-  if [ -n "$STARTING" ]; then kill "$STARTING" 2>/dev/null; wait "$STARTING" 2>/dev/null; STARTING=; fi
+  stop_starting
   rm -f "$WL" "$IPC" "$WL.lock"
   "$P/bin/pocket-fb" --wayland "$WL" --ipc "$IPC" --fb "$FB" ${BRICK_FB_MODE:+--mode "$BRICK_FB_MODE"} $FBGL >>"$LOG" 2>&1 &
   FBPID=$!
@@ -435,26 +555,16 @@ while :; do
   done
   if [ ! -S "$WL" ] || [ ! -S "$IPC" ]; then
     say "pocket-fb did not come up (sockets missing)"
-    kill "$FBPID" 2>/dev/null; wait "$FBPID" 2>/dev/null
+    stop_bridge
     if [ -n "$FBGL" ]; then say "GL: the bridge stopped with it: CPU copy"; FBGL=; continue; fi
     rc=99; started=$(date +%s)
   else
     started=$(date +%s)
     say "pocket-ui starts"
-    if [ "$stage" = safe ]; then
-      "$P/bin/pocket-ui" --safe >>"$LOG" 2>&1
-      rc=$?
-    else
-      # STABLE_SECS into the run this version becomes the card's known good one (ended early, the timer goes with it).
-      ( trap 'kill "$t" 2>/dev/null; exit 0' TERM; sleep "$STABLE_SECS" & t=$!; wait "$t" && cp "$P/RELEASE" "$KNOWN_GOOD.new" 2>/dev/null \
-        && mv -f "$KNOWN_GOOD.new" "$KNOWN_GOOD" && say "$(cat "$P/RELEASE" 2>/dev/null) ran $STABLE_SECS s: the known good version on this card" ) &
-      GOODPID=$!
-      "$P/bin/pocket-ui" >>"$LOG" 2>&1
-      rc=$?
-      kill "$GOODPID" 2>/dev/null; wait "$GOODPID" 2>/dev/null
-    fi
+    # The black screen guard and the known-good timer watch the run (watch_ui): only a run with a picture counts.
+    if [ "$stage" = safe ]; then run_ui --safe; else run_ui; fi
     say "pocket-ui ended with $rc"
-    kill "$FBPID" 2>/dev/null; wait "$FBPID" 2>/dev/null
+    stop_bridge
   fi
   # An update was installed (pocket-ui exits 75): boot.sh starts the new program folder. Tailscale and an SSH session keep running.
   if [ "$rc" = 75 ]; then
@@ -475,6 +585,9 @@ while :; do
     fast=$((fast + 1))
     [ -n "$FBGL" ] && { say "GL: pocket-ui ended at once with the GPU on: CPU copy from now on"; FBGL=; gl_dropped=1; }
   else fast=0; fi
+  # The first black screen with the GPU on may be the GPU's (a stalled GL bridge): the CPU copy next, not a crash. A black
+  # screen on the CPU copy counts.
+  if [ -n "$black" ] && [ -n "$FBGL" ]; then say "GL: no picture with the GPU on: CPU copy from now on"; FBGL=; gl_dropped=1; fi
   # A just-installed version that ends before it confirmed itself did not start: the way back, at once (give_up ends with 76).
   # Only the GPU's own way back (CPU copy) gets one more try first.
   if pending && [ -z "$gl_dropped" ]; then

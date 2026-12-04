@@ -467,7 +467,7 @@ pub fn runner_text(emulator: &str, core: &str) -> Option<String> {
 }
 
 /// What the BIOS folder has for a system that pocket-core needs a BIOS for (hostsys); None when it needs none.
-pub fn bios_status(system: &str, bios_dir: &std::path::Path) -> Option<String> {
+pub fn bios_status(system: &str, bios_dirs: &[std::path::PathBuf]) -> Option<String> {
     let s = crate::hostsys::find(system)?;
     if s.bios.is_empty() {
         return None;
@@ -475,9 +475,10 @@ pub fn bios_status(system: &str, bios_dir: &std::path::Path) -> Option<String> {
     let parts: Vec<String> = s
         .bios
         .iter()
-        .map(|b| match b.found(bios_dir, &s.game_folders(bios_dir)) {
+        .map(|b| match b.found_in(bios_dirs, &s.game_folders_in(bios_dirs)) {
             Some(f) => format!("{f} found"),
-            None if s.default_without_bios => "None found; the standalone emulator doesn't need one".to_string(),
+            // Android's player has its own Saturn core, which needs the BIOS (`document_library::SATURN_BIOS_MISSING`): missing there.
+            None if s.plays_without_bios(crate::device::android_profile()) => "None found; the standalone emulator doesn't need one".to_string(),
             None => {
                 let (last, rest) = b.files.split_last().unwrap_or((&"", &[]));
                 let names = if rest.is_empty() {
@@ -846,13 +847,14 @@ mod tests {
     #[test]
     fn bios_status_only_for_systems_that_need_one() {
         let dir = TestDir::new("consoles-bios");
-        assert_eq!(bios_status("dreamcast", &dir), None, "Flycast's own BIOS: nothing to say");
-        assert_eq!(bios_status("nes", &dir), None);
-        let missing = bios_status("saturn", &dir).unwrap();
+        let dirs = [dir.to_path_buf()];
+        assert_eq!(bios_status("dreamcast", &dirs), None, "Flycast's own BIOS: nothing to say");
+        assert_eq!(bios_status("nes", &dirs), None);
+        let missing = bios_status("saturn", &dirs).unwrap();
         assert!(missing.contains("standalone"), "{missing}");
         std::fs::write(dir.join("sega_101.bin"), b"x").unwrap();
-        assert_eq!(bios_status("saturn", &dir).as_deref(), Some("sega_101.bin found"));
-        assert!(bios_status("segacd", &dir).unwrap().starts_with("Missing: bios_CD_U.bin"));
+        assert_eq!(bios_status("saturn", &dirs).as_deref(), Some("sega_101.bin found"));
+        assert!(bios_status("segacd", &dirs).unwrap().starts_with("Missing: bios_CD_U.bin"));
     }
 
     fn here() -> Here {

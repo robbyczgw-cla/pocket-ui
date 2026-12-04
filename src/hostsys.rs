@@ -26,6 +26,62 @@ fn bios_dir_from(value: Option<&str>) -> PathBuf {
     }
 }
 
+/// The games folders whose `bios` folders hold the BIOS (`set_games_roots`): Android's handheld view, which reads several.
+static GAMES_ROOTS: std::sync::OnceLock<fn() -> Vec<PathBuf>> = std::sync::OnceLock::new();
+
+/// Android's handheld view: the BIOS is in the `bios` folder (any case) of each games folder it reads (`ROMs` on internal
+/// storage and on each card, the folders taken on the first start), as its player takes them (`android_handheld::bios_files`).
+/// Without it the BIOS checks looked in `/storage/roms/bios`, which Android doesn't have, and said "missing" for every file.
+pub fn set_games_roots(roots: fn() -> Vec<PathBuf>) {
+    let _ = GAMES_ROOTS.set(roots);
+}
+
+/// The BIOS folders the checks look in (the Console page, Add games, Game check, a start that failed): [`bios_dir`], or on
+/// Android the `bios` folder of each games folder ([`set_games_roots`], [`bios_dirs_in`]). Read again at most every 2 s: Add
+/// games asks while it paints, and on Android a listing of shared storage costs a few milliseconds.
+pub fn bios_dirs() -> Vec<PathBuf> {
+    games_bios_dirs().unwrap_or_else(|| vec![bios_dir()])
+}
+
+/// [`games_bios_dirs`] looked at now, not from the 2 s memory: Game check, which a player starts right after copying files.
+pub fn games_bios_dirs_now() -> Option<Vec<PathBuf>> {
+    GAMES_ROOTS.get().filter(|_| !bios_moved()).map(|roots| bios_dirs_in(&roots()))
+}
+
+/// [`bios_dirs`] when the games folders say where the BIOS is ([`set_games_roots`]); None where `bios_dir` alone does.
+pub fn games_bios_dirs() -> Option<Vec<PathBuf>> {
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
+    static SEEN: Mutex<Option<(Instant, Vec<PathBuf>)>> = Mutex::new(None);
+    let roots = GAMES_ROOTS.get().filter(|_| !bios_moved())?;
+    let mut seen = SEEN.lock().unwrap_or_else(|p| p.into_inner());
+    if let Some((_, dirs)) = seen.as_ref().filter(|(at, _)| at.elapsed() < Duration::from_secs(2)) {
+        return Some(dirs.clone());
+    }
+    let dirs = bios_dirs_in(&roots());
+    *seen = Some((Instant::now(), dirs.clone()));
+    Some(dirs)
+}
+
+/// The `bios` folder of each of `roots`, in their order, whatever its case (`BIOS`, `Bios`: a card set up on a computer); the
+/// first root's `bios` while none has one yet (so a message still names where it goes), `bios_dir` without any root.
+pub fn bios_dirs_in(roots: &[PathBuf]) -> Vec<PathBuf> {
+    let found: Vec<PathBuf> = roots.iter().filter_map(|r| child_dir_ci(r, "bios")).collect();
+    if !found.is_empty() {
+        return found;
+    }
+    vec![roots.first().map_or_else(bios_dir, |r| r.join("bios"))]
+}
+
+/// The folder `name` in `dir` in any case, the exact name first.
+fn child_dir_ci(dir: &Path, name: &str) -> Option<PathBuf> {
+    let exact = dir.join(name);
+    if exact.is_dir() {
+        return Some(exact);
+    }
+    std::fs::read_dir(dir).ok()?.flatten().map(|e| e.path()).find(|p| p.is_dir() && p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.eq_ignore_ascii_case(name)))
+}
+
 /// Whether the launcher moved the BIOS folder (`POCKETUI_BIOS`): checks that otherwise look beside the
 /// games (`<roms>/bios` on a card) then look in `bios_dir()` instead.
 pub fn bios_moved() -> bool {
@@ -43,8 +99,13 @@ pub struct Bios {
 impl Bios {
     /// The first of `files` in `bios_dir`, or beside the games in one of `folders` when the core looks there too.
     pub fn found(&self, bios_dir: &Path, folders: &[PathBuf]) -> Option<&'static str> {
+        self.found_in(std::slice::from_ref(&bios_dir.to_path_buf()), folders)
+    }
+
+    /// [`found`](Self::found) in any of `bios_dirs` (Android's, one per games folder: `bios_dirs`).
+    pub fn found_in(&self, bios_dirs: &[PathBuf], folders: &[PathBuf]) -> Option<&'static str> {
         self.files.iter().copied().find(|f| {
-            bios_dir.join(f).is_file()
+            bios_dirs.iter().any(|d| d.join(f).is_file())
                 || self.beside_games
                     && Path::new(f).file_name().is_some_and(|name| folders.iter().any(|d| d.join(name).is_file()))
         })
@@ -835,29 +896,50 @@ pub fn folder_games(system: &str, shelf: &Path, roms: &Path, listed: &[std::path
 }
 
 impl HostSystem {
+    /// Whether a missing BIOS is no blocker: the default emulator plays without it (`default_without_bios`), never on Android,
+    /// whose player plays Saturn with its own core, which needs the BIOS (`document_library::SATURN_BIOS_MISSING`).
+    pub fn plays_without_bios(&self, android: bool) -> bool {
+        self.default_without_bios && !android
+    }
+
     /// A message naming the missing BIOS file(s), or None when everything required is in `bios_dir`.
     pub fn missing_bios(&self, bios_dir: &Path) -> Option<String> {
-        self.missing_bios_beside(bios_dir, &self.game_folders(bios_dir))
+        self.missing_bios_in(std::slice::from_ref(&bios_dir.to_path_buf()))
+    }
+
+    /// [`missing_bios`](Self::missing_bios) with the BIOS in any of `bios_dirs` (Android's: one per games folder, `bios_dirs`).
+    pub fn missing_bios_in(&self, bios_dirs: &[PathBuf]) -> Option<String> {
+        self.missing_bios_beside(bios_dirs, &self.game_folders_in(bios_dirs))
     }
 
     /// [`missing_bios`](Self::missing_bios) for a start of `game`: a BIOS the core finds beside the games counts in the
     /// game's own folder too.
     pub fn missing_bios_for(&self, bios_dir: &Path, game: &Path) -> Option<String> {
+        self.missing_bios_for_in(std::slice::from_ref(&bios_dir.to_path_buf()), game)
+    }
+
+    /// [`missing_bios_for`](Self::missing_bios_for) with the BIOS in any of `bios_dirs`.
+    pub fn missing_bios_for_in(&self, bios_dirs: &[PathBuf], game: &Path) -> Option<String> {
         let mut folders: Vec<PathBuf> = game.parent().map(Path::to_path_buf).into_iter().collect();
-        folders.extend(self.game_folders(bios_dir));
-        self.missing_bios_beside(bios_dir, &folders)
+        folders.extend(self.game_folders_in(bios_dirs));
+        self.missing_bios_beside(bios_dirs, &folders)
     }
 
     /// The system's game folders beside the BIOS folder (`/storage/roms/<name>`).
     pub fn game_folders(&self, bios_dir: &Path) -> Vec<PathBuf> {
-        self.names.iter().map(|n| roms_of(bios_dir).join(n)).collect()
+        self.game_folders_in(std::slice::from_ref(&bios_dir.to_path_buf()))
     }
 
-    fn missing_bios_beside(&self, bios_dir: &Path, folders: &[PathBuf]) -> Option<String> {
+    /// [`game_folders`](Self::game_folders) beside each of `bios_dirs`.
+    pub fn game_folders_in(&self, bios_dirs: &[PathBuf]) -> Vec<PathBuf> {
+        bios_dirs.iter().flat_map(|d| self.names.iter().map(move |n| roms_of(d).join(n))).collect()
+    }
+
+    fn missing_bios_beside(&self, bios_dirs: &[PathBuf], folders: &[PathBuf]) -> Option<String> {
         let missing: Vec<String> = self
             .bios
             .iter()
-            .filter(|b| b.found(bios_dir, folders).is_none())
+            .filter(|b| b.found_in(bios_dirs, folders).is_none())
             .map(|b| {
                 let (last, rest) = b.files.split_last().unwrap();
                 let names = if rest.is_empty() {
@@ -1005,6 +1087,37 @@ mod tests {
         assert!(find("megadrive").unwrap().missing_bios(&dir).is_none());
     }
 
+    /// 0.8.3, Android: the BIOS is in the `bios` folder of each games folder (internal storage's ROMs, each card's, a folder
+    /// taken on the first start), in any case; before, every check looked in `/storage/roms/bios` and said "missing".
+    #[test]
+    fn bios_counts_in_the_bios_folder_of_any_games_folder_in_any_case() {
+        let dir = TestDir::new("bios-roots");
+        let (internal, card, kept) = (dir.join("emulated/ROMs"), dir.join("1234-ABCD/roms"), dir.join("kept/Games"));
+        std::fs::create_dir_all(internal.join("BIOS")).unwrap();
+        std::fs::create_dir_all(card.join("Bios/dc")).unwrap();
+        std::fs::create_dir_all(&kept).unwrap();
+        let roots = [internal.clone(), card.clone(), kept.clone()];
+        let dirs = bios_dirs_in(&roots);
+        assert_eq!(dirs, [internal.join("BIOS"), card.join("Bios")], "each root's bios folder, whatever its case, in order");
+        // A file on the card counts, though internal storage has a BIOS folder too.
+        let saturn = find("saturn").unwrap();
+        assert!(saturn.missing_bios_in(&dirs).is_some());
+        std::fs::write(card.join("Bios/sega_101.bin"), b"x").unwrap();
+        assert!(saturn.missing_bios_in(&dirs).is_none(), "the card's Bios folder counts");
+        // Several requirements may lie in different folders: NAOMI in the card's dc/, the Disk System's on internal storage.
+        std::fs::write(card.join("Bios/dc/naomi.zip"), b"x").unwrap();
+        std::fs::write(internal.join("BIOS/disksys.rom"), b"x").unwrap();
+        assert!(find("naomi").unwrap().missing_bios_in(&dirs).is_none());
+        assert!(find("fds").unwrap().missing_bios_in(&dirs).is_none());
+        // The Console page and Add games read the same folders.
+        assert_eq!(crate::consoles::bios_status("saturn", &dirs).as_deref(), Some("sega_101.bin found"));
+        // No BIOS folder anywhere yet: the first games folder's, so a message names where it goes.
+        assert_eq!(bios_dirs_in(&[kept.clone()]), [kept.join("bios")]);
+        assert_eq!(bios_dirs_in(&[]), [super::bios_dir()]);
+        // Without Android's games folders (`set_games_roots`): the one folder of the handhelds, as before.
+        assert_eq!(bios_dirs(), [super::bios_dir()]);
+    }
+
     /// 20.11.2026: Neo Geo was NO_BIOS, so a start without neogeo.zip said "damaged, or needs a BIOS" and named no file.
     /// FBNeo also finds it beside the games: there it must not count as missing (a false alarm would block good games).
     #[test]
@@ -1069,6 +1182,8 @@ mod tests {
         assert!(!s.analog, "the Saturn pad is digital: the left stick works the D-pad");
         assert_eq!(s.save_ext, "srm");
         assert!(s.default_without_bios, "standalone YabaSanshiro boots without a BIOS (HLE)");
+        // Android's player has no YabaSanshiro: its Saturn core needs the BIOS, so a missing one is missing there (Sol 03.12.).
+        assert!(s.plays_without_bios(false) && !s.plays_without_bios(true));
     }
 
     #[test]

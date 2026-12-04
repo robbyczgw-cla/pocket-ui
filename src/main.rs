@@ -57,6 +57,8 @@ mod app_look;
 /// The start after a switch-off after sleeping says why, once (`pocket_ui::auto_off`).
 mod app_auto_off;
 mod app_battery_reset;
+/// TV mode's sheet behind a held OK (`pocket_ui::tv_mode`).
+mod app_tv;
 /// Android's "Read your games": a sheet of ours instead of Android's dialog (`app_android_files.rs`).
 mod app_android_files;
 mod app_pictures;
@@ -185,9 +187,12 @@ mod app_backup;
 mod app_gamelist;
 /// Settings > Games > Android games, and the Android shelf of Android's handheld view (`pocket_ui::android_games`).
 mod app_android_games;
+// Settings › Games › Emulators: each console's Runs on in one list (02.12.2026).
+mod app_emulators;
 /// Settings > System > Android extras: the ADB grant, Shizuku, root and the pause menu over other emulators (Android only).
 mod app_android_extras;
-/// The screenshot gallery: Settings → Games → Screenshots and the game card's "Screenshots (N)" row (`pocket_ui::gallery`).
+mod app_save_backup;
+/// The screenshot gallery: Settings → Screen & sound → Screenshots and the game card's "Screenshots (N)" row (`pocket_ui::gallery`).
 mod app_gallery;
 mod app_album;
 /// Settings > System > Storage, the low-space notice, and Hide or delete on the game card (`pocket_ui::storage`).
@@ -332,7 +337,8 @@ enum UserEvent {
     UiScreenshot(Option<&'static str>),
     /// The Brick wrote the Runs on choice to system.cfg, or why not (`app_emu_choice`).
     #[cfg(feature = "brick")]
-    EmuChoiceWritten(Result<(), String>),
+    /// The Brick's system.cfg write and the number of the Runs on page that saved (`EmuChoiceUi::opened`).
+    EmuChoiceWritten(Result<(), String>, u64),
     Pad(PadEvent),
     /// The finger on the touch screen (`pocket_ui::touch`); pocket-core reads it itself while a game runs.
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
@@ -475,6 +481,8 @@ enum UserEvent {
     /// Android extras' status, what the press before it could not do on its row (`android_extras::note_for`), the question's
     /// page and number (`android_extras::Asks`).
     AndroidExtras(String, Option<(pocket_ui::android_extras::Row, &'static str)>, (u64, u64)),
+    /// Android's answer about the save backup on its way (`savesStatus`) and the asking thread's turn (`app_save_backup`).
+    SaveBackup(String, u64),
     /// The screenshots folder was read, or a screenshot was copied to the shelf (`app_gallery.rs`).
     Gallery(app_gallery::Event),
     /// A photo of the open case's album, decoded (`app_album`).
@@ -560,6 +568,8 @@ enum Opens {
     Manual,
     /// Writes the bug-report file and shows where it went (`app_report`).
     Report,
+    /// Android only: every game's saves into one ZIP file and back, through Android's file picker (`app_save_backup`).
+    SaveBackup,
     About,
     /// A switch, not a page: menu haptics on or off.
     Haptics,
@@ -646,6 +656,8 @@ enum Opens {
     Screenshots,
     /// The apps Android lists, to put on the Android shelf or take off (`app_android_games.rs`; Android only).
     AndroidGames,
+    /// Every console's emulator, A opens its Runs on (`app_emulators.rs`).
+    Emulators,
     /// The ADB grant, Shizuku, root and the pause menu over other emulator apps (`app_android_extras.rs`; Android only).
     AndroidExtras,
     /// Screen off after, Sleep after, Switch off after sleeping, the power button (`app_sleep_power.rs`).
@@ -717,6 +729,8 @@ const SETTINGS_GROUPS: [(&str, &[SettingsRow]); 8] = [
         (Extra::CaseSounds.label(), Opens::Extra(Extra::CaseSounds), Extra::CaseSounds.blurb()),
         // 0.6: the case's photos beside its sounds (Games had nine rows with Shelf space).
         ("Photos of big moments", Opens::MomentPhotos, "Off. On, a photo when your save shows a new badge, a boss beaten or a new level, kept in the game's case."),
+        // 0.8.3: beside the photos of big moments, so Games had room for Emulators (nine rows at most).
+        (app_gallery::SETTINGS_NAME, Opens::Screenshots, "The pictures you took with HOME + A, newest first."),
     ]),
     // The buttons in one place, and what you feel and see on the controller.
     (CONTROLS_CATEGORY, &[
@@ -743,11 +757,12 @@ const SETTINGS_GROUPS: [(&str, &[SettingsRow]); 8] = [
         ("Add games", Opens::Setup(Only::Games), "Where each system's games and BIOS files go, and file sharing."),
         (EXTRAS_ROW, Opens::Setup(Only::Extras), "Box art, PortMaster games and starter pack."),
         (app_game_check::SETTINGS_NAME, Opens::GameCheck, "Will your games start? What's missing, in plain words."),
+        // 0.8.3 (Alex 02.12.2026: choosing the emulator was "extremely hidden"): every console's Runs on in one list.
+        (app_emulators::SETTINGS_NAME, Opens::Emulators, app_emulators::SETTINGS_LINE),
         ("Systems on the shelf", Opens::ShelfSystems, "Which systems are on Home. Their games stay either way."),
         // 0.5.2: beside Systems on the shelf, the other choice of what stands on the shelf (Look had nine rows).
         (app_crate::SHELF_SPACE_ROW, Opens::ShelfSpace, app_crate::SHELF_SPACE_LINE),
         (app_curator::SETTINGS_NAME, Opens::Curator, "Lens, smart shelves, Echoes, versions and play history."),
-        (app_gallery::SETTINGS_NAME, Opens::Screenshots, "The pictures you took with HOME + A, newest first."),
         (app_gamelist::SETTINGS_NAME, Opens::Gamelist, "Favourites and ratings from your EmulationStation gamelists."),
         (app_android_games::SETTINGS_NAME, Opens::AndroidGames, "Put the Android games you have on a shelf of their own, beside your consoles."),
         (app_romm::SETTINGS_NAME, Opens::Romm, "The games on your own RomM server, on the shelf. Each downloads the first time you start it."),
@@ -764,6 +779,7 @@ const SETTINGS_GROUPS: [(&str, &[SettingsRow]); 8] = [
         ("Battery", Opens::Battery, "Battery history, time left, what each game uses."),
         ("Time", Opens::Time, "Time zone, date and network time."),
         (app_storage::SETTINGS_NAME, Opens::Storage, "What takes up space on the SD card, and what can go."),
+        (app_save_backup::SETTINGS_NAME, Opens::SaveBackup, app_save_backup::SETTINGS_LINE),
         (app_backup::SETTINGS_NAME, Opens::Backup, "Save your saves, states and pocket-ui's settings to the SD card, restore them, or start afresh."),
         ("Run in background", Opens::Background, "On: Android lets pocket-ui keep working in the background, like a download with the screen off."),
         ("Kids mode", Opens::Kids, "A big, simple shelf for a child, with a PIN."),
@@ -1082,7 +1098,7 @@ fn window_start(sel: usize, visible: usize, len: usize) -> usize {
 /// See `App::settings_page_lets_home_go`.
 fn page_lets_home_go(page: Option<SettingsPage>) -> bool {
     use SettingsPage::*;
-    matches!(page, Some(List(_) | Tabs(_) | About | Battery(_) | Leds(_) | NightLight(_) | CozyExtras(_) | SleepPower | Curator))
+    matches!(page, Some(List(_) | Tabs(_) | About | Battery(_) | Leds(_) | NightLight(_) | CozyExtras(_) | SleepPower | Curator | Emulators))
 }
 
 #[derive(Clone, Copy, PartialEq, Hash, Debug)]
@@ -1132,8 +1148,12 @@ enum SettingsPage {
     Screenshots,
     /// Settings → Games → Android games (`app_android_games.rs`).
     AndroidGames,
+    /// Settings → Games → Emulators (`app_emulators.rs`), with Runs on over it while one is open.
+    Emulators,
     /// Settings → System → Android extras (`app_android_extras.rs`).
     AndroidExtras,
+    /// Settings → System → Save backup (`app_save_backup.rs`; Android only).
+    SaveBackup,
     /// Settings → System → Sleep & power; the page itself is `App::sleep_page`.
     SleepPower,
 }
@@ -1801,7 +1821,7 @@ struct App {
     /// The dialog before leaving for EmulationStation (SELECT + START held, Escape, Settings → About), over everything.
     leave: Option<pocket_ui::rescue::Dialog>,
     /// The GameCube or Wii game Dolphin's card stands before (system, name, path): "Start the game" starts it.
-    dolphin_launch: Option<(String, String, PathBuf)>,
+    setup_launch: Option<(String, String, PathBuf)>,
     /// The game (system, file) Android's photo picker is choosing a cover for (`app_cover_pick`).
     cover_pick: Option<(String, PathBuf)>,
     touch_rec: touch::Recognizer,
@@ -1834,6 +1854,10 @@ struct App {
     /// The pause menu's battery line for the game ("About 3 h 20 min left in this game"), made when it opens
     /// (`battery_games`); None without a battery reading.
     menu_battery: Option<String>,
+    /// The running game's shape as pocket-core last showed it (its game rectangle's width and height, `MainPage::shape`):
+    /// the pause menu's square window keeps it from the first frame of the next menu, before that menu's picture comes
+    /// (the rows would move when it came).
+    menu_game_shape: Option<(PathBuf, (u32, u32))>,
     /// The console page over the shelf (`app_console`).
     console: Option<app_console::OpenConsole>,
     /// Play status, notes and session counts (`library.json`).
@@ -1861,6 +1885,8 @@ struct App {
     perf: app_perf_fan::PerfFanUi,
     /// Settings > Battery's "Reset battery reading" question on RK817 devices (`app_battery_reset.rs`).
     battery_reset: app_battery_reset::Ask,
+    /// TV mode: the sheet a held OK opened, over the page (`app_tv`).
+    tv_sheet: Option<pocket_ui::tv_mode::Sheet>,
     /// Android's Handheld view without All files access: the "Read your games" sheet is up (`app_android_files`).
     android_files_ask: bool,
     /// Settings > Tools (`app_tools.rs`).
@@ -1879,8 +1905,10 @@ struct App {
     gamelist: app_gamelist::GamelistUi,
     /// The Android games of Android's handheld view: the marks, Android's list, the page (`app_android_games.rs`).
     android_games: app_android_games::AndroidGamesUi,
+    emulators: app_emulators::EmulatorsUi,
     /// Settings → System → Android extras: the last answer and the page (`app_android_extras.rs`).
     android_extras: app_android_extras::AndroidExtrasUi,
+    save_backup: app_save_backup::SaveBackupUi,
     /// The screenshot gallery (`app_gallery.rs`).
     gallery: app_gallery::GalleryUi,
     /// When the wrong-clock look is due (`app_clock`); None once it is done.
@@ -2591,7 +2619,7 @@ impl App {
             self.notice = Some(Notice::new(line));
         } else if never_started && !run.hosted() && !has_standalone_notice {
             // A system whose BIOS pocket-ui knows: the files missing are named, not guessed at (`hostsys::missing_bios`).
-            let bios = pocket_ui::hostsys::find(&run.system).and_then(|s| s.missing_bios_for(&pocket_ui::hostsys::bios_dir(), &run.path));
+            let bios = pocket_ui::hostsys::find(&run.system).and_then(|s| s.missing_bios_for_in(&pocket_ui::hostsys::bios_dirs(), &run.path));
             self.notice = Some(Notice::new(pocket_ui::fallback::not_started_notice_on(&run.system, &run.name, bios.as_deref())));
         }
         // A confirmed failed start without pocket-core moments may try the system emulator once.
@@ -2887,7 +2915,7 @@ impl App {
         });
         let stem = run.path.file_stem().and_then(|s| s.to_str()).unwrap_or_default();
         let states = if hosted {
-            Some(StateSet::pocket_core(&slots::base_for_core(&run.system, stem, &run.core)))
+            Some(StateSet::pocket_core(&slots::base_for_core_at(&run.system, &run.path, &run.core)))
         } else if standalone::active() {
             standalone::states()
         } else {
@@ -3917,6 +3945,16 @@ impl App {
         };
         // Earlier has no slots: nothing under its picture.
         let slots = slotted && filled.len() > 1 && item != MainItem::Earlier;
+        // The square's window (`pause_page::square_main`): the game's shape as pocket-core shows it (its rectangle in the
+        // screen), on every row; before this menu's picture comes, the shape it had in the last one (`menu_game_shape`).
+        let game_rect = self.menu.as_ref().and_then(|m| m.game_rect);
+        let shape = game_rect.map(|(_, _, w, h)| (w, h)).or_else(|| {
+            let path = &self.running.as_ref()?.path;
+            self.menu_game_shape.as_ref().filter(|(p, _)| p == path).map(|(_, s)| *s)
+        });
+        // pocket-core's live picture is the whole screen: the game is where it said (a save's picture is the game's alone,
+        // a Save's copy of the screen too on the square, `app_save_media`).
+        let crop = game_rect.filter(|_| live);
         // The page as painted, with the save's picture from the menu: built again after the slots, which need `self`.
         macro_rules! page {
             () => {
@@ -3932,10 +3970,12 @@ impl App {
                         note,
                         slots: slots && !live,
                         strip_h: &strip_h,
+                        crop,
                     }),
                     quitting: quit_msg,
                     note: note.clone(),
                     hints: &hints,
+                    shape,
                 }
             };
         }
@@ -4237,6 +4277,7 @@ impl App {
         if b == Button::Mode {
             if self.settings_page_lets_home_go() {
                 self.settings_page = None;
+                self.emulators_close_choice();
                 self.sys.cancel_home_tap();
             }
             return;
@@ -4303,7 +4344,9 @@ impl App {
                 Opens::Gamelist => self.open_gamelist(),
                 Opens::Screenshots => self.open_gallery(),
                 Opens::AndroidGames => self.open_android_games(),
+                Opens::Emulators => self.open_emulators(),
                 Opens::AndroidExtras => self.open_android_extras(),
+                Opens::SaveBackup => self.open_save_backup(),
                 Opens::Battery => {
                     self.battery_reset = app_battery_reset::Ask::Closed;
                     // A day of graph, or less while the history is young.
@@ -4395,7 +4438,7 @@ impl App {
                 Opens::View => {
                     pocket_ui::update_hint::flush_saves();
                     #[cfg(all(target_os = "android", feature = "handheld"))]
-                    app_android::open_mobile();
+                    app_android::open_mobile(&self.data_dir);
                     Some(SettingsPage::List(sel))
                 }
                 // Android's own question (or its Home app page, to give the role back): the row reads it when this view is back.
@@ -4537,7 +4580,9 @@ impl App {
             (Some(SettingsPage::Gamelist), b) => self.gamelist_input(b),
             (Some(SettingsPage::Screenshots), b) => self.gallery_input(b),
             (Some(SettingsPage::AndroidGames), b) => self.android_games_input(b),
+            (Some(SettingsPage::Emulators), b) => self.emulators_input(b),
             (Some(SettingsPage::AndroidExtras), b) => self.android_extras_input(b),
+            (Some(SettingsPage::SaveBackup), b) => self.save_backup_input(b),
             // B on the question only says "Later".
             (Some(SettingsPage::Updates), b) if b == CANCEL && self.updates.confirming() => {
                 self.updates.set_confirmation(false);
@@ -4667,8 +4712,14 @@ impl App {
         if self.settings_page == Some(SettingsPage::AndroidGames) {
             return self.paint_android_games(c);
         }
+        if self.settings_page == Some(SettingsPage::Emulators) {
+            return self.paint_emulators(c);
+        }
         if self.settings_page == Some(SettingsPage::AndroidExtras) {
             return self.paint_android_extras(c);
+        }
+        if self.settings_page == Some(SettingsPage::SaveBackup) {
+            return self.paint_save_backup(c);
         }
         c.clear(pal().void);
         let (pad, row, font) = (NU_PAD, pocket_ui::type_scale::row(66, 36), 36u32);
@@ -4870,7 +4921,7 @@ impl App {
                 let gap = if c.h < 768 { row / 3 } else { row };
                 self.paint_about_rows(c, top + lines.len() as i32 * row + gap, row_h, font);
             }
-            Some(SettingsPage::Starter | SettingsPage::Sync | SettingsPage::Leds(_) | SettingsPage::NightLight(_) | SettingsPage::CozyExtras(_) | SettingsPage::Buttons(_) | SettingsPage::Controllers(_) | SettingsPage::Tailscale | SettingsPage::Romm | SettingsPage::Web | SettingsPage::Pockets | SettingsPage::Bluetooth | SettingsPage::PerfFan | SettingsPage::Curator | SettingsPage::Achievements | SettingsPage::Tools | SettingsPage::TestButtons | SettingsPage::GameCheck | SettingsPage::PcStreaming | SettingsPage::Backup | SettingsPage::Storage | SettingsPage::Gamelist | SettingsPage::Screenshots | SettingsPage::AndroidGames | SettingsPage::AndroidExtras | SettingsPage::SleepPower) | None => {}
+            Some(SettingsPage::Starter | SettingsPage::Sync | SettingsPage::Leds(_) | SettingsPage::NightLight(_) | SettingsPage::CozyExtras(_) | SettingsPage::Buttons(_) | SettingsPage::Controllers(_) | SettingsPage::Tailscale | SettingsPage::Romm | SettingsPage::Web | SettingsPage::Pockets | SettingsPage::Bluetooth | SettingsPage::PerfFan | SettingsPage::Curator | SettingsPage::Achievements | SettingsPage::Tools | SettingsPage::TestButtons | SettingsPage::GameCheck | SettingsPage::PcStreaming | SettingsPage::Backup | SettingsPage::Storage | SettingsPage::Gamelist | SettingsPage::Screenshots | SettingsPage::AndroidGames | SettingsPage::AndroidExtras | SettingsPage::SaveBackup | SettingsPage::Emulators | SettingsPage::SleepPower) | None => {}
         }
     }
 
@@ -5745,7 +5796,7 @@ impl App {
     /// The logical canvas pocket-ui paints: the supported layout for the window's size; before there is one (and in `--snapshot`) the snapshot's or
     /// the device's (`device::Device::screen`; the Mini V2's 1240x1080 when unknown).
     fn screen_size(&self) -> (u32, u32) {
-        self.window.as_ref().map_or_else(snapshot_dims, |w| pocket_ui::scaled_layout::logical_size((w.inner_size().width, w.inner_size().height)))
+        self.window.as_ref().map_or_else(snapshot_dims, |w| pocket_ui::scaled_layout::logical_size(page_size(w)))
     }
 
     /// Cozy or Quick: the player's choice, else the look's own (`Animations::default_for`).
@@ -5832,8 +5883,8 @@ impl App {
         let Some(window) = self.window.clone() else { return };
         // Cozy slows every timed animation a little (`motion::COZY_SLOWER`); the look can change it.
         pocket_ui::motion::set_cozy(self.cozy());
-        let size = window.inner_size();
-        let (Some(w), Some(h)) = (NonZeroU32::new(size.width), NonZeroU32::new(size.height)) else { return };
+        let size = page_size(&window);
+        let (Some(w), Some(h)) = (NonZeroU32::new(size.0), NonZeroU32::new(size.1)) else { return };
         // Just put in front of a game: not at the old size, which would hold sway's resize (`app_menu_open`).
         if self.wait_for_full_size(w.get(), h.get()) {
             return;
@@ -5877,6 +5928,8 @@ impl App {
                 timed(2, || app.motion_after_paint(c));
                 timed(3, || {
                     app.sys.paint(c, &mut app.text, app.menu.is_none());
+                    // TV mode: held OK's sheet over everything (`app_tv`).
+                    app.paint_tv_sheet(c);
                     // The quick settings' pill is the status corner too: its minute and its thread (`app_status_corner`).
                     if app.sys.is_open() {
                         app.status_corner();
@@ -5968,7 +6021,15 @@ impl App {
         if let Some(msg) = self.sleep.overlay() {
             self.painted = Painter::PoweringOff;
             c.clear(pal().void);
-            self.centered(c, 0, 0, c.w, c.h, &msg);
+            // Wrapped: the refusal line doesn't fit one line of a small screen (`sleep::overlay_lines`).
+            let lines = pocket_ui::sleep::overlay_lines(&mut self.text, NU_FONT, &msg, c.w * 9 / 10);
+            let step = pocket_ui::type_scale::line(NU_FONT, 12);
+            let mut y = c.h / 2 - (lines.len() as i32 - 1) * step / 2 + pocket_ui::type_scale::mid(NU_FONT);
+            for l in &lines {
+                let tw = self.text.width(Face::Body, NU_FONT, l);
+                self.text.draw(c, Face::Body, NU_FONT, (c.w - tw) / 2, y, pal().text, l);
+                y += step;
+            }
             return;
         }
         // Kids Mode paints its own few screens (`app_kids`).
@@ -5983,7 +6044,15 @@ impl App {
             let msg = if run.emulator == pocket_ui::tools::EMULATOR { format!("Starting {}", run.name) } else { "Looking for your PC".to_string() };
             self.painted = Painter::AppStarting;
             c.clear(pal().void);
-            self.centered(c, 0, 0, c.w, c.h, &msg);
+            // Wrapped: the refusal line doesn't fit one line of a small screen (`sleep::overlay_lines`).
+            let lines = pocket_ui::sleep::overlay_lines(&mut self.text, NU_FONT, &msg, c.w * 9 / 10);
+            let step = pocket_ui::type_scale::line(NU_FONT, 12);
+            let mut y = c.h / 2 - (lines.len() as i32 - 1) * step / 2 + pocket_ui::type_scale::mid(NU_FONT);
+            for l in &lines {
+                let tw = self.text.width(Face::Body, NU_FONT, l);
+                self.text.draw(c, Face::Body, NU_FONT, (c.w - tw) / 2, y, pal().text, l);
+                y += step;
+            }
             return;
         }
         // The manual, also over the first-start setup.
@@ -6717,8 +6786,18 @@ fn meta_with_system(system: &str, meta: &str) -> String {
 
 /// `POCKETUI_SNAPSHOT_SIZE=<w>x<h>` for `--snapshot`; without it (or when it doesn't read as a size) the device's
 /// screen (`device::Device::screen`: 1240 x 1080 on the Mini V2 and anything unknown, `POCKETUI_DEVICE=rp5` 1920 x 1080).
+/// The size a page is painted at in `window`: the window's, or on a TV its safe area's inner part (`tv_mode::safe_size`;
+/// the Android surface puts it in the middle).
+fn page_size(window: &Window) -> (u32, u32) {
+    let size = window.inner_size();
+    pocket_ui::tv_mode::note_window(size.width, size.height);
+    pocket_ui::tv_mode::safe_size(size.width, size.height)
+}
+
 pub(crate) fn snapshot_dims() -> (u32, u32) {
+    // A TV's page is its safe area's inner part, as the live frame paints it (`page_size`).
     let panel = snapshot_panel_dims();
+    let panel = pocket_ui::tv_mode::safe_size(panel.0, panel.1);
     let logical = if std::env::var_os("POCKETUI_SNAPSHOT_NATIVE").is_some() { panel } else { pocket_ui::scaled_layout::logical_size(panel) };
     // As the live frame does it: a pixel font knows how many canvas pixels one of the screen's is (`scaled_layout::step`).
     pocket_ui::scaled_layout::set_step(logical, panel);
@@ -7323,7 +7402,7 @@ fn snapshot(app: &mut App, args: &[String]) {
         let mut buf = vec![0u32; (w * h) as usize];
         let mut c = snap_canvas(&mut buf, w, h);
         app.paint(&mut c);
-        // A card that A on the game raised (Dolphin's, `open_dolphin_card`) over everything, as the real draw puts it.
+        // A card that A on the game raised (an emulator app's setup card, `open_setup_card`) over everything, as the real draw puts it.
         app.paint_leave(&mut c);
         write_png(&buf, w, h, out);
         return;
@@ -7647,6 +7726,10 @@ fn snapshot(app: &mut App, args: &[String]) {
     let battery_range = battery_args.as_ref().map(|a| a.first().and_then(|n| n.parse().ok()).unwrap_or(pocket_ui::battery::DEFAULT_RANGE));
     // "battery…:reset", ":reset-ask", ":reset-failed": as on an RK817 device (`app_battery_reset`).
     app.battery_reset_snapshot(&state);
+    // "tv-sheet": TV mode's sheet behind a held OK, over the shelf (`app_tv`, with POCKETUI_TV=1).
+    if state.as_str() == "tv-sheet" {
+        app.tv_sheet_snapshot();
+    }
     // "android-files", or any state with ":files-ask": Android's "Read your games" (`app_android_files`).
     app.android_files_snapshot(&state);
     if state.as_str() == "android-files" {
@@ -7668,7 +7751,7 @@ fn snapshot(app: &mut App, args: &[String]) {
         app.paint_manual(&mut snap_canvas(&mut buf, w, h));
         app.manual.scroll_by(at.get(1).copied().unwrap_or(0));
     }
-    if manual_at.is_some() || app.starter_snapshot(state) || app.sync_snapshot(state) || app.leds_snapshot(state) || app.night_light_snapshot(state) || app.buttons_snapshot(state) || app.controllers_snapshot(state) || app.tailscale_snapshot(state) || app.romm_snapshot(state) || app.web_snapshot(state) || app.pocket_sync_snapshot(state) || app.bluetooth_snapshot(state) || app.perf_fan_snapshot(state) || app.sleep_power_snapshot(state) || app.report_snapshot(state) || app.port_perf_snapshot(state) || app.achievements_snapshot(state) || app.tools_snapshot(state) || app.test_buttons_snapshot(state) || app.game_check_snapshot(state) || app.pc_streaming_snapshot(state) || app.backup_snapshot(state) || app.storage_snapshot(state) || app.gamelist_snapshot(state) || app.android_games_snapshot(state) || app.android_extras_snapshot(state) {
+    if manual_at.is_some() || app.starter_snapshot(state) || app.sync_snapshot(state) || app.leds_snapshot(state) || app.night_light_snapshot(state) || app.buttons_snapshot(state) || app.controllers_snapshot(state) || app.tailscale_snapshot(state) || app.romm_snapshot(state) || app.web_snapshot(state) || app.pocket_sync_snapshot(state) || app.bluetooth_snapshot(state) || app.perf_fan_snapshot(state) || app.sleep_power_snapshot(state) || app.report_snapshot(state) || app.port_perf_snapshot(state) || app.achievements_snapshot(state) || app.tools_snapshot(state) || app.test_buttons_snapshot(state) || app.game_check_snapshot(state) || app.pc_streaming_snapshot(state) || app.backup_snapshot(state) || app.storage_snapshot(state) || app.gamelist_snapshot(state) || app.android_games_snapshot(state) || app.android_extras_snapshot(state) || app.save_backup_snapshot(state) || app.emulators_snapshot(state) {
     } else if let Some(kind) = state.strip_prefix("updates") {
         // The Updates page after "Get system" with a made-up list: "updates:note" staged with a note of what the new
         // system lacks, "updates:refused" refused because pocket-ui would break (`os_compat`).
@@ -7914,10 +7997,23 @@ fn snapshot(app: &mut App, args: &[String]) {
     // ":cartridge": cartridge mode's game, with Shelf and a Quit that powers off (`app_cartridge`).
     let cartridge = state.split(':').any(|p| p == "cartridge");
     settings.hardcore = hard;
+    // Where the game is in the picture given, as pocket-core says with its shot (`preview::Shot::game`): a pocket-core
+    // game's whole picture (a raw game frame), or POCKETUI_SNAPSHOT_GAME_RECT="x,y,w,h" (a picture of the whole screen),
+    // "none" as the other emulators (no rectangle: the square's window keeps the screen's shape).
+    let game_rect = match std::env::var("POCKETUI_SNAPSHOT_GAME_RECT").ok().as_deref() {
+        Some("none") => None,
+        // Inside the picture or none (pocket-core's is always inside its shot).
+        Some(r) => {
+            let n: Vec<u32> = r.split(',').map_while(|p| p.trim().parse().ok()).collect();
+            let inside = |f: &Image| n.len() == 4 && f.part((n[0], n[1], n[2], n[3])).is_some();
+            frame.as_ref().filter(|f| inside(f)).map(|_| (n[0], n[1], n[2], n[3]))
+        }
+        None => frame.as_ref().filter(|_| name == "menu" && menu_kind == Some("pocket-core")).map(|f| (0, 0, f.w, f.h)),
+    };
     app.menu = Some(QuickMenu {
         sel,
         frame,
-        game_rect: None,
+        game_rect,
         saved,
         states: Some(demo_states.clone()),
         slot,
@@ -8497,7 +8593,7 @@ fn spawn_game(proxy: EventLoopProxy<UserEvent>, run: &Run, env: &[(&str, String)
         }))
     } else { None };
     let hosted = run.player == Player::Hosted;
-    let moment_base = pocket_ui::slots::base_for_core(system, path.file_stem().and_then(|s| s.to_str()).unwrap_or_default(), &run.core);
+    let moment_base = pocket_ui::slots::base_for_core_at(system, path, &run.core);
     std::thread::spawn(move || {
         let ok = child.ok().and_then(|mut c| c.wait().ok()).is_some_and(|s| s.success());
         // Drain the launch evidence on the waiter thread, before publishing GameExited. A delayed/broken pipe
@@ -8883,7 +8979,7 @@ impl App {
             #[cfg(feature = "brick")]
             UserEvent::UiScreenshot(failed) => self.ui_screenshot_done(failed),
             #[cfg(feature = "brick")]
-            UserEvent::EmuChoiceWritten(result) => self.emu_choice_written(result),
+            UserEvent::EmuChoiceWritten(result, serial) => self.emu_choice_written(result, serial),
             UserEvent::TestPage(page) => {
                 if let Some(dir) = test_driver_dir() {
                     if let Some(access) = page.strip_prefix("android-files:") {
@@ -9044,6 +9140,7 @@ impl App {
             UserEvent::GamelistDeferred => self.gamelist_defer(),
             UserEvent::AndroidApps(apps, why) => self.android_apps_event(apps, why),
             UserEvent::AndroidExtras(json, note, asked) => self.android_extras_event(json, note, asked),
+            UserEvent::SaveBackup(status, turn) => self.save_backup_event(status, turn),
             UserEvent::Gallery(e) => self.gallery_event(e),
             UserEvent::AlbumPicture(file, img) => self.album_picture(file, img),
             UserEvent::Curator(e) => self.curator_event(e),
@@ -9482,6 +9579,10 @@ impl ApplicationHandler<UserEvent> for App {
     }
 
     fn user_event(&mut self, el: &ActiveEventLoop, ev: UserEvent) {
+        // TV mode: held OK's sheet takes every button while it is open (`app_tv`).
+        if self.tv_sheet.is_some() && self.tv_sheet_event(el, &ev) {
+            return;
+        }
         // Several controllers (review SOL-09): what goes on is what changed for all of them together (`merge_pad`).
         let Some(ev) = self.merge_pad(el, ev) else { return };
         // The same rule as sleep's (`pad::counts_as_input`): a resting or drifting stick is nobody using the device.
@@ -9812,7 +9913,9 @@ impl ApplicationHandler<UserEvent> for App {
         // pill over a pocket-core game. The critical level is `Sleep`'s own (save, then power off).
         if let Some(percent) = self.sleep.take_battery_warning() {
             if self.running.as_ref().is_some_and(Running::hosted) {
-                let pill = pocket_ui::osd::Data::new("Battery low", format!("{percent}%"), percent as f32 / 100.0, false);
+                // Switched on empty with the game resumed: the pill says so (the shelf's note is under the game).
+                let title = if percent <= pocket_ui::low_battery::limits().critical { "Battery empty" } else { "Battery low" };
+                let pill = pocket_ui::osd::Data::new(title, format!("{percent}%"), percent as f32 / 100.0, false);
                 control::pocket_core(&format!("osd {}", pill.to_wire()));
             }
             self.notice = Some(Notice::new(pocket_ui::low_battery::warning_text(percent)));
@@ -10071,6 +10174,7 @@ impl App {
         self.paint_in_appearance(&mut Canvas::new(&mut buf, w, h), &mut |app, c| {
             app.paint(c);
             app.sys.paint(c, &mut app.text, app.menu.is_none());
+            app.paint_tv_sheet(c);
             app.paint_leave(c);
             if app.android_files_ask { app.paint_android_files(c); }
         });
@@ -10781,7 +10885,7 @@ fn main() {
         sys,
         hits: Default::default(),
         leave: None,
-        dolphin_launch: None,
+        setup_launch: None,
         cover_pick: None,
         touch_rec: Default::default(),
         cursor: None,
@@ -10799,6 +10903,7 @@ fn main() {
         port_files: None,
         port_perf: port_perf_ui,
         menu_battery: None,
+        menu_game_shape: None,
         console: None,
         library,
         gamedb,
@@ -10813,6 +10918,7 @@ fn main() {
         pocket_sync: pocket_sync_ui,
         perf: perf_ui,
         battery_reset: Default::default(),
+        tv_sheet: None,
         android_files_ask: false,
         tools: Default::default(),
         test_buttons: Default::default(),
@@ -10822,7 +10928,9 @@ fn main() {
         storage: Default::default(),
         gamelist: Default::default(),
         android_games: Default::default(),
+        emulators: Default::default(),
         android_extras: Default::default(),
+        save_backup: Default::default(),
         gallery: Default::default(),
         clock_look: Some(Instant::now() + app_clock::FIRST_LOOK),
         update_hint,
@@ -11703,6 +11811,10 @@ mod meta_words_tests {
 /// The first start's Home app row (Android's "Your handheld"): whether pocket-ui is Android's Home app now; None where there
 /// is no such row (Linux).
 fn home_app_row() -> Option<bool> {
+    // A TV keeps Android TV's own Home screen: no "Your handheld" step (`tv_mode::TV_HIDES`).
+    if pocket_ui::tv_mode::on() {
+        return None;
+    }
     #[cfg(all(target_os = "android", feature = "handheld"))]
     return Some(crate::app_android::home_app_held());
     #[cfg(not(all(target_os = "android", feature = "handheld")))]

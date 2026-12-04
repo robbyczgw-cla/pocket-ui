@@ -818,7 +818,7 @@ fn android_save_backup_shows_every_word_whole_in_english_german_and_spanish() {
         return;
     }
     let said = [
-        save_transfer::NOT_A_BACKUP.to_string(), save_transfer::NEWER_BACKUP.into(), save_transfer::EMPTY_BACKUP.into(), save_transfer::NOTHING_YET.into(),
+        save_transfer::NOT_A_BACKUP.to_string(), save_transfer::NEWER_BACKUP.into(), save_transfer::EMPTY_BACKUP.into(), save_transfer::INCOMPLETE_BACKUP.into(), save_transfer::NOTHING_YET.into(),
         saves_page::STOPPED.into(), saves_page::FAILED_WRITE.into(), saves_page::FAILED_READ.into(), saves_page::NO_ROOM.into(),
         save_transfer::exported_sentence(1), save_transfer::exported_sentence(128),
         "1 game has its saves back.\n1 game kept the saves from this phone.".into(), "128 games have their saves back.\n37 games kept the saves from this phone.".into(),
@@ -2853,4 +2853,27 @@ fn first_start_shots() {
             std::fs::write(dir.join(format!("{name}-step{}.ppm", u.prefs.onboarding_step)), out).unwrap();
         }
     }
+}
+
+/// Walk 03.12.2026 item 4: a handheld player who switched to the Mobile view got its whole first start again (language,
+/// look). With the handheld's choices carried over (`carry_setup_to_mobile`) the first start is the games folder only, the
+/// language and look stay, and Skip there ends it.
+#[test]
+fn mobile_first_start_after_the_handheld_view_asks_only_for_the_games_folder() {
+    let handheld = pocket_ui::settings::Settings { language: Some(pocket_ui::i18n::Lang::De), theme: pocket_ui::settings::Theme::Cabinet, ..Default::default() };
+    let json = pocket_ui::android_handheld::files::carry_setup_to_mobile("", &handheld).unwrap();
+    let prefs: ui::Preferences = serde_json::from_str(&json).unwrap();
+    for pad in [true, false] {
+        let mut u = ui::Ui::new(serde_json::from_str(&json).unwrap());
+        u.controller_connected = pad;
+        u.skip_empty_steps();
+        assert_eq!(u.setup_steps(), vec![2], "pad {pad}: only the games folder");
+        assert_eq!(u.prefs.onboarding_step, 2);
+        u.press(pocket_ui::pad::Button::Start);
+        assert!(u.prefs.onboarding_done, "pad {pad}: Skip on the folder step ends the first start");
+        assert!(!u.prefs.setup_carried);
+        assert_eq!(u.prefs.chosen_language(), Some(pocket_ui::i18n::Lang::De));
+        assert_eq!(u.prefs.theme, pocket_ui::settings::Theme::Cabinet);
+    }
+    assert_eq!(prefs.chosen_language(), Some(pocket_ui::i18n::Lang::De));
 }

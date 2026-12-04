@@ -1,6 +1,6 @@
 """pixflux.py <out.png> <w> <h> <seed> "<description>" [--view side] [--outline ...]: one PixelLab v2 create-image-pixflux
 call from a text prompt alone (no input image). Logs request + usage to pixellab-log.jsonl next to out, counts credits in
-~/pocket-review/PIXELLAB-BUDGET.tsv line cases-photo. Key from ~/.config/pixellab/api-key, never printed."""
+the budget file ($PIXELLAB_BUDGET, default ~/.config/pixellab/budget.tsv) line cases-photo. Key from ~/.config/pixellab/api-key, never printed."""
 import base64, fcntl, json, os, sys, time, urllib.error, urllib.request
 a = sys.argv[1:]
 out, w, h, seed, desc = a[0], int(a[1]), int(a[2]), int(a[3]), a[4]
@@ -28,7 +28,7 @@ with open(os.path.join(os.path.dirname(os.path.abspath(out)), "pixellab-log.json
 cost = 1
 if isinstance(usage, dict):
     cost = usage.get("credits") or usage.get("generations") or 1
-with open(os.path.expanduser("~/pocket-review/PIXELLAB-BUDGET.tsv"), "r+") as f:
+with open(os.environ.get("PIXELLAB_BUDGET", os.path.expanduser("~/.config/pixellab/budget.tsv")), "r+") as f:
     fcntl.flock(f, fcntl.LOCK_EX)
     lines = f.read().splitlines()
     lines = [("\t".join(p[:2] + [str(int(p[2]) + int(cost))]) if (p := l.split("\t"))[0] == "stickers" else l) for l in lines]

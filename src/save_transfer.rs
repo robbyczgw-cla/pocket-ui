@@ -29,11 +29,15 @@ pub const FORMAT: u32 = 1;
 /// The folders a backup holds, under the app's data.
 pub const FOLDERS: [&str; 2] = ["saves", "states"];
 const MAX_FILES: usize = 20_000;
+/// Entry names a backup's listing may hold (`SaveBackup.list` stops one entry later, counting the manifest).
+const MAX_LISTED: usize = 100_000;
 const MAX_DEPTH: usize = 8;
 
 pub const NOT_A_BACKUP: &str = "This file is not a pocket-ui save backup.";
 pub const NEWER_BACKUP: &str = "This backup was made by a newer pocket-ui. Update the app first.";
 pub const EMPTY_BACKUP: &str = "This backup holds no saves.";
+/// A zip that ends before every file its list names: an export cut off on the way (Sol review 03.12.2026 #1).
+pub const INCOMPLETE_BACKUP: &str = "This backup is incomplete and was not used. Nothing was changed.";
 pub const NOTHING_YET: &str = "No saves yet. They appear here after you have played.";
 
 /// A game of the library under one of its keys (Game Boy games have a second one for the other core).
@@ -253,10 +257,20 @@ pub fn read_backup(data: &Path, manifest: Option<&str>, names: &[String], known:
     }
     let local: BTreeSet<&str> = known.iter().map(|k| k.key.as_str()).collect();
     let mut by_key: BTreeMap<String, Vec<(String, &'static str, String)>> = BTreeMap::new();
-    for name in names.iter().take(MAX_FILES) {
+    if names.len() > MAX_LISTED {
+        return Err(INCOMPLETE_BACKUP);
+    }
+    for name in names {
         if let Some((folder, key, rest)) = entry_parts(name) {
             by_key.entry(key.to_string()).or_default().push((name.clone(), folder, rest.to_string()));
         }
+    }
+    // The manifest is the zip's first entry and lists every file the export wrote: a zip that was cut off between two
+    // entries still reads as a zip, but lacks some of them. Such a backup is never used, also not partly: "use the
+    // backup's saves" would remove a game's slots here for a backup that lost them (Sol review 03.12.2026 #1).
+    let listed: BTreeSet<&str> = names.iter().map(String::as_str).collect();
+    if manifest.files.keys().any(|name| entry_parts(name).is_some() && !listed.contains(name.as_str())) {
+        return Err(INCOMPLETE_BACKUP);
     }
     if by_key.is_empty() {
         return Err(EMPTY_BACKUP);
@@ -333,6 +347,280 @@ impl Backup {
     }
 }
 
+// ---- Putting an import in place ------------------------------------------------------------------------------------
+//
+// `SaveBackup.apply` unpacks every file the plan takes into [`IMPORT_PART`] and answers "unpacked"; nothing of the
+// phone's is touched until then. [`commit_import`] then swaps the folders: first the journal ([`IMPORT_JOURNAL`], the
+// plan's folders), then each of the phone's folders that goes moves aside into [`IMPORT_OLD`] and the backup's moves in.
+// The phone's old folders are removed only when every new one is in place. A failure on the way moves everything back;
+// a kill on the way is finished at the next start ([`recover_import`]): the backup's files were all there before the
+// journal was written, so the import the player asked for completes and no game is left without saves.
+
+/// Where an import's files wait beside the saves until all of them are there.
+pub const IMPORT_PART: &str = "import.part";
+/// The phone's folders an import replaces, kept until the backup's are all in place.
+pub const IMPORT_OLD: &str = "import.old";
+/// Written when every file is unpacked and before anything of the phone's moves: from here on the import completes.
+pub const IMPORT_JOURNAL: &str = "import.commit";
+/// The phone's own folders a game played over before an interrupted import was finished: never removed by pocket-ui.
+pub const IMPORT_KEPT: &str = "import.kept";
+/// Held while an import is put in place or finished: the Mobile and Handheld views are two processes.
+const IMPORT_LOCK: &str = "import.lock";
+
+/// Runs `work` while this process holds the import lock (waits for the other view's).
+fn locked<T>(data: &Path, work: impl FnOnce() -> std::io::Result<T>) -> std::io::Result<T> {
+    let file = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(data.join(IMPORT_LOCK))?;
+    #[cfg(unix)]
+    {
+        use std::os::fd::AsRawFd;
+        // SAFETY: a valid descriptor owned by `file`, which outlives the lock; it is released when `file` closes.
+        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) } != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+    }
+    let result = work();
+    drop(file);
+    result
+}
+
+/// On the disk before the next step: a power cut must not undo a move the journal already counts as done.
+fn sync_dir(dir: &Path) -> std::io::Result<()> {
+    std::fs::File::open(dir)?.sync_all()
+}
+
+#[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+struct Journal {
+    remove: Vec<String>,
+    place: Vec<String>,
+    /// This import's own folder under [`IMPORT_KEPT`].
+    id: u64,
+}
+
+/// The file steps of putting an import in place; the tests make each of them fail in turn.
+trait Steps {
+    fn rename(&mut self, from: &Path, to: &Path) -> std::io::Result<()>;
+    /// A folder and what is in it; one that is not there is fine.
+    fn remove(&mut self, path: &Path) -> std::io::Result<()>;
+    fn make_dirs(&mut self, path: &Path) -> std::io::Result<()>;
+    /// Whole or not at all, and on the disk when it returns.
+    fn write(&mut self, path: &Path, bytes: &[u8]) -> std::io::Result<()>;
+    fn sync(&mut self, dir: &Path) -> std::io::Result<()>;
+}
+
+/// The real steps, below the app's files (`root`): nothing above it is opened (Android forbids that).
+struct Disk {
+    root: PathBuf,
+}
+impl Steps for Disk {
+    fn rename(&mut self, from: &Path, to: &Path) -> std::io::Result<()> {
+        std::fs::rename(from, to)?;
+        for dir in [from.parent(), to.parent()].into_iter().flatten() {
+            sync_dir(dir)?;
+        }
+        Ok(())
+    }
+    fn remove(&mut self, path: &Path) -> std::io::Result<()> {
+        let gone = if path.is_dir() { std::fs::remove_dir_all(path) } else { std::fs::remove_file(path) };
+        match gone {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        }
+    }
+    fn make_dirs(&mut self, path: &Path) -> std::io::Result<()> {
+        if path.is_dir() {
+            return Ok(());
+        }
+        std::fs::create_dir_all(path)?;
+        // The new folder's own entry, up to the app's files: a move into it is only as lasting as the folder.
+        for d in path.ancestors().skip(1).take_while(|d| d.starts_with(&self.root)) {
+            sync_dir(d)?;
+        }
+        Ok(())
+    }
+    fn write(&mut self, path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+        crate::fsutil::write_atomic(path, bytes)
+    }
+    fn sync(&mut self, dir: &Path) -> std::io::Result<()> {
+        sync_dir(dir)
+    }
+}
+
+/// `saves/<16 hex>` or `states/<16 hex>`, and nothing else.
+fn is_game_folder(name: &str) -> bool {
+    name.split_once('/').is_some_and(|(folder, key)| FOLDERS.contains(&folder) && is_key(key))
+}
+
+fn invalid(why: &str) -> std::io::Error {
+    std::io::Error::new(std::io::ErrorKind::InvalidData, why.to_string())
+}
+
+impl Journal {
+    /// Every folder the import touches, each once, in the plan's order.
+    fn touched(&self) -> Vec<&String> {
+        let mut seen = BTreeSet::new();
+        self.remove.iter().chain(&self.place).filter(|n| seen.insert(n.as_str())).collect()
+    }
+}
+
+/// A save folder with something in it (a start makes empty ones).
+fn has_files(dir: &Path) -> bool {
+    let mut files = Vec::new();
+    files_under(dir, &mut Vec::new(), &mut files);
+    !files.is_empty()
+}
+
+/// Moves the phone's folders aside and the backup's in. Repeatable: a step done before a kill is not done again.
+fn forward(data: &Path, journal: &Journal, steps: &mut dyn Steps) -> std::io::Result<()> {
+    let (part, old) = (data.join(IMPORT_PART), data.join(IMPORT_OLD));
+    for name in journal.touched() {
+        let (here, aside, new) = (data.join(name), old.join(name), part.join(name));
+        let kept = data.join(IMPORT_KEPT).join(journal.id.to_string()).join(name);
+        if kept.exists() {
+            // Decided before a kill: what a game saved here meanwhile stays, the backup's copy of it goes.
+            steps.remove(&new)?;
+            continue;
+        }
+        let placed = journal.place.contains(name) && !new.exists();
+        if !here.exists() || placed {
+            continue;
+        }
+        if aside.exists() {
+            if !has_files(&here) {
+                // Only folders, as a game's start makes them: nothing in them to keep.
+                steps.remove(&here)?;
+            } else {
+                // A game was played before the import was finished: what it saved is newer than both, so it stays.
+                // The phone's own earlier saves of it are kept (never removed), then the backup's copy of it goes.
+                steps.make_dirs(kept.parent().unwrap_or(data))?;
+                steps.rename(&aside, &kept)?;
+                steps.remove(&new)?;
+            }
+            continue;
+        }
+        steps.make_dirs(aside.parent().unwrap_or(&old))?;
+        steps.rename(&here, &aside)?;
+    }
+    for name in &journal.place {
+        let (here, new, aside) = (data.join(name), part.join(name), old.join(name));
+        if new.exists() {
+            steps.make_dirs(here.parent().unwrap_or(data))?;
+            steps.rename(&new, &here)?;
+        } else if aside.exists() && !has_files(&here) {
+            // The backup's copy of this folder is gone (it should never be; a placed one always has files): the phone's
+            // own comes back, never nothing.
+            steps.remove(&here)?;
+            steps.rename(&aside, &here)?;
+        }
+    }
+    Ok(())
+}
+
+/// Undoes [`forward`] in the same run: the backup's folders back into the part, the phone's back where they were.
+fn backward(data: &Path, journal: &Journal, steps: &mut dyn Steps) -> std::io::Result<()> {
+    let (part, old) = (data.join(IMPORT_PART), data.join(IMPORT_OLD));
+    for name in &journal.place {
+        let (here, new) = (data.join(name), part.join(name));
+        if here.exists() && !new.exists() {
+            steps.make_dirs(new.parent().unwrap_or(&part))?;
+            steps.rename(&here, &new)?;
+        }
+    }
+    for name in journal.touched() {
+        let (here, aside) = (data.join(name), old.join(name));
+        if aside.exists() {
+            if here.exists() {
+                return Err(invalid("a folder is in the way of the phone's saves"));
+            }
+            steps.rename(&aside, &here)?;
+        }
+    }
+    Ok(())
+}
+
+/// The journal goes first (from then on nothing is undone at a start), the rest is tidying.
+fn finish(data: &Path, steps: &mut dyn Steps) -> std::io::Result<()> {
+    steps.remove(&data.join(IMPORT_JOURNAL))?;
+    // The journal's end reaches the disk before the phone's old folders go.
+    steps.sync(data)?;
+    for scrap in [IMPORT_OLD, IMPORT_PART] {
+        if let Err(e) = steps.remove(&data.join(scrap)) {
+            eprintln!("saves import: {scrap} not removed: {e}");
+        }
+    }
+    Ok(())
+}
+
+fn commit_with(data: &Path, plan: &ImportPlan, steps: &mut dyn Steps) -> std::io::Result<()> {
+    if data.join(IMPORT_JOURNAL).exists() {
+        return Err(invalid("an earlier import is not finished"));
+    }
+    // A name no earlier import's kept folder has (also when the clock went back).
+    let mut id = std::time::SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
+    while data.join(IMPORT_KEPT).join(id.to_string()).exists() {
+        id += 1;
+    }
+    let journal = Journal { remove: plan.remove.clone(), place: plan.place.clone(), id };
+    if let Some(name) = journal.touched().into_iter().find(|n| !is_game_folder(n)) {
+        return Err(invalid(&format!("not a game's save folder: {name}")));
+    }
+    if let Some(name) = journal.place.iter().find(|n| !data.join(IMPORT_PART).join(n).is_dir()) {
+        return Err(invalid(&format!("{name} was not unpacked")));
+    }
+    // Left by an import that finished (its journal is gone): nothing in it is needed.
+    steps.remove(&data.join(IMPORT_OLD))?;
+    steps.write(&data.join(IMPORT_JOURNAL), &serde_json::to_vec(&journal).unwrap_or_default())?;
+    if let Err(e) = forward(data, &journal, steps) {
+        // Everything back as it was.
+        if backward(data, &journal, steps).is_ok() && steps.remove(&data.join(IMPORT_JOURNAL)).is_ok() {
+            let _ = finish(data, steps);
+            return Err(e);
+        }
+        // Not even that: finish the import now rather than leave a game without its saves until the next start.
+        forward(data, &journal, steps)?;
+    }
+    if let Err(e) = finish(data, steps) {
+        // Every game has the backup's saves; the next start only tidies.
+        eprintln!("saves import: not tidied: {e}");
+    }
+    Ok(())
+}
+
+/// Puts an unpacked import in place (`SaveBackup.apply` answered "unpacked"). On Err the phone's saves are as they were,
+/// or, when even moving them back failed, the next start completes the import ([`recover_import`]).
+pub fn commit_import(data: &Path, plan: &ImportPlan) -> Result<(), String> {
+    locked(data, || commit_with(data, plan, &mut Disk { root: data.to_path_buf() })).map_err(|e| e.to_string())
+}
+
+fn recover_with(data: &Path, steps: &mut dyn Steps) -> std::io::Result<()> {
+    let journal_path = data.join(IMPORT_JOURNAL);
+    match std::fs::read(&journal_path) {
+        Ok(bytes) => {
+            let journal: Journal = serde_json::from_slice(&bytes).map_err(|e| invalid(&e.to_string()))?;
+            if let Some(name) = journal.touched().into_iter().find(|n| !is_game_folder(n)) {
+                return Err(invalid(&format!("not a game's save folder: {name}")));
+            }
+            forward(data, &journal, steps)?;
+            finish(data, steps)
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            // No journal: an import that stopped while unpacking changed nothing of the phone's.
+            steps.remove(&data.join(IMPORT_OLD))?;
+            steps.remove(&data.join(IMPORT_PART))
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// At each start, before any game: finishes an import a kill interrupted, or removes what an unfinished unpacking
+/// left. Err leaves everything where it is (the phone's old folders stay in [`IMPORT_OLD`]) for the next start.
+pub fn recover_import(data: &Path) -> Result<(), String> {
+    if ![IMPORT_JOURNAL, IMPORT_OLD, IMPORT_PART].iter().any(|n| data.join(n).exists()) {
+        return Ok(()); // the usual start: no lock file made
+    }
+    locked(data, || recover_with(data, &mut Disk { root: data.to_path_buf() })).map_err(|e| e.to_string())
+}
+
 /// `pocket-ui-saves-2026-11-09.zip`: the name the export suggests (`days` since 1970, local).
 pub fn file_name(days: i64) -> String {
     let (y, m, d) = crate::civil_date::civil(days);
@@ -375,24 +663,19 @@ mod tests {
         write(d.path(), &format!("states/{MARIO}/Mario.pstate2.tmp"), b"half", 3_000);
         (d, vec![known(ZELDA, "gba", "Zelda.gba"), known(MARIO, "snes", "Mario.sfc"), known(TETRIS, "gb", "Tetris.gb")])
     }
-    /// What Android does with a plan, on plain files: the zip is `from`'s tree, the phone is `to`.
+    /// What Android does with a plan, on plain files: `SaveBackup.apply` unpacks into the part, [`commit_import`] swaps.
     fn apply(plan: &ImportPlan, zip: &BTreeMap<String, Vec<u8>>, to: &Path) {
-        let part = to.join("import.part");
+        unpack(plan, zip, to);
+        commit_import(to, plan).unwrap();
+    }
+    fn unpack(plan: &ImportPlan, zip: &BTreeMap<String, Vec<u8>>, to: &Path) {
+        let part = to.join(IMPORT_PART);
         for take in &plan.take {
             let path = part.join(&take.to);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(&path, &zip[&take.entry]).unwrap();
             std::fs::File::options().write(true).open(&path).unwrap().set_modified(UNIX_EPOCH + std::time::Duration::from_millis(take.written_ms)).unwrap();
         }
-        for dir in &plan.remove {
-            let _ = std::fs::remove_dir_all(to.join(dir));
-        }
-        for dir in &plan.place {
-            let _ = std::fs::remove_dir_all(to.join(dir));
-            std::fs::create_dir_all(to.join(dir).parent().unwrap()).unwrap();
-            std::fs::rename(part.join(dir), to.join(dir)).unwrap();
-        }
-        let _ = std::fs::remove_dir_all(part);
     }
     /// The zip an export of `data` makes: every planned file by its name, and the manifest.
     fn zipped(data: &Path, games: &[Known]) -> (String, BTreeMap<String, Vec<u8>>) {
@@ -429,6 +712,27 @@ mod tests {
         }
         assert!(!fresh.path().join(format!("states/{MARIO}/Mario.pstate2.tmp")).exists(), "a half-written file is not a save");
         assert!(!fresh.path().join("import.part").exists());
+    }
+
+    /// Sol review 03.12.2026 #1: an export killed between two entries (the zip's order: manifest, then each file) still
+    /// reads as a zip. Cut at every such point, the backup is refused, so "use the backup's saves" never takes this
+    /// phone's slots away for a backup that lost them.
+    #[test]
+    fn an_export_cut_between_two_files_never_replaces_the_phones_saves() {
+        let (phone, games) = played();
+        let (manifest, zip) = zipped(phone.path(), &games);
+        let plan = export_plan(phone.path(), &games, 1_762_000_000);
+        let order: Vec<String> = plan.files.iter().map(|(name, _)| name.clone()).collect();
+        assert!(order.len() >= 4, "{order:?}");
+        let before = snapshot(phone.path());
+        for cut in 0..order.len() {
+            let got = read_backup(phone.path(), Some(&manifest), &order[..cut], &games);
+            assert_eq!(got.err(), Some(INCOMPLETE_BACKUP), "cut after {cut} of {} files", order.len());
+        }
+        // Whole, the same backup is used.
+        let whole = read_backup(phone.path(), Some(&manifest), &names(&zip), &games).unwrap();
+        apply(&whole.plan(true), &zip, phone.path());
+        assert_eq!(snapshot(phone.path()), before, "the phone's own backup put back changes nothing");
     }
 
     #[test]
@@ -541,6 +845,12 @@ mod tests {
         assert_eq!(read_backup(d.path(), Some("not json"), &some, &[]).unwrap_err(), NOT_A_BACKUP);
         assert_eq!(read_backup(d.path(), Some(r#"{"format":2,"app":"pocket-ui"}"#), &some, &[]).unwrap_err(), NEWER_BACKUP);
         assert_eq!(read_backup(d.path(), Some(r#"{"format":1,"app":"pocket-ui"}"#), &[], &[]).unwrap_err(), EMPTY_BACKUP);
+        // An export cut off between two entries: the zip reads, but lacks files its list names. It is refused whole,
+        // so "use the backup's saves" never removes this phone's slots for a backup that lost them.
+        let cut = format!(r#"{{"format":1,"app":"pocket-ui","files":{{"saves/{ZELDA}/Zelda.srm":1,"states/{ZELDA}/Zelda.pstate.1.z":2}}}}"#);
+        assert_eq!(read_backup(d.path(), Some(&cut), &some, &[]).unwrap_err(), INCOMPLETE_BACKUP);
+        let whole = vec![some[0].clone(), format!("states/{ZELDA}/Zelda.pstate.1.z")];
+        assert!(read_backup(d.path(), Some(&cut), &whole, &[]).is_ok(), "the same backup whole is used");
         // A phone nothing was played on has nothing to write, and says so instead of making an empty file.
         assert_eq!(export_plan(d.path(), &[], 0).games, 0);
         assert_eq!(games_with_saves(d.path()), 0);
@@ -552,4 +862,233 @@ mod tests {
         assert_eq!(exported_sentence(1), "Backup written: the saves of 1 game.");
         assert_eq!(exported_sentence(12), "Backup written: the saves of 12 games.");
     }
+
+    /// Every file of every game's folders, by name: what the player would find.
+    fn snapshot(data: &Path) -> BTreeMap<String, Vec<u8>> {
+        let mut all = BTreeMap::new();
+        for folder in FOLDERS {
+            let mut found = Vec::new();
+            files_under(&data.join(folder), &mut Vec::new(), &mut found);
+            for (parts, path) in found {
+                all.insert(format!("{folder}/{}", parts.join("/")), std::fs::read(path).unwrap());
+            }
+        }
+        all
+    }
+    fn leftovers(data: &Path) -> Vec<&'static str> {
+        [IMPORT_PART, IMPORT_OLD, IMPORT_JOURNAL].into_iter().filter(|n| data.join(n).exists()).collect()
+    }
+
+    /// The disk's steps, failing the `fail_at`-th one; `dead`: every later one too, as when the app is killed there.
+    struct Faulty {
+        calls: usize,
+        fail_at: usize,
+        dead: bool,
+        disk: Disk,
+    }
+    impl Faulty {
+        fn step(&mut self) -> std::io::Result<()> {
+            let n = self.calls;
+            self.calls += 1;
+            if n == self.fail_at || (self.dead && n > self.fail_at) {
+                return Err(std::io::Error::other(format!("fault at step {n}")));
+            }
+            Ok(())
+        }
+    }
+    impl Steps for Faulty {
+        fn rename(&mut self, from: &Path, to: &Path) -> std::io::Result<()> {
+            self.step()?;
+            self.disk.rename(from, to)
+        }
+        fn remove(&mut self, path: &Path) -> std::io::Result<()> {
+            self.step()?;
+            self.disk.remove(path)
+        }
+        fn make_dirs(&mut self, path: &Path) -> std::io::Result<()> {
+            self.step()?;
+            self.disk.make_dirs(path)
+        }
+        fn write(&mut self, path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+            self.step()?;
+            self.disk.write(path, bytes)
+        }
+        fn sync(&mut self, dir: &Path) -> std::io::Result<()> {
+            self.step()?;
+            self.disk.sync(dir)
+        }
+    }
+
+    /// This phone (Zelda and Mario played) and a backup of another one where both went on and Tetris was played too:
+    /// "use the backup's saves" for all three.
+    fn replacing() -> (tempfile::TempDir, ImportPlan, BTreeMap<String, Vec<u8>>, BTreeMap<String, Vec<u8>>) {
+        let (other, games) = played();
+        write(other.path(), &format!("saves/{ZELDA}/Zelda.srm"), b"more hearts", 5_000);
+        write(other.path(), &format!("states/{MARIO}/Mario.pstate.auto.z"), b"world 8", 5_000);
+        write(other.path(), &format!("saves/{TETRIS}/Tetris.srm"), b"high score", 5_000);
+        let (manifest, zip) = zipped(other.path(), &games);
+        let (phone, _) = played();
+        let plan = read_backup(phone.path(), Some(&manifest), &names(&zip), &games).unwrap().plan(true);
+        let fresh = tempfile::tempdir().unwrap();
+        apply(&plan, &zip, fresh.path());
+        let wanted = snapshot(fresh.path());
+        (phone, plan, zip, wanted)
+    }
+
+    #[test]
+    fn an_import_that_fails_at_any_step_leaves_the_phones_saves_or_puts_all_of_the_backups_in() {
+        let (_, plan, zip, wanted) = replacing();
+        assert_eq!(plan.restored, 3);
+        // How many steps a whole import takes.
+        let (phone, _) = played();
+        unpack(&plan, &zip, phone.path());
+        let mut count = Faulty { calls: 0, fail_at: usize::MAX, dead: false, disk: Disk { root: PathBuf::new() } };
+        commit_with(phone.path(), &plan, &mut count).unwrap();
+        assert_eq!(snapshot(phone.path()), wanted);
+        assert!(count.calls > 8, "every folder moves: {} steps", count.calls);
+        for fail_at in 0..count.calls {
+            for dead in [false, true] {
+                let (phone, _) = played();
+                let before = snapshot(phone.path());
+                assert_ne!(before, wanted);
+                unpack(&plan, &zip, phone.path());
+                let result = commit_with(phone.path(), &plan, &mut Faulty { calls: 0, fail_at, dead, disk: Disk { root: PathBuf::new() } });
+                let committed = phone.path().join(IMPORT_JOURNAL).exists();
+                let case = format!("step {fail_at} {}", if dead { "killed" } else { "failed" });
+                if !dead {
+                    // The app lives on: the player is told what happened, and it is true.
+                    match &result {
+                        Ok(()) => assert_eq!(snapshot(phone.path()), wanted, "{case}: imported"),
+                        Err(_) => assert_eq!(snapshot(phone.path()), before, "{case}: your saves are as they were"),
+                    }
+                }
+                // The next start, before any game: one whole set per phone, never a game without its saves.
+                recover_import(phone.path()).unwrap();
+                let after = snapshot(phone.path());
+                if dead {
+                    assert_eq!(after, if committed || result.is_ok() { wanted.clone() } else { before.clone() }, "{case}");
+                } else {
+                    assert_eq!(after, if result.is_ok() { wanted.clone() } else { before.clone() }, "{case}: after the next start");
+                }
+                assert!(leftovers(phone.path()).is_empty(), "{case}: {:?} left", leftovers(phone.path()));
+            }
+        }
+    }
+
+    #[test]
+    fn an_import_killed_while_unpacking_changes_nothing_and_its_files_go_at_the_next_start() {
+        let (_, plan, zip, _) = replacing();
+        let (phone, _) = played();
+        let before = snapshot(phone.path());
+        // Half of the files unpacked, then the app was gone.
+        let half = ImportPlan { take: plan.take[..plan.take.len() / 2].to_vec(), ..Default::default() };
+        unpack(&half, &zip, phone.path());
+        recover_import(phone.path()).unwrap();
+        assert_eq!(snapshot(phone.path()), before);
+        assert!(leftovers(phone.path()).is_empty());
+        // A commit never starts on a part that lacks a folder the plan places.
+        unpack(&half, &zip, phone.path());
+        assert!(commit_import(phone.path(), &plan).is_err());
+        assert_eq!(snapshot(phone.path()), before);
+    }
+
+    #[test]
+    fn a_game_started_before_an_interrupted_import_was_finished_keeps_what_it_saved() {
+        let (_, plan, zip, wanted) = replacing();
+        // Killed right after Zelda's battery save moved aside, before the backup's moved in.
+        let zelda = format!("saves/{ZELDA}");
+        for fail_at in 0.. {
+            let (p, _) = played();
+            unpack(&plan, &zip, p.path());
+            let _ = commit_with(p.path(), &plan, &mut Faulty { calls: 0, fail_at, dead: true, disk: Disk { root: PathBuf::new() } });
+            if p.path().join(IMPORT_OLD).join(&zelda).exists() && !p.path().join(&zelda).exists() {
+                // A game makes its folder and saves there before the next start ran.
+                write(p.path(), &format!("{zelda}/Zelda.srm"), b"played since", 9_000);
+                recover_import(p.path()).unwrap();
+                let after = snapshot(p.path());
+                assert_eq!(after[&format!("{zelda}/Zelda.srm")], b"played since");
+                let mut expected = wanted.clone();
+                expected.insert(format!("{zelda}/Zelda.srm"), b"played since".to_vec());
+                assert_eq!(after, expected);
+                assert!(leftovers(p.path()).is_empty());
+                // The phone's own earlier battery save is not thrown away either.
+                let kept: Vec<_> = std::fs::read_dir(p.path().join(IMPORT_KEPT)).unwrap().flatten().collect();
+                assert_eq!(kept.len(), 1);
+                assert_eq!(std::fs::read(kept[0].path().join(&zelda).join("Zelda.srm")).unwrap(), b"hearts");
+                return;
+            }
+            assert!(fail_at < 100, "no step moves Zelda aside");
+        }
+    }
+
+
+    #[test]
+    fn a_recovery_killed_at_any_step_after_a_game_saved_meanwhile_loses_neither_save() {
+        let (_, plan, zip, wanted) = replacing();
+        let zelda = format!("saves/{ZELDA}");
+        let mut expected = wanted.clone();
+        expected.insert(format!("{zelda}/Zelda.srm"), b"played since".to_vec());
+        for fail_at in 0.. {
+            let p = killed_with_zelda_aside(&plan, &zip);
+            write(p.path(), &format!("{zelda}/Zelda.srm"), b"played since", 9_000);
+            // This start's recovery is killed too, at step `fail_at`; the one after it runs through.
+            let mut steps = Faulty { calls: 0, fail_at, dead: true, disk: Disk { root: p.path().to_path_buf() } };
+            let done = recover_with(p.path(), &mut steps).is_ok();
+            recover_import(p.path()).unwrap();
+            assert_eq!(snapshot(p.path()), expected, "killed at recovery step {fail_at}");
+            let kept: Vec<_> = std::fs::read_dir(p.path().join(IMPORT_KEPT)).unwrap().flatten().collect();
+            assert_eq!(std::fs::read(kept[0].path().join(&zelda).join("Zelda.srm")).unwrap(), b"hearts", "step {fail_at}");
+            assert!(leftovers(p.path()).is_empty());
+            if done {
+                break;
+            }
+            assert!(fail_at < 100);
+        }
+    }
+
+    /// Killed right after Zelda's battery save moved aside, before the backup's moved in: the phone in that state.
+    fn killed_with_zelda_aside(plan: &ImportPlan, zip: &BTreeMap<String, Vec<u8>>) -> tempfile::TempDir {
+        let zelda = format!("saves/{ZELDA}");
+        for fail_at in 0..100 {
+            let (p, _) = played();
+            unpack(plan, zip, p.path());
+            let _ = commit_with(p.path(), plan, &mut Faulty { calls: 0, fail_at, dead: true, disk: Disk { root: PathBuf::new() } });
+            if p.path().join(IMPORT_OLD).join(&zelda).exists() && !p.path().join(&zelda).exists() {
+                return p;
+            }
+        }
+        panic!("no step moves Zelda aside");
+    }
+
+    #[test]
+    fn an_empty_folder_a_start_made_before_an_interrupted_import_was_finished_does_not_cost_the_saves() {
+        let (_, plan, zip, wanted) = replacing();
+        let p = killed_with_zelda_aside(&plan, &zip);
+        // The recovery failed once and a game started: its folder is made, nothing saved yet.
+        std::fs::create_dir_all(p.path().join(format!("saves/{ZELDA}"))).unwrap();
+        recover_import(p.path()).unwrap();
+        assert_eq!(snapshot(p.path()), wanted);
+        assert!(leftovers(p.path()).is_empty());
+    }
+
+    #[test]
+    fn an_interrupted_import_whose_unpacked_files_went_missing_gives_the_phones_saves_back() {
+        let (_, plan, zip, _) = replacing();
+        let (phone, _) = played();
+        let before = snapshot(phone.path());
+        let p = killed_with_zelda_aside(&plan, &zip);
+        // Whatever took the part away (an older build removed it at the next import): nothing is left without saves.
+        std::fs::remove_dir_all(p.path().join(IMPORT_PART)).unwrap();
+        recover_import(p.path()).unwrap();
+        let after = snapshot(p.path());
+        for (name, bytes) in &before {
+            let folder = name.rsplit_once('/').unwrap().0;
+            assert!(after.keys().any(|n| n.starts_with(&format!("{folder}/"))), "{folder} has no saves: {after:?}");
+            if name.starts_with(&format!("saves/{ZELDA}/")) {
+                assert_eq!(&after[name], bytes, "Zelda's own battery save is back");
+            }
+        }
+        assert!(leftovers(p.path()).is_empty());
+    }
+
 }

@@ -36,7 +36,7 @@ HTTPS fails and it explains: "The clock looks wrong, so the update server can't 
 No Wi-Fi on your handheld (RG28XX, RG35XX 2024 or R36S), or Wi-Fi turned off? Update offline using a single zip file; your
 games, saves and settings stay safe just like an online update:
 
-1. Grab the matching offline update zip from [pocketui.xyz/install](https://pocketui.xyz/install):
+1. Grab the matching offline update zip from [pocketui.xyz/install](https://pocketui.xyz/install.html):
    - `pocket-ui-update-<version>-rocknix.zip` for pocket-ui OS cards
    - `pocket-ui-update-<version>-trimui.zip` for TrimUI Brick / Smart Pro cards
    - `pocket-ui-update-<version>-darkos.zip` for pocket-ui beta for dArkOS
@@ -66,12 +66,14 @@ Offline zips go through the exact same signature, checksum and rollback safety c
 | Skipped versions missing files (Brick/dArkOS) | This update needs files that aren't in the update file on the card. Get the newest update file, or update over Wi-Fi. Nothing was installed. |
 
 Each update file prompts once on the shelf. If macOS auto-unzipped it into a folder with the same name, pocket-ui still
-accepts it.
+accepts it. After the update it removes only the update's own files from that folder; anything else you put there stays.
 
 ## The hint on the shelf
 
 When a new release drops, your shelf notifies you once shortly after boot (Wi-Fi required): "pocket-ui 0.8.0 is ready.
-Your games and settings stay." Press **A** to jump to Settings → System → Updates, or **B** to dismiss. Once dismissed,
+Your games and settings stay." Press **A** to jump to Settings → System → Updates, or **B** to dismiss (on pocket-ui for
+Android the card takes no button: A and B work on the shelf as always and close it, and the install waits on Settings →
+System → Updates). Once dismissed,
 that version won't nag again until the next release, and it never interrupts a game, first start, Kids Mode or dev
 builds. A tiny amber dot stays on Settings → System → Updates until you install.
 

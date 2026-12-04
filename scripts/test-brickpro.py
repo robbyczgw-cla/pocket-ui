@@ -66,12 +66,58 @@ class BrickPro(unittest.TestCase):
             with self.subTest(shell=shell), tempfile.TemporaryDirectory() as d:
                 root = Path(d)
                 (root/'frame_hex').write_text('original-pro-frame')
+                for scale in ['max_scale_lr', 'max_scale_f1f2', 'max_scale_rear']:
+                    (root/scale).write_text('40\n')
+                for zone in ['l', 'r', 'f1', 'f2', 'm', 'lr', 'rear']:
+                    (root/f'effect_{zone}').write_text('4\n')
+                (root/'effect_l').unlink()
                 env = dict(os.environ, POCKETUI_DEVICE='brickpro', BRICK_LED_ANIM=d, BRICK_POWEROFF='/bin/true', BRICK_SYNC='/bin/true')
                 subprocess.run(shell + [str(ROOT/'deploy/brick/hwroot/usr/bin/systemctl'), 'poweroff'], env=env, check=True, timeout=5)
-                for zone in ['f1','f2','m','lr','rear']:
+                for zone in ['r','f1','f2','m','lr','rear']:
                     self.assertEqual((root/f'effect_{zone}').read_text().strip(), '0')
+                for scale in ['max_scale', 'max_scale_lr', 'max_scale_f1f2', 'max_scale_rear']:
+                    self.assertEqual((root/scale).read_text().strip(), '0', f'{scale}: every brightness file dark')
                 self.assertFalse((root/'effect_l').exists())
                 self.assertEqual((root/'frame_hex').read_text(), 'original-pro-frame')
+
+    def test_card_start_puts_every_pro_light_out(self):
+        # Reddit, 03.12.2026: a Brick Pro's stick rings stayed white and its F keys green; start.sh zeroed only max_scale (its top
+        # bar). Every zone's effect and every brightness file goes to 0 on the Pro boards; the Brick keeps its own path (pocket-ui
+        # writes its choice, start.sh the 23-LED raw picture), and no board gets a file its driver lacks.
+        text = (ROOT / 'deploy/brick/start.sh').read_text()
+        start = text.index('LA=${BRICK_LED_ANIM')
+        block = text[start:text.index('# Wi-Fi: on', start)]
+        pro = {'effect_enable': '1', 'anim_frames_enable': '1', 'frame_hex': 'pro-frame',
+               **{f'effect_{z}': '4' for z in ['l', 'r', 'lr', 'm', 'f1', 'f2', 'rear']},
+               'max_scale': '14', 'max_scale_lr': '60', 'max_scale_f1f2': '60', 'max_scale_rear': '40'}
+        smart = {'effect_enable': '1', 'anim_frames_enable': '0', 'max_scale': '30', **{f'effect_{z}': '4' for z in ['l', 'r', 'm']}}
+        brick = {'effect_enable': '1', 'anim_frames_enable': '1', 'max_scale': '14', 'max_scale_lr': '60', 'frame_hex': '373737 ',
+                 **{f'effect_{z}': '4' for z in ['l', 'r', 'lr', 'm', 'f1', 'f2']}}
+        for shell in (['dash'], ['busybox', 'ash']):
+            for board, files in [('brickpro', pro), ('smartpro', smart), ('brick', brick)]:
+                with self.subTest(shell=shell, board=board), tempfile.TemporaryDirectory() as d:
+                    root = Path(d)
+                    for name, value in files.items():
+                        (root / name).write_text(value + '\n')
+                    env = dict(os.environ, BOARD=board, BRICK_LED_ANIM=d)
+                    subprocess.run(shell + ['-c', f'BOARD={board}\n' + block + '\ntrue'], env=env, check=True, timeout=5)
+                    now = {p.name: p.read_text().strip() for p in root.iterdir()}
+                    self.assertEqual(sorted(now), sorted(files), 'no file the driver lacks')
+                    self.assertEqual(now['effect_enable'], '0')
+                    if board == 'brick':
+                        self.assertEqual(now['effect_lr'], '4', 'the Brick: pocket-ui writes its own choice')
+                        self.assertEqual(now['max_scale_lr'], '60')
+                        self.assertEqual(now['frame_hex'].split(), ['000000'] * 23)
+                        continue
+                    lit = {n: v for n, v in now.items() if (n.startswith('effect_') or n.startswith('max_scale')) and v != '0'}
+                    self.assertEqual(lit, {}, f'{board}: still lit')
+                    if board == 'brickpro':
+                        self.assertEqual(now['frame_hex'], 'pro-frame', 'its raw picture (LED count unknown) is left alone')
+            for board in ['brick', 'brickpro', 'smartpro']:
+                with self.subTest(shell=shell, board=board, driver='missing'), tempfile.TemporaryDirectory() as d:
+                    env = dict(os.environ, BRICK_LED_ANIM=str(Path(d)/'missing'))
+                    out = subprocess.run(shell + ['-c', f'BOARD={board}\n' + block + '\necho done'], env=env, capture_output=True, text=True, timeout=5)
+                    self.assertEqual((out.stdout.strip(), out.stderr.strip()), ('done', ''), 'no driver: nothing written, nothing said')
 
     def test_marker_failure_refuses_kernel_entry(self):
         for shell in (['dash'], ['busybox', 'ash']):

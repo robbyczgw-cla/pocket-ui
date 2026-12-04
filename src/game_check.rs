@@ -454,6 +454,9 @@ pub struct Input {
     pub shelf: Vec<(String, Vec<PathBuf>)>,
     /// `<roms>/bios`.
     pub bios_dir: PathBuf,
+    /// More BIOS folders that count (Android's: the `bios` folder of each other games folder, `hostsys::bios_dirs`). Findings
+    /// about a misplaced or misnamed file look at `bios_dir` alone.
+    pub more_bios: Vec<PathBuf>,
     pub roms: PathBuf,
     /// An H700 handheld or the RG DS Plus (`device::Model::small_chip`): a stray folder of a system it has no emulator
     /// for needs a stronger handheld.
@@ -561,9 +564,11 @@ impl Run<'_> {
                 self.absent(&id, files, message, false)?;
                 continue;
             }
-            match crate::systems_grid::details(&info, &self.input.bios_dir).1 {
+            let dirs = self.bios_dirs();
+            match crate::systems_grid::details(&info, &dirs).1 {
                 Bios::Needed { missing: Some(message), .. } => {
-                    let optional = crate::hostsys::find(&id).is_some_and(|s| s.default_without_bios);
+                    // Not on Android: its player's Saturn core needs the BIOS (`document_library::SATURN_BIOS_MISSING`, Sol 03.12.).
+                    let optional = crate::hostsys::find(&id).is_some_and(|s| s.plays_without_bios(crate::device::android_profile()));
                     let message = match line.and_then(|l| l.tip).filter(|_| optional) {
                         Some(tip) => format!("{tip} Put {} into roms/bios.", wanted.first().unwrap_or(&"")),
                         None => message,
@@ -574,7 +579,7 @@ impl Run<'_> {
                     // No file it can't do without. A tip when one helps and none is in the folder.
                     if let Some(tip) = line.and_then(|l| l.tip) {
                         let files: Vec<&str> = line.map_or(Vec::new(), |l| l.files.iter().map(|k| k.name).collect());
-                        if !files.iter().any(|f| self.input.bios_dir.join(f).is_file()) {
+                        if !files.iter().any(|f| dirs.iter().any(|d| d.join(f).is_file())) {
                             self.absent(&id, &files, format!("{tip} Put {} into roms/bios.", files[0]), true)?;
                         }
                     }
@@ -584,10 +589,15 @@ impl Run<'_> {
         Some(())
     }
 
-    /// The known files of a system's line that are in the BIOS folder: empty, or not the file the name promises.
+    /// `bios_dir`, then `more_bios`.
+    fn bios_dirs(&self) -> Vec<PathBuf> {
+        std::iter::once(self.input.bios_dir.clone()).chain(self.input.more_bios.iter().cloned()).collect()
+    }
+
+    /// The known files of a system's line that are in the BIOS folders: empty, or not the file the name promises.
     fn hashes(&mut self, id: &str, line: &SystemBios) -> Option<()> {
-        for known in line.files {
-            let path = self.input.bios_dir.join(known.name);
+        let found: Vec<_> = line.files.iter().flat_map(|known| self.bios_dirs().into_iter().map(move |d| (known, d.join(known.name)))).collect();
+        for (known, path) in found {
             let Ok(meta) = std::fs::metadata(&path) else { continue };
             let system = self.system_name(id);
             let place = Some(self.shown(&path));
@@ -1451,7 +1461,7 @@ mod tests {
                 .map(|s| (s.id.clone(), scan(s)))
                 .filter(|(_, g)| !g.is_empty())
                 .collect();
-            Input { catalog: self.catalog.clone(), shelf, bios_dir: self.roms().join("bios"), roms: self.roms(), h700, versions: Versions::default(), start_bios: no_start_bios }
+            Input { catalog: self.catalog.clone(), shelf, bios_dir: self.roms().join("bios"), more_bios: Vec::new(), roms: self.roms(), h700, versions: Versions::default(), start_bios: no_start_bios }
         }
 
         fn report(&self) -> Report {
@@ -1577,7 +1587,7 @@ mod tests {
         let r = c.report();
         assert_eq!((r.total, r.ready, r.findings.len()), (0, 0, 0));
         // No folders at all.
-        let i = Input { catalog: Vec::new(), shelf: Vec::new(), bios_dir: c.dir.join("nope/bios"), roms: c.dir.join("nope"), h700: false, versions: Versions::default(), start_bios: no_start_bios };
+        let i = Input { catalog: Vec::new(), shelf: Vec::new(), bios_dir: c.dir.join("nope/bios"), more_bios: Vec::new(), roms: c.dir.join("nope"), h700: false, versions: Versions::default(), start_bios: no_start_bios };
         assert_eq!(check(&i, &AtomicBool::new(false), &mut |_, _, _| {}).unwrap().findings, Vec::new());
     }
 
@@ -1653,6 +1663,27 @@ mod tests {
         assert_eq!(bios[0].what, "Sega CD: BIOS missing.");
         assert!(bios[0].todo.starts_with("Sega CD needs a BIOS file in roms/bios: bios_CD_U.bin, bios_CD_E.bin or bios_CD_J.bin."), "{}", bios[0].todo);
         assert_eq!(bios[0].fix, None, "never fetched for the player");
+    }
+
+    /// 0.8.3, Android: a BIOS in another games folder's `bios` (a card's, beside internal storage's) is in place, not missing.
+    #[test]
+    fn a_bios_in_another_games_folders_bios_folder_counts() {
+        let c = Card::new("biosmore");
+        c.put("segacd/Sonic CD.cue", b"FILE \"Sonic CD.bin\" BINARY\n");
+        c.put("segacd/Sonic CD.bin", b"x");
+        let card = c.dir.join("card/ROMs/BIOS");
+        std::fs::create_dir_all(&card).unwrap();
+        std::fs::write(card.join("bios_CD_E.bin"), [1; 16]).unwrap();
+        let r = check(&c.input(false), &AtomicBool::new(false), &mut |_, _, _| {}).unwrap();
+        assert_eq!(only(&r, Group::Bios)[0].what, "Sega CD: BIOS missing.", "only the first folder looked at");
+        let input = Input { more_bios: vec![card], ..c.input(false) };
+        let r = check(&input, &AtomicBool::new(false), &mut |_, _, _| {}).unwrap();
+        let bios = only(&r, Group::Bios);
+        assert!(bios.iter().all(|f| !f.what.contains("missing")), "{bios:?}");
+        // The file there is checked as one in the first folder would be (this one is no real BIOS).
+        assert_eq!(bios.len(), 1, "{bios:?}");
+        assert!(bios[0].what.starts_with("Wrong BIOS"), "{bios:?}");
+        assert_eq!(r.ready, 1, "the game can start");
     }
 
     #[test]
@@ -2013,7 +2044,7 @@ mod tests {
         let names: Vec<&str> = systems.iter().map(|s| s.name.as_str()).collect();
         assert_eq!(names.len(), 2, "two shelves: {names:?}");
         let shelf = systems.iter().map(|s| (s.name.clone(), s.games.iter().map(|g| g.path.clone()).collect())).collect();
-        let input = Input { catalog: crate::library::all_systems(&es).unwrap(), shelf, bios_dir: roms.join("bios"), roms: roms.clone(), h700: false, versions: Versions::default(), start_bios: no_start_bios };
+        let input = Input { catalog: crate::library::all_systems(&es).unwrap(), shelf, bios_dir: roms.join("bios"), more_bios: Vec::new(), roms: roms.clone(), h700: false, versions: Versions::default(), start_bios: no_start_bios };
         let r = check(&input, &AtomicBool::new(false), &mut |_, _, _| {}).unwrap();
         let mut hidden: Vec<PathBuf> = only(&r, Group::Twice).iter().filter_map(|f| f.fix.as_ref().map(|Fix::Hide(p)| p.clone())).collect();
         hidden.sort();

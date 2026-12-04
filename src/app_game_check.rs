@@ -107,9 +107,14 @@ impl App {
                 return;
             };
             let roms = pocket_ui::library::roms_root(&catalog).unwrap_or_else(|| std::path::Path::new("/storage/roms").to_path_buf());
-            let bios_dir = if pocket_ui::hostsys::bios_moved() { pocket_ui::hostsys::bios_dir() } else { roms.join("bios") };
+            // Android: the `bios` folder of each games folder, the first one's for the findings (`hostsys::games_bios_dirs`).
+            let (bios_dir, more_bios) = match pocket_ui::hostsys::games_bios_dirs_now() {
+                Some(mut dirs) if !dirs.is_empty() => (dirs.remove(0), dirs),
+                _ if pocket_ui::hostsys::bios_moved() => (pocket_ui::hostsys::bios_dir(), Vec::new()),
+                _ => (roms.join("bios"), Vec::new()),
+            };
             let versions = versions_of(&data_dir, &shelf, played);
-            let input = Input { catalog, shelf, bios_dir, roms, h700, versions, start_bios: pocket_ui::game_check::start_bios_here() };
+            let input = Input { catalog, shelf, bios_dir, more_bios, roms, h700, versions, start_bios: pocket_ui::game_check::start_bios_here() };
             let mut sent = Instant::now();
             let mut progress = |done: usize, total: usize, system: &str| {
                 if sent.elapsed().as_millis() >= PROGRESS_EVERY_MS {
@@ -420,7 +425,7 @@ impl App {
                 let shelf = self.systems.iter().map(|s| (s.name.clone(), s.games.iter().map(|g| g.path.clone()).collect())).collect();
                 let shelf: Vec<(String, Vec<PathBuf>)> = shelf;
                 let versions = versions_of(&self.data_dir, &shelf, self.played_games(&shelf));
-                let input = Input { catalog, shelf, bios_dir: roms.join("bios"), roms, h700: pocket_ui::device::current().model.is_some_and(|m| m.small_chip()), versions, start_bios: pocket_ui::game_check::start_bios_here() };
+                let input = Input { catalog, shelf, bios_dir: roms.join("bios"), more_bios: Vec::new(), roms, h700: pocket_ui::device::current().model.is_some_and(|m| m.small_chip()), versions, start_bios: pocket_ui::game_check::start_bios_here() };
                 let report = game_check::check(&input, &AtomicBool::new(false), &mut |_, _, _| {});
                 let mut report = report.unwrap_or_default();
                 report.note_system_list(&self.es_systems);

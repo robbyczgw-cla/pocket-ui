@@ -13,8 +13,8 @@ a game.
 | **Fan outside games** | **Auto**, Very quiet, Quiet, Cool |
 | **Smooth fan** | **On**, Off |
 
-On fanless handhelds (such as the experimental Anbernic H700 models), the fan rows show "No fan" and only CPU
-performance is editable. On handhelds where ROCKNIX manages the fan directly (including the experimental Classic Rev Q),
+On fanless handhelds (such as the experimental Anbernic H700 models), the fan rows are hidden: the page is called
+**Performance** and has only Games: performance. On handhelds where ROCKNIX manages the fan directly (including the experimental Classic Rev Q),
 they show "ROCKNIX". Read-only rows omit change arrows and show only B Back.
 
 - **Games: performance:** sets how fast the CPU runs during games. **Auto** *(called Balanced before October 2026; old

@@ -173,8 +173,12 @@ Settings → System → **Backup & reset** (`src/backup.rs`, `backup_page.rs`, `
 
 - **What:** `backup_saves::wanted`, for backup and restore alike, on paths relative to `/storage`: all of `roms/savestates`, the
   saves folder's endings (`sync::save_extensions`) and `.pstate*` beside the games, and what the `.stignore` of `sync::Share`'s
-  PS2, Dolphin and Azahar folders shares (the Wii's lie outside `roms`). Never `bios` otherwise, `backup`, `backups`, `sync-backups`,
-  hidden top folders, the rest of `3ds/azahar`. No links are followed. A list edited over the share reaches nothing else.
+  PS2, Dolphin and Azahar folders shares (the Wii's lie outside `roms`). The emulators' own save places too: every file of a save
+  in the PSP memory stick's `PSP/SAVEDATA/<game>/` (`roms/psp`, or below any folder of games there: dArkOS's `ppsspp`, games with their own stick), Flycast's Dreamcast cards
+  `bios/dc/<id>_vmu_save_A1.bin`, and dArkOS's `saves/<system>/` (`POCKET_CORE_SAVE_DIR`, its `psp` the memory stick). Never
+  `bios` otherwise, `backup`, `backups`, `sync-backups` (also in `saves/`), hidden top folders, the rest of `3ds/azahar` and of
+  the memory stick. A file reached two ways (dArkOS's stick, read only in `roms/psp/ppsspp`, writable in `saves/psp`) goes in once,
+  under the writable name (same device and inode). No links are followed. A list edited over the share reaches nothing else.
 - **Where:** `/storage/roms/backup/pocket-ui-saves/<YYYY-MM-DD_HHMM>`: `files/` and `saves.json` (place, stored name, size, time per file; what
   could not be read). Its own folder and list name, so `backup::list` and Storage's clean-up of old backups never see it; Storage counts it
   under Backups. Sync's saves folder ignores `/backup`, or every copy of a save would go to every device.
@@ -184,11 +188,15 @@ Settings → System → **Backup & reset** (`src/backup.rs`, `backup_page.rs`, `
   `BACKUP_SAVES_EXFAT=<mount> cargo test --profile gate --lib backup_saves::tests::on_exfat -- --ignored`.
 - **Backup:** A counts on a thread (a listing per folder, a `stat` per save) and shows size, free space and where it goes; not enough room
   (per cluster, with 16 MB spare) stops here. A again copies on a thread, with `Progress` for the page, into a hidden folder, flushed, then renamed:
-  whole or not at all. B stops it between two files. A file that can't be read is left out and named, so a dying card gives what it can;
+  whole or not at all. A flush the card answers with an error (`syncfs`, a writeback error) ends it like a failed write. B stops it between two files. A file that can't be read is left out and named, so a dying card gives what it can;
   a write error ends it and removes the hidden folder. A hidden folder a power cut left goes with the next backup.
 - **Restore:** A compares on a thread, then says what would change. Missing: comes back. Older on the card: copied to a `Before restore`
   folder, then replaced. Newer on the card, or the same time and different bytes: stays, and the backup keeps its copy. Same size and
-  time, or same bytes: nothing. A file goes in under a temporary name and is renamed. One that fails is named, the rest go on. No restart: nothing
+  time, or same bytes: nothing. A file goes in under a temporary name, synced, and is renamed (its folder synced after). One whose
+  copy has another size than the list gives (changed since the comparison), or that fails, or whose folder sync fails (EIO), is
+  named, the rest go on. A PSP save's slot folder goes back as one: when one of its files stays (newer on the card, at the
+  comparison or at the restore) the whole slot stays; else all its files are copied and checked before the first is renamed, and B
+  stops between slots, never inside one. A rename that fails inside a slot can still leave it half (named as failed). No restart: nothing
   in memory holds them.
 
 ## Snapshots

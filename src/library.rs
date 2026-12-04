@@ -71,12 +71,48 @@ impl System {
             }),
         }
     }
+
+    /// What has its own emulator choice on this shelf: the shelf itself, or on a merged one (`region_pairs`) the lead's
+    /// folder and each part with games, each as a system with its own emulators, default and games (`megadrive` and
+    /// `genesis`: Settings › Games › Emulators lists both, Sol 02.12.2026). A shelf without parts is itself, not copied.
+    pub fn choice_systems(&self) -> Vec<std::borrow::Cow<'_, System>> {
+        if self.parts.is_empty() {
+            return vec![std::borrow::Cow::Borrowed(self)];
+        }
+        let lead: Vec<Game> = self.games.iter().filter(|g| self.part_for(&g.path).is_none()).cloned().collect();
+        let mut out = Vec::new();
+        if !lead.is_empty() {
+            out.push(std::borrow::Cow::Owned(System { games: lead, parts: Vec::new(), ..self.clone_head() }));
+        }
+        out.extend(self.parts.iter().filter_map(|p| self.part_system(&p.name)).map(std::borrow::Cow::Owned));
+        out
+    }
+
+    /// The part `id` of a merged shelf as a system of its own, with its games; None for an id that is no part with games.
+    pub fn part_system(&self, id: &str) -> Option<System> {
+        let p = self.parts.iter().find(|p| p.name == id)?;
+        let games: Vec<Game> = self.games.iter().filter(|g| self.part_for(&g.path).is_some_and(|q| q.name == id)).cloned().collect();
+        (!games.is_empty()).then(|| System {
+            name: p.name.clone(),
+            fullname: p.fullname.clone(),
+            emulator: p.emulator.clone(),
+            core: p.core.clone(),
+            emulators: p.emulators.clone(),
+            games,
+            parts: Vec::new(),
+        })
+    }
+
+    /// The shelf's own facts without games or parts.
+    fn clone_head(&self) -> System {
+        System { name: self.name.clone(), fullname: self.fullname.clone(), emulator: self.emulator.clone(), core: self.core.clone(), emulators: self.emulators.clone(), games: Vec::new(), parts: Vec::new() }
+    }
 }
 
 /// ROCKNIX entries that are apps rather than game systems; they belong in settings, not on the shelf.
 /// ("moonlight" is Home's "PC streaming" entry, `moonlight.rs`: the `.sh` scripts ROCKNIX's menu writes for it
 /// don't start through runemu.sh. "imageviewer" is ES's "Screenshots" on `/storage/roms/screenshots`, where HOME + A
-/// keeps its pictures: they are Settings → Games → Screenshots, `gallery.rs`, never games.)
+/// keeps its pictures: they are Settings → Screen & sound → Screenshots, `gallery.rs`, never games.)
 const NOT_GAMES: &[&str] = &["tools", "music", "moonlight", "imageviewer"];
 
 /// Entries the device brings itself (the Odin's Steam list, PortMaster's own launcher): they are on Home but not the
@@ -1018,6 +1054,29 @@ mod tests {
         let cfg = dir.join("es_systems.cfg");
         std::fs::write(&cfg, format!("<systemList><system><name>j2me</name><fullname>J2ME</fullname><path>{}</path><extension>.jar</extension></system></systemList>", roms.display())).unwrap();
         assert_eq!(super::load(&cfg).unwrap()[0].fullname, "Java phone games (J2ME)");
+    }
+
+    /// A merged Mega Drive shelf has a choice per folder system with games (`choice_systems`): the lead's games and the
+    /// part's, each with its own name and emulators; a shelf without parts is just itself.
+    #[test]
+    fn a_merged_shelf_offers_a_choice_per_folder_system() {
+        let dir = TestDir::new("choice-systems");
+        let mut xml = String::from("<systemList>");
+        for (id, name, game) in [("megadrive", "Sega Mega Drive", "Sonic (Japan).md"), ("genesis", "Sega Genesis", "Sonic (USA).md"), ("gba", "Game Boy Advance", "Pocket.gba")] {
+            std::fs::create_dir_all(dir.join(id)).unwrap();
+            std::fs::write(dir.join(id).join(game), b"x").unwrap();
+            xml += &format!("<system><name>{id}</name><fullname>{name}</fullname><path>{}</path><extension>.md .gba</extension></system>", dir.join(id).display());
+        }
+        let cfg = dir.join("es_systems.cfg");
+        std::fs::write(&cfg, xml + "</systemList>").unwrap();
+        let systems = super::load(&cfg).unwrap();
+        let md = systems.iter().find(|s| s.name == "megadrive").expect("the merged shelf");
+        let choices: Vec<(String, String, usize)> = md.choice_systems().iter().map(|s| (s.name.clone(), s.fullname.clone(), s.games.len())).collect();
+        assert_eq!(choices.iter().map(|c| (c.0.as_str(), c.2)).collect::<Vec<_>>(), [("megadrive", 1), ("genesis", 1)], "{choices:?}");
+        assert_eq!(choices[1].1, "Sega Genesis");
+        assert!(md.part_system("megadrive").is_none() && md.part_system("genesis").is_some());
+        let gba = systems.iter().find(|s| s.name == "gba").unwrap();
+        assert!(matches!(gba.choice_systems().as_slice(), [std::borrow::Cow::Borrowed(_)]));
     }
 
     #[test]

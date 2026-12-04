@@ -849,6 +849,10 @@ android-games
 android-games:demo
 android-games:demo:1
 android-games:demo:2
+# Settings > Games > Emulators: every console and what plays it (app_emulators)
+emulators
+emulators:1
+settings:5:3
 
 # Settings > Games > Screenshots (the gallery) and the game card's row, with made-up screenshots (App::gallery_snapshot)
 gallery

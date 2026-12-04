@@ -144,6 +144,8 @@ struct Player {
     text: Text,
     pixels: Vec<u32>,
     overlay_size: Option<(u32, u32)>,
+    /// Only pressed touch controls changed since the overlay was uploaded: the rows to upload again (`pad_changed`).
+    pad_band: Option<(i32, i32)>,
     touch_visible: bool,
     frame: Option<std::sync::Arc<Image>>,
     hw_picture: Option<pocket_ui::hw_render::Picture>,
@@ -160,6 +162,8 @@ struct Player {
     window: (u32, u32),
     stylus_finger: Option<i32>,
     stylus: pocket_ui::platform::android_pointer::Pointer,
+    /// While a gamepad plays: a double tap brings the touch controls back, a single touch does nothing (`android_pads`).
+    touch_reveal: pocket_ui::android_pads::TouchReveal,
     title: String,
     system: String,
     /// The game's file name without its extension: a screenshot's name, as the gallery groups them (`screenshot_name`).
@@ -272,6 +276,8 @@ struct Player {
     /// The core's thread off the little cores while a game plays (`core_pacing::Placement`): a light SNES frame placed on
     /// a little core missed the refresh (Original Mode 7, Mini V2, 17.11.2026).
     placement: pocket_ui::core_pacing::Placement,
+    /// Android 13+: the core thread's work per refresh for the system's performance hint (ADPF, `perf_hint`).
+    hint: pocket_ui::perf_hint::Hint,
     display_hz: f64,
     frames: u64,
     /// Fresh pictures delivered by the core, separate from emulation ticks and display presentations.
@@ -349,7 +355,14 @@ struct Player {
     fps: pocket_ui::fps_line::Counter,
     /// Fast-forward and rewind, Linux's (`player_speed`, `play_speed`): HOME + R2, HOME + L2 held, HOME's tap.
     speed: player_speed::Speed,
+    /// This game's lock (`save_copy::lock_game`) while it plays: a restore of its saves waits until it ends. Last, so it
+    /// goes after the core has written its save.
+    _save_lock: pocket_ui::save_copy::GameLock,
 }
+
+/// How long a start waits for a restore of its game's saves (`save_copy::lock_game`). It waits on the GL thread, which
+/// Android's `onPause` waits for: short, well under the 5 s of an unresponsive app (Sol recheck 03.12.2026).
+const RESTORE_WAIT: Duration = Duration::from_secs(2);
 /// What a row of the list menu's Options page does (`Player::list_option_rows`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum OptTarget {
@@ -375,6 +388,17 @@ impl Player {
         let data = pocket_ui::platform::data_dir();
         // Decode shared effects beside core loading, before the first visible-frame CRT hook.
         pocket_ui::ui_sound::start();
+        // Sol review 03.12.2026 #3: a restore bringing this game's saves back from the chosen folder holds its lock. The
+        // core would start with no save and later write over what came back, so the start waits for it a moment, and
+        // says so when it takes longer. Without the lock no game starts: a start that can't make it can't know.
+        let save_lock = match pocket_ui::save_copy::lock_game(&data, &key, RESTORE_WAIT) {
+            Ok(Some(lock)) => lock,
+            Ok(None) => return Err(pocket_ui::save_copy::RESTORE_RUNNING.into()),
+            Err(e) => {
+                log::warn!("player: no save lock for {key}: {e}");
+                return Err(pocket_ui::save_trouble::START_FAILED.into());
+            }
+        };
         let saves = data.join("saves").join(&key);
         let states = data.join("states").join(&key);
         let downloaded_system = Path::new(core_path).parent().unwrap_or(Path::new("")).join("system");
@@ -600,6 +624,7 @@ impl Player {
             text: Text::builtin().following_font(),
             pixels: vec![],
             overlay_size: None,
+            pad_band: None,
             touch_visible: pocket_ui::platform::android::string("hasGamepad") != "true",
             frame,
             hw_picture,
@@ -608,6 +633,7 @@ impl Player {
             window: (0, 0),
             stylus_finger: None,
             stylus: Default::default(),
+            touch_reveal: Default::default(),
             title,
             album: pocket_ui::album::Camera::start(&data.join("handheld"), &system, Path::new(rom), pocket_ui::album::on(&data.join("handheld"))),
             album_ring: std::collections::VecDeque::new(),
@@ -695,6 +721,7 @@ impl Player {
             pacer,
             pacing: Default::default(),
             placement,
+            hint: pocket_ui::perf_hint::Hint::new(pocket_ui::perf_hint::target_for(display_hz)),
             display_hz,
             frames: 0,
             video_frames: 0,
@@ -738,6 +765,7 @@ impl Player {
             fps: Default::default(),
             speed: Default::default(),
             recovery_required: false,
+            _save_lock: save_lock,
         })
     }
     fn accept_picture(&mut self, frame: Option<pocket_ui::libretro::Frame>) {
@@ -910,6 +938,19 @@ impl Player {
     fn battery(&mut self) {
         if self.battery_close {
             self.battery_close = false;
+            // Read now: a charger plugged in since the critical reading (up to 30 s old) keeps the game open.
+            let fresh = pocket_ui::low_battery::parse_android(&pocket_ui::platform::android::string("batteryLevel"));
+            if !pocket_ui::low_battery::still_switch_off(fresh) {
+                log::info!("player battery: a charger came after the critical reading; the game stays open");
+                // "Battery empty. Saving…" no longer holds; the guard asks again should the charger go (Sol 03.12.).
+                if self.note.iter().any(|line| line == pocket_ui::low_battery::EMPTY_TEXT) {
+                    self.note.clear();
+                    self.note_until = None;
+                    self.overlay_size = None;
+                }
+                player_battery::rearm();
+                return;
+            }
             log::info!("player battery: empty, saving and closing");
             if self.recovery_required { self.quit = true; self.audio.take(); self.leave_last_picture(false); return; }
             match self.automatic() {
@@ -2369,18 +2410,27 @@ impl Player {
         if self.touch_visible != touch {
             self.touch_visible = touch;
             self.overlay_size = None;
-            self.fingers.clear();
-            self.buttons = 0;
-            self.stick_buttons = 0;
-            self.held = Default::default();
-            self.core.set_analog([0;4]);
-            self.stylus.clear();
-            self.core.set_pointer(None);
-            self.stylus_finger = None;
-            self.pulses = 0;
-            self.touch_pulses = 0;
-            self.menu_drag = None;
+            self.release_touch();
+            // The touch controls coming back never let go of what the gamepad holds: its own releases do that (a tap on a
+            // handheld with buttons let go of every held button, Neon's Android analysis 02.12.2026). A gamepad taking over
+            // starts from nothing held.
+            if !touch {
+                self.buttons = 0;
+                self.stick_buttons = 0;
+                self.held = Default::default();
+                self.core.set_analog([0;4]);
+                self.pulses = 0;
+            }
         }
+    }
+    /// What the fingers hold lets go: the touch pad's presses, the DS stylus, a drag on the menu. The gamepad's buttons stay.
+    fn release_touch(&mut self) {
+        self.fingers.clear();
+        self.touch_pulses = 0;
+        self.stylus.clear();
+        self.core.set_pointer(None);
+        self.stylus_finger = None;
+        self.menu_drag = None;
     }
     fn slot_controls(&self) -> Vec<(Area, i32, &'static str)> {
         if !self.paused || self.menu != Menu::Pause {
@@ -2393,6 +2443,13 @@ impl Player {
         ]
     }
     fn touch(&mut self, id: i32, x: f32, y: f32, phase: i32) -> bool {
+        // Which fingers are down, for the double tap that brings the touch controls back (`TouchReveal`): every finger,
+        // also one that went down while the controls were shown or a menu was open.
+        match phase {
+            0 => self.touch_reveal.down(id),
+            2 => self.touch_reveal.lift(id),
+            _ => (),
+        }
         if phase == 0 && self.reminder.take().is_some() {
             self.pacer.restart();
             self.pacing.pause();
@@ -2404,17 +2461,13 @@ impl Player {
             self.crt_done = true;
         }
         if phase == 3 {
-            self.fingers.clear();
-            self.buttons = 0;
-            self.stick_buttons = 0;
-            self.held = Default::default();
-            self.core.set_analog([0;4]);
-            self.stylus.clear();
-            self.core.set_pointer(None);
-            self.stylus_finger = None;
-            self.pulses = 0;
-            self.touch_pulses = 0;
-            self.menu_drag = None;
+            // Android cancelled the touches (palm rejection, a system gesture): only what the fingers held lets go.
+            self.release_touch();
+            self.touch_reveal.cancel();
+            if self.touch_visible {
+                // The touch pad's analog stick (`play_cards::touch_analog`) lives in the core's analog state.
+                self.core.set_analog([0;4]);
+            }
             self.swallow = None;
             self.dragging = false;
             self.zoom_fingers.clear();
@@ -2422,14 +2475,25 @@ impl Player {
             self.overlay_size = None;
             return !self.paused;
         }
-        if phase == 0 && !self.touch_visible {
-            self.input_mode(true);
-            // A first touch reveals the controls (or the touch menu) without firing an invisible button.
-            if !self.paused {
-                return true;
+        if phase == 0 && !self.touch_visible && !self.paused {
+            // A gamepad plays: a single touch never lets go of its held buttons nor brings the touch controls up (a palm, a
+            // thumb on the screen's edge). On the DS's touch screen the press is the stylus's (below); a double tap brings
+            // the controls back on purpose. A paused game's menu takes taps as it is, the controls staying hidden.
+            let (lx, ly) = self.logical_point(x, y);
+            let on_ds_screen = self.system == "nds" && self.game_area.is_some_and(|a| a.contains(lx, ly));
+            match self.touch_reveal.press(Instant::now(), id, lx, ly, on_ds_screen) {
+                pocket_ui::android_pads::HiddenTouch::Stylus => {}
+                pocket_ui::android_pads::HiddenTouch::Reveal => {
+                    self.input_mode(true);
+                    // The second tap only reveals: it fires no button that was invisible a moment ago.
+                    self.swallow = Some(id);
+                    return true;
+                }
+                pocket_ui::android_pads::HiddenTouch::Nothing => {
+                    self.swallow = Some(id);
+                    return true;
+                }
             }
-            self.swallow = Some(id);
-            return false;
         }
         if self.swallow == Some(id) {
             if phase == 2 {
@@ -2437,13 +2501,17 @@ impl Player {
             }
             return false;
         }
-        let x = (x - self.view.0 as f32) * self.logical.0 as f32 / self.view.2.max(1) as f32;
-        // View stores the bottom inset for GL; input's top inset is kept in menu_button's map by frame().
-        let top = self.input_top();
-        let y = (y - top) * self.logical.1 as f32 / self.view.3.max(1) as f32;
+        let (x, y) = self.logical_point(x, y);
         // The list menu (a game from the Handheld view): a tap on a row does it, on a hint key does that key.
         if self.paused && self.list_menu && (matches!(self.menu, Menu::Pause | Menu::Options | Menu::Achievements) || (self.menu == Menu::Zoom && self.from_options)) {
-            if phase == 2 {
+            // Only a finger pressed on the open menu taps it: one that was down before (on the game, the Pause pill or a
+            // second finger on the touch pad) lifts without doing anything (`pause` clears `menu_drag`).
+            if phase == 0 {
+                self.menu_drag = Some((id, x, y));
+            }
+            let pressed_here = self.menu_drag.is_some_and(|(finger, _, _)| finger == id);
+            if phase == 2 && pressed_here {
+                self.menu_drag = None;
                 if let Some(&(_, b)) = self.list_hint_hits.iter().find(|(a, _)| a.contains(x, y)) {
                     match b {
                         pocket_ui::pad::Button::South => { self.key(4, true); }
@@ -2538,9 +2606,14 @@ impl Player {
         }
         if phase == 0 && self.menu_button.contains(x, y) {
             self.pause(true);
+            // The finger that opened the menu lifts over it: that lift is no tap on the menu. In landscape the Pause pill
+            // sits where the Handheld view's list menu draws Continue and Save, and the lift saved the game and went back
+            // to it (0.8.1, Galaxy A06, Discord 02.12.2026). `pause` clears the swallow, so it is set after.
+            self.swallow = Some(id);
             return false;
         }
-        let control_bits = self.bits_at(x, y);
+        // Hidden controls press nothing (their areas and the D-pad's circle stay from their last paint).
+        let control_bits = if self.touch_visible { self.bits_at(x, y) } else { 0 };
         if self.system == "nds" {
             if phase == 0 && control_bits == 0 && self.stylus_finger.is_none() && self.game_area.is_some_and(|a| a.contains(x, y)) {
                 self.stylus_finger = Some(id);
@@ -2566,7 +2639,7 @@ impl Player {
         if phase == 2 {
             if let Some(bits) = self.fingers.remove(&id) {
                 if bits != 0 {
-                    self.overlay_size = None;
+                    self.pad_changed(bits);
                 }
             }
         } else {
@@ -2578,11 +2651,45 @@ impl Player {
                 let _ = pocket_ui::platform::android::strings("haptic", &[]);
             }
             if bits != before {
-                // The pressed control lights up: the cached overlay is painted again.
-                self.overlay_size = None;
+                // The pressed control lights up: the cached overlay is painted again, and only its rows are uploaded.
+                self.pad_changed(bits ^ before);
             }
         }
         !self.paused
+    }
+    /// Pressed touch controls `changed` (pad bits): the overlay is painted again, but only the rows of those controls go to
+    /// the GPU again (`pad_band`). The whole overlay is a window-sized texture (800x1872 on a 720x1600 phone); uploading it
+    /// for every press or D-pad direction cost a weak phone a refresh, and with it a frame of sound (Galaxy A06, 02.12.2026).
+    /// Whether the overlay shows only the touch pad: no note, save warning, achievement card, FPS or speed badge, reminder,
+    /// held button or level bar (each of those repaints the whole overlay when it comes or goes).
+    fn overlay_only_pad(&self) -> bool {
+        self.touch_visible && self.reminder.is_none() && self.note.is_empty() && self.save_trouble.is_none() && !self.moment_failed
+            && self.card_label.is_empty() && !(self.picture.over_game && !self.fps.line().is_empty()) && self.speed.badge.is_empty()
+            && self.held.held().is_none() && self.level_bar.is_none()
+    }
+    /// The pad's rows `y0..y1` painted again (cleared, then the pad drawn clipped to them, `player_touch::clipped_to`).
+    /// False when the pad's layout came out different from the one uploaded: the caller then paints it all.
+    fn paint_pad_band(&mut self, (w, h): (i32, i32), game: Option<Area>, y0: i32, y1: i32) -> bool {
+        if self.pixels.len() != (w * h) as usize || !(0 <= y0 && y0 < y1 && y1 <= h) {
+            return false;
+        }
+        self.pixels[(y0 * w) as usize..(y1 * w) as usize].fill(0);
+        let pressed = self.fingers.values().fold(0u16, |v, b| v | b);
+        let mut c = Canvas::new(&mut self.pixels, w as u32, h as u32);
+        let out = player_touch::clipped_to((y0, y1), || touch_controls(&mut c, &mut self.text, &self.system, (w, h), self.dp, game, pressed));
+        (out.0 == self.controls && out.1 == self.dpad && out.2 == self.menu_button)
+    }
+    fn pad_changed(&mut self, changed: u16) {
+        if self.overlay_size.is_none() {
+            return;
+        }
+        // The D-pad's bits (up, down, left, right: 4-7) light its circle; the other bits their buttons' areas.
+        let dpad = self.dpad.filter(|_| changed & 0xf0 != 0).map(|(_, cy, r)| ((cy - r * 1.5) as i32, (r * 3.0) as i32));
+        let spans = self.controls.iter().filter(|(_, bit)| changed & (1 << bit) != 0).map(|(a, _)| (a.y, a.h)).chain(dpad);
+        match pocket_ui::damage::band(spans, PAD_GLOW, self.logical.1 as i32) {
+            Some((y0, y1)) => self.pad_band = Some(self.pad_band.map_or((y0, y1), |(a, b)| (a.min(y0), b.max(y1)))),
+            None => self.overlay_size = None,
+        }
     }
     /// The pad bits under (x, y): the buttons' areas, and the D-pad by the finger's angle from its centre (8 ways;
     /// a small dead middle; generous edges so a thumb can slide round it).
@@ -2602,6 +2709,13 @@ impl Player {
     }
     fn input_top(&self) -> f32 {
         self.top as f32
+    }
+    /// A touch's window pixels in the overlay's logical pixels (where `hits`, `controls` and `game_area` live).
+    fn logical_point(&self, x: f32, y: f32) -> (f32, f32) {
+        let x = (x - self.view.0 as f32) * self.logical.0 as f32 / self.view.2.max(1) as f32;
+        // View stores the bottom inset for GL; input's top inset is kept in menu_button's map by frame().
+        let y = (y - self.input_top()) * self.logical.1 as f32 / self.view.3.max(1) as f32;
+        (x, y)
     }
     fn timeline_play(&mut self) {
         use pocket_ui::timeline::Moment;
@@ -2752,7 +2866,10 @@ impl Player {
             self.touch_pulses = 0;
             if self.touch_visible {
                 if let Some((axes, consumed)) = play_cards::touch_analog(&self.system, touch) {
-                    self.core.set_analog(axes);
+                    // The touch pad's arrows steer the stick; an axis no touch arrow holds keeps the gamepad's (a held stick
+                    // stays held when a double tap brings the touch controls back, Sol 03.12.2026).
+                    let pad = sticks.unwrap_or(ds.axes);
+                    self.core.set_analog(std::array::from_fn(|i| if axes[i] != 0 { axes[i] } else { pad[i] }));
                     buttons &= !consumed;
                 }
             }
@@ -2827,10 +2944,11 @@ impl Player {
                 let cpu = pocket_ui::core_pacing::current_cpu();
                 let mhz = pocket_ui::core_pacing::cpu_mhz(std::path::Path::new("/"), cpu);
                 let fast = self.placement.label();
-                log::info!("player pacing: {}", self.pacing.line(self.pacer.locked(), self.core.av.timing.fps, self.display_hz, cpu, mhz, &fast));
+                log::info!("player pacing: {} adpf={}", self.pacing.line(self.pacer.locked(), self.core.av.timing.fps, self.display_hz, cpu, mhz, &fast), self.hint.label());
                 let hz = display_refresh_hz();
                 if (hz - self.display_hz).abs() > 0.01 {
                     self.display_hz = hz;
+                    self.hint.retarget(pocket_ui::perf_hint::target_for(hz));
                     self.pacer.set_rates(self.core.av.timing.fps, hz);
                     if let Some(audio) = &mut self.audio {
                         audio.set_paced_timing(self.core.av.timing.sample_rate, self.core.av.timing.fps, hz);
@@ -2934,6 +3052,10 @@ impl Player {
         // Include the picture handoff and painting before GLSurfaceView waits for the next refresh.
         if !back && ff.is_none() && ticks > 0 {
             self.pacer.took(call.elapsed() / ticks);
+        }
+        // The refresh's work for the performance hint (the GL thread runs the core): every played turn, a light one too.
+        if due > 0 {
+            self.hint.report(call.elapsed());
         }
         pocket_ui::mark!("android-present", "phase=end frame={}", self.frames);
         if !self.paused && self.reminder.is_none() {
@@ -3088,6 +3210,20 @@ impl Player {
             if changed { log::info!("player picture: system={} logical={}x{} rect={},{},{}x{} physical={}x{} on_window={:?} scaling={} frame={} video={:?} touch={} plan={}", self.system,w,h,rect.x,rect.y,rect.w,rect.h,self.view.2,self.view.3,space.map(|s| s.on_window(self.window.1 as i32)),self.picture.scaling,self.picture.frame,self.picture.video,self.touch_visible,frame_plan.is_some()); }
         }
         self.game_area = game_area;
+        // Only pressed controls changed: painted again below, only their rows uploaded.
+        // The overlay holds nothing but the pad: only the band's rows are painted again, not the whole canvas (2046x1102 on
+        // the RG556, 800x1872 on a 720x1600 phone). On a weak phone's cores (the RG556 on its A55s, 02.12.2026) each press
+        // of the touch pad repainted all of it and missed refreshes: ~5 missed in 40 s without touching, 70-330 with the pad.
+        let mut band_only = if self.overlay_size == Some(self.logical) { self.pad_band.take() } else { self.pad_band = None; None };
+        let band_ready = match band_only.filter(|_| !self.paused && self.overlay_only_pad()) {
+            Some((y0, y1)) => {
+                let ok = self.paint_pad_band((w, h), game_rect, y0, y1);
+                // The pad moved meanwhile: everything is painted and uploaded again below.
+                if !ok { band_only = None; }
+                ok
+            }
+            None => false,
+        };
         let game = if self.paused { None } else {
             let picture = self.core.hw.as_ref().zip(shared).map(|(hw, p)| {
                 use pocket_ui::video_program::Effect;
@@ -3103,10 +3239,19 @@ impl Player {
             picture.zip(game_rect.map(|r| match squeezed { Some((y, h)) => Area { y, h, ..r }, None => r }))
         };
         let sample = shared.is_some() && game.is_some();
-        if !self.paused && self.overlay_size == Some(self.logical) {
+        // Painted before the picture's borrow above (`paint_pad_band`); presented with it.
+        let band_painted = band_only.filter(|_| band_ready);
+        if let Some((y0, y1)) = band_painted {
             self.core.frontend_current();
             let hw = self.core.hw.as_ref().filter(|_| sample);
-            self.gfx.present_frame(&self.pixels, (w, h), self.view, game, false, &crt, frame_plan.as_ref(), (pic_size, pic_view));
+            self.gfx.present_frame(&self.pixels, (w, h), self.view, game, player_graphics::Upload::Rows(y0, y1), &crt, frame_plan.as_ref(), (pic_size, pic_view));
+            if let Some(hw) = hw { hw.after_sampling(); }
+            return;
+        }
+        if !self.paused && self.overlay_size == Some(self.logical) && band_only.is_none() {
+            self.core.frontend_current();
+            let hw = self.core.hw.as_ref().filter(|_| sample);
+            self.gfx.present_frame(&self.pixels, (w, h), self.view, game, player_graphics::Upload::None, &crt, frame_plan.as_ref(), (pic_size, pic_view));
             if let Some(hw) = hw { hw.after_sampling(); }
             return;
         }
@@ -3128,7 +3273,9 @@ impl Player {
                 c.blit_scaled(image, rect.x, rect.y, rect.w, rect.h);
             }
         }
-        self.controls.clear();
+        // The pad as uploaded: a band upload holds only while the repaint puts every control where it was (a core that
+        // changed its picture's size moves the pad; Sol, 02.12.2026).
+        let layout_before = (std::mem::take(&mut self.controls), self.dpad, self.menu_button);
         self.menu_button = if self.touch_visible {
             Area::new(w / 2 - 70, h - 78, 140, 64)
         } else {
@@ -3196,10 +3343,12 @@ impl Player {
                         trouble: self.save_trouble.map(|t| t.line()),
                         rows: &rows,
                         sel,
-                        window: window.as_ref().map(|w| pocket_ui::pause_page::Window { picture: w.picture.as_deref(), empty: w.empty, note: w.note.clone(), slots: w.slots && filled.len() > 1, strip_h: &strip_h }),
+                        window: window.as_ref().map(|w| pocket_ui::pause_page::Window { picture: w.picture.as_deref(), empty: w.empty, note: w.note.clone(), slots: w.slots && filled.len() > 1, strip_h: &strip_h, crop: None }),
                         quitting: None,
                         note,
                         hints: &hints,
+                        // The game's shape from the core's geometry (its pictures are the game's alone, `shaped`), on every row.
+                        shape: pocket_ui::pause_page::aspect_shape(self.core.av.geometry.aspect_ratio),
                     };
                     let out = pocket_ui::pause_page::paint_main(&mut c, &mut self.text, &page);
                     // The slim row of slots under the picture (`save_media::paint_row`), the console's picture in each.
@@ -3324,11 +3473,18 @@ impl Player {
         self.core.frontend_current();
         self.gfx.backdrop = if self.paused { pal().void } else { 0 };
         let hw = self.core.hw.as_ref().filter(|_| sample);
-        self.gfx.present_frame(&self.pixels, (w, h), self.view, game, true, &crt, frame_plan.as_ref(), (pic_size, pic_view));
+        let same_layout = layout_before == (self.controls.clone(), self.dpad, self.menu_button);
+        let upload = match band_only {
+            Some((y0, y1)) if !self.paused && same_layout => player_graphics::Upload::Rows(y0, y1),
+            _ => player_graphics::Upload::All,
+        };
+        self.gfx.present_frame(&self.pixels, (w, h), self.view, game, upload, &crt, frame_plan.as_ref(), (pic_size, pic_view));
         if let Some(hw) = hw { hw.after_sampling(); }
         self.overlay_size = if self.paused { None } else { Some(self.logical) };
     }
 }
+/// How far a pressed touch control's glow and shadow reach beyond its area, in overlay pixels (`Player::pad_changed`).
+const PAD_GLOW: i32 = 24;
 /// The list menu's page as gathered for one paint (`Player::list_paint`), painted by Linux's painter (`pause_page`).
 enum ListPaint {
     Main { rows: Vec<pocket_ui::pause_page::MainRow>, sel: usize, window: Option<ListWindow>, note: Option<String>, hints: Vec<(&'static str, &'static str)> },
@@ -3351,11 +3507,10 @@ const LINUX_NOTE_FOR: Duration = Duration::from_secs(6);
 const KEPT_ONLY_LOADS: &str = "A kept moment can only be loaded: pick a slot to save";
 /// What the slot picker calls a place: a slot, or one of the kept moments after them.
 /// The status corner of the pause menu's pages (Linux's pill at the top right): the time as the system shows it, and the
-/// battery where the app may read it.
+/// battery as Android says it (the low-battery guard's last reading, `player_battery`: sysfs is closed to an app).
 fn player_corner() -> pocket_ui::status_corner::Corner {
     let clock = pocket_ui::status_corner::clock_from_libc();
-    let file = |name: &str| std::fs::read_to_string(format!("/sys/class/power_supply/battery/{name}")).ok();
-    let battery = pocket_ui::status_corner::parse_battery(file("capacity").as_deref(), file("status").as_deref()).map(|b| b.label());
+    let battery = player_battery::last().map(|level| level.corner().label());
     pocket_ui::status_corner::Corner { clock, wifi: false, battery }
 }
 fn place_name(place: usize, slots: usize) -> String {
@@ -3950,7 +4105,14 @@ pub extern "system" fn Java_xyz_pocketui_app_PlayerActivity_nativeFrame(
     PLAYER.with(|slot| {
         let mut slot = slot.borrow_mut();
         let result = slot.as_mut().map_or(2, |p| p.frame(w, h, density, [left, top, right, bottom], [hole_left, hole_top, hole_right, hole_bottom], font_scale));
-        if let Some(p) = slot.as_mut() {
+        // The accessibility tree (TalkBack, Switch Access, UI tests) only while Android has a service listening: it was
+        // gathered and turned into JSON at every frame of every game, 60 times a second, for nobody (Neon 02.12.2026).
+        let listening = ACCESSIBILITY.load(std::sync::atomic::Ordering::Relaxed);
+        if let Some(p) = slot.as_mut().filter(|_| !listening) {
+            // The tree as published last is forgotten: a service that comes back gets the screen as it is then.
+            p.semantics.clear();
+        }
+        if let Some(p) = slot.as_mut().filter(|_| listening) {
             let nodes = p.semantic_nodes();
             if nodes != p.semantics {
                 p.semantics = nodes;
@@ -3966,6 +4128,8 @@ pub extern "system" fn Java_xyz_pocketui_app_PlayerActivity_nativeFrame(
             if let Some(player) = slot.take() {
                 let key = player.key.clone();
                 drop(player);
+                // The game's last writes handed to the card writer are on the disk before the process may go.
+                pocket_ui::fsutil::settle();
                 if let Err(e) = pocket_ui::save_copy::mark_pending(&pocket_ui::platform::data_dir(), &key) {
                     log::warn!("save copy: no note for the launcher: {e}");
                 }
@@ -3973,6 +4137,14 @@ pub extern "system" fn Java_xyz_pocketui_app_PlayerActivity_nativeFrame(
         }
         result
     })
+}
+/// Android has an accessibility service listening (`PlayerActivity`'s `AccessibilityManager` state): the player then
+/// publishes what is on screen (`semantic_nodes`) whenever it changes.
+static ACCESSIBILITY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+#[no_mangle]
+pub extern "system" fn Java_xyz_pocketui_app_PlayerActivity_nativeAccessibility(_: JNIEnv, _: JObject, on: jboolean) {
+    // Any thread (Android's UI thread calls it): only the flag, the player lives on the GL thread.
+    ACCESSIBILITY.store(on != 0, std::sync::atomic::Ordering::Relaxed);
 }
 #[no_mangle]
 pub extern "system" fn Java_xyz_pocketui_app_PlayerActivity_nativeKey(_: JNIEnv, _: JObject, key: jint, down: jboolean, controller: jboolean, device: jint) -> jboolean {
@@ -4039,6 +4211,8 @@ pub extern "system" fn Java_xyz_pocketui_app_PlayerActivity_nativeSuspend(_: JNI
         if let Some(p) = slot.borrow_mut().as_mut() {
             if p.suspended {return;}
             p.suspended=true;
+            // A finger whose lift Android never sends after the background no longer counts as down (`TouchReveal`).
+            p.touch_reveal.cancel();
             p.menu_at_suspend = p.paused;
             if p.paused {
                 // A page of the menu is open (Options, Zoom …): it stays as it is for the wake, only what is held lets go
@@ -4065,6 +4239,9 @@ pub extern "system" fn Java_xyz_pocketui_app_PlayerActivity_nativeSuspend(_: JNI
             p.core.frontend_current();
         }
     });
+    // Android may end the process in the background without another word: the core options handed to the card writer
+    // (`fsutil::write_json_soon`) are on the disk first (Neon review 03.12.2026, 2c).
+    pocket_ui::fsutil::settle();
 }
 
 /// The gamepads now connected (one line each, `android_pads::Device::parse`): who plays which player.

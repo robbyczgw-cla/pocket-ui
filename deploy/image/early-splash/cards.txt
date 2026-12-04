@@ -1,0 +1,39 @@
+# The early picture's art per SD card (docs/BOOT-SPLASH.md, "The early picture"): which handheld each card of the image kit
+# (scripts/image/pins*.sh <FAMILY>_MODELS) names under the logo. Columns: family, the kit's model, the handheld's short name
+# (`Model::key`, POCKETUI_DEVICE), whose line and screen size the art has: exactly what pocket-splash shows on that handheld.
+# "generic": a card for several handhelds; it carries the art of every row of that family's table and an index the program
+# picks from by the device tree (RK3566: RK3566_BOARDS), and art without a line for any other handheld.
+# The art in art/ is made from this file: `cargo run --bin pocket-splash -- --early-art-all deploy/image/early-splash`
+# (src/splash.rs tests that it matches; scripts/image/test-early-splash-cards.sh that every kit model has a line).
+SM8250 rp-mini-v2 miniv2
+SM8250 rp5 rp5
+SM8250 flip2 flip2
+H700 rg35xx-plus rg35xx-plus
+H700 rg35xx-sp rg35xx-sp
+H700 rg28xx rg28xx
+H700 rg35xx-h rg35xx-h
+H700 rg35xx-pro rg35xx-pro
+H700 rg35xx-2024 rg35xx-2024
+H700 rg40xx-h rg40xx-h
+H700 rg40xx-v rg40xx-v
+H700 rg34xx rg34xx
+H700 rg34xx-sp rg34xx-sp
+H700 rg-sp rg-sp
+H700 rgcubexx rgcubexx
+H700 rg35xx-plus-r6 rg35xx-plus
+H700 rg35xx-sp-v2 rg35xx-sp
+H700 rg40xx-h-ddr3 rg40xx-h
+H700 rg34xx-sp-v2 rg34xx-sp
+H700 rg34xx-sp-v2-ddr3 rg34xx-sp
+H700 rg-sp-ddr3 rg-sp
+SM8550 odin2-mini odin2mini
+SM8550 odin2 odin2
+SM8550 odin2-portal odin2portal
+SM8550 rp6 rp6
+SM8550 rp6-top-dpad rp6
+SM8550 nova nova
+SM4450 rp-classic rp-classic
+RK3566 rg-ds-plus rgdsplus
+RK3566 rk3566 generic
+RK3326 r36s r36s
+RK3326 r36s-devtest r36s

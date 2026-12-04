@@ -5,7 +5,7 @@
 //! companion offers it. The UI thread only gathers: it never waits for a cover. A shelf with no game says so instead
 //! of making an empty picture.
 //!
-//! The way in is the first row of Settings → Games → Screenshots (`app_gallery`): a row on a page that is already there,
+//! The way in is the first row of Settings → Screen & sound → Screenshots (`app_gallery`): a row on a page that is already there,
 //! reached with Up from the first screenshot, A makes the picture.
 
 use std::path::PathBuf;

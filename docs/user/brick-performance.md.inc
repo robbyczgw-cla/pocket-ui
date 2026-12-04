@@ -17,8 +17,8 @@ Values in bold are the defaults.
 ## Which setting a game uses
 
 A game uses, in this order: what you saved for **this game** in the pause menu, what you saved for **its console**, then
-**Games: performance** from this page. So the page sets the default for every game, and the pause menu (Options → Speed, rumble,
-fan, then Save changes) makes exceptions for one console or one game. "Restore defaults" in the pause menu goes back to this
+**Games: performance** from this page. So the page sets the default for every game, and the pause menu (Options → Speed &
+rumble, then Save changes) makes exceptions for one console or one game. "Restore defaults" in the pause menu goes back to this
 page's value. See [Options](options.md#speed-rumble-fan).
 
 ## Now

@@ -2,4 +2,18 @@
 <!-- Android extras: the pause menu's service as Android's accessibility page describes it (PadWatch). -->
 <resources>
     <string name="pad_watch_description">Opens the pocket-ui pause menu over games that pocket-ui started in other emulator apps: HOME or SELECT + START. It reads which app is in front and the pad\'s keys, nothing else, and lets every key through outside those games.</string>
+    <!-- The home screen's Continue: widget, shortcuts, Quick Settings tile (docs/ANDROID-CONTINUE-WIDGET.md). -->
+    <string name="continue_widget">Continue</string>
+    <string name="continue_widget_description">Your last game, one tap away</string>
+    <string name="continue_empty_title">Nothing to continue yet</string>
+    <string name="continue_empty_kids">No Kids Mode game yet</string>
+    <string name="continue_empty_line">Open your shelf</string>
+    <string name="continue_eyebrow">Saved moment</string>
+    <string name="continue_eyebrow_last">Last played</string>
+    <string name="continue_action_continue">Continue</string>
+    <string name="continue_action_play">Play</string>
+    <string name="continue_action_open">Open</string>
+    <string name="continue_tile">Continue</string>
+    <string name="continue_tile_locked">Unlock to continue</string>
+    <string name="continue_shortcut_gone">This game isn\'t on your shelf right now</string>
 </resources>

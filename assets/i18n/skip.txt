@@ -460,7 +460,7 @@ window handle: {s}
 not an Android window
 set_buffers_geometry: {s}
 lock: {s}
-buffer is {s}x{s}, the canvas {s}x{s}
+buffer is {s}x{s}, the frame {s}x{s}
 buffer without a pixel size
 misaligned buffer
 
@@ -1691,6 +1691,9 @@ save copy: the list of {s} can't be read; it is written again
 save copy: the copy of {s} ({s}) is newer than this phone's files; nothing overwritten
 save copy: conflict for {s} ({s}): phone and copy both differ from the last agreed state; nothing overwritten
 save copy: conflict for {s} ({s}): {s} on the phone is not newer than the copy's; nothing overwritten
+save copy: conflict for {s} ({s}): {s}; nothing published
+{s} in the folder is not what this phone wrote
+{s} changed while this phone copied
 save copy: {s} changed while it was copied; it follows next time
 changed while it was copied
 save copy: {s}: {s}
@@ -2314,6 +2317,7 @@ console names
 filesAccess
 askFilesAccess
 setView
+restartView
 
 # Android extras: root scripts and their errors (src/android_extras/root.rs, only logged), the desktop stand-in of a press.
 for p in /sys/devices/system/cpu/cpufreq/policy*; do\n  [ -d "$p" ] || continue\n  for f in scaling_available_frequencies cpuinfo_min_freq cpuinfo_max_freq scaling_min_freq scaling_max_freq scaling_governor; do\n    [ -r "$p/$f" ] && echo "cpu $p/$f $(cat "$p/$f")"\n  done\ndone\nfor d in /sys/class/devfreq/*; do\n  case "$(basename "$d") $(cat "$d/name" 2>/dev/null)" in *gpu*|*kgsl*|*mali*|*GPU*)\n    for f in available_frequencies min_freq max_freq governor; do [ -r "$d/$f" ] && echo "gpu $d/$f $(cat "$d/$f")"; done;;\n  esac\ndone\nfor h in /sys/class/hwmon/hwmon*; do\n  case "$(cat "$h/name" 2>/dev/null)" in *fan*)\n    for f in pwm1 pwm1_enable; do [ -r "$h/$f" ] && echo "fan $h/$f $(cat "$h/$f")"; done;;\n  esac\ndone
@@ -2471,3 +2475,60 @@ series {s}
 console {s}
 all off
 OPHFlagHack
+CPU implementer
+CPU part
+kids mode: the time is up
+not on the shelf's Continue list now
+not a game key
+save copy: {s} is playing; its copy in {s} is brought back later
+save copy: {s} not restored from {s}: no lock: {s}
+save copy: the list of {s} was cut; written again from {s}
+a folder is in the way of the phone's saves
+an earlier import is not finished
+not a game's save folder: {s}
+{s} was not unpacked
+save copy: the list of {s} was not finished; written again from {s}
+huff tree
+map header
+map cut short
+map entry
+huff data
+lzma data
+chd: codec
+hunk length
+cd hunk
+cd hunk length
+cd hunk sectors
+MODE1
+MODE2
+cso index
+cso block
+chd: {s}
+huffman code
+huffman code length
+huffman tree shape
+hunk out of range
+hunk size
+map tree
+not a version 5 image
+seek before the start
+chd: past the image's start
+too many hunks
+# src/ui_art.rs
+mini v2
+pocket 5
+flip 2
+flip2
+pocket 6
+nova
+pocket mini
+importSaves
+savesCancel
+localDay
+exportSaves
+importApply
+
+# src/splash.rs
+# The early picture's index file (deploy/image/early-splash/art/index-*), read by its program, never shown.
+model {s} {s}
+compatible {s} {s}

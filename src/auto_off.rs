@@ -23,7 +23,7 @@
 //! - A suspend that keeps failing leaves the Pocket dark in light sleep (`Timers::deep_wait`); once the time is up
 //!   there on battery it switches off the same way (`Sleep::tick`).
 //!
-//! The low-battery guard (`low_battery`) is unchanged: at 2 % it saves and switches off whatever this says.
+//! The low-battery guard (`low_battery`) is unchanged: at 2 % (5 % on the RG Rotate) it saves and switches off whatever this says.
 
 use std::path::{Path, PathBuf};
 

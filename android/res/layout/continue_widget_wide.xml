@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The Continue widget at 4x2 (ContinueWidget.views): the case on its ledge at the left; at the right whether it goes on
+     where it was left ("Continue") or was only played last, its name, its console and what a tap does. -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android" android:id="@+id/continue_root"
+    android:layout_width="match_parent" android:layout_height="match_parent" android:orientation="horizontal"
+    android:padding="12dp" android:background="@drawable/continue_widget_bg">
+    <!-- The case with its ledge drawn under it (ContinueWidget.onLedge), centred: on a tall card (RG556's landscape cells)
+         the case is as wide as its column allows and the pair stands in the middle, not at the bottom under an empty band. -->
+    <ImageView android:id="@+id/continue_case" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="42"
+        android:scaleType="fitCenter" />
+    <LinearLayout android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="58" android:layout_marginLeft="14dp"
+        android:orientation="vertical" android:gravity="center_vertical">
+        <TextView android:id="@+id/continue_eyebrow" android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:textColor="#E8A849" android:textSize="11sp" android:textStyle="bold" android:textAllCaps="true" android:letterSpacing="0.06"
+            android:maxLines="1" android:ellipsize="end" />
+        <TextView android:id="@+id/continue_title" android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:layout_marginTop="2dp" android:textColor="#F5EFE6" android:textSize="16sp" android:textStyle="bold"
+            android:maxLines="2" android:ellipsize="end" />
+        <TextView android:id="@+id/continue_console" android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:layout_marginTop="2dp" android:textColor="#B5A898" android:textSize="12sp" android:maxLines="1" android:ellipsize="end" />
+        <TextView android:id="@+id/continue_action" android:layout_width="wrap_content" android:layout_height="wrap_content"
+            android:layout_marginTop="8dp" android:paddingLeft="11dp" android:paddingRight="12dp" android:paddingTop="4dp" android:paddingBottom="4dp"
+            android:background="@drawable/continue_pill" android:textColor="#E8A849" android:textSize="12sp" android:fontFamily="sans-serif-medium"
+            android:maxLines="1" android:ellipsize="end" />
+    </LinearLayout>
+</LinearLayout>

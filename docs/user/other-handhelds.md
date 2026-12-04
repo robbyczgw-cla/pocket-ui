@@ -30,7 +30,7 @@ tested them directly on hardware yet.
 ### Experimental SM8550 handhelds
 
 The **Retroid Pocket 6** (including TOP-DPAD), **Retroid Pocket Nova**, **AYN Odin 2 Mini**, **AYN Odin 2** and **AYN
-Odin 2 Portal** are experimental. Only the Odin 2 Mini has been smoke-checked on real hardware so far (2026-10-27:
+Odin 2 Portal** are experimental. Only the Odin 2 Mini has been played on real hardware so far (a smoke check on 2026-10-27:
 installer, first start, shelf, GBA game + pause menu, screen off/wake via command pipe, without live buttons, touch, Bluetooth
 or sleep tested); the other four are virtual-tested only. Install ROCKNIX's **SM8550 aarch64 image** (20261001), boot it
 once, then add pocket-ui via the install package. Never use the Mini V2 image on these devices.
@@ -56,8 +56,8 @@ always wins. See [device notes](../DEVICES.md).
 ## Anbernic H700 handhelds (experimental)
 
 pocket-ui supports the full Anbernic H700 lineup covered by ROCKNIX's **H700 image** as **experimental**, with per-model
-profiles for screen size, inputs and hardware. The **RG35XX Plus** has been played on real hardware; the rest are
-off-device tested so far. The **RG CubeXX** (square 720×720) gets a tailored square layout (performance measured on the
+profiles for screen size, inputs and hardware. The **RG35XX Plus** and **RG35XX SP** have been played on real hardware; the
+rest are off-device tested so far. The **RG CubeXX** (square 720×720) gets a tailored square layout (performance measured on the
 same-chip RG35XX Plus). Use Settings → Help & tools → Report a problem if anything acts up.
 
 | Model | Screen | Wi-Fi | Sticks | Lid | Lights |
@@ -123,7 +123,7 @@ All H700 models have 1 GB RAM, no touchscreen and no fan. RG40XX RGB rings stay 
   [Game Boy Advance on H700](systems.md#game-boy-advance-on-h700) for GBA core details.
 - **Display:** scales pocket-ui's full layout cleanly to 640×480 / 720×480 / 720×720. Want bigger hints on 640×480? Turn
   on Settings → Look → Text size → **Large**.
-- **Cleanly tailored:** fan rows read "No fan", touch options stay hidden, and stickless models hide stick LEDs. On
+- **Cleanly tailored:** fan rows are hidden, touch options stay hidden, and stickless models hide stick LEDs. On
   non-Wi-Fi models (RG28XX, RG35XX 2024), Wi-Fi and online features (Tailscale, Sync, Web companion, Remote access,
   RetroAchievements, Starter pack) explain offline mode clearly, and Box art explains copying covers from a PC
   ([Box art without Wi-Fi](extras.md#without-wi-fi)).
@@ -135,9 +135,9 @@ All H700 models have 1 GB RAM, no touchscreen and no fan. RG40XX RGB rings stay 
 ## R36S (beta)
 
 The R36S has its own pocket-ui card, a beta for genuine R36S handhelds; the R36XX uses the same card (other clones aren't covered yet). Already running dArkOS?
-The [pocket-ui beta for dArkOS](https://pocketui.xyz/install#darkos) needs no extra card.
+The [pocket-ui beta for dArkOS](https://pocketui.xyz/install.html#darkos) needs no extra card.
 
-1. Flash the R36S image from the [install page](https://pocketui.xyz/install#r36s) to a spare microSD card (8 GB or larger)
+1. Flash the R36S image from the [install page](https://pocketui.xyz/install.html#r36s) to a spare microSD card (8 GB or larger)
    with balenaEtcher or Raspberry Pi Imager.
 2. Power off and put the new card in **TF1**. Your original card (the one your R36S came with, or your dArkOS card) goes in **TF2**, so your games, BIOS
    files and box art stay where they are.
@@ -169,8 +169,9 @@ on your second card don't show up, send a report from Settings → Help & tools 
 ## TrimUI Brick Pro (experimental)
 
 Runs the same TrimUI card package as the Brick and Smart Pro, adding dual sticks (L3/R3 clicks never trigger accidental
-quick-save/load; use MENU or F1/F2) and separate F1/F2 keys. Its 3.95" display uses standard font sizes; the side switch
-and LED controls stay disabled until verified, so **Lights & buttons** exposes F1/F2 assignments only.
+quick-save/load; use MENU or F1/F2) and separate F1/F2 keys. Its 3.95" display uses standard font sizes. **Lights & buttons** has
+**Lights** for the stick rings, shoulders, top bar and F keys together (Off by default, Colour with brightness, or Battery &
+charging) and the F1/F2 assignments; the side switch stays disabled until verified.
 
 The **TrimUI Smart Pro** (1280×720, both sticks) uses the same card and is experimental too; the Smart Pro S isn't
 supported, and the card tells you so.

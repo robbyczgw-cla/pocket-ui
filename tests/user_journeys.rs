@@ -945,6 +945,42 @@ sleep 30
         assert!(!shelf.contains("is ready") && !shelf.contains("Check again"), "{shelf}");
     }
 
+    /// Walk 03.12.2026 (RG556), item 8: back from a game, A on the shelf hit Android's "is ready" card, which installed at
+    /// once and closed pocket-ui. In Android's view the card takes no press: A plays as always and closes the card (said),
+    /// and the install stays on Settings › System › Updates, which the card names.
+    #[test]
+    fn android_update_card_leaves_a_to_the_shelf() {
+        let start = |name: &str| Driver::start(name, true, |tmp, cmd| {
+            // Back from a game: Home opens on it (Continue), so A plays it.
+            let recents = serde_json::json!([{"system": "gb", "name": "Tobu Tobu Girl", "path": tmp.join("gb/Tobu Tobu Girl (World).gb"), "last_played": 1794100000u64, "play_secs": 60}]);
+            std::fs::write(tmp.join("data/recents.json"), recents.to_string()).unwrap();
+            std::fs::write(tmp.join("data/controls-card-seen"), "gb\n").unwrap();
+            cmd.env("POCKETUI_UPDATE_HINT", "99.0.0").env("POCKETUI_ANDROID_PROFILE", "1");
+        });
+        let mut d = start("android-update-a");
+        let text = d.sees("pocket-ui 99.0.0 is ready");
+        assert!(text.contains("Settings › System › Updates") && !text.contains("Press A"), "{text}");
+        d.send("a");
+        let said = d.card.tmp.join("data").join("update-hint.json");
+        d.wait(|_| std::fs::read_to_string(&said).is_ok_and(|t| t.contains("99.0.0")));
+        d.wait(|ui| ui.log().lines().any(|l| l.starts_with("launch ")));
+        let after = d.frame();
+        assert!(!after.contains("is ready") && !after.contains("Check again"), "A neither installs nor opens Updates: {after}");
+        drop(d);
+        // Over another page (Settings, opened while the card is up) A only closes the card: no row behind it is chosen
+        // (Sol 03.12.2026).
+        let mut d = start("android-update-a-settings");
+        d.sees("pocket-ui 99.0.0 is ready");
+        d.send("start");
+        d.wait(|d| status_of(d).contains("\tplace=settings"));
+        let before = status_of(&d);
+        d.send("a");
+        d.wait(|d| !d.frame().contains("is ready"));
+        let place = |s: &str| s.split('\t').find(|f| f.starts_with("place=")).map(str::to_string);
+        assert_eq!(place(&status_of(&d)), place(&before), "the page stays as it was");
+        assert!(!d.log().lines().any(|l| l.starts_with("launch ")));
+    }
+
     #[test]
     fn android_file_access_keeps_an_update_waiting_until_the_sheet_closes() {
         for (name, input) in [("pad", "a"), ("touch", "tap 400 240")] {
@@ -4276,7 +4312,8 @@ raise SystemExit(1)
         ui.send("a");
         ui.sees("Tobu Tobu Girl");
         ui.send("x");
-        let front = ui.sees("Turn over");
+        // The box's bar names START This game (02.12.2026: Turn over gave way to it; Left still turns the box).
+        let front = ui.sees("This game");
         assert!(front.contains("Tobu Tobu Girl"), "the box's front with the title: {front}");
         ui.send("left");
         let back = ui.sees("No description yet.");
@@ -4286,7 +4323,7 @@ raise SystemExit(1)
         ui.send("b");
         ui.wait(|d| {
             let f = d.frame();
-            f.contains("Tobu Tobu Girl") && !f.contains("Turn over")
+            f.contains("Tobu Tobu Girl") && !f.contains("This game")
         });
         ui.send("a");
         ui.wait(|d| matches!(std::fs::read_to_string(d.card.tmp.join("run-game.started")).as_deref(), Ok("started\n")));

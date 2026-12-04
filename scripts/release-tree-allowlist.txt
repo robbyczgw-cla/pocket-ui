@@ -22,3 +22,7 @@ usr/config/drastic/system/drastic_bios_arm9.bin   # open BSD replacement BIOS, n
 tests/fixtures/reader-disc.iso   # own test data: an ISO 9660 with one SYSTEM.CNF line, no content
 
 testdata/7z/*   # own test data: 7z files made by testdata/7z/make.sh from a byte pattern, no game
+
+# Tiny synthetic CHD images for the disc serial reader (src/disc_serial.rs, src/chd.rs): chdman 0.264 output of a few dozen
+# zero sectors with only the headers a serial is read from, made by testdata/chd/make-images.py. No game data, nothing copied.
+testdata/chd/*.chd   # own test data: chdman images of synthetic headers (testdata/chd/README.md), no game
