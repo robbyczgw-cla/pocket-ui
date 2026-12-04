@@ -146,7 +146,7 @@ fn run_and_describe_within(cmd: &str, limit: std::time::Duration) -> (bool, Stri
                 unsafe { libc::kill(-(child.id() as i32), libc::SIGKILL) };
                 let _ = child.kill();
                 // Reaped beside, not here: a child stuck in the kernel (a hung bus) doesn't die at once, and the screen
-                // must say the power command failed now (Sol review 29.11.2026).
+                // must say the power command failed now (review 29.11.2026).
                 std::thread::spawn(move || {
                     let _ = child.wait();
                 });
@@ -272,7 +272,7 @@ mod tests {
     #[test]
     fn a_command_is_described_by_how_it_ended() {
         assert_eq!(run_and_describe("true"), (true, "exit 0".into()));
-        // A power command that hangs is stopped and reported (Sol review 29.11.2026): never "Switching off…" for good.
+        // A power command that hangs is stopped and reported (review 29.11.2026): never "Switching off…" for good.
         let t = std::time::Instant::now();
         assert_eq!(run_and_describe_within("sleep 20", std::time::Duration::from_millis(200)), (false, "no answer in 0s, stopped".into()));
         assert!(t.elapsed() < std::time::Duration::from_secs(5));

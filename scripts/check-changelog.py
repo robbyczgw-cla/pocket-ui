@@ -28,7 +28,7 @@ The checks (findings as `FINDING<TAB>kind<TAB>CHANGELOG.md:line<TAB>what`):
   vetoed      a line of a section that is not published yet must not match a pattern of the vetoed list (`pattern<TAB>reason<TAB>date`
               per line, grep -iE style, `#` comments; in the older `pattern|reason|date` lines the pattern is everything before
               the last two `|`). The list is the
-              --vetoed FILE, else $CHANGELOG_VETOED, else release-kit/VETOED.txt beside the repository's folder; none = skipped.
+              --vetoed FILE, else $CHANGELOG_VETOED, else the maintainers' veto list beside the repository's folder; none = skipped.
 
 --fix (25.11.2026, gate false reds): a duplicate or a revived published line is the merge's doing, not the author's; the queue
 runs --fix after its union (one queue commit) and tools/fast-checks.sh after a release pick, so only a vetoed line or a
@@ -57,7 +57,7 @@ PUBLISHED = ROOT / "scripts" / "changelog-published.txt"
 PUBLIC_REPO = os.environ.get("CHANGELOG_PUBLIC_REPO", "robbyczgw-cla/pocket-ui")
 HEADER = re.compile(rb"^## \[([^\]]+)\]")
 # A merge's conflict markers: 7 of < or > before a space and a label (git writes "<<<<<<< HEAD", ">>>>>>> abc123 (subject)").
-# A lone "=======" is a Markdown setext heading's underline too: it counts only between such a pair (03.12.2026, the lead).
+# A lone "=======" is a Markdown setext heading's underline too: it counts only between such a pair (03.12.2026).
 OPEN, CLOSE, MID = re.compile(rb"^<{7} "), re.compile(rb"^>{7} "), re.compile(rb"^={7}\r?$")
 MARKER_GREP = ["-e", "^<<<<<<< ", "-e", "^>>>>>>> "]
 

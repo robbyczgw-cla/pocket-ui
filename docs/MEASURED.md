@@ -150,7 +150,7 @@ moment comes once the scene has run (the "Off, Cozy" column), standing still beh
 
 ## Frozen games on Android (emulator)
 
-**Emulator, not a phone:** X300-sized AVD (1216x2640, 480 dpi) on a MacBook Air M4, software GPU, no sound, 2026-10-31. These numbers
+**Emulator, not a phone:** X300-sized AVD (1216x2640, 480 dpi) on a build machine (Apple M4), software GPU, no sound, 2026-10-31. These numbers
 compare starts on that one setup and say nothing about a real phone. From the launcher taking the tap to the player's first game
 frame drawn, in ms, from their log lines (`scripts/android/frozen-smoke.py`, phase measure); the system's slide into the game
 is on top (film: the moment is already in the first frame of the slide, about 0.4 s until it has settled). Homebrew test games, all small.
@@ -187,7 +187,7 @@ systems. The play-to-frame time includes Cozy's insert. Sound queue median 42 to
 
 ## Big PSP games on Android (emulator)
 
-2026-11-01, Android 15 ARM64 emulator on the MacBook Air, X300 size, 4 cores, 2 GB. `scripts/android/frozen-smoke.py ... big`, default settings from a fresh install.
+2026-11-01, Android 15 ARM64 emulator on a build machine, X300 size, 4 cores, 2 GB. `scripts/android/frozen-smoke.py ... big`, default settings from a fresh install.
 PSP2048 (homebrew) in a generated ISO, padded. The emulator's disk is the Mac's SSD: a phone's own time isn't measured here.
 
 | What | Time |

@@ -968,7 +968,7 @@ sleep 30
         assert!(!after.contains("is ready") && !after.contains("Check again"), "A neither installs nor opens Updates: {after}");
         drop(d);
         // Over another page (Settings, opened while the card is up) A only closes the card: no row behind it is chosen
-        // (Sol 03.12.2026).
+        // (review 03.12.2026).
         let mut d = start("android-update-a-settings");
         d.sees("pocket-ui 99.0.0 is ready");
         d.send("start");
@@ -2282,7 +2282,7 @@ raise SystemExit(1)
         });
     }
 
-    /// Neon 0.8.2 #1: the quick settings and the power menu paint over a notice, but the notice took A and B first. B
+    /// review 0.8.2 #1: the quick settings and the power menu paint over a notice, but the notice took A and B first. B
     /// closed the hidden notice instead of the panel, A on the power menu's Sleep only closed the notice (under the
     /// update notice A opened Updates). Missed before: the notice journeys never opened anything over a notice. Now the
     /// panel and the menu keep their own A and B, and the notice is still up when they close.
@@ -3466,7 +3466,7 @@ true
         assert!(text.contains("Empty Demo") && !text.contains("BIOS"), "the notice names the game and the real reason: {text}");
     }
 
-    /// 29.11.2026 (Sol review): POCKET_CORE_SOFTWARE=1 (set on Brick/dArkOS) must never turn a standalone missing-BIOS
+    /// 29.11.2026: POCKET_CORE_SOFTWARE=1 (set on Brick/dArkOS) must never turn a standalone missing-BIOS
     /// or unrelated early failure into "no graphics driver".
     #[test]
     fn standalone_failures_with_software_rendering_keep_bios_and_generic_notices() {
@@ -3498,7 +3498,7 @@ true
         assert!(generic_msg.contains("Broken Demo") && !generic_msg.contains("graphics driver"), "{generic_msg}");
     }
 
-    /// 29.11.2026 (Sol review): when pocket-core reports NO_GPU_DIAGNOSTIC in Easy mode, pocket-ui shows the
+    /// 29.11.2026: when pocket-core reports NO_GPU_DIAGNOSTIC in Easy mode, pocket-ui shows the
     /// graphics-driver reason with Close (not damaged-file / Game check) and does not retry RetroArch.
     #[test]
     fn easy_mode_no_gpu_shows_graphics_reason_and_does_not_retry() {
@@ -4447,7 +4447,7 @@ raise SystemExit(1)
 
     /// One rule for releases (2026-11-09, audit #4): a release, and the repeat of a held direction, count on the page
     /// that saw the press. A direction held on the shelf repeated on behind a page that opened without a key (the power
-    /// menu from a long press elsewhere, the dialog SELECT + START opens): the shelf moved under it. Missed: SOL-08 ended the
+    /// menu from a long press elsewhere, the dialog SELECT + START opens): the shelf moved under it. Missed: review ended the
     /// repeat on the next key, and no key came.
     #[test]
     fn a_held_direction_never_moves_the_shelf_behind_a_page_that_opened_over_it() {
@@ -4488,7 +4488,7 @@ raise SystemExit(1)
         }
     }
 
-    /// A press that changes the page by itself (another key opening one) still ends the repeat (SOL-08), and B comes back
+    /// A press that changes the page by itself (another key opening one) still ends the repeat, and B comes back
     /// to the same row.
     #[test]
     fn a_held_direction_ends_when_another_key_opens_a_page() {

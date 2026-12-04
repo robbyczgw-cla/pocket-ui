@@ -388,8 +388,8 @@ gives them by ROM stem to the series shelf, read on its own thread.
 ## Manuals
 
 A game's real manual (`manuel`, always a PDF, one per region) is in `jeuInfos`' `medias` like the pictures, so the index
-knows which games have one without a request (`screenscraper::manual::listed`, `available`). Study: notes/manuals-study.md
-in the review folder (26.11.2026: 17 of 17 well-known SNES, GBA, N64, PS1 and PS2 games had one, typically 2.5 to 5 MB,
+knows which games have one without a request (`screenscraper::manual::listed`, `available`). A study
+(26.11.2026: 17 of 17 well-known SNES, GBA, N64, PS1 and PS2 games had one, typically 2.5 to 5 MB,
 32 to 72 pages).
 
 - **The row.** Details shows **Game manual** ("The original, page by page") only for a game the index lists a manual
@@ -438,5 +438,5 @@ in the review folder (26.11.2026: 17 of 17 well-known SNES, GBA, N64, PS1 and PS
 - `box-texture` (the whole box unfolded) is not fetched until something reads it.
 - Signing in from the phone (QR code, the web companion): after 0.8; 0.8 signs in with the on-screen keyboard.
 - Parallel downloads for accounts with more than one `maxthreads`.
-- The release kit's ARM build sources `scripts/screenscraper-env.sh` beside `release-rustflags.sh` (release-kit
-  template, the lead's part); `scripts/release-app.sh` and `scripts/android/build-apk.sh` do already.
+- The release kit's ARM build sources `scripts/screenscraper-env.sh` beside `release-rustflags.sh` (the release
+  template); `scripts/release-app.sh` and `scripts/android/build-apk.sh` do already.

@@ -93,7 +93,7 @@ pub fn cpu_capacities(root: &std::path::Path) -> Vec<(usize, u32)> {
         }
     }
     let sysfs = if !by_capacity.is_empty() && by_capacity.len() >= by_clock.len() { by_capacity } else { by_clock };
-    // A sandbox may show some CPUs' files and hide the others' (Sol): sysfs only where it covers every CPU the kernel lists.
+    // A sandbox may show some CPUs' files and hide the others': sysfs only where it covers every CPU the kernel lists.
     let kinds = cpuinfo_kinds(&std::fs::read_to_string(root.join("proc/cpuinfo")).unwrap_or_default());
     // …and only where the kinds tell the cores apart (two clusters of one part keep the clocks sysfs gave).
     if sysfs.len() >= kinds.len() || fast_cpus(&kinds).is_none() { sysfs } else { kinds }
@@ -729,7 +729,7 @@ mod tests {
         let rk3566: String = (0..4).map(|n| block(n, "0x41", "0xd05")).collect();
         assert_eq!(Placement::new(&cpuinfo_kinds(&rk3566)).label(), "all");
         assert_eq!(Placement::new(&cpuinfo_kinds("")).label(), "all");
-        // One CPU's file readable, the others' hidden: /proc/cpuinfo still decides (Sol).
+        // One CPU's file readable, the others' hidden: /proc/cpuinfo still decides.
         std::fs::create_dir_all(root.path().join("sys/devices/system/cpu/cpu0/cpufreq")).unwrap();
         std::fs::write(root.path().join("sys/devices/system/cpu/cpu0/cpu_capacity"), "1024\n").unwrap();
         assert_eq!(Placement::new(&cpu_capacities(root.path())).label(), "6-7");
@@ -969,7 +969,7 @@ mod tests {
             let run = Loop { core_ms: 20.0, ..Loop::at(60.0988, panel) }.minute();
             assert_eq!(run.stats_doubled, 0, "a core slower than the game never catches up on {panel} Hz: {run:?}");
         }
-        // A PAL core too slow for its game (24 ms a frame) after a stall of eight refreshes: no burst (Sol).
+        // A PAL core too slow for its game (24 ms a frame) after a stall of eight refreshes: no burst.
         let mut pacer = Pacer::new(50.007, 60.0);
         let start = Instant::now();
         pacer.took(Duration::from_millis(24));

@@ -26,8 +26,8 @@ enum Family {
     /// The RG DS Plus's RK3568 and the RK3566 handhelds (four Cortex-A55): DS full speed on DraStic, N64/PSP/Dreamcast only some games.
     Rk3566,
     /// The RG Rotate's Unisoc T618 (2x Cortex-A75 + 6x Cortex-A55, Mali-G52 MC2): up to Dreamcast, PSP, N64 and DS fine;
-    /// Saturn, GameCube, Wii and PS2 only some games. Public T618 lists and RG Rotate reviews (Neon,
-    /// notes/rgrotate-defaults-neon.md, 01.12.2026: Saturn 85-90 %, GameCube 60-70 % under Android, PS2 40-50 % under
+    /// Saturn, GameCube, Wii and PS2 only some games. Public T618 lists and RG Rotate reviews (review,
+    /// RG Rotate defaults study, 01.12.2026: Saturn 85-90 %, GameCube 60-70 % under Android, PS2 40-50 % under
     /// AetherSX2; beebono's own T618 Dolphin config runs at 0.5x with VISkip), until measured on the device.
     T618,
 }
@@ -52,7 +52,7 @@ const TABLE: &[(Family, &[&str])] = &[
     (Family::Sd8Gen2, &["ps2", "gamecube", "xbox", "ps3", "wiiu", "psvita"]),
     (Family::H700, &["n64", "psp", "dreamcast", "nds", "saturn"]),
     (Family::Rk3566, &["n64", "psp", "dreamcast", "saturn"]),
-    // No 3DS: no T618 source says how it plays (Neon's table lists it without one).
+    // No 3DS: no T618 source says how it plays (a table lists it without one).
     (Family::T618, &["saturn", "gamecube", "wii", "ps2"]),
 ];
 

@@ -235,9 +235,9 @@ pub enum HiddenTouch {
 /// The touch controls come back only on purpose while a gamepad plays: a double tap (two presses within `DOUBLE_TAP`, no
 /// further apart than `DOUBLE_TAP_REACH`, each with no other finger on the screen). A single stray touch on a handheld with
 /// its own buttons (a palm, a thumb resting on the screen's edge, the DS stylus) used to bring them up and let go of every
-/// held button (Neon's Android analysis 02.12.2026). On the DS's touch screen a press is the stylus's and never counts
+/// held button (an Android analysis 02.12.2026). On the DS's touch screen a press is the stylus's and never counts
 /// towards a double tap. Two fingers down together are no double tap: the controls coming up under a finger that is still
-/// down could press a button it never pressed (Sol 03.12.2026).
+/// down could press a button it never pressed (review 03.12.2026).
 #[derive(Clone, Debug, Default)]
 pub struct TouchReveal {
     last: Option<(std::time::Instant, f32, f32)>,
@@ -611,7 +611,7 @@ mod tests {
         tap(&mut ds, 1000, 700.0, 200.0, false);
         assert_eq!(tap(&mut ds, 1100, 700.0, 800.0, true), HiddenTouch::Stylus, "a tap off the touch screen then a stylus tap");
         assert_eq!(tap(&mut ds, 1200, 700.0, 200.0, false), HiddenTouch::Nothing);
-        // Two fingers down together (a palm, a grip) are no double tap, nor is a second finger while the first rests (Sol),
+        // Two fingers down together (a palm, a grip) are no double tap, nor is a second finger while the first rests,
         // also one that went down while the controls were still shown (`down` without `press`).
         let mut resting = TouchReveal::default();
         resting.down(7);

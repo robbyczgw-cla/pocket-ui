@@ -428,7 +428,7 @@ impl App {
         self.close_search();
         let found = self.systems.iter().enumerate().find_map(|(s, sys)| sys.games.iter().position(|g| g.path == path).map(|g| (s, g)));
         let Some((s, g)) = found else { return };
-        // By series, a game on a series' shelf is not on its console's: B leads back to that series (Sol 01.12.2026).
+        // By series, a game on a series' shelf is not on its console's: B leads back to that series (review 01.12.2026).
         let series = if self.on_console_shelf(path) { None } else { self.series.shelves.iter().position(|sh| sh.games.iter().any(|(at, p, _)| *at == (s, g) && p == path)) };
         match series {
             Some(i) => {

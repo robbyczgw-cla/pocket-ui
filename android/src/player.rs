@@ -361,7 +361,7 @@ struct Player {
 }
 
 /// How long a start waits for a restore of its game's saves (`save_copy::lock_game`). It waits on the GL thread, which
-/// Android's `onPause` waits for: short, well under the 5 s of an unresponsive app (Sol recheck 03.12.2026).
+/// Android's `onPause` waits for: short, well under the 5 s of an unresponsive app (recheck 03.12.2026).
 const RESTORE_WAIT: Duration = Duration::from_secs(2);
 /// What a row of the list menu's Options page does (`Player::list_option_rows`).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -388,7 +388,7 @@ impl Player {
         let data = pocket_ui::platform::data_dir();
         // Decode shared effects beside core loading, before the first visible-frame CRT hook.
         pocket_ui::ui_sound::start();
-        // Sol review 03.12.2026 #3: a restore bringing this game's saves back from the chosen folder holds its lock. The
+        // review 03.12.2026 #3: a restore bringing this game's saves back from the chosen folder holds its lock. The
         // core would start with no save and later write over what came back, so the start waits for it a moment, and
         // says so when it takes longer. Without the lock no game starts: a start that can't make it can't know.
         let save_lock = match pocket_ui::save_copy::lock_game(&data, &key, RESTORE_WAIT) {
@@ -942,7 +942,7 @@ impl Player {
             let fresh = pocket_ui::low_battery::parse_android(&pocket_ui::platform::android::string("batteryLevel"));
             if !pocket_ui::low_battery::still_switch_off(fresh) {
                 log::info!("player battery: a charger came after the critical reading; the game stays open");
-                // "Battery empty. Saving…" no longer holds; the guard asks again should the charger go (Sol 03.12.).
+                // "Battery empty. Saving…" no longer holds; the guard asks again should the charger go (review 03.12.).
                 if self.note.iter().any(|line| line == pocket_ui::low_battery::EMPTY_TEXT) {
                     self.note.clear();
                     self.note_until = None;
@@ -958,11 +958,11 @@ impl Player {
                 Err(e) => {
                     log::error!("player battery: save failed, the game stays open: {e}");
                     // Over the game in the pill, and in the pause menu's own line when it is open (the pill shows only
-                    // over a running game; Sol 26.11.), as Save & quit says it.
+                    // over a running game; review 26.11.), as Save & quit says it.
                     self.message = said(e, pocket_ui::save_trouble::MOMENT_FAILED);
                     self.last_ok = false;
                     self.note = vec![self.message.clone()];
-                    // Zoom and the achievements list paint no message line (Sol 26.11.): back to the menu's page that
+                    // Zoom and the achievements list paint no message line (review 26.11.): back to the menu's page that
                     // does, as B would go there.
                     if matches!(self.menu, Menu::Zoom | Menu::Achievements) {
                         self.menu = Menu::Pause;
@@ -1667,7 +1667,7 @@ impl Player {
         Some(shaped)
     }
     fn preview(&mut self, state: &Path) -> Option<std::sync::Arc<Image>> {
-        // Only a picture of the game's present shape: a DS moment saved in another screen layout has its own (Sol, 27.11.).
+        // Only a picture of the game's present shape: a DS moment saved in another screen layout has its own (review 27.11.).
         let aspect = self.core.av.geometry.aspect_ratio;
         let live = self.frame.as_ref().map(|f| (f.w, f.h));
         self.previews
@@ -2412,7 +2412,7 @@ impl Player {
             self.overlay_size = None;
             self.release_touch();
             // The touch controls coming back never let go of what the gamepad holds: its own releases do that (a tap on a
-            // handheld with buttons let go of every held button, Neon's Android analysis 02.12.2026). A gamepad taking over
+            // handheld with buttons let go of every held button, an Android analysis 02.12.2026). A gamepad taking over
             // starts from nothing held.
             if !touch {
                 self.buttons = 0;
@@ -2867,7 +2867,7 @@ impl Player {
             if self.touch_visible {
                 if let Some((axes, consumed)) = play_cards::touch_analog(&self.system, touch) {
                     // The touch pad's arrows steer the stick; an axis no touch arrow holds keeps the gamepad's (a held stick
-                    // stays held when a double tap brings the touch controls back, Sol 03.12.2026).
+                    // stays held when a double tap brings the touch controls back, review 03.12.2026).
                     let pad = sticks.unwrap_or(ds.axes);
                     self.core.set_analog(std::array::from_fn(|i| if axes[i] != 0 { axes[i] } else { pad[i] }));
                     buttons &= !consumed;
@@ -3274,7 +3274,7 @@ impl Player {
             }
         }
         // The pad as uploaded: a band upload holds only while the repaint puts every control where it was (a core that
-        // changed its picture's size moves the pad; Sol, 02.12.2026).
+        // changed its picture's size moves the pad; review, 02.12.2026).
         let layout_before = (std::mem::take(&mut self.controls), self.dpad, self.menu_button);
         self.menu_button = if self.touch_visible {
             Area::new(w / 2 - 70, h - 78, 140, 64)
@@ -4029,7 +4029,7 @@ pub extern "system" fn Java_xyz_pocketui_app_PlayerActivity_nativeCreate(
     let key = string(&mut env, key);
     let title = string(&mut env, title);
     // Game rumble for every game (haptics.json, as on Linux; a game from the handheld view brings that view's switch,
-    // `rumble::player_games_rumble`) and this game's strength, before the core's first frame can ask for a rumble (Sol review).
+    // `rumble::player_games_rumble`) and this game's strength, before the core's first frame can ask for a rumble.
     pocket_ui::rumble::set_games_rumble_live(pocket_ui::rumble::player_games_rumble(&prefs, &pocket_ui::platform::data_dir()));
     pocket_ui::rumble::set_strength(pocket_ui::rumble::Strength::parse(prefs["picture"][pause_options::RUMBLE_KEY].as_str().unwrap_or("medium")));
     let error = PLAYER.with(|slot| {
@@ -4106,7 +4106,7 @@ pub extern "system" fn Java_xyz_pocketui_app_PlayerActivity_nativeFrame(
         let mut slot = slot.borrow_mut();
         let result = slot.as_mut().map_or(2, |p| p.frame(w, h, density, [left, top, right, bottom], [hole_left, hole_top, hole_right, hole_bottom], font_scale));
         // The accessibility tree (TalkBack, Switch Access, UI tests) only while Android has a service listening: it was
-        // gathered and turned into JSON at every frame of every game, 60 times a second, for nobody (Neon 02.12.2026).
+        // gathered and turned into JSON at every frame of every game, 60 times a second, for nobody (review 02.12.2026).
         let listening = ACCESSIBILITY.load(std::sync::atomic::Ordering::Relaxed);
         if let Some(p) = slot.as_mut().filter(|_| !listening) {
             // The tree as published last is forgotten: a service that comes back gets the screen as it is then.
@@ -4240,7 +4240,7 @@ pub extern "system" fn Java_xyz_pocketui_app_PlayerActivity_nativeSuspend(_: JNI
         }
     });
     // Android may end the process in the background without another word: the core options handed to the card writer
-    // (`fsutil::write_json_soon`) are on the disk first (Neon review 03.12.2026, 2c).
+    // (`fsutil::write_json_soon`) are on the disk first (review 03.12.2026, 2c).
     pocket_ui::fsutil::settle();
 }
 

@@ -158,7 +158,7 @@ fn an_unpacked_update_folder_counts_the_same_and_is_removed_after() {
     assert!(!folder.exists());
 }
 
-/// A player who unpacked the update into a folder that also holds a hand-copied save (Sol review #8): after the install
+/// A player who unpacked the update into a folder that also holds a hand-copied save (review #8): after the install
 /// only the package's own files go; the save, an exported saves zip and the folder that holds them stay. The old cleanup
 /// unlinked every file in the folder and in its `assets/`; the folder test above had nothing but package files in it.
 #[test]
@@ -204,7 +204,7 @@ fn an_unpacked_update_folder_keeps_the_players_own_files_beside_it() {
     assert!(matches!(look_here(&places, "9.2.0"), Look::Nothing));
 }
 
-/// Sol recheck: the cleanup read the app tarball's `asset-packages.json` a second time (hash and decompress, tens of MB
+/// recheck: the cleanup read the app tarball's `asset-packages.json` a second time (hash and decompress, tens of MB
 /// on the Brick's card) before the worker could finish. It takes what the installer reported (`note_named`): an
 /// installer that named nothing leaves every package in place, whatever the tarball says.
 #[test]
@@ -232,7 +232,7 @@ fn the_cleanup_takes_the_installers_package_list_and_reads_no_archive_again() {
     NAMED.with(|n| assert!(n.borrow().is_empty(), "the next install on this thread starts with none"));
 }
 
-/// Sol review: an `assets` folder that is a link let the cleanup unlink files elsewhere (it read through the link). Now
+/// review: an `assets` folder that is a link let the cleanup unlink files elsewhere (it read through the link). Now
 /// nothing behind a linked `assets` or a linked update folder is removed.
 #[test]
 fn the_cleanup_never_follows_a_linked_assets_folder() {

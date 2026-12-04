@@ -95,7 +95,7 @@ bl_now() { num "$BL"; }
 power_key() { k=$(sed -n 's/.*"power_button"[ ]*:[ ]*"\([a-z_]*\)".*/\1/p' "$STATE/sleep.json" 2>/dev/null | head -n 1); echo "${k:-sleep}"; }
 key_sleeps() { [ "$(power_key)" != screen_off ]; }
 # dark/wake without suspending: pocket-ui's own FIFO words when the key would suspend, the key when it only darkens
-# dark/wake never through the key: sleep.json may be unreadable or overridden by a backup (Sol P1), the words never suspend
+# dark/wake never through the key: sleep.json may be unreadable or overridden by a backup (review P1), the words never suspend
 go_dark() { send "$FIFO" dark; }
 go_wake() { send "$FIFO" wake; }
 suspends() { # the kernel's successful suspends, or nothing when this kernel does not show them
@@ -229,10 +229,10 @@ cleanup() {
   CLEANING=1
   # No session: nobody reads stdout (a write would raise SIGPIPE again); say it in a file on the card, touch no screen.
   if [ -z "$LOST" ] && ! session_ok; then LOST=$(why_lost); fi
-  # best effort: a card that went read-only must not stop the clean-up at this redirection (Sol P2)
+  # best effort: a card that went read-only must not stop the clean-up at this redirection (review P2)
   if [ -n "$LOST" ]; then if { : >>"$WORK/lost.log"; } 2>/dev/null; then exec >>"$WORK/lost.log" 2>&1; else exec >/dev/null 2>&1; fi
     echo "$(date '+%F %T') smoke-device ended: $LOST"; fi
-  # our test game, also one that 'play' started but whose core is not up yet (Sol P1): wait for it, then end it
+  # our test game, also one that 'play' started but whose core is not up yet (review P1): wait for it, then end it
   if [ $GAME = 1 ]; then game_running || waitfor 40 'game_running'; if game_running; then send "$CORECMD" quit nosave; waitfor 15 '! game_running'; fi; fi
   [ -z "$SETFILE" ] || rm -f "$SETFILE" 2>/dev/null
   if [ -n "$WATCH" ]; then
@@ -255,7 +255,7 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 # stdout gone or a hang-up: nobody reads us any more; a further write would be one more SIGPIPE (default action: die mid-clean-up)
-# exit, not cleanup: a handler that returns would resume the interrupted step after the clean-up (Sol P1); EXIT cleans up
+# exit, not cleanup: a handler that returns would resume the interrupted step after the clean-up (review P1); EXIT cleans up
 trap 'LOST="its output was closed (SIGPIPE)"; exit 3' PIPE
 trap 'LOST="hang-up (SIGHUP)"; exit 3' HUP
 mkdir -p "$WORK"

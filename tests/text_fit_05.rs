@@ -123,7 +123,7 @@ fn brick_home_keeps_system_age_and_short_play_time_at_1024x768() {
 
 #[cfg(not(feature = "brick"))]
 #[test]
-fn pmini_home_keeps_details_beside_quick_settings_settings_and_resume() {
+fn mini_v2_home_keeps_details_beside_quick_settings_settings_and_resume() {
     matrix(|scene, lang, font, size| {
         let mut bad = Vec::new();
         for (look, state) in [("shelf", "home:3"), ("cabinet", "home:1")] {

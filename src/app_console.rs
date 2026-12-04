@@ -25,7 +25,7 @@ pub(crate) struct OpenConsole {
     pub page: Page,
     pub system: usize,
     /// The pages a link of Credits & links was followed from, newest last: B goes back to them, and to the game's card that
-    /// lay over one of them when its More › Console opened the next page (Sol's recheck 03.12.2026).
+    /// lay over one of them when its More › Console opened the next page (a recheck 03.12.2026).
     pub back: Vec<(Page, usize, Option<super::app_card::OpenCard>)>,
     /// The game's card the page was opened from (X More › Console): the last B puts it back.
     pub card: Option<super::app_card::OpenCard>,
@@ -77,7 +77,7 @@ impl App {
         };
         let card = self.card.take();
         // A card followed from Credits & links lies over a console page: the new page goes onto that page's way back
-        // (B returns to it, then to the card it was opened from), as a followed link does (Sol 02.12.2026).
+        // (B returns to it, then to the card it was opened from), as a followed link does (review 02.12.2026).
         if let Some(mut open) = self.console.take() {
             let from = std::mem::replace(&mut open.page, page);
             open.back.push((from, open.system, card));

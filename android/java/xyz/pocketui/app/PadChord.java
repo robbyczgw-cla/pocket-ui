@@ -9,7 +9,7 @@ package xyz.pocketui.app;
  *   emulator when it was pressed (a key filter can't take a press back later), so the game sees a short SELECT press.
  * - Every key whose press we kept keeps its release too (the emulator never sees a lone release), also after the menu closed.
  * - Every key whose press went on to the emulator gets its release there too, also while the menu is open (SELECT of
- *   SELECT + START: the emulator saw it go down; Sol's review 26.11.2026, it stayed held). Keys are told apart per
+ *   SELECT + START: the emulator saw it go down; a review 26.11.2026, it stayed held). Keys are told apart per
  *   device (`dev`), so a second pad's keys are its own.
  */
 final class PadChord {
@@ -65,7 +65,7 @@ final class PadChord {
     }
 
     /** A key whose press the emulator got is still down: its release must still reach the emulator's window, so the menu
-     *  doesn't take the focus yet (Sol's review of d69eadf3e: SELECT's release went to the focused overlay). */
+     *  doesn't take the focus yet (a review of d69eadf3e: SELECT's release went to the focused overlay). */
     boolean heldByGame() {
         return !passed.isEmpty();
     }

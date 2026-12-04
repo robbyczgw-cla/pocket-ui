@@ -4,7 +4,7 @@ set -eu
 : "${AUDIO_BENCH_HOST:?Set AUDIO_BENCH_HOST to the isolated Docker host}"
 OUT=${1:-/tmp/audio-ui-guest}
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)
-NAME=audio-sol-guest-$$
+NAME=audio-ui-guest-$$
 STAGE=/tmp/$NAME
 mkdir -p "$OUT"
 cd "$ROOT"

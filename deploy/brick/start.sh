@@ -488,7 +488,7 @@ fi
 # itself within a second of its launcher (watch_ui).
 RUNS=0; WATCHPID=
 # Ends the bridge: TERM, and KILL after STOP_SECS when it is still there (a bridge that ignores TERM used to keep the
-# launcher waiting for ever, Sol review #5). Bounded like the GL probe: a timer process, no `timeout` on the Brick.
+# launcher waiting for ever, review #5). Bounded like the GL probe: a timer process, no `timeout` on the Brick.
 stop_bridge() {
   kill "$FBPID" 2>/dev/null
   ( sleep "$STOP_SECS"; kill -KILL "$FBPID" 2>/dev/null ) >/dev/null 2>&1 &
@@ -498,7 +498,7 @@ stop_bridge() {
 }
 # Watches one run of pocket-ui (in the background; $1: the stage, $2: the launcher's process id). No picture
 # FIRST_FRAME_SECS after the start ends it (TERM, KILL after STOP_SECS) and leaves BLACK_FILE: a black screen is a crash for
-# the counter, Safe mode and the way back (Sol review #5), the first one with the GPU on its fallback to the CPU copy. A
+# the counter, Safe mode and the way back (review #5), the first one with the GPU on its fallback to the CPU copy. A
 # normal run with a picture that lasts STABLE_SECS makes its version the card's known good one; one without never does.
 # It ends with its launcher.
 watch_ui() {

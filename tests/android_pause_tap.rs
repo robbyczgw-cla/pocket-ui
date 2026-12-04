@@ -28,11 +28,11 @@ fn the_finger_that_opens_the_pause_menu_does_not_tap_it_when_it_lifts() {
     let swallow = body.find("if self.swallow == Some(id)").expect("swallowed fingers are dropped");
     let list = body.find("if self.paused && self.list_menu").expect("the list menu's taps");
     assert!(swallow < list, "a swallowed lift never reaches the list menu");
-    // The swallow guard ends the call: the lift goes nowhere else (Sol).
+    // The swallow guard ends the call: the lift goes nowhere else.
     let guard = &body[swallow..];
     assert!(guard[..guard.find("\n        }\n").unwrap()].contains("return false;"), "a swallowed lift returns at once");
     // A finger that was down before the menu opened (a second finger on the touch pad) can't tap the list menu either:
-    // its lift counts only after a press on the open menu (Sol, 02.12.2026).
+    // its lift counts only after a press on the open menu (review 02.12.2026).
     let list_branch = &body[list..];
     let lift = list_branch.find("if phase == 2").expect("the list menu acts on a lift");
     assert!(list_branch[..lift].contains("if phase == 0 {\n                self.menu_drag = Some((id, x, y));"), "the press is noted");

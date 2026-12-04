@@ -40,7 +40,7 @@ pub struct Hint {
     session: Option<backend::Session>,
     state: Option<State>,
     /// The session being opened on a helper thread: the manager's calls are synchronous Binder calls, which must not
-    /// hold up the GL thread's frame (Sol, 02.12.2026). The session names the GL thread by its id.
+    /// hold up the GL thread's frame (review 02.12.2026). The session names the GL thread by its id.
     opening: Option<std::sync::mpsc::Receiver<(Option<backend::Session>, State)>>,
 }
 

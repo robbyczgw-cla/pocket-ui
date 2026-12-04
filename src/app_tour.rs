@@ -183,7 +183,7 @@ impl App {
                 self.tour.later.clone(),
             ));
             // The shelf's touch targets go with it: a tap on its START hint that lands before the cards' first frame must
-            // not become the Real box pictures card's START (Sol 27.11.2026).
+            // not become the Real box pictures card's START (review 27.11.2026).
             self.hits.clear();
             // And a finger already down drops its gesture: its lift is not a tap on the cards.
             self.touch_rec.reset();
@@ -244,7 +244,7 @@ impl App {
                 self.switches(),
                 self.tour.later.clone(),
             ));
-            // On the cards only: a snapshot keeps settings and downloads as they are (Sol 27.11.2026).
+            // On the cards only: a snapshot keeps settings and downloads as they are (review 27.11.2026).
             if let Some(cards) = self.tour.cards.as_mut() {
                 for k in keys.chars() {
                     let b = match k {

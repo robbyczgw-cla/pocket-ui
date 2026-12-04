@@ -1,5 +1,5 @@
 //! armGBA: an optional core of pocket-ui's own player for Game Boy Advance, Game Boy and Game Boy Color (Alex
-//! 01.12.2026; measured in notes/armcores-bench-2026-12-01.md: as fast as gpSP, higher peaks, about 1 s more to load a
+//! 01.12.2026; measured in a bench run: as fast as gpSP, higher peaks, about 1 s more to load a
 //! 32 MB game). gpSP (H700) or mGBA stay the Game Boy Advance default and Gambatte the Game Boy one: a player picks
 //! armGBA under Runs on, for a console or for one game.
 //!
@@ -47,7 +47,7 @@ pub fn is_blank(head: &[u8], tail: &[u8]) -> bool {
 
 /// [`BUNDLED`] beside the running program (`POCKETUI_ARMGBA_CORE` for tests and the virtual device). The override must keep
 /// the file name: pocket-core takes the core's id from it, and only "armgba" keeps its moments apart (a `custom.so` would
-/// write armGBA's moments over the other cores', Sol P0 01.12.2026).
+/// write armGBA's moments over the other cores', review P0 01.12.2026).
 pub fn bundled_path() -> PathBuf {
     std::env::var_os("POCKETUI_ARMGBA_CORE").map(PathBuf::from)
         .filter(|p| p.file_name().is_some_and(|n| n == "armgba_libretro.so")).unwrap_or_else(|| {
@@ -366,7 +366,7 @@ mod tests {
         let gpsp2 = crate::frozen::Mark::new("pocket-core", "gpsp", &rom, None).unwrap();
         crate::frozen_phone::write_mark(&gpsp_base, &gpsp2);
         assert!(frozen(&game(CORE, &gpsp2)), "armGBA continues its own moment after gpSP");
-        // A detour through RetroArch on the same game: each pocket-core namespace still knows its own moment (Sol P1).
+        // A detour through RetroArch on the same game: each pocket-core namespace still knows its own moment (review P1).
         let retroarch = crate::frozen::Mark::new("retroarch", "mgba", &rom, None).unwrap();
         assert!(frozen(&game(CORE, &retroarch)), "armGBA after RetroArch");
         assert!(frozen(&game("gpsp", &retroarch)), "gpSP after RetroArch");

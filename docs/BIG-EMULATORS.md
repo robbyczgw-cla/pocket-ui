@@ -433,11 +433,11 @@ at 1.0x. 0 Panfrost faults in every run.
 | `gpu_floor` | off (+-0) | at Performance (Max, or Auto for these systems) the GPU's `min_freq` = its `max_freq` while the game runs (`Power::set_gpu_floor`): the RG556's kernel has no devfreq `performance` governor, and `simple_ondemand` dropped to 153-686 MHz in scene changes. Noted and put back like every other write; a unit capped lower keeps its cap |
 | `armsx2_next` | off | `POCKETUI_ARMSX2_BIN=/storage/armsx2-next/usr/bin/armsx2-qt` (only when installed), which the card's `run-emu` puts in place of the card's ARMSX2 2.7.1 (patch and package script in the A/B kit). Same settings folder, memory cards and states |
 
-Not taken from the research (notes/rg556-ps2-gc-tuning-neon.md): `EFBAccessEnable = False` for Wind Waker, Sunshine and
+Not taken from the research: `EFBAccessEnable = False` for Wind Waker, Sunshine and
 Metroid Prime (Dolphin's own settings require `True` for them), Burnout's speed profile (blending Minimum, no readbacks,
 EE 75 %: trades the picture, not a standard fix), the `.pnach` bloom patches, `PAN_USE_KRAID=all` for Dolphin (the card's
 `run-emu`, not pocket-ui). `MESA_GLTHREAD` is in neither pocket-ui nor the image: only an opt-in profile of the card's
-PS2 tuning hook sets it (measured dead, notes/rg556-gpu-underused-2026-12-01.md).
+PS2 tuning hook sets it (measured dead, 01.12.2026).
 
 **Wii does not follow it:** start_dolphin_wii.sh reads neither `gamecube_controller_profile` nor `swap_shoulders` and
 always copies `GCPadNew.ini.south.stacked` ("needed for hotkeys"). Wii games that take a GameCube controller keep A

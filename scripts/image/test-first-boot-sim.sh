@@ -48,7 +48,7 @@ check "the image itself is not touched (STORAGE is copied)" '[ -e "$T/rocknix/st
 check "the seed was moved into place by the repository's mount-storage.sh" 'w=$(ls -d "$T"/rocknix/work/first-boot.*); [ -f "$w/root/storage/.config/system.d/rocknix-automount.service.d/20-pocket-games-card.conf" ] && [ ! -d "$w/root/storage/.pocket-seed" ]'
 mkdir -p "$T/keep"; echo mine >"$T/keep/file"
 bash "$SIM" "$T/rocknix/sys" "$T/rocknix/storage" "$T/rocknix/flash" "$T/keep" >"$T/out" 2>&1
-check "WORK is never emptied: an existing folder keeps its files (Sol P0)" '[ "$(cat "$T/keep/file")" = mine ] && [ -n "$(ls -d "$T"/keep/first-boot.* 2>/dev/null)" ]'
+check "WORK is never emptied: an existing folder keeps its files (review P0)" '[ "$(cat "$T/keep/file")" = mine ] && [ -n "$(ls -d "$T"/keep/first-boot.* 2>/dev/null)" ]'
 
 system "$T/aurknix/sys" 'log "$0" "No game partition is available; leaving /storage/roms unmounted."'; storage "$T/aurknix/storage"; flash "$T/aurknix/flash"
 run aurknix
@@ -68,13 +68,13 @@ chmod 755 "$T/fixed/storage/pocket-ui/roms-internal.sh"
 run fixed
 check "the same automount with a drop-in that does ROCKNIX's step (Pocket 1 test2): passes" 'rc 0 && has "shows all 5 system folders" && has "one mount"'
 chmod 644 "$T/fixed/storage/pocket-ui/roms-internal.sh"; run fixed
-check "a 0644 drop-in script fails as on the device, its mode is kept (Sol P2)" 'rc 1 && has "shows 0 of the 5"'
+check "a 0644 drop-in script fails as on the device, its mode is kept (review P2)" 'rc 1 && has "shows 0 of the 5"'
 chmod 755 "$T/fixed/storage/pocket-ui/roms-internal.sh"
 cp -a "$T/fixed" "$T/failed"; rm -rf "$T/failed/work"; echo 'exit 1' >>"$T/failed/sys/usr/bin/automount"
 sed -i 's/^ExecStart=\/usr\/bin\/automount$/ExecStart=\/usr\/bin\/automount/' "$T/failed/sys/usr/lib/systemd/system/rocknix-automount.service"
 rm "$T/failed/storage/.pocket-seed/.config/system.d/rocknix-automount.service.d/20-pocket-games-card.conf"
 run failed
-check "ExecStart failing (no -): the unit fails, its ExecStartPost fallback does not run (Sol P1)" 'rc 1 && has "rocknix-automount.service failed (exit 1)" && has "shows 0 of the 5"'
+check "ExecStart failing (no -): the unit fails, its ExecStartPost fallback does not run (review P1)" 'rc 1 && has "rocknix-automount.service failed (exit 1)" && has "shows 0 of the 5"'
 
 system "$T/wipe/sys" "$FALLBACK
 rm -f /storage/roms/gba/*.gba"; storage "$T/wipe/storage"; flash "$T/wipe/flash"
@@ -83,12 +83,12 @@ check "an automount that removes a game: FAIL card with games changed" 'rc 1 && 
 system "$T/odd/sys" "$FALLBACK
 rmdir /storage/roms/snes; mkdir -p /storage/roms/snes-old"; storage "$T/odd/storage"; flash "$T/odd/flash"
 run odd
-check "a missing folder is not hidden by another one (snes gone, snes-old there: Sol P1)" 'rc 1 && has "shows 4 of the 5" && has "missing: snes"'
+check "a missing folder is not hidden by another one (snes gone, snes-old there: review P1)" 'rc 1 && has "shows 4 of the 5" && has "missing: snes"'
 system "$T/once/sys" "$FALLBACK
 [ -e /storage/.sim-boot2 ] || { touch /storage/.sim-boot2; exit 0; }
 [ -e /storage/.sim-boot3 ] || { touch /storage/.sim-boot3; /usr/bin/busybox umount /storage/roms; }"; storage "$T/once/storage"; flash "$T/once/flash"
 run once
-check "a change at one start only is caught there, not hidden by the next (Sol P1)" 'rc 1 && has "changed at start"'
+check "a change at one start only is caught there, not hidden by the next (review P1)" 'rc 1 && has "changed at start"'
 
 system "$T/stack/sys" "$FALLBACK
 /usr/bin/busybox mount --bind /storage/games-internal/roms /storage/roms"; storage "$T/stack/storage"; flash "$T/stack/flash"
@@ -103,12 +103,12 @@ system "$T/games/sys" 'if [ ! -e /storage/.please_resize_me ] && blkid | grep -q
   systemd-tmpfiles --create /usr/config/system-dirs.conf; exit 0
 fi'; storage "$T/games/storage"; flash "$T/games/flash"
 run games --games-drive
-check "a GAMES model whose hook does not bind games-first-start.sh: FAIL (the card would grow STORAGE: Sol P1)" 'rc 1 && has "did not put games-first-start.sh over fs-resize"'
+check "a GAMES model whose hook does not bind games-first-start.sh: FAIL (the card would grow STORAGE: review P1)" 'rc 1 && has "did not put games-first-start.sh over fs-resize"'
 printf '#!/bin/sh\n' >"$T/games/flash/games-first-start.sh"; run games --games-drive
 check "games-first-start.sh on the FAT, bound by the hook: roms/ on the GAMES drive, all folders, games kept" 'rc 0 && has "roms = games-external/roms" && has "shows all 5" && has "is the GAMES drive" && has "bytes unchanged"'
 system "$T/gint/sys" "$FALLBACK"; storage "$T/gint/storage"; flash "$T/gint/flash"; printf '#!/bin/sh\n' >"$T/gint/flash/games-first-start.sh"
 run gint --games-drive
-check "a GAMES card whose automount shows STORAGE's roms instead: FAIL (Sol P1)" 'rc 1 && has "has a GAMES drive, but /storage/roms is"'
+check "a GAMES card whose automount shows STORAGE's roms instead: FAIL (review P1)" 'rc 1 && has "has a GAMES drive, but /storage/roms is"'
 
 mkdir -p "$T/bad/sys"; storage "$T/bad/storage"; flash "$T/bad/flash"
 run bad

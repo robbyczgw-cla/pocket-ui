@@ -4088,7 +4088,7 @@ mod tests {
 
     /// pocket-core's exit hands a pending capture (the save from before the session) to a spool on the card, beside the
     /// older saves, written whole; pocket-ui's drain finds it there, and still finds one an older version left in /tmp.
-    /// Before, the spool was in /tmp (RAM) and unsynced, so a power cut before the drain lost it (review 03.12., Neon); the
+    /// Before, the spool was in /tmp (RAM) and unsynced, so a power cut before the drain lost it (review 03.12., review); the
     /// spool test passed its own folder and never asked where pocket-core puts it.
     #[test]
     fn the_exit_spool_is_on_the_card_beside_the_history_and_drained_from_there() {
@@ -4128,7 +4128,7 @@ mod tests {
 
     /// Quit stays quick: every pending job of an exit is written first and the card is synced once, in `Drop` (after Fast
     /// Switch's hand-over), not once per job before it. A spool on the card that refuses a job (full, read-only) sends it to
-    /// the tmpfs spool instead of dropping it (review 03.12., Sol on the first fix: the job was lost).
+    /// the tmpfs spool instead of dropping it (review 03.12., review on the first fix: the job was lost).
     #[test]
     fn the_exit_spools_every_job_with_one_sync_and_falls_back_to_tmpfs() {
         let d = TestDir::new("hist-spool-once");

@@ -48,7 +48,7 @@ pub(crate) struct AboutUi {
     sel: usize,
     sheet: Option<Sheet>,
     done: Arc<Mutex<Option<Result<Saved, Failure>>>>,
-    /// Android's result (`android_report`), with the run it belongs to: only the latest run's answer is shown (Sol).
+    /// Android's result (`android_report`), with the run it belongs to: only the latest run's answer is shown.
     said: Arc<Mutex<Option<(u64, &'static str)>>>,
     run: u64,
     /// The Settings row B goes back to: About, or "Report a problem" when that row opened the page.
@@ -77,7 +77,7 @@ impl App {
         self.about.sheet = None;
         self.about.back_to = None;
         self.about.done.lock().map(|mut d| d.take()).ok();
-        // An answer from an earlier visit stays out (Sol).
+        // An answer from an earlier visit stays out.
         self.about.said.lock().map(|mut d| d.take()).ok();
         Some(SettingsPage::About)
     }

@@ -358,7 +358,7 @@ pub fn set_games_rumble(data_dir: &std::path::Path, on: bool) {
 }
 
 /// Writes the switches as they are in memory now: for a thread started after a change (the pause menu).
-/// Whichever thread writes last writes the newest state, so a slow one never brings back an older choice (Sol review).
+/// Whichever thread writes last writes the newest state, so a slow one never brings back an older choice.
 pub fn save_haptics_now(data_dir: &std::path::Path) {
     save_haptics(data_dir);
 }
@@ -1125,7 +1125,7 @@ mod tests {
             assert_eq!((v["menu"].as_bool(), games_in(Some(&v))), (Some(menu), games), "{v}");
             assert_eq!(v["step"].as_u64(), step.map(u64::from), "{v}");
         }
-        // A Brick's file saved by a build without the Brick's strength keeps its step (Sol review).
+        // A Brick's file saved by a build without the Brick's strength keeps its step.
         let v = parse(&haptics_json_of(parse("{\"menu\": true, \"step\": 3}"), true, None, false)).unwrap();
         assert_eq!((v["step"].as_u64(), games_in(Some(&v))), (Some(3), false), "{v}");
         // What pocket-core and the bridge read at their start (the value only: other tests share the switch).
@@ -1145,7 +1145,7 @@ mod tests {
     }
 
     /// Android's player runs the core's first frame inside `Player::new` (and one more after a resume): Game rumble Off must be
-    /// set before it, or the start can shake (Sol review 29.11.2026).
+    /// set before it, or the start can shake (review 29.11.2026).
     #[test]
     fn android_s_player_sets_game_rumble_before_the_core_runs() {
         let player = include_str!("../android/src/player.rs");

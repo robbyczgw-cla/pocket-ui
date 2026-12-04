@@ -459,7 +459,7 @@ fn parse(bytes: &[u8]) -> Result<Parsed, String> {
                 }
                 let game = log.game(&path, &name(&names, n), &name(&names, s));
                 // One a game: a second one is a migration that ran again or a write tried again (review
-                // SOL-2026-10-24 #3), never more time from before.
+                // review #3), never more time from before.
                 if carried.insert(game) {
                     log.carried.push(Carried { game, secs: secs as u64, sessions, last_played: (last > 0).then_some(last as u64) });
                 }
@@ -523,7 +523,7 @@ pub struct SeedGame {
 
 /// Which version of the file the writer last wrote or read: device, inode, length, modification and change time.
 /// Another file put in its place (a copy over the network, a backup put back, even one of the same length and with
-/// its time kept) differs in at least one of them (review SOL-2026-10-24 #4).
+/// its time kept) differs in at least one of them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct FileId {
     dev: u64,
@@ -1160,7 +1160,7 @@ fn serve(mut w: Writer, rx: Receiver<Cmd>, publish: impl Fn(Arc<Log>)) {
             Cmd::Event(e) => w.apply(e),
             Cmd::Seed(make) => w.seed(&make()),
             // Not acknowledged before what a full card held back was tried again and synced (review
-            // SOL-2026-10-24 #5).
+            // review #5).
             Cmd::Flush(done) => {
                 let _ = done.send(w.flush(FLUSH_FOR));
                 continue;
@@ -1560,7 +1560,7 @@ mod tests {
         assert_eq!(read(&d).carried.len(), 2);
     }
 
-    /// Review SOL-2026-10-24 #3: a power cut after some carried records but before the "migrated" frame. The
+    /// Review #3: a power cut after some carried records but before the "migrated" frame. The
     /// migration runs again on the next start and finishes it, without carrying any game twice.
     #[test]
     fn an_interrupted_migration_is_finished_without_counting_twice() {
@@ -1615,7 +1615,7 @@ mod tests {
         assert_eq!(crate::play_history::all_time(&read(&d)).secs, 600 + 3000 + 36_000, "a replayed record counts once");
     }
 
-    /// Review SOL-2026-10-24 #13: the clock was reset and the same game starts again at a time an earlier session
+    /// Review #13: the clock was reset and the same game starts again at a time an earlier session
     /// already started at. Both stay sessions after a restart.
     #[test]
     fn two_sessions_with_the_same_start_time_stay_two() {
@@ -1630,7 +1630,7 @@ mod tests {
         assert_eq!(*w.log(), log);
     }
 
-    /// Review SOL-2026-10-24 #4: a log replaced by another one of exactly the same length (other names behind the
+    /// Review #4: a log replaced by another one of exactly the same length (other names behind the
     /// same ids) is still noticed and read again, so a new session is written under its own name.
     #[test]
     fn a_file_replaced_by_one_of_the_same_length_is_read_again() {
@@ -1666,7 +1666,7 @@ mod tests {
         }
     }
 
-    /// Review SOL-2026-10-24 #3, the other way to count twice: a write that fails half way (the card) and is tried
+    /// Review #3, the other way to count twice: a write that fails half way (the card) and is tried
     /// again. What reached the card of the failed try is cut back off, so every record is there once.
     #[test]
     fn a_write_that_failed_half_way_is_not_there_twice() {
@@ -1691,7 +1691,7 @@ mod tests {
         assert_eq!(read(&d).sessions.len(), 2);
     }
 
-    /// Review SOL-2026-10-24 #5: the flush at exit writes what a full card held back before it says it is done.
+    /// Review #5: the flush at exit writes what a full card held back before it says it is done.
     #[test]
     #[ignore = "timing tier: scripts/test-timing.sh (serial)"]
     fn timing_the_flush_at_exit_writes_what_was_held_back() {
@@ -1728,7 +1728,7 @@ mod tests {
         writer.join().unwrap();
     }
 
-    /// Review SOL-2026-10-24 #8: light sleep is no play, and a session a suspend went through counts each stretch
+    /// Review #8: light sleep is no play, and a session a suspend went through counts each stretch
     /// on the day it was played.
     #[test]
     fn sleep_is_left_out_and_each_stretch_counts_on_its_own_day() {

@@ -162,7 +162,7 @@ final class Extras {
 
     /**
      * Ends the process of a press whose token is gone (Shizuku's or `su`). Off the accessibility thread: `destroy` is a binder
-     * call that may hang (Sol's recheck); the token is what stops the press, this is only the clean-up.
+     * call that may hang (a recheck); the token is what stops the press, this is only the clean-up.
      */
     static void cancelPress() {
         ShizukuLink.cancelStale();
@@ -222,7 +222,7 @@ final class Extras {
     }
 
     /**
-     * The ADB grant given (`on`) or taken back through Shizuku or root, only when the player presses A on its row (Sol's review
+     * The ADB grant given (`on`) or taken back through Shizuku or root, only when the player presses A on its row (a review
      * 26.11.2026: nothing permanent behind their back). Taking it back first puts every setting pocket-ui changed back to
      * Android's value from before (without the grant pocket-ui could no longer undo them); the player's own stay as they are.
      */
@@ -315,8 +315,8 @@ final class Extras {
     }
 
     /**
-     * The pause menu's service is turned on and off on Android's own accessibility page, never by writing the setting (Sol's
-     * review 26.11.2026: an accessibility service is the player's to switch, where Android shows what it may do).
+     * The pause menu's service is turned on and off on Android's own accessibility page, never by writing the setting (review
+     * 26.11.2026: an accessibility service is the player's to switch, where Android shows what it may do).
      */
     static String setWatch(Context c) {
         return openPage(c, new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS));
@@ -324,15 +324,15 @@ final class Extras {
 
     /** The handheld view started a game in another app (`PocketBase.launchApp`): PadWatch opens its menu only over it. */
     static boolean gameStarted(Context c, String pkg) {
-        // A new launch id first, then every press token goes (Sol's recheck of 5a47a70b7): a press that made its token before
+        // A new launch id first, then every press token goes (a recheck of 5a47a70b7): a press that made its token before
         // loses it here, one that makes it after sees the new id (`PadWatch.press` checks it with the token in place).
         // Called before the emulator's activity starts.
-        // A launch not reliably written locks the presses until the next start (`LaunchNote`; Sol's recheck of 38cfee80f).
+        // A launch not reliably written locks the presses until the next start (`LaunchNote`; a recheck of 38cfee80f).
         String launch = Long.toHexString(new java.security.SecureRandom().nextLong());
         LaunchNote.Result r = LaunchNote.publish(file(c, "playing").getParentFile(), pressDir(c), pkg, launch, Extras::write);
         if (r != LaunchNote.Result.PUBLISHED) android.util.Log.w(TAG, "launch " + r + ": the pause menu presses no keys until the next start");
         invalidatePresses(c);
-        // FAILED: the game before could still be pressed into; the caller doesn't start this one (Sol's recheck of 09f9f7f27).
+        // FAILED: the game before could still be pressed into; the caller doesn't start this one (a recheck of 09f9f7f27).
         return r != LaunchNote.Result.FAILED;
     }
 
@@ -344,7 +344,7 @@ final class Extras {
 
     /**
      * A new token for one press (`TargetKey` presses only while it exists); null when the folder can't be written (then nothing
-     * is pressed). Other presses' tokens stay: a press never removes another's (Sol's recheck of 5a47a70b7); stale ones go
+     * is pressed). Other presses' tokens stay: a press never removes another's (a recheck of 5a47a70b7); stale ones go
      * through `invalidatePresses`.
      */
     static File newPressToken(Context c, String nonce) {

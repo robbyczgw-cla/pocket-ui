@@ -173,7 +173,7 @@ with tempfile.TemporaryDirectory(prefix="test-release-routes-") as tmp:
     t.write("/usr/bin/dolphin-emu-nogui", ELF)
     check("find: Dolphin with its program", R.find_core(t, fam, exe, "dolphin", "dolphin-sa-gc", "gamecube") == ["/usr/bin/start_dolphin_gc.sh", "/usr/bin/dolphin-emu-nogui"])
     check("find: hakux needs core, .info and RetroArch", R.find_core(t, fam, exe, "hakux", "hakux", "xbox") is None)
-    # AURKNIX (MiniLoong Pocket 1): flycast2022-sa starts through start_flycast.sh, which runs /usr/bin/flycast2022 (Sol 01.12.)
+    # AURKNIX (MiniLoong Pocket 1): flycast2022-sa starts through start_flycast.sh, which runs /usr/bin/flycast2022 (review 01.12.)
     t.write("/usr/bin/start_flycast.sh", b"#!/bin/sh")
     check("find: flycast2022-sa without /usr/bin/flycast2022 is None", R.find_core(t, fam, exe, "flycast", "flycast2022-sa", "dreamcast") is None)
     t.write("/usr/bin/flycast2022", ELF)

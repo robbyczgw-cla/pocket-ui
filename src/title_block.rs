@@ -201,7 +201,7 @@ fn fit(text: &mut Text, face: Face, px: u32, title: &str, width: i32, max_lines:
     }
 }
 
-/// A short number at a title's end never stands alone on its last line ("Super Mario Bros." over a lone "3", the lead's
+/// A short number at a title's end never stands alone on its last line ("Super Mario Bros." over a lone "3",
 /// review 26.11.2026): the word before it goes down with it ("Super Mario" over "Bros. 3"), as if a no-break space held
 /// them, where the two fit the line. A number: digits or a Roman numeral, at most four letters ("3", "64", "II", "XIII").
 pub(crate) fn bind_number(text: &mut Text, face: Face, px: u32, mut lines: Vec<String>, width: i32) -> Vec<String> {

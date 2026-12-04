@@ -13,7 +13,7 @@ thread_local! {
 /// `Player::paint_pad_band`). Pixels outside the band are left exactly as they are.
 pub(super) fn clipped_to<T>(rows: (i32, i32), paint: impl FnOnce() -> T) -> T {
     /// Takes the clip away also when `paint` panics and the caller goes on (a host test): else the next whole repaint on
-    /// this thread would still be cut to the old band (Sol).
+    /// this thread would still be cut to the old band.
     struct Unclip;
     impl Drop for Unclip {
         fn drop(&mut self) {

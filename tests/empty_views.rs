@@ -543,7 +543,7 @@ fn settings_emulators_names_what_plays_each_console_and_says_why_it_is_empty() {
     assert!(empty.contains("No games yet") && empty.contains("Add games"), "no games: a sentence, not an empty page: {empty}");
 }
 
-/// Sol 02.12.2026: a card with `megadrive` and `genesis` folders has one Mega Drive shelf (`region_pairs`), and the list
+/// review 02.12.2026: a card with `megadrive` and `genesis` folders has one Mega Drive shelf (`region_pairs`), and the list
 /// had one row for it, the lead's: a `genesis` game plays with `genesis`'s own choice, which the list never offered. Each
 /// folder system with games is a row now, named with its folder, and A on `genesis` opens `genesis`'s Runs on. Red before:
 /// no "(genesis)" row.

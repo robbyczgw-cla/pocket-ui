@@ -138,7 +138,7 @@ class CheckChangelog(unittest.TestCase):
         self.assertEqual([kind for kind, _ in findings], ["vetoed"])
 
     def test_vetoed_pattern_with_alternation_keeps_its_bars(self):
-        # release-kit/check-vetoed.sh cut this pattern at its first "|" (IFS='|'), so "Switch games" passed there.
+        # The maintainers' veto check cut this pattern at its first "|" (IFS='|'), so "Switch games" passed there.
         vetoed = "Nintendo Switch|Switch (game|games|support)|nie Switch|immer\n"
         text = with_unreleased(PUBLISHED_TEXT, UNRELEASED.replace("### Fixed", "- Plays Switch games now.\n\n### Fixed"))
         rc, findings = self.tree(text, vetoed=vetoed).check()
@@ -294,7 +294,7 @@ class CheckChangelog(unittest.TestCase):
         return rc, out, tree.changelog.read_bytes().decode("utf-8")
 
     def test_fix_moves_no_line_the_branch_start_had(self):
-        # Sol 01.12.: a line main took out (or reworded) at the cut, revived by a union, must not come back as new.
+        # review 01.12.: a line main took out (or reworded) at the cut, revived by a union, must not come back as new.
         good = with_unreleased(PUBLISHED_TEXT)
         broken = good.replace("- **Old fix.**", "- **A rejected line.**\n- **Old fix.**")
         tree = self.tree(broken)

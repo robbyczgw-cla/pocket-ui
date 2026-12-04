@@ -283,7 +283,7 @@ pub fn read_battery(dir: &Path) -> Option<Reading> {
     // `read_charge` says Discharging when a system supply reports `online` 0 (the RG556's aw32257), and goes by the
     // battery's own status without any (`charging`/`full` false = on battery).
     let status = std::fs::read_to_string(dir.join("status")).unwrap_or_default();
-    // A charger's `online` there but unreadable says nothing: no unplug from it (Sol review 30.11.: an I/O error read as
+    // A charger's `online` there but unreadable says nothing: no unplug from it (review 30.11.: an I/O error read as
     // Discharging and switched off a Pocket on its charger).
     let plugged = match online_supplies(dir) {
         Some(states) if states.iter().any(Option::is_none) && !states.contains(&Some(true)) => None,
@@ -340,7 +340,7 @@ pub fn radio_off(rfkill: &Path, note: &Path) -> Vec<String> {
             noted.push(name.clone());
         }
         // The note first, whole on the card (atomic): a crash between the two leaves a radio noted that is still on, never
-        // one off and forgotten; no note, no block (Sol review 30.11.).
+        // one off and forgotten; no note, no block (review 30.11.).
         if crate::fsutil::write_atomic(note, (noted.join("\n") + "\n").as_bytes()).is_err() {
             eprintln!("charge: Wi-Fi note not written, {name} stays on");
             continue;
@@ -366,7 +366,7 @@ pub fn radio_back(rfkill: &Path, note: &Path) -> Vec<String> {
             left.push(name.to_string());
         }
     }
-    // One that couldn't be put back stays noted for the next try (Sol review 30.11.).
+    // One that couldn't be put back stays noted for the next try (review 30.11.).
     if left.is_empty() {
         let _ = std::fs::remove_file(note);
     } else {
@@ -584,7 +584,7 @@ mod tests {
         assert_eq!(read_battery(&bat), None);
     }
 
-    /// Sol review 30.11.: an `online` that can't be read (an I/O error) was taken for an unplug, and the Pocket switched off
+    /// review 30.11.: an `online` that can't be read (an I/O error) was taken for an unplug, and the Pocket switched off
     /// on its charger 3 s later. Unknown now, so nothing switches off.
     #[test]
     fn an_unreadable_charger_is_no_unplug() {
@@ -596,7 +596,7 @@ mod tests {
         assert_eq!(read_battery(&bat), Some(Reading { percent: 70, plugged: None, full: false }));
     }
 
-    /// Sol review 30.11.: the device Power was held on went away (its release never comes); the hold ends, no start.
+    /// review 30.11.: the device Power was held on went away (its release never comes); the hold ends, no start.
     #[test]
     fn a_power_hold_on_a_device_that_went_away_starts_nothing() {
         let t0 = Instant::now();

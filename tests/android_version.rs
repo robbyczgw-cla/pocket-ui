@@ -114,7 +114,7 @@ fn build_apk_stops_without_a_signing_key_unless_a_new_one_is_asked_for() {
 }
 
 /// Saves live in the app's private storage (`getFilesDir()`, `allowBackup="false"`): a plain uninstall deleted every save
-/// without a word (Fable 5.2 gaps #4, SAVE-SAFETY-REVIEW R5). `hasFragileUserData` makes Android's uninstall dialog offer
+/// without a word (review gaps #4, save-safety review R5). `hasFragileUserData` makes Android's uninstall dialog offer
 /// "Keep app data", so a reinstall finds the saves again.
 #[test]
 fn uninstalling_asks_whether_to_keep_the_saves() {

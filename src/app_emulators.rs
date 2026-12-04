@@ -37,7 +37,7 @@ const EMPTY_LINE_ANDROID: &str = "No games yet, so no emulators to choose. Setti
 /// One system of the list: its place in the library, its name and what plays it now.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct EmuRow {
-    /// The system's id ("gba"): what A opens, found again after a rescan reorders the library (Sol 02.12.2026).
+    /// The system's id ("gba"): what A opens, found again after a rescan reorders the library (review 02.12.2026).
     pub(crate) id: String,
     pub(crate) system: usize,
     pub(crate) name: String,
@@ -91,7 +91,7 @@ impl App {
         let mut rows = Vec::new();
         for (s, shelf) in self.systems.iter().enumerate().filter(|(_, sys)| !sys.games.is_empty() && offers_choice(&sys.name)) {
             // A merged shelf (Mega Drive with a `genesis` folder) is a row per folder system: each has its own choice
-            // (`System::choice_systems`; Sol 02.12.2026: the list named only the lead, a `genesis` game's choice was nowhere).
+            // (`System::choice_systems`; review 02.12.2026: the list named only the lead, a `genesis` game's choice was nowhere).
             let merged = !shelf.parts.is_empty();
             for sys in shelf.choice_systems() {
                 let resolved = self.resolve_runner(&sys, None, host_bin);
@@ -181,7 +181,7 @@ impl App {
             Button::R1 if n > 0 => self.emulators.sel = (self.emulators.sel + 6).min(n - 1),
             b if b == CONFIRM && pause_row() && self.emulators.sel == 0 => return self.open_android_extras_at_pause_menu(),
             b if b == CONFIRM => {
-                // The rows as the library stands now (a rescan may have reordered or merged it since the list was made, Sol
+                // The rows as the library stands now (a rescan may have reordered or merged it since the list was made, review
                 // 03.12.2026), then the selected console by its id.
                 let before = self.emulators_selected().map(|r| r.id.clone());
                 self.emulators_refresh();
@@ -189,7 +189,7 @@ impl App {
                     return Some(SettingsPage::Emulators);
                 };
                 // The console under the selection went away in the rescan: the list shows what is there now and A waits for
-                // the player, never opening the console that moved into its place (Sol 03.12.2026).
+                // the player, never opening the console that moved into its place (review 03.12.2026).
                 if before.as_deref() != Some(system.as_str()) {
                     return Some(SettingsPage::Emulators);
                 }
@@ -249,7 +249,7 @@ impl App {
             // The console's name takes two fifths of the row, or what the whole value leaves; the value the rest, cut with "…".
             // The pause menu row's name is longer: it may take three fifths.
             let share = if pause && i == 0 { 3 } else { 2 };
-            // More where the value is short: the name is cut only where both don't fit (Neon 03.12.2026: "Nintendo
+            // More where the value is short: the name is cut only where both don't fit (review 03.12.2026: "Nintendo
             // Entertainment Sys…" beside a short value with room to spare).
             let total = right - pad - 2 * NU_BTN_PAD;
             let value_w = self.text.width(Face::Body, font, &pocket_ui::i18n::tr(r_value)) + self.text.width(Face::Body, font, " >");

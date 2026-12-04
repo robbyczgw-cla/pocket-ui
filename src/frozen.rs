@@ -244,7 +244,7 @@ fn current_mark(g: &Game) -> Option<Mark> {
     }
     // armGBA keeps its moments apart (`armgba::state_base`), and every pocket-core quit on these consoles writes the mark of
     // its namespace (`pocket_core`'s exit save). When the last session wasn't this namespace's (the other core, or
-    // RetroArch on the same game: Sol P1 01.12.2026), the recent mark says nothing about this namespace's moment: its own
+    // RetroArch on the same game: review P1 01.12.2026), the recent mark says nothing about this namespace's moment: its own
     // mark goes; without one, a mark of the other pocket-core namespace counts as none (a moment from before the marks),
     // any other the old way.
     #[cfg(not(all(target_os="android",not(feature="handheld"))))]

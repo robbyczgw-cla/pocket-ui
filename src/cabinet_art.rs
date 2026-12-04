@@ -1384,7 +1384,7 @@ pub fn cover_fit(img: &Image, w: i32, h: i32) -> Image {
 pub const CASE_TRIM: f32 = 0.10;
 
 /// `cover_fit` for a case's insert `m`: a DS or 3DS case's cover may lose up to [`CASE_TRIM`] of its longer side and
-/// the rest of the insert takes the cover's own edge colour, not a darker margin (the lead's review 26.11.2026: thick
+/// the rest of the insert takes the cover's own edge colour, not a darker margin (review 26.11.2026: thick
 /// grey bars above and below Mario Kart DS). Every other case as `cover_fit`.
 pub fn cover_fit_case(img: &Image, w: i32, h: i32, m: crate::media::Medium) -> Image {
     if matches!(m, crate::media::Medium::Ds | crate::media::Medium::N3ds) {
@@ -1432,7 +1432,7 @@ fn fit_with(img: &Image, w: i32, h: i32, trim: f32, darken: u32) -> Image {
 /// A label for a game without box art: its colour, its console and its name, clearly not a real cover. Laid out as a
 /// printed title card: the picture (the console, or the emblem of a box that isn't a game: Favourites' star, the
 /// search's glass) and the name under it, centred, the pair a little above the label's middle (it read as an empty
-/// box with both at the top, Muse's review of 2026-10-29).
+/// box with both at the top, a review of 2026-10-29).
 pub fn plain_label(text: &mut Text, p: &mut Pic, (x, y, w, h): (i32, i32, i32, i32), look: Look, title: &str, art: Option<&Sprite>) {
     p.changed();
     // A game without any box art: plain, with the name on a strip of masking tape (`tape_label`).

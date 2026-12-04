@@ -1008,7 +1008,7 @@ mod tests {
         assert!(decode(tag(b"zlib"), &miniz_oxide::deflate::compress_to_vec(&[1u8; 100], 6), 4096).is_err());
         assert!(decode(tag(b"cdlz"), &[0u8; 3], 8 * CD_FRAME as usize).is_err());
         assert_eq!(decode(tag(b"cdzs"), &[0u8; 3], 4096).unwrap_err().kind(), io::ErrorKind::Unsupported);
-        // A huff stream whose trees have no codes (Sol round 2): an error, never a hunk of zeros.
+        // A huff stream whose trees have no codes (review round 2): an error, never a hunk of zeros.
         assert!(decode(tag(b"huff"), &[0x03, 0xff, 0x70], 4096).is_err());
     }
 

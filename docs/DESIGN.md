@@ -789,7 +789,7 @@ Shelf look (`Medium::of`):
   template size (`Template::res`), the cover's and title's places one flat grey (`case/<kind>.json`). A cover of
   another shape (a European Saturn cover) is fitted whole, never cut; a DS or 3DS case's nearly square box art may lose up
   to `cabinet_art::CASE_TRIM` of its longer side (its scan's margin) and the rest of the insert takes the cover's own
-  edge colour (`cover_fit_case`; the lead's review 26.11.2026: thick grey bars above and below). The cardboard boxes, the Mega Drive's
+  edge colour (`cover_fit_case`; review 26.11.2026: thick grey bars above and below). The cardboard boxes, the Mega Drive's
   and the Master System's cases are still drawn (`draw_media.py`). The table is printed by
   `assets/media/case/tools/table.py`.
 - **What is inside** (`media::Game`, `assets/media/game/<kind>.png`): every cartridge and game card is made from a
@@ -1035,7 +1035,7 @@ Three rows of Settings → Look → Cozy extras, all on from the start, Shelf lo
   ScreenScraper's run has brought the box's real back (`box-2D-back`, `App::real_back`, read on the picture thread) and
   Real box backs is On (Off unless switched, so pocket-ui's own back with the player's progress stays the usual),
   turning the box over shows it first, under the title band, across the back's width and at most
-  `game_box::REAL_BACK_VIEWS` views tall (scaled once, `BoxView::back_scaled`; the lead's review 26.11.2026: whole in the
+  `game_box::REAL_BACK_VIEWS` views tall (scaled once, `BoxView::back_scaled`; review 26.11.2026: whole in the
   view it was small); its top at rest, the rest of it, the pictures, the description and the facts as the back scrolls. Without
   one the back is as before. R2 zooms a real back (owner 26.11.2026: too small to read on a small handheld;
   `BoxView::zoom_toggle`, `paint_zoom`): it fills the room between the top line and the hints at about twice the

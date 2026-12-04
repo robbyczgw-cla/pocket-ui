@@ -210,7 +210,7 @@ fn spawn_load_with(load: impl FnOnce() -> Store + Send + 'static) -> Shared {
             }
         }
     };
-    // The files are read with no lock held (review SOL 2026-10-24 #6): the UI only ever takes the lock for a look
+    // The files are read with no lock held: the UI only ever takes the lock for a look
     // at memory, and finds None until the finished store is put there.
     let load = Arc::new(Mutex::new(Some(load)));
     let take = |l: &Mutex<Option<_>>| l.lock().unwrap_or_else(|e| e.into_inner()).take();
@@ -359,7 +359,7 @@ pub enum Found {
     /// Seen as its launcher (`bash <launcher>`, or the AppImage).
     Launcher(i32),
     /// A child of runemu.sh that is no helper and lived [`EXEC_LIFE`]: the launcher after `exec /path/to/game`, which
-    /// replaced `bash <launcher>` faster than a look every 250 ms could see it (review SOL 2026-10-24 #10). A process
+    /// replaced `bash <launcher>` faster than a look every 250 ms could see it. A process
     /// keeps its pid, parent and start time through an `exec`, so this is that same process.
     AfterExec(i32),
 }
@@ -591,7 +591,7 @@ impl End {
 }
 
 /// The session running now: only its end signal. Everything it changed lives on its own thread, which alone puts it
-/// back, holding the CPU's lease from before its note until then (review SOL 2026-10-24 #1).
+/// back, holding the CPU's lease from before its note until then.
 static SESSION: Mutex<Option<Arc<End>>> = Mutex::new(None);
 
 /// How often the thread looks for the port's own process.
@@ -896,7 +896,7 @@ mod tests {
     #[test]
     #[ignore = "timing tier: scripts/test-timing.sh (serial)"]
     fn timing_the_store_is_read_on_a_thread_and_nobody_waits_for_it() {
-        // Review SOL 2026-10-24 #6: the loader held the lock while it read, and `with` waited for it or read the
+        // Review 2026-10-24: the loader held the lock while it read, and `with` waited for it or read the
         // files itself. A slow card (half a second here): the UI's look is None at once, never a wait or a read.
         let d = dir("shared");
         std::fs::create_dir_all(d.join("game-settings/ports")).unwrap();
@@ -1017,7 +1017,7 @@ mod tests {
 
     #[test]
     fn a_launcher_that_execs_its_game_is_still_found() {
-        // Review SOL 2026-10-24 #10: `exec ./game` replaced `bash <launcher>` between two looks; nothing was ever
+        // Review 2026-10-24: `exec ./game` replaced `bash <launcher>` between two looks; nothing was ever
         // applied. The same process (pid, parent runemu.sh, start time) lives on as the game.
         let root = dir("exec");
         let runemu: &[&str] = &["/usr/bin/bash", "/usr/bin/runemu.sh", ROM, "-Pports"];
@@ -1063,7 +1063,7 @@ mod tests {
         assert_eq!(Tracker::default().look(&root, 100, rom, at(0)), Some(Found::Launcher(130)));
     }
 
-    // ---- review SOL 2026-10-24 #1: a port's session and the next game
+    // ---- review: a port's session and the next game
 
     /// A fake system for sessions: sysfs (`power::fake`), /proc with runemu.sh (`pgid`) and the port, the notes.
     fn system(name: &str) -> (crate::power::fake::Fake, Paths) {

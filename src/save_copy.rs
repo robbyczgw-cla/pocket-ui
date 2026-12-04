@@ -16,7 +16,7 @@
 //!   the list's size and hash and moves a game's files in only when all of them are right.
 //! - **A game and its restore never overlap.** A restore moves a game's files in only while it holds that game's lock
 //!   (`copy-busy/<key>`, [`lock_game`]); the player holds it from before the core loads until the game ends, and waits a
-//!   moment for a restore that has it. A game that plays when its copy comes is left alone (Sol review 03.12.2026 #3).
+//!   moment for a restore that has it. A game that plays when its copy comes is left alone (review 03.12.2026 #3).
 //! - **The last whole copy stays until the next one is whole.** A file the list names is never written over: a new version
 //!   goes to the file's other place (`saves/x` or `alt/saves/x`, [`FileInfo::alt`]), the list is written twice
 //!   ([`MANIFEST_NEXT`] first, then [`MANIFEST`]), and the place the old list named is removed only after that. A card
@@ -585,7 +585,7 @@ fn copy_game(
         return Err(trouble);
     }
     // Another device with the same copy may have written the same places or published its own list meanwhile (two
-    // phones on one cloud folder; Sol review 03.12.2026 #7): this list is published only for bytes that are still this
+    // phones on one cloud folder; review 03.12.2026 #7): this list is published only for bytes that are still this
     // phone's and over the list this copy started from. Otherwise it is a conflict and nothing is published or removed.
     if put > 0 {
         if let Some(why) = changed_by_another(data, store, &dir, &manifest, &wrote, seen_main.as_ref())? {
@@ -646,7 +646,7 @@ fn copy_game(
 
 /// Why this copy's files or list are no longer the folder's, or None. `seen_main`: copy.json as this copy read it
 /// (None: not known, not checked). A read that fails is a trouble (tried again next time), not a conflict: only other
-/// bytes or another list are (Sol review of the fix, 03.12.2026).
+/// bytes or another list are (review of the fix, 03.12.2026).
 fn changed_by_another(
     data: &Path,
     store: &dyn Store,
@@ -1113,7 +1113,7 @@ mod tests {
         assert_eq!(read(fresh.path(), &format!("saves/{ZELDA}/Zelda.srm")).as_deref(), Some(&b"all hearts"[..]));
     }
 
-    /// Sol review 03.12.2026 #3: a restore ran in the launcher while the player started the same game. The core loaded
+    /// review 03.12.2026 #3: a restore ran in the launcher while the player started the same game. The core loaded
     /// an empty save folder, the restore then put the old save in, and the game's next save replaced it. A playing game
     /// holds its lock: the restore leaves it alone (its copy stays in the folder) and brings it back after the game.
     #[test]
@@ -1278,7 +1278,7 @@ mod tests {
         assert_eq!(read(&store.root, &format!("{zelda}/saves/Zelda.srm")).as_deref(), Some(&b"elsewhere"[..]));
     }
 
-    /// Sol review 03.12.2026 #7: two phones with the same agreed copy both played Zelda. Phone B's write lands in the
+    /// review 03.12.2026 #7: two phones with the same agreed copy both played Zelda. Phone B's write lands in the
     /// same place right after phone A's (the places are not per phone), before A publishes. A must not publish a list
     /// for bytes that are no longer its own: the folder's list always matches its bytes, so a fresh install restores.
     #[test]
@@ -1341,7 +1341,7 @@ mod tests {
     }
 
     /// The check before publishing can't read back what it wrote (a full disk here, a provider that doesn't answer):
-    /// that is a trouble tried again next time, not a conflict, and nothing is published (Sol review of the fix).
+    /// that is a trouble tried again next time, not a conflict, and nothing is published (review of the fix).
     #[test]
     fn a_read_back_that_fails_is_tried_again_and_never_taken_for_a_conflict() {
         struct NoReading<'a>(&'a Dir);

@@ -11,7 +11,7 @@ import android.os.Bundle;
  */
 public class RestartView extends Activity {
     private static final String TAG = "PocketHandheld";
-    /** How long the old view's process may take to end; then the view opens anyway. Known limit (Sol, 03.12.2026): an end
+    /** How long the old view's process may take to end; then the view opens anyway. Known limit (review 03.12.2026): an end
      *  that hangs longer can swallow this start, and the player is on Android's home screen, as without the start; the
      *  RG556 ended its view in about 0.2 s. */
     static final long WAIT_MS = 10000;

@@ -49,7 +49,7 @@ pub const FRAME: Duration = Duration::from_millis(33);
 /// The picture's sizes at one screen height (`Metrics::for_height`): the cartridge takes whole pixels (two at 480 lines,
 /// three from 720, four from 960), and the wordmark, the bar, the gaps and both lines grow with the height from the 480-line
 /// design (the RG35XX Plus, the reference) by `h / 480` (at most 2), so the picture takes the same share of every screen
-/// (Neon's review, 02.12.2026: before, only the cartridge grew and the Brick's picture was 38 % of its height, the Plus's 49 %).
+/// (a review, 02.12.2026: before, only the cartridge grew and the Brick's picture was 38 % of its height, the Plus's 49 %).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Metrics {
     pub wordmark_px: u32,
@@ -1136,7 +1136,7 @@ mod tests {
         assert!(!lit.is_empty(), "the first start says so");
         assert!(lit.iter().all(|&(x, y)| x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h), "inside the note's line");
         assert!(lit.iter().all(|&(x, y)| red(buf[(y * s.w + x) as usize]) <= red(DUST)), "Dust, never brighter");
-        // Centred under the centred picture, its baseline a tenth of the height above the bottom (Neon, 02.12.2026).
+        // Centred under the centred picture, its baseline a tenth of the height above the bottom (review 02.12.2026).
         let (x0, x1) = (lit.iter().map(|p| p.0).min().unwrap(), lit.iter().map(|p| p.0).max().unwrap());
         assert!(((x0 + x1) / 2 - s.w / 2).abs() <= 3, "centred: {x0}..{x1} on {}", s.w);
         assert_eq!(s.m.note_from_bottom, (s.h as f32 * 0.1).round() as i32);
@@ -1172,7 +1172,7 @@ mod tests {
 
     /// The picture takes about the share of the screen's height it takes on the RG35XX Plus (640x480, the reference) on
     /// every handheld: before 02.12.2026 only the cartridge grew with the height, and the Brick's picture was 38 % of its
-    /// height against the Plus's 49 % (Neon's review). The tolerance per height: the cartridge keeps whole pixels (3x from
+    /// height against the Plus's 49 % (a review). The tolerance per height: the cartridge keeps whole pixels (3x from
     /// 720, 4x from 960) and the type grows at most 2x, so the tallest screens stay a little under the Plus.
     #[test]
     fn the_picture_takes_the_pluss_share_of_every_screen() {

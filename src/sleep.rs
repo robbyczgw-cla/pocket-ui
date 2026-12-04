@@ -291,12 +291,12 @@ impl Game {
     fn save_for_sleep(&self, stopped: bool) -> bool {
         match &self.kind {
             GameKind::PocketCore { auto_state } => {
-                // Only a new version of the state confirms it, not one written a moment before (SOL-12).
+                // Only a new version of the state confirms it, not one written a moment before.
                 let before = crate::fsutil::stamp(auto_state);
                 if !control::pocket_core("autosave") {
                     return false;
                 }
-                // Slot saves still on their way go first (`state_writer::PENDING_MARK`, Sol review 30.11.): a 10 s PSP
+                // Slot saves still on their way go first (`state_writer::PENDING_MARK`, review 30.11.): a 10 s PSP
                 // save on a slow card must not use up the 10 s for the Auto state. Bounded: at most a minute for them.
                 let end = std::time::Instant::now() + Duration::from_secs(60);
                 while crate::state_writer::any_pending() && std::time::Instant::now() < end {
@@ -321,7 +321,7 @@ impl Game {
 
     /// Saves and ends the game before power off; waits until its processes are gone (up to `wait`, ~25 s, longer while
     /// it writes, `quit::power_off_waits`). False when the game is still there after that: nothing shows its progress
-    /// was written, and a requested power off keeps it (`keeps_game_on_failed_quit`, Sol review #4).
+    /// was written, and a requested power off keeps it (`keeps_game_on_failed_quit`, review #4).
     fn quit_for_power_off(&self, wait: Duration) -> bool {
         let Some(g) = self.pgid else { return true };
         control::resume_game(g);
@@ -500,12 +500,12 @@ enum Why {
 pub const GAME_DID_NOT_QUIT: &str = "The game didn't quit. Save it, then switch off again.";
 
 /// The power-off overlay's text (`Sleep::overlay`) as lines that fit `w` at `px` in the body face: "Saving…" stays one
-/// line, the refusal (`GAME_DID_NOT_QUIT`) wraps instead of running about 1900 px off the Brick's 1024 (Sol review).
+/// line, the refusal (`GAME_DID_NOT_QUIT`) wraps instead of running about 1900 px off the Brick's 1024.
 pub fn overlay_lines(text: &mut crate::text::Text, px: u32, msg: &str, w: i32) -> Vec<String> {
     text.wrap_prose(crate::text::Face::Body, px, msg, w)
 }
 
-/// Whether a power off whose game is still running after Quit and the wait stays on (Sol review #4): one the player asked
+/// Whether a power off whose game is still running after Quit and the wait stays on (review #4): one the player asked
 /// for keeps the game, nothing proves its progress was written. An empty battery, the heat guard and a switch-off after
 /// sleeping (its state was confirmed saved before) go on, bounded: the power is going anyway.
 fn keeps_game_on_failed_quit(why: Why) -> bool {
@@ -558,7 +558,7 @@ impl System {
     /// How long this power off waits for `pgid` to end after Quit. A forced one (empty battery, heat; `why` not kept on a
     /// failed quit) that was latched while a requested power off of the same game was under way and refused
     /// (`carry_refused_wait`) gets only what is left of that wait: one wait in all, not a second 25 s after the refusal
-    /// (Sol review). Every other one gets the whole wait: a critical battery hours after a refusal, with the game played
+    ///. Every other one gets the whole wait: a critical battery hours after a refusal, with the game played
     /// on since, must not find the old deadline long gone and switch off before the game even starts its save.
     fn quit_wait(&self, pgid: Option<i32>, why: Why) -> Duration {
         let refused = self.refused_quit.lock().map(|r| *r).unwrap_or(None);
@@ -1063,7 +1063,7 @@ enum Due {
 
 impl Timers {
     /// How long light sleep lasts before the (next) suspend: `deep_after`, doubled for each failed one, at most
-    /// `RETRY_AT_MOST`. It used to give up after two failures and stay dark for good (review B12 / SOL-05). None:
+    /// `RETRY_AT_MOST`. It used to give up after two failures and stay dark for good (review B12). None:
     /// Sleep after is Never; a sleep asked for (the power button) that failed is tried again all the same, from
     /// `RETRY_FIRST`.
     fn deep_wait(&self) -> Option<Duration> {
@@ -2926,7 +2926,7 @@ impl Sleep {
                 if let Some(was) = muted {
                     set_mute(was);
                 }
-                // Sol review #4: the game never quit (no FIFO, SIGTERM ignored, hung): switching off would lose what
+                // review #4: the game never quit (no FIFO, SIGTERM ignored, hung): switching off would lose what
                 // it holds in RAM. Asked for: it keeps running, the screen says why (the power menu can try again).
                 if !gone && keeps_game_on_failed_quit(why) {
                     eprintln!("sleep: {action:?}: the game is still running after Quit; staying on");
@@ -3082,7 +3082,7 @@ impl Sleep {
                 if let Some(was) = muted {
                     set_mute(was);
                 }
-                // Sol review #4: the game never quit (no FIFO, SIGTERM ignored, hung): switching off would lose what
+                // review #4: the game never quit (no FIFO, SIGTERM ignored, hung): switching off would lose what
                 // it holds in RAM. Asked for: it keeps running, the screen says why (the power menu can try again).
                 if !gone && keeps_game_on_failed_quit(why) {
                     eprintln!("sleep: {action:?}: the game is still running after Quit; staying on");
@@ -3308,7 +3308,7 @@ mod tests {
 
     #[test]
     fn a_failed_suspend_is_tried_again_later_and_later_but_never_given_up() {
-        // Review B12 / SOL-05: after two failures idle used to stay in light sleep for good.
+        // Review B12: after two failures idle used to stay in light sleep for good.
         let t0 = Instant::now();
         let mut t = timers(t0);
         t.light_since = Some(t0);
@@ -3885,7 +3885,7 @@ mod tests {
     }
 
     /// The wake hooks can outlast their 15 s cap and a charger's state arrives seconds after the wake: the first
-    /// reading of "battery" is not enough to switch off (2026-10-26, Muse's review §2.2).
+    /// reading of "battery" is not enough to switch off (2026-10-26, a review §2.2).
     #[cfg(not(feature = "brick"))]
     #[test]
     fn a_deep_sleep_that_finds_a_power_off_under_way_neither_arms_nor_suspends() {
@@ -5083,7 +5083,7 @@ mod tests {
         unsafe { libc::kill(-pgid, libc::SIGKILL) };
     }
 
-    /// Sol review #4: the power menu's Switch off with a game that never quit (its FIFO gone and SIGTERM ignored, or
+    /// review #4: the power menu's Switch off with a game that never quit (its FIFO gone and SIGTERM ignored, or
     /// hung) waited 25 s and switched off, the progress in RAM lost. No test had a game that outlived Quit: the restart
     /// test's game ends on the first signal. Now the handheld stays on, the game keeps running and the screen says why.
     #[test]
@@ -5107,7 +5107,7 @@ mod tests {
         assert!(take_resume(&dir).is_none(), "no note to open the game at a next start that this power off never made");
     }
 
-    /// Sol review #4: Quit through pocket-core's FIFO failed (no FIFO) and was dropped: the game got nothing and the
+    /// review #4: Quit through pocket-core's FIFO failed (no FIFO) and was dropped: the game got nothing and the
     /// power off came after the wait. Now SIGTERM, pocket-core's own way to the same exit save, ends it first.
     #[test]
     fn a_power_off_whose_quit_finds_no_fifo_ends_the_game_with_sigterm_first() {
@@ -5128,7 +5128,7 @@ mod tests {
         assert!(saved.exists(), "the game was switched off without its exit save");
     }
 
-    /// Sol review of #4: the refusal was painted on one line, about 1925 px on the Brick's 1024 px screen; no test painted
+    /// review of #4: the refusal was painted on one line, about 1925 px on the Brick's 1024 px screen; no test painted
     /// the power-off screen with a long line. Now it wraps: every line fits the Brick and a 640 px screen, in every
     /// language that has the line, at Normal and Large text, in at most four lines (480 px high screens).
     #[test]
@@ -5178,7 +5178,7 @@ mod tests {
         (dir, s, pgid)
     }
 
-    /// Sol review of #4: a critical battery latched while a requested power off was refused started a second whole Quit
+    /// review of #4: a critical battery latched while a requested power off was refused started a second whole Quit
     /// wait (25 s) after the refusal. Now the forced power off gets only what is left of the first wait: one wait in all.
     #[test]
     fn a_critical_battery_during_a_refused_power_off_waits_no_second_time() {
@@ -5201,7 +5201,7 @@ mod tests {
         assert!(took < wait + Duration::from_millis(1500), "{took:?}: a second Quit wait after the refused one");
     }
 
-    /// Sol recheck: a critical battery long after a refusal (the game played on) inherited the long expired deadline and
+    /// recheck: a critical battery long after a refusal (the game played on) inherited the long expired deadline and
     /// got no time at all for its save. Only an alert that came during the refused power off carries its wait over.
     #[test]
     fn a_critical_battery_long_after_a_refused_power_off_gets_the_whole_wait() {
@@ -5226,7 +5226,7 @@ mod tests {
         assert!(took >= wait - Duration::from_millis(100), "{took:?}: switched off without giving the game its wait");
     }
 
-    /// Sol review #4, the bounded side: an empty battery switches off even when the game doesn't end (the power goes anyway).
+    /// review #4, the bounded side: an empty battery switches off even when the game doesn't end (the power goes anyway).
     #[test]
     fn an_empty_battery_still_switches_off_when_the_game_does_not_quit() {
         let (dir, mut s, _) = test_sleep("power-off-battery-stuck");
@@ -5318,7 +5318,7 @@ mod tests {
         assert_eq!(crate::auto_off::take_note(&dir), None, "the guard's power-off leaves no switch-off note");
     }
 
-    /// Lead 03.12.2026 (Sol): the critical reading came while a suspend was under way, the charger was plugged in
+    /// Lead 03.12.2026: the critical reading came while a suspend was under way, the charger was plugged in
     /// before the Pocket came back: it used to switch off anyway on waking. Now a fresh look at the battery keeps it on.
     #[test]
     fn a_charger_plugged_in_after_the_critical_reading_keeps_the_pocket_on() {

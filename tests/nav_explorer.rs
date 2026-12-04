@@ -714,7 +714,7 @@ impl<'a> Explorer<'a> {
         if !f.painted.is_empty() && !f.painter.is_empty() && f.painted != f.painter {
             self.fail(format!("{}: the {} painter painted it, but @where names a page of the {} painter", f.at, f.painted, f.painter));
         }
-        // A handheld without a Wi-Fi chip (tests/no_wifi_walk.rs, fable52 gap #6): no page it reaches tells the player to
+        // A handheld without a Wi-Fi chip (tests/no_wifi_walk.rs, review gap #6): no page it reaches tells the player to
         // use Wi-Fi. Updates is its own (update-from-card).
         // The Manual is docs/user for every handheld; its pages say per feature what needs Wi-Fi.
         if NO_WIFI_DEVICES.contains(&self.profile.device) && !f.at.contains("Updates") && !f.at.starts_with("settings:Manual") {

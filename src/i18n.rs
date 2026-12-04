@@ -925,7 +925,7 @@ pub fn tr_system_in(lang: Lang, system: &str) -> String {
 /// Pocket Sync's lines (Settings › Connections › Pocket Sync, its row there, the pairing view): "Pocket" there is any
 /// handheld with pocket-ui (docs/user/sync.md, "Which Pockets"), so they keep the word on the TrimUI handhelds, where
 /// `brick_words` makes "the Pocket" the device itself. A Brick said "Keep saves the same on your other Bricks" and "Pair a
-/// Brick" though it pairs an RG35XX Plus or a phone as well (Neon polish 21.11.2026). Nothing else on these lines changes
+/// Brick" though it pairs an RG35XX Plus or a phone as well (review polish 21.11.2026). Nothing else on these lines changes
 /// on a TrimUI (no HOME, no fan).
 pub fn sync_line(s: &str) -> bool {
     SYNC_LINES.contains(&s) || (s.starts_with("Valid for ") && s.ends_with(" more, for one Pocket."))
@@ -1933,7 +1933,7 @@ mod brick_tests {
         }
     }
 
-    /// Neon polish 21.11.2026: Pocket Sync on a Brick said "Keep saves the same on your other Bricks" and "Pair a Brick",
+    /// review polish 21.11.2026: Pocket Sync on a Brick said "Keep saves the same on your other Bricks" and "Pair a Brick",
     /// though a Brick pairs an RG35XX Plus, a Mini V2 or a phone as well. There "Pocket" is any handheld with pocket-ui,
     /// in every language; the rest of the Brick's lines still call it the Brick.
     #[test]

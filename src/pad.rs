@@ -223,7 +223,7 @@ struct Source {
     axes: [f32; 6],
 }
 
-/// Several devices as one pad (review SOL-09): every device's buttons and sticks are kept apart, and what goes on is
+/// Several devices as one pad: every device's buttons and sticks are kept apart, and what goes on is
 /// the state of all of them together. A button is down while any device holds it, so a second controller pressing and
 /// letting go of a button the first one holds changes nothing; a stick or trigger is the one pushed furthest. A device
 /// that goes away (`Disconnected`) lets go of only what it held itself.
@@ -1545,7 +1545,7 @@ mod tests {
 
     #[test]
     fn a_second_pad_letting_go_keeps_the_first_pads_button() {
-        // Review SOL-09, its public API test: pad 1 holds South, pad 2 presses and lets go of South.
+        // Review, its public API test: pad 1 holds South, pad 2 presses and lets go of South.
         let mut p = PadState::new(vec![]);
         for (source, pressed) in [(1, true), (2, true), (2, false)] {
             p.apply(&press(source, Button::South, pressed));
@@ -2020,7 +2020,7 @@ pub mod linux {
         // A swivel already turned when this reader starts sends no event (the kernel reports changes only). Read on a
         // second, short-lived fd of the same node, opened after this reader's: EVIOCGSW drops the switch events queued on
         // the fd it is asked on (evdev_handle_get_val flushes them), so asked on ours a lid closed between our open and
-        // the question was gone, and only logged (Sol review 01.12.2026). Asked on another fd, that close is still
+        // the question was gone, and only logged (review 01.12.2026). Asked on another fd, that close is still
         // queued here and read as an event.
         let level = if dev.supported_switches().is_some_and(|s| s.contains(SwitchCode::SW_LID)) {
             use std::os::fd::AsRawFd;
@@ -2036,7 +2036,7 @@ pub mod linux {
         let end = read_loop(source, &mut dev, stop, &tracked);
         let undo = held.borrow_mut().release(source);
         // No made-up release of the power key: sleep forgets a pulled device's press instead (`PowerKey::forget_source`);
-        // a release would end it as a press (sleep, or run a held power menu entry; Sol review 29.11.2026).
+        // a release would end it as a press (sleep, or run a held power menu entry; review 29.11.2026).
         for e in undo.into_iter().filter(|e| !matches!(e, PadEvent::Button { button: super::Button::Power, .. })) {
             send(e);
         }

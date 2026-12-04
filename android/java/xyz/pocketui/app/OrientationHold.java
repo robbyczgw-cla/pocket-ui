@@ -11,8 +11,8 @@ package xyz.pocketui.app;
  * with a controller, nothing of its own on a square panel. It goes the moment anything else is in front.
  * Without Android extras' pause menu switched on there is no such window; the app's setup card names its own setting.
  * Only the PS1 and PS2 apps (`holds`): Azahar has a real portrait choice for the 3DS's stacked screens, and our window
- * would win over it (Sol's review); Dolphin asks for landscape itself. Never over Android's lock screen: the window goes
- * when the screen goes off or the keyguard is up, and comes back on unlock (Sol's review).
+ * would win over it (a review); Dolphin asks for landscape itself. Never over Android's lock screen: the window goes
+ * when the screen goes off or the keyguard is up, and comes back on unlock (a review).
  * `wanted` and `holds` are the pure rules (scripts/android/test/OrientationHoldTest.java); the rest adds and removes the window.
  */
 final class OrientationHold {

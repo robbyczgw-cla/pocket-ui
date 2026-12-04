@@ -1,6 +1,6 @@
 //! Android's player tells accessibility services what is on screen (`Player::semantic_nodes`, published through
 //! `PlayerActivity.publishSemantics` to `SemanticView`). Up to 0.8.2 it gathered that tree and turned it into JSON at every
-//! frame of every game, 60 times a second, on the emulation's GL thread, also when nothing listened (Neon's Android analysis
+//! frame of every game, 60 times a second, on the emulation's GL thread, also when nothing listened (an Android analysis
 //! 02.12.2026). Now only while Android has a service listening (TalkBack, Switch Access, a UI test's UiAutomation).
 
 fn frame_body() -> &'static str {

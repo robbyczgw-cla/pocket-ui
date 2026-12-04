@@ -51,7 +51,7 @@ impl App {
             println!("cartridge mode: no games card with exactly one game");
             return AtStart::NotMine;
         };
-        // A button held asks for the shelf, over the resume note and On start too (Sol review P2). The buttons are read only
+        // A button held asks for the shelf, over the resume note and On start too (review P2). The buttons are read only
         // here, with a cartridge in: a look at every input device, once.
         if cartridge::button_held() {
             println!("cartridge mode: the shelf, a button was held at the start");
@@ -114,7 +114,7 @@ impl App {
             return;
         }
         // The older saves the game's last saves replaced wait in tmpfs until the drain puts them on the card: a power off
-        // before that would lose them (Sol review 30.11.). Bounded, a hung card doesn't keep the Pocket on for ever.
+        // before that would lose them (review 30.11.). Bounded, a hung card doesn't keep the Pocket on for ever.
         if let Some(d) = self.spool_drain.take() {
             let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
             while !d.is_finished() && std::time::Instant::now() < end {

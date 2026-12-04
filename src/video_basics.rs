@@ -114,7 +114,7 @@ mod square_screen_tests {
 
     /// The RG Rotate's 720x720 (the CubeXX's too), whichever way its swivel stands: a GBA game starts at exactly 3x, the
     /// whole width (720x480), and the DS's two screens stacked (melonDS DS's first layout) as large as fits, 480x720
-    /// (each screen 480x360). Neon's 720x720 table (notes/rgrotate-defaults-neon.md 4, 01.12.2026). A guard, not a fix:
+    /// (each screen 480x360). a 720x720 table (RG Rotate defaults study 4, 01.12.2026). A guard, not a fix:
     /// it passed on main before it was written, and keeps a later scaling or layout change from losing these sizes.
     #[test]
     fn on_a_square_720_screen_gba_is_exactly_3x_and_the_stacked_ds_fills_the_height() {

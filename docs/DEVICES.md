@@ -435,7 +435,7 @@ whether the corners land right is for a device to show ([SLEEP.md](SLEEP.md#lid-
 
 ## A first day in the virtual device (2026-10-26)
 
-`vdev.sh up --device rp5|flip2|mini1` ([VIRTUAL-DEVICE.md](VIRTUAL-DEVICE.md#other-devices)) on the MacBook Air, the
+`vdev.sh up --device rp5|flip2|mini1` ([VIRTUAL-DEVICE.md](VIRTUAL-DEVICE.md#other-devices)) on a build machine, the
 real ROCKNIX 20261001 userland, one container each, removed afterwards:
 
 - **Pocket 5:** the log's `device: Retroid Pocket 5 ("Retroid Pocket 5"), experimental`; the welcome step with the
@@ -497,7 +497,7 @@ new mapping. AYN Odin 2 profiles are outside this change.
 
 ### SM8550 first-day evidence (2026-10-27; virtual devices only)
 
-MacBook Air, own containers `vdev-sm8550-rp6` and `vdev-sm8550-nova`, **SM8250 ROCKNIX 20261001 userland**:
+a build machine, own containers `vdev-sm8550-rp6` and `vdev-sm8550-nova`, **SM8250 ROCKNIX 20261001 userland**:
 welcome notice, look previews, About's experimental row, Sleep & power and fan controls in dark and light;
 GBC uCity launched through pocket-ui, the pause menu, power-key Screen off and wake. Old settings asking
 for suspend and hold-to-sleep were loaded; a sentinel suspend command was never invoked. RP6 touch reported
@@ -526,7 +526,7 @@ ellipsis, the letter-jump overlay and animation-dependent preview text. The prev
   checks. At the default high test concurrency, six shutdown tests also waited on Store's shared
   "install in progress" counter and timed out. The complete final gate used four test workers; all passed.
 - **Release cross-build:** both `pocket-ui` and `pocket-core`,
-  `aarch64-unknown-linux-gnu.2.38`, on the MacBook Air, `CARGO_BUILD_JOBS=4 nice -n 10 cargo zigbuild --release`.
+  `aarch64-unknown-linux-gnu.2.38`, on a build machine, `CARGO_BUILD_JOBS=4 nice -n 10 cargo zigbuild --release`.
   Native all-target checking and Clippy pass; Clippy retains existing warnings elsewhere.
 - **Mini V2:** 588 existing states × two appearances × three text sizes = **3,528 matching frames**,
   exact parent `abc42ef` versus release `8135951`. The comparison fixed the clock, animation time, free space

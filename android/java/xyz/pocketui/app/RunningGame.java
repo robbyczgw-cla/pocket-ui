@@ -14,7 +14,7 @@ package xyz.pocketui.app;
  *
  * What it can't know: which game the app really runs. Another game started while one runs there is ignored by Dolphin (its
  * list comes over the running game, with NEW_TASK|CLEAR_TASK too, checked the same day), so after such a start the note says
- * UNKNOWN until the next restart (`after`, Sol's review). A game started in Dolphin by hand is not seen either.
+ * UNKNOWN until the next restart (`after`, a review). A game started in Dolphin by hand is not seen either.
  */
 final class RunningGame {
     /** Intent.FLAG_ACTIVITY_CLEAR_TOP (the JVM test has no android.content.Intent). */
@@ -45,7 +45,7 @@ final class RunningGame {
      * The note after a start in `pkg`, from the note before it (`last`, as `kept`) and this boot (Settings.Global.BOOT_COUNT):
      * this game's, except in an app that `comesBack` when its note of this boot named another game or was UNKNOWN already.
      * Another game started while one runs is ignored by Dolphin, so from then on which game it runs is not known, and it
-     * stays so until the next restart (Sol 29.11.: a later start of the new game must not be taken for it running).
+     * stays so until the next restart (review 29.11.: a later start of the new game must not be taken for it running).
      */
     static String after(String last, String pkg, String path, String boot) {
         String now = note(pkg, path);
@@ -55,7 +55,7 @@ final class RunningGame {
 
     /** The start's flags: CLEAR_TOP goes only for the game the note of this boot names, in an app that `comesBack`. */
     static int flags(int flags, String last, String pkg, String path, String boot) {
-        // Without Android's boot count ("-1") a note could be from before a restart: no resume then (Sol's recheck).
+        // Without Android's boot count ("-1") a note could be from before a restart: no resume then (a recheck).
         return comesBack(pkg) && !"-1".equals(boot) && kept(note(pkg, path), boot).equals(last) ? flags & ~CLEAR_TOP : flags;
     }
 }

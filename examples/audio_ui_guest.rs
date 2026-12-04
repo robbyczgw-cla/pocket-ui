@@ -1,4 +1,4 @@
-//! UI click stream across a standalone guest exit; scripts/audio-bench/ui-guest.sh (from fix/audio-after-guest-sol).
+//! UI click stream across a standalone guest exit; scripts/audio-bench/ui-guest.sh (from an audio audit).
 use pocket_ui::ui_sound::{self, Config, Ctx, Sound};
 use std::time::{Duration, Instant};
 

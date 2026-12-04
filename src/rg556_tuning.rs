@@ -14,11 +14,11 @@
 //! every default here, and a key the player changed after it was set is never set again. Switching a lever off puts
 //! back what it wrote, as long as the file still holds our value.
 //!
-//! Device A/B on the RG556, 02.12.2026 (`scratch-rg556-ps2gc-ab/device-results`): only `ps2_game_fixes` helped (SotC
+//! Device A/B on the RG556, 02.12.2026 (the device results): only `ps2_game_fixes` helped (SotC
 //! intro +30 % emulation speed) and is on by default; `dolphin_gles` crashes Dolphin under Kraid; every other lever
 //! measured +-0 and stays off, switchable for further tests ([`Lever::default_on`]).
 //!
-//! Where each lever comes from (notes/rg556-ps2-gc-tuning-neon.md, checked against the code and the card on 02.12.2026):
+//! Where each lever comes from (the tuning research, checked against the code and the card on 02.12.2026):
 //! - `ps2_gles`: `PREFER_GLES_CONTEXT=1` in ARMSX2's environment. ARMSX2 (the card's 2.7.1 and 2.9.7 both read it,
 //!   `GLContext.cpp ShouldPreferESContext`) then opens GLES 3.2/3.1 instead of desktop GL 3.3; only on GLES does it
 //!   call `glInvalidateFramebuffer` before and after its render passes (`GSDeviceOGL.cpp`, `m_is_gles`), which spares
@@ -93,7 +93,7 @@ impl Lever {
     }
 
     /// On without a line in the file: only what the device A/B of 02.12.2026 proved
-    /// (scratch-rg556-ps2gc-ab/device-results). SotC's OPHFlagHack: +30 % emulation speed in the intro (8.6k -> 11.2k
+    /// (the device results). SotC's OPHFlagHack: +30 % emulation speed in the intro (8.6k -> 11.2k
     /// frames in 214 s). Off: PreferGLES (Dolphin segfaults within 8 s under Kraid; slower on system Mesa), and the
     /// levers that measured +-0: ARMSX2 GLES, paltex, GPU floor, Dolphin's CPU texture decoding and immediate XFB
     /// (MKDD 1.0x 58.3/58.1, 2.0x 48.4/48.3 fps; SotC within the 1 % spread; Burnout race -1 %). The Wii and the newer
@@ -486,7 +486,7 @@ fn is_ours(text: &str) -> bool {
             t.is_empty()
                 || t.starts_with('#')
                 || DOLPHIN_DEFAULTS.iter().any(|(_, section, key, value)| {
-                    // A key of ours with a value the player changed makes the file theirs too (Sol review 3).
+                    // A key of ours with a value the player changed makes the file theirs too (review 3).
                     t == format!("[{section}]") || t.split_once('=').is_some_and(|(k, v)| k.trim() == *key && v.trim() == *value)
                 })
         })
@@ -614,7 +614,7 @@ mod tests {
         assert_eq!(fx.read("ARMSX2/inis/PCSX2.ini").unwrap(), mine, "the player's choice wins");
         ps2_files(&p, &data, &fx.switches(&format!("{ALL_ON}all = off")));
         assert_eq!(fx.read("ARMSX2/inis/PCSX2.ini").unwrap(), mine);
-        // Off and on again (Sol review): the player's choice is still never overwritten.
+        // Off and on again: the player's choice is still never overwritten.
         ps2_files(&p, &data, &fx.switches(ALL_ON));
         assert_eq!(fx.read("ARMSX2/inis/PCSX2.ini").unwrap(), mine);
     }

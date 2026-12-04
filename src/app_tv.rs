@@ -35,7 +35,7 @@ impl App {
         let UserEvent::Pad(pe) = ev else { return false };
         // A stick's travel doesn't move the page under the sheet either.
         let PadEvent::Button { source, button, pressed } = pe else { return matches!(pe, PadEvent::Axis { .. }) };
-        // A release goes on to the page: a direction held when the sheet opened must end there (Sol review).
+        // A release goes on to the page: a direction held when the sheet opened must end there.
         if !*pressed {
             return false;
         }
@@ -91,7 +91,7 @@ impl App {
             self.text.draw(c, Face::Body, font, kx + key_w + 24, base, if selected { pal().ink } else { pal().text }, &label);
             ry += row;
         }
-        // The page's own bar goes: only the sheet's keys stand at the bottom (Neon's look, 03.12.).
+        // The page's own bar goes: only the sheet's keys stand at the bottom (a look, 03.12.).
         let bar = pocket_ui::kit::hint_bar_top(c.h) - 8;
         c.rect(0, bar, c.w, c.h - bar, pal().void);
         self.nu_hints(c, &[("B", "Close"), ("A", "OK")]);

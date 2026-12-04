@@ -50,8 +50,8 @@ and a frame of the fade-out.
 
 ## The early picture
 
-On the ROCKNIX cards the same picture comes up seconds earlier, from the initramfs (2026-12, [I] from the research in
-`notes/boot-splash-early-neon.md`, not yet timed on a device): ROCKNIX's init sources the card's `/flash/post-flash.sh` right
+On the ROCKNIX cards the same picture comes up seconds earlier, from the initramfs (2026-12, [I] from research,
+not yet timed on a device): ROCKNIX's init sources the card's `/flash/post-flash.sh` right
 after mounting the FAT partition (its step `mount_flash`, before the system, STORAGE and the first start's resize). The hook
 runs `pocket-ui-splash/pocket-splash-early`, a 4.7 KB program without any library (`deploy/image/early-splash/early_splash.c`,
 the RG556 stage-1 splash made general): console in graphics mode, the screen cleared to black, the picture drawn as fbcon's

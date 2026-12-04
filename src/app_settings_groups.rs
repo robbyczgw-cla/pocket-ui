@@ -327,7 +327,7 @@ pub(crate) fn shown_groups() -> Vec<usize> {
 }
 
 /// The category START opens on: the first with a row on this device (Connections), and Look in Android's handheld view,
-/// whose Connections has only what Android leaves to pocket-ui (Pocket Sync from 0.6.0): the lead, 19.11.2026.
+/// whose Connections has only what Android leaves to pocket-ui (Pocket Sync from 0.6.0), 19.11.2026.
 pub(crate) fn first_group() -> usize {
     start_group(&shown_groups(), pocket_ui::device::android_profile())
 }
@@ -1454,7 +1454,7 @@ mod tests {
             }
         }
         // Android's Storage page has Hidden games only (`storage_page::ANDROID_ROWS`): its line says that, no space or clean-ups
-        // (Sol review 03.12.2026: "What takes up space on this device, and what can go." promised a page Android does not have).
+        // (review 03.12.2026: "What takes up space on this device, and what can go." promised a page Android does not have).
         let storage = SETTINGS.iter().position(|s| matches!(s.1, Opens::Storage)).unwrap();
         assert_eq!(pocket_ui::storage_page::ANDROID_ROWS, [pocket_ui::storage_page::Row::Hidden]);
         let line = row_line_in(storage, true);

@@ -101,7 +101,7 @@ impl ScreenScraperUi {
     }
 
     /// Off (ScreenScraper or Pictures), a sign-in or a sign-out: whatever was under way speaks for nobody now, and a
-    /// refused sign-in is over too. Off and On again is the way back to guest mode (Neon 0.8.2 #3: after a refusal X
+    /// refused sign-in is over too. Off and On again is the way back to guest mode (review 0.8.2 #3: after a refusal X
     /// only offers Sign in, and the shelf said "sign-in failed" until a restart). Whether a refusal ended.
     fn stop(&mut self) -> bool {
         self.cancel.store(true, Ordering::Relaxed);
@@ -214,7 +214,7 @@ impl App {
         self.screenscraper.row.show = show;
         self.save_settings();
         // Only Real manuals changed: kept, nothing else to do. The Details row follows when a card opens next; no
-        // picture is made again and no run is started (Sol 26.11.2026).
+        // picture is made again and no run is started (review 26.11.2026).
         if !pictures_differ(before, show) {
             return;
         }
@@ -235,7 +235,7 @@ impl App {
     /// Off (ScreenScraper or Pictures), a sign-in or a sign-out: the running run gives up the request it is on, and the
     /// shelf goes back to exactly what it shows without ScreenScraper.
     pub(crate) fn screenscraper_stop(&mut self) {
-        // The open page's row loses the refusal at once too (Sol 02.12.2026: offline, no run's event would refresh it).
+        // The open page's row loses the refusal at once too (review 02.12.2026: offline, no run's event would refresh it).
         if self.screenscraper.stop() {
             self.screenscraper_show();
         }
@@ -377,7 +377,7 @@ impl App {
         self.screenscraper.row.line = Some("Signing in…".to_string());
         // A new try: the last refusal is no longer the news.
         self.screenscraper.sign_in_refused = false;
-        // The open page says so too (the stop above may have shown it the row without the refusal; Sol 02.12.2026).
+        // The open page says so too (the stop above may have shown it the row without the refusal; review 02.12.2026).
         self.screenscraper_show();
         std::thread::spawn(move || {
             let login = screenscraper::Login { user, password };
@@ -548,7 +548,7 @@ mod tests {
         assert_eq!(ended_line(3, Ended::Stopped), None, "a game stopped it: it goes on later, nothing to say");
     }
 
-    /// Sol 27.11.2026: a run stopped by an update look came back only once the library was read again. A run that a
+    /// review 27.11.2026: a run stopped by an update look came back only once the library was read again. A run that a
     /// game or an update stopped goes on; one ended by Off or a sign-in (no longer `current`), done or refused does not.
     #[test]
     fn a_run_stopped_for_a_game_or_an_update_goes_on_later() {
@@ -588,7 +588,7 @@ mod tests {
         assert_eq!(shelf_line(true, true, Some((3, 102)), false, true).as_deref(), Some("Getting spines 3 of 102"), "the guest's spines still show while they come");
     }
 
-    /// Neon 0.8.2 #3: after a refused sign-in the shelf said "ScreenScraper: sign-in failed" and the row kept the refusal
+    /// review 0.8.2 #3: after a refused sign-in the shelf said "ScreenScraper: sign-in failed" and the row kept the refusal
     /// until a restart. X on the row only offers Sign in then (no account kept), and Off and On again kept it too. Missed
     /// before: the refusal test checked the lines, never a way out. Off now ends it: On again is guest mode, nothing said.
     #[test]
@@ -641,7 +641,7 @@ fn pictures_differ(a: screenscraper::Show, b: screenscraper::Show) -> bool {
 mod manuals_switch_tests {
     use super::*;
 
-    /// Sol 26.11.2026 (P2): switching Real manuals ran the pictures' handler: covers and previews thrown away, a run
+    /// review 26.11.2026 (P2): switching Real manuals ran the pictures' handler: covers and previews thrown away, a run
     /// with requests started. Only the three picture rows change pictures.
     #[test]
     fn real_manuals_alone_changes_no_picture() {

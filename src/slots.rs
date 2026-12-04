@@ -48,7 +48,7 @@ pub fn base(system: &str, stem: &str) -> PathBuf {
 }
 
 /// [`base`] of the ROM at `rom`: the same folder on Linux; on Android the game of exactly this file, so a second
-/// `Tetris.gb` on the card never shows the first one's moments (Sol review 03.12.2026 #14).
+/// `Tetris.gb` on the card never shows the first one's moments (review 03.12.2026 #14).
 pub fn base_at(system: &str, rom: &Path) -> PathBuf {
     resolved(system, rom.file_stem().and_then(|s| s.to_str()).unwrap_or_default(), Some(rom))
 }
@@ -146,7 +146,7 @@ pub fn prev_path(auto: &Path) -> PathBuf {
 
 /// The Continue a new Auto replaces, set aside before the write ([`prepare_prev`]) and made Previous quit only once the new
 /// Auto is on the card ([`commit_prev`]); a write that fails drops what was set aside ([`abort_prev`]). Nothing the next
-/// start or Load relies on moves before then (review SOL 01.12.2026: a move first left a crash or a full card without a
+/// start or Load relies on moves before then (review 01.12.2026: a move first left a crash or a full card without a
 /// Continue, or without the older Previous quit).
 #[derive(Debug, PartialEq)]
 pub struct PrevPlan {
@@ -165,7 +165,7 @@ fn staged_prev(auto: &Path) -> PathBuf {
 }
 
 /// A second name for `from` at `to`: a hard link, no bytes copied. A card without links (exFAT) gets none: a copy of a
-/// state of up to 40 MB could take the room the new one needs (Sol review 01.12.2026), so Previous quit waits there.
+/// state of up to 40 MB could take the room the new one needs (review 01.12.2026), so Previous quit waits there.
 pub fn second_name(from: &Path, to: &Path) -> std::io::Result<()> {
     let _ = std::fs::remove_file(to);
     std::fs::hard_link(from, to)
@@ -273,7 +273,7 @@ pub enum Loaded {
 /// pocket-core's Load of any state file (a slot, Auto, Before load, an earlier state): the file is read first, what
 /// runs now is kept as Before load (`keep` takes the running game's state and hands it on to be written to the path it
 /// is given, returning those bytes), then the state goes in (`load`). A core that gave up after putting part of the
-/// state in place (its battery save among it) goes back to the Before load just kept (`back`), review SOL-02. Loading
+/// state in place (its battery save among it) goes back to the Before load just kept (`back`), review. Loading
 /// Before load itself swaps the two: its file was read before it was replaced.
 pub fn load_keeping_undo(
     base: &Path,
@@ -788,7 +788,7 @@ mod tests {
         untake(&auto, None);
         assert_eq!(crate::state_file::read(&auto).unwrap(), b"slept");
         assert!(taken_auto_path(&auto).exists());
-        // A session that started from the retry after a crash (Sol review 01.12.2026): that one comes back.
+        // A session that started from the retry after a crash (review 01.12.2026): that one comes back.
         std::fs::remove_file(&auto).unwrap();
         std::fs::remove_file(taken_auto_path(&auto)).unwrap();
         crate::state_file::write(&retry_auto_path(&auto), b"retried").unwrap();

@@ -67,7 +67,7 @@ public final class PlayerActivity extends Activity {
     private native void nativeAccessibility(boolean on);
     private android.view.accessibility.AccessibilityManager accessibility;
     private final android.view.accessibility.AccessibilityManager.AccessibilityStateChangeListener accessibilityListener=on->{nativeAccessibility(on);
-        // A paused game draws only when asked: a service that starts now gets the menu's tree at once (Sol 03.12.2026).
+        // A paused game draws only when asked: a service that starts now gets the menu's tree at once (review 03.12.2026).
         GLSurfaceView s=this.surface;if(s!=null)s.requestRender();};
     private int orientation=android.content.pm.ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR;
     /** As the launcher's `orientFor`: with a controller (a handheld's own counts) the game stays the long way round; a square panel follows the system (`Orientation`). UI thread. */

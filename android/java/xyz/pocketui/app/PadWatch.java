@@ -38,7 +38,7 @@ public class PadWatch extends AccessibilityService {
     private MenuView view;
     /** The newest menu action (a press's result is shown only while it is still the newest), and one press at a time. */
     private final java.util.concurrent.atomic.AtomicInteger action = new java.util.concurrent.atomic.AtomicInteger();
-    /** Until when (uptime ms) the running press holds the slot; 0 = free. A hung Shizuku call frees it by time (Sol's recheck). */
+    /** Until when (uptime ms) the running press holds the slot; 0 = free. A hung Shizuku call frees it by time (a recheck). */
     private final PressSlot slot = new PressSlot();
     /** How long after its planned moment a key may still go down (process start through Shizuku or su). */
     static final long PRESS_WINDOW_MS = 2500;
@@ -86,7 +86,7 @@ public class PadWatch extends AccessibilityService {
         // Only an activity's window changes the app in front: an overlay over the game (the RG556's Control Center right after
         // an emulator starts) left the menu unarmed (`FrontApp`). Another app's overlay still stops a press on its way.
         // Another app's window stops a press on its way before the (first, uncached) PackageManager lookup below: a BACK
-        // worker could pass the gate while it runs (Sol's review of the overlay fix).
+        // worker could pass the gate while it runs (a review of the overlay fix).
         if (!pkg.equals(front)) { gate.move(); stale(); }
         boolean activity = isActivity(pkg, cls);
         if (activity) activityFront = pkg;
@@ -173,12 +173,12 @@ public class PadWatch extends AccessibilityService {
 
     private void open() {
         keys = EmulatorKeys.of(front, Extras.read(Extras.file(this, "keys.txt")));
-        // Save, Load and Teach only where the press is bound to the emulator's window (Sol's review of 6aaab4b7c: `input
+        // Save, Load and Teach only where the press is bound to the emulator's window (a review of 6aaab4b7c: `input
         // keyevent` went to whatever window had the focus a moment after PressGate's check, also our shelf).
         menu = new PadMenu(canSave());
         gate.move();
         action.incrementAndGet();
-        // A press still on its way belongs to the moment before this menu (Sol's recheck: bind it to the menu).
+        // A press still on its way belongs to the moment before this menu (a recheck: bind it to the menu).
         stale();
         texts = Extras.texts(this);
         try {
@@ -203,7 +203,7 @@ public class PadWatch extends AccessibilityService {
     /**
      * The menu takes the focus: a pad's D-pad that is a hat (most built-in pads) comes as motion, never through the key filter
      * (emulator test 26.11.2026). Only once no key the emulator saw go down is still held: SELECT of SELECT + START would else
-     * be released into our window and stay down in the emulator (Sol's review of d69eadf3e). A moment after the last such
+     * be released into our window and stay down in the emulator (a review of d69eadf3e). A moment after the last such
      * release, so Android has handed it to the emulator's window first.
      */
     private void takeFocus() {
@@ -224,7 +224,7 @@ public class PadWatch extends AccessibilityService {
 
     /**
      * Every press on its way is stale: its token file goes at once (its program then presses nothing, also if it starts only
-     * later), and its process is ended on a thread of its own (`destroy` is a binder call that may hang; Sol's recheck).
+     * later), and its process is ended on a thread of its own (`destroy` is a binder call that may hang; a recheck).
      */
     private void stale() {
         if (!slot.busy()) return;
@@ -276,7 +276,7 @@ public class PadWatch extends AccessibilityService {
      * sent at once it landed in the overlay still being removed) and only while the same game of `pkg` is still in front
      * with no new menu (the same checks as `press`). Android's BACK has no target and the service reads no window content
      * (`canRetrieveWindowContent` false): the checks see the last window event, so a window that comes in front within the
-     * same moment can still get this BACK (Sol 28.11.2026; accepted, as for Android 13's key presses, see ANDROID-EXTRAS.md).
+     * same moment can still get this BACK (review 28.11.2026; accepted, as for Android 13's key presses, see ANDROID-EXTRAS.md).
      */
     private void emulatorMenu(String pkg, int mine, int gen, String since) {
         if (menu != null || gen != action.get() || !since.equals(Extras.playingLaunch(this)) || !gate.mayPress(mine, pkg, Extras.playing(this))) {
@@ -288,7 +288,7 @@ public class PadWatch extends AccessibilityService {
     }
 
     /**
-     * `key` pressed in `pkg` for the menu's row `what`, only into `pkg`'s window (Sol's reviews 26./27.11.2026: a key meant for
+     * `key` pressed in `pkg` for the menu's row `what`, only into `pkg`'s window (reviews 26./27.11.2026: a key meant for
      * the emulator must never land in the shelf or another app). PressGate first drops a press when anything came in front
      * since the menu closed; then `TargetKey` presses it as the shell or root: on Android 14+ bound to `pkg`'s uid by Android
      * itself, on Android 13 guarded by the input dispatcher's focus right before and after the down. `deadline` (uptime ms)
@@ -367,7 +367,7 @@ public class PadWatch extends AccessibilityService {
     }
 
     /**
-     * The uid a press for `pkg` may go to, or -1 (Sol's review of 82c82f0ba): an app's own uid in our user, not ours, not a
+     * The uid a press for `pkg` may go to, or -1 (a review of 82c82f0ba): an app's own uid in our user, not ours, not a
      * system uid, and not shared with another package (the dispatcher would take any window of that uid).
      */
     private int target(String pkg) {

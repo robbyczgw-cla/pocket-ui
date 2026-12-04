@@ -161,7 +161,7 @@ impl App {
         }
         play_log::open();
         // The one migration: never while a game starts or runs (its loading has the card). Only a copy of what was
-        // played is made here; the seed is put together on the writer's thread (review SOL-2026-10-24 #7).
+        // played is made here; the seed is put together on the writer's thread.
         if self.running.is_none() && play_log::wants_seed() {
             self.history_seed();
         }
@@ -543,7 +543,7 @@ impl App {
 mod tests {
     use super::*;
 
-    /// Review SOL-2026-10-24 #7: the migration's seed is made from copies, off the UI thread, without a library
+    /// Review #7: the migration's seed is made from copies, off the UI thread, without a library
     /// scan; with nothing played before it is empty (only the "migrated" mark).
     #[test]
     fn the_seed_is_made_from_copies_without_a_library_scan() {

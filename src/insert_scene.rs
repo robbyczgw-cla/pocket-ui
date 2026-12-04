@@ -564,7 +564,7 @@ pub const REAR_SINK_FROM: f32 = 0.7;
 
 /// How far open a lid hinged in from its rear edge (`Lid::tuck`) is when all that lies behind its hinge is left out
 /// (`Rigged::hinged`): up to there the cut moves from its rear edge to its hinge (`Lid::trimmed_to`), so the rear strip
-/// goes down gradually, never in one frame (Sol review 03.12.), and the lid's small bounce as it shuts hardly cuts it.
+/// goes down gradually, never in one frame (review 03.12.), and the lid's small bounce as it shuts hardly cuts it.
 const LID_TRIM_FROM: f32 = 0.15;
 
 /// A lid's picture is never drawn thinner than this, screen pixels across its hinge (`draw_lid_as`).
@@ -1840,13 +1840,13 @@ fn draw_lid_as(c: &mut Canvas, l: ir::Lid, pics: &Rigged, o: (f32, f32), open: f
     let off = l.thickness(open);
     if slab && off.0.abs() + off.1.abs() > 0.25 {
         // Solid between the two faces: the other face again every few pixels towards this one, so its edge is one piece,
-        // never two plates with the disc seen between them (03.12., Neon: nearly shut, the PlayStation's lid split in two).
+        // never two plates with the disc seen between them (03.12., review: nearly shut, the PlayStation's lid split in two).
         // Wide, a step of 3 pixels leaves no gap (about 5 copies); edge-on (a few pixels across) the steps are closer than
         // it is thick, and there each copy is a thin strip, cheap: a launch frame stays cheap on the H700.
         let spacing = (across.abs() * 0.34).clamp(1.0, 3.0);
         let steps = (((off.0 * s).abs().max((off.1 * s).abs()) / spacing).ceil() as i32).clamp(1, 16);
         // The edge in one plain colour, the lid's own mean a little darker: copies of its picture stacked showed their
-        // outlines as stripes along it (Neon 03.12.).
+        // outlines as stripes along it (review 03.12.).
         let n = n.max(1);
         let rgb = (sum[0] / n) << 16 | (sum[1] / n) << 8 | (sum[2] / n);
         let edge = Pic::of(p.w, p.h, p.px.iter().map(|&q| if q >> 24 == 0 { 0 } else { (q & 0xff00_0000) | rgb }).collect());
@@ -2101,7 +2101,7 @@ mod tests {
                 let mut open_frames = 0;
                 for ms in (0..4000u64).step_by(10) {
                     let pose = ir::pose_of(rig.rig.kind(), Duration::from_millis(ms), false);
-                    // One slab: the lid alone has nothing empty between its two faces along its thickness (Neon 03.12.:
+                    // One slab: the lid alone has nothing empty between its two faces along its thickness (review 03.12.:
                     // nearly shut, its faces stood apart as two plates and the disc showed between them). Its tapering tips edge-on leave a
                     // few percent.
                     if pose.open > 0.03 {
@@ -2150,7 +2150,7 @@ mod tests {
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
 
-    /// The open lid's foot is at its hinge: what is left out behind it never cuts into the lid in front of it (Sol review
+    /// The open lid's foot is at its hinge: what is left out behind it never cuts into the lid in front of it (review
     /// 03.12.: a cut too far forward would hide the foot in both renders of the test above), and the cut goes down
     /// gradually as it opens, never more than a few of the lid's pixels from one frame to the next.
     #[test]
@@ -3351,7 +3351,7 @@ mod tests {
         assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
-    /// Fable 5.2 (12.11.): the power-on spread an almost white light over the whole screen for about 100 ms, glaring in a dark
+    /// A review (12.11.): the power-on spread an almost white light over the whole screen for about 100 ms, glaring in a dark
     /// room. Only the console's display may be bright; everything else of the start stays as dark as the fade it replaced.
     /// Missed before: the test only asked whether the glass lit, never how much of the screen was bright.
     #[test]

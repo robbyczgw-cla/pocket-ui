@@ -661,7 +661,7 @@ pub fn spine_photo_fit(img: &Image, w: i32, h: i32) -> Option<Image> {
     let body = resample(img, (0.0, 0.0, img.w as f32, img.h as f32), fw, fh);
     // The room beside (or above and below) the photo carries on each row's (column's) own edge pixel: a two-tone spine
     // (a light logo band over a dark body, a disc case's) keeps its tones out to the slot's sides instead of one grey
-    // averaged from all its edges (Neon's look at the disc spines, 03.12.2026). Nothing of the photo is stretched.
+    // averaged from all its edges (a look at the disc spines, 03.12.2026). Nothing of the photo is stretched.
     let (ox, oy) = ((w as u32 - fw) / 2, (h as u32 - fh) / 2);
     let mut px = vec![0u32; (w * h) as usize];
     for y in 0..h as u32 {
@@ -2668,7 +2668,7 @@ mod tests {
     }
 
     /// A thin disc case spine (a light logo band over a dark body) set in a wider slot: the room at its sides keeps each
-    /// row's own tone, never one grey of all its edges (Neon's look at the disc spines, 03.12.2026).
+    /// row's own tone, never one grey of all its edges (a look at the disc spines, 03.12.2026).
     #[test]
     fn a_thin_spine_keeps_its_tones_out_to_the_slots_sides() {
         let (w, h) = (60u32, 1024u32);
@@ -2892,7 +2892,7 @@ mod tests {
         assert_eq!(lines, ["Omega Factor"]);
         // A short title stays at the size asked for.
         assert_eq!(spine_fit(&mut text, "F-Zero", thick, len, 30.0), (vec!["F-Zero".to_string()], 30, crate::text::Face::Title));
-        // A short number at the end never stands alone on the second line (the lead's review 26.11.2026: "Super Mario
+        // A short number at the end never stands alone on the second line (review 26.11.2026: "Super Mario
         // Bros." over a lone "3" on the 640 x 480 shelf).
         for (title, room) in [("Super Mario Bros. 3", "Super Mario Bros."), ("Final Fantasy VI", "Final Fantasy")] {
             for px in [21u32, 24, 30] {

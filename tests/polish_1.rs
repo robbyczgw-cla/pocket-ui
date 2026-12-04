@@ -1,4 +1,4 @@
-//! The polish review of 12.11.2026 (fable52/POLISH-REVIEW.md), what a player sees on the shelf and in the way into a game:
+//! The polish review of 12.11.2026, what a player sees on the shelf and in the way into a game:
 //!
 //! - **A quiet sign, not a count.** While covers, pictures and descriptions load in the background, the shelf shows a small
 //!   dot beside the clock, never "Covers 41 of 184 · Descriptions 16 of 198".

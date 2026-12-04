@@ -57,7 +57,7 @@ pub fn lone_game(systems: &[System], roots: &[PathBuf]) -> Option<(String, Strin
 }
 
 /// [`lone_game`] with the games hidden from the shelf (`library_meta::hidden_paths`; the shelf's list leaves them out):
-/// a card with a hidden game beside the one shown holds two games, no cartridge (Sol review 30.11.).
+/// a card with a hidden game beside the one shown holds two games, no cartridge (review 30.11.).
 pub fn lone_game_besides(systems: &[System], roots: &[PathBuf], hidden: &std::collections::HashSet<PathBuf>) -> Option<(String, String, PathBuf)> {
     if roots.is_empty() {
         return None;
@@ -129,7 +129,7 @@ pub fn button_held() -> bool {
     }
     #[cfg(target_os = "linux")]
     {
-        // A D-pad that reports as a hat (8BitDo and other pads, `pad`): held off centre counts too (Sol review 30.11.).
+        // A D-pad that reports as a hat (8BitDo and other pads, `pad`): held off centre counts too (review 30.11.).
         evdev::enumerate().any(|(_, d)| {
             d.get_key_state().is_ok_and(|keys| keys.iter().any(|k| is_button(k.code())))
                 || d.get_abs_state().is_ok_and(|abs| HATS.iter().any(|&a| abs.get(usize::from(a)).is_some_and(|i| i.value != 0)))
@@ -201,7 +201,7 @@ mod tests {
         assert_eq!(lone_game(&[], &roots()), None);
     }
 
-    /// Sol review 30.11.: the shelf's list leaves hidden games out, so a card with one shown and one hidden game looked
+    /// review 30.11.: the shelf's list leaves hidden games out, so a card with one shown and one hidden game looked
     /// like a cartridge, and its Quit powered off.
     #[test]
     fn a_game_hidden_from_the_shelf_still_counts_on_the_card() {
@@ -228,7 +228,7 @@ mod tests {
     #[test]
     fn a_card_mounted_as_it_is_counts_from_its_top() {
         let top = PathBuf::from("/storage/games-external");
-        // Mounted on the same point as ROCKNIX's card, with the first card's roms bound over /storage/roms (Sol review P2):
+        // Mounted on the same point as ROCKNIX's card, with the first card's roms bound over /storage/roms (review P2):
         // only the card's top counts, never /storage/roms.
         let r = card_roots(CARD, |_| true, false, Some(top.clone()));
         assert_eq!(r, vec![top]);

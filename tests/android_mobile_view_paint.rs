@@ -47,12 +47,12 @@ fn a_touch_press_uploads_only_the_rows_of_the_controls_it_changed() {
     assert!(player.contains("player_graphics::Upload::Rows(y0, y1)"));
     assert!(graphics.contains("gl.tex_sub_image_2d(glow::TEXTURE_2D, 0, 0, y0, size.0, y1 - y0"));
     assert!(graphics.contains("_ => Self::upload(gl, pixels, size, &mut self.size),"));
-    // A repaint that moved the pad (the game changed its picture's size) uploads it all (Sol).
+    // A repaint that moved the pad (the game changed its picture's size) uploads it all.
     assert!(player.contains("Some((y0, y1)) if !self.paused && same_layout => player_graphics::Upload::Rows(y0, y1),"));
 }
 
 /// At 1:1 the page lives in the canvas itself: the start's and the way back's scenes take that, never the scaled copy
-/// left over from another page (Sol 02.12.2026: an empty or stale backdrop made the start panic or show the wrong page).
+/// left over from another page (review 02.12.2026: an empty or stale backdrop made the start panic or show the wrong page).
 #[test]
 fn the_start_and_the_way_back_take_the_page_as_shown() {
     let code = code(MOBILE);

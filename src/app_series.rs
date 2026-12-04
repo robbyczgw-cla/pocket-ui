@@ -111,7 +111,7 @@ impl App {
     pub(crate) fn series_before_home(&mut self) {
         self.series_make();
         // A console's list whose every game went to a series' shelf (Order turned By series while it was open): Home,
-        // never an empty list (Sol 01.12.2026).
+        // never an empty list (review 01.12.2026).
         if let Screen::Games(s) = self.screen {
             let keeps = self.systems.get(s).is_some_and(|sys| sys.games.iter().any(|g| self.shelf_space.on_shelf(&g.path) && self.on_console_shelf(&g.path)));
             if self.series_on() && !keeps {
@@ -149,7 +149,7 @@ impl App {
         if old.is_empty() || (old.len() == self.series.shelves.len() && old.iter().zip(&self.series.shelves).all(|(a, b)| *a == b.name)) {
             return;
         }
-        // Old place -> new place, by name; None: the series is gone. One map, not a search per series (Sol 01.12.2026).
+        // Old place -> new place, by name; None: the series is gone. One map, not a search per series (review 01.12.2026).
         let to: Vec<Option<usize>> = {
             let at: std::collections::HashMap<&str, usize> = self.series.shelves.iter().enumerate().map(|(i, s)| (s.name.as_str(), i)).collect();
             old.iter().map(|n| at.get(n.as_str()).copied()).collect()
@@ -236,7 +236,7 @@ impl App {
             })
             .collect();
         // Home is made again often (back from a game, a favourite): the series' covers, logos, spines and fronts are made
-        // again only when a series or its games changed (`app_series_look`; Sol's recheck).
+        // again only when a series or its games changed (`app_series_look`; a recheck).
         let same = self.series.shelves.len() == shelves.len()
             && self.series.shelves.iter().zip(&shelves).all(|(a, b)| a.name == b.name && a.games.len() == b.games.len() && a.games.iter().zip(&b.games).all(|(x, y)| x.1 == y.1));
         self.series.grouped = shelves.iter().flat_map(|s| s.games.iter().map(|(_, p, _)| p.clone())).collect();
@@ -488,7 +488,7 @@ impl App {
             self.screen = Screen::Home;
             self.rebuild();
         }
-        // The Cabinet's own shelves (Sol 01.12.2026: its cases, not the lists).
+        // The Cabinet's own shelves (review 01.12.2026: its cases, not the lists).
         if self.theme == Theme::Cabinet {
             self.cabinet_series_report();
         }
@@ -502,7 +502,7 @@ impl App {
             return;
         }
         // `series:<look>::gone`: a console whose games are all on series' shelves, its list
-        // open by console as Order turns By series: Home, not an empty list (Sol 01.12.2026; tests/series_shelf.rs).
+        // open by console as Order turns By series: Home, not an empty list (review 01.12.2026; tests/series_shelf.rs).
         if rest.split(':').any(|p| p == "gone") {
             let leftovers = |app: &App, s: usize| -> Vec<PathBuf> { app.systems[s].games.iter().filter(|g| app.on_console_shelf(&g.path)).map(|g| g.path.clone()).collect() };
             let grouped = |app: &App, s: usize| app.systems[s].games.iter().filter(|g| !app.on_console_shelf(&g.path)).count();
@@ -565,7 +565,7 @@ impl App {
             }
             // `:moved`: from the series' games, a game's card, its first Connections list; then a series sorted in before
             // every other (as a new index brings one) and B back: the same series, not the one now at its old place
-            // (Sol's review 26.11.2026; tests/series_shelf.rs).
+            // (a review 26.11.2026; tests/series_shelf.rs).
             if next == Some("moved") {
                 let before = self.series.shelves[i].name.clone();
                 self.open_card();

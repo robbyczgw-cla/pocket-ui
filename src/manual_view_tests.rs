@@ -232,7 +232,7 @@ fn file_source_rule_manual_page_picture() {
     assert_eq!(decode(&p).map(|i| (i.w, i.h)), Some((64, 64)), "the whole file decodes");
 }
 
-/// Sol 26.11.2026 (P1): a page whose JPEG header claims a giant picture was decoded first and checked after; the
+/// review 26.11.2026 (P1): a page whose JPEG header claims a giant picture was decoded first and checked after; the
 /// decoder sizes its buffers from the header. Now the header is checked before anything is decoded.
 #[test]
 fn a_page_claiming_a_giant_picture_is_not_decoded() {
@@ -250,7 +250,7 @@ fn a_page_claiming_a_giant_picture_is_not_decoded() {
     assert!(started.elapsed() < std::time::Duration::from_secs(1), "refused from its header");
 }
 
-/// Sol 26.11.2026 (P1/P2): a page that did not decode was asked for again at once, for ever. Now it is marked: not
+/// review 26.11.2026 (P1/P2): a page that did not decode was asked for again at once, for ever. Now it is marked: not
 /// asked for again, and it says it can't be shown.
 #[test]
 fn a_page_that_does_not_decode_is_not_asked_for_again() {

@@ -156,7 +156,7 @@ Recents is a normal way and the menu must work then; a leftover note is the smal
 ## Not done yet (needs a device or a decision)
 
 - Device runs: the Air emulator covers the page, the grant, the switches and the service; the Mini V2 and RG556 (HOME
-  in the filter, real emulators, Shizuku over Wireless debugging) need the lead's go.
+  in the filter, real emulators, Shizuku over Wireless debugging) need a maintainer's go.
 - Root: the page rows for clocks per game and the fan (UI on the game card or pause menu), and the RG556's "Restart in
   pocket-ui OS" (needs the Linux side of DUAL-BOOT.md first; the block code refuses anything without the magic and a
   matching CRC, writes, reads back).

@@ -507,7 +507,7 @@ pub fn cartridge(data_dir: &Path) -> bool {
         #[serde(default, deserialize_with = "lenient")]
         cartridge: bool,
     }
-    // The backup too, as `Settings::load` reads it (Sol review 30.11.): the cache decision and the app agree.
+    // The backup too, as `Settings::load` reads it (review 30.11.): the cache decision and the app agree.
     fsutil::read_json_or_backup::<Only>(&data_dir.join(FILE)).unwrap_or_default().cartridge
 }
 
@@ -1094,7 +1094,7 @@ mod tests {
         Settings { cartridge: false, ..chosen() }.save(&d);
         assert!(!std::fs::read_to_string(d.join(FILE)).unwrap().contains("cartridge"), "Off is not written");
         assert!(!cartridge(&d));
-        // Sol review 30.11.: a damaged settings.json is read from its backup by the app; the start's cache decision too.
+        // review 30.11.: a damaged settings.json is read from its backup by the app; the start's cache decision too.
         Settings { cartridge: true, ..chosen() }.save(&d);
         std::fs::copy(d.join(FILE), fsutil::backup_path(&d.join(FILE))).unwrap();
         std::fs::write(d.join(FILE), b"{ cut off").unwrap();

@@ -595,7 +595,7 @@ mod tests {
         assert_eq!(i.sticks(1).analog(true)[0], -32767);
         assert_eq!(i.sticks(0).analog(true)[0], 0);
         assert_eq!((i.buttons(2), i.buttons(3)), (0, 0));
-        // The same button on both: each holds its own; one letting go leaves the other's down (SOL-09).
+        // The same button on both: each holds its own; one letting go leaves the other's down.
         i.feed(button(2, Button::East, true), |_| {});
         i.feed(button(2, Button::East, false), |_| {});
         assert_eq!(i.buttons(0), 1 << joypad::A);

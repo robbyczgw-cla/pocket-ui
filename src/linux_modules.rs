@@ -265,7 +265,7 @@ pub mod sleep;
 pub mod sleep_settings;
 /// Switch off after sleeping (L3 of sleep).
 pub mod auto_off;
-/// Low-battery warning and power-off (review B12 / SOL-05).
+/// Low-battery warning and power-off (review B12).
 pub mod low_battery;
 /// Settings → System → Battery's "Reset battery reading" on RK817 devices (R36S, RK3326/RK3566).
 pub mod fuel_gauge;

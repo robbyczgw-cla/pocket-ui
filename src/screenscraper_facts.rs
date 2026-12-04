@@ -255,7 +255,7 @@ pub fn fill_card(data: &mut CardData, f: &Facts, lang: &str, stem: &str, ours: &
             fact = true;
         }
     }
-    // Its players' rating, named apart from the player's own "Rating" (Neon 26.11.2026); not where reviews are known.
+    // Its players' rating, named apart from the player's own "Rating" (review 26.11.2026); not where reviews are known.
     if data.scores.is_none() && !data.facts.iter().any(|(l, _)| *l == "Community rating") {
         if let Some(n) = f.rating {
             data.facts.push(("Community rating", format!("{} of 20 on ScreenScraper", n)));

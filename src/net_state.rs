@@ -1,7 +1,7 @@
 //! One picture of the Wi-Fi for every screen that shows it. The quick settings' Wi-Fi row and Settings → Connections →
 //! Wi-Fi used to keep a cache each (rfkill on one side, the last scan on the other), the switch stored `wifi.enabled`
 //! whether or not the radio really changed, and a scan that failed was shown as "No networks found" (review of the
-//! 2026-10-26 incident, `REVIEW-SOL-INCIDENT`, section 3).
+//! 2026-10-26 incident review, section 3).
 //!
 //! - [`Snapshot`] is what both read, from memory only: the stored wish (`wifi.enabled`), the radio as it really is
 //!   (rfkill soft and hard block, NetworkManager's own radio), the address, the saved networks, the last scan with its

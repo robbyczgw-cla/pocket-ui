@@ -126,7 +126,7 @@ fn android_main(app: AndroidApp) {
     std::env::set_var("HOME", &data);
     // The BIOS checks (Console page, Add games, Game check) look in the `bios` folder of each games folder this view reads, as
     // the player takes them (`bios_for`), not in Linux's `/storage/roms/bios`.
-    // Last, the player's own copies (`BiosFiles.java`, `<files>/bios`): a BIOS it took in before still plays (Sol 03.12.).
+    // Last, the player's own copies (`BiosFiles.java`, `<files>/bios`): a BIOS it took in before still plays (review 03.12.).
     let _ = PRIVATE_FILES.set(files.clone());
     pocket_ui::hostsys::set_games_roots(bios_roots);
     *ANDROID.lock().unwrap_or_else(|p| p.into_inner()) = Some(app);
@@ -561,7 +561,7 @@ fn spawn_app_game(proxy: EventLoopProxy<UserEvent>, run: &Run, package: &str, en
             while pocket_ui::startup::clock_ms() < until && !skip.exists() {
                 std::thread::sleep(Duration::from_millis(5));
             }
-            // Away only from now: the shade pulled down during the scene is no leaving for the app (Sol 03.12.).
+            // Away only from now: the shade pulled down during the scene is no leaving for the app (review 03.12.).
             APP_LEFT.store(false, std::sync::atomic::Ordering::SeqCst);
             bridge("releaseLaunch", &[]);
             watch_app_start(proxy, turn);
@@ -966,7 +966,7 @@ impl App {
             // same way back (`android_resumed`). And back from an Android dialog over this view (the Home app question): no
             // suspend and resume came, so the row reads Android's answer here. Not consumed: the App sees it too.
             // The shade pulled down over the view (its Continue tile shows the list) or a dialog over it: the list of now,
-            // so a change made here a moment ago (Kids Mode turned on) is what the tile shows (Sol 03.12.). Painted once.
+            // so a change made here a moment ago (Kids Mode turned on) is what the tile shows (review 03.12.). Painted once.
             WindowEvent::Focused(false) => {
                 APP_LEFT.store(true, std::sync::atomic::Ordering::SeqCst);
                 self.continue_feed_write();
@@ -981,7 +981,7 @@ impl App {
                     self.android_resumed();
                 }
                 // The Quick Settings tile tapped over this view: no `resumed` comes, the shade only took the focus. After the
-                // way back above, which takes a tap itself (Sol 03.12.: taken first, it was refused while the game still ran).
+                // way back above, which takes a tap itself (review 03.12.: taken first, it was refused while the game still ran).
                 if let Some(path) = take_continue() {
                     let _ = self.continue_from_home_screen(&path);
                 }
@@ -1040,7 +1040,7 @@ impl App {
             self.game_exited(0, false, Default::default(), false);
         }
         // In the background Android may end the process at any time: recents, play time and settings handed to the card
-        // writer (`fsutil::write_json_soon`) are on the disk first (Neon review 03.12.2026, 2c).
+        // writer (`fsutil::write_json_soon`) are on the disk first (review 03.12.2026, 2c).
         pocket_ui::fsutil::settle();
     }
 
@@ -1128,7 +1128,7 @@ impl App {
             log::info!("back from {}: it couldn't start ({line})", path.display());
             self.notice = Some(pocket_ui::notice::Notice::new(line));
             self.request_redraw();
-            // A tap on the home screen's Continue meanwhile is still a start (Sol's recheck: it was dropped here).
+            // A tap on the home screen's Continue meanwhile is still a start (a recheck: it was dropped here).
             if let Some(asked) = asked {
                 let _ = self.continue_from_home_screen(&asked);
             }
@@ -1136,7 +1136,7 @@ impl App {
         }
         // Left for the home screen and back by its Continue: the game it names starts now (the same game again too: the
         // player or the app takes it up), with no way back's scene in between.
-        // A game that can't start now (gone, hidden): the way back's scene as without the tap (Sol 03.12.).
+        // A game that can't start now (gone, hidden): the way back's scene as without the tap (review 03.12.).
         if asked.is_some_and(|asked| self.continue_from_home_screen(&asked)) {
             return;
         }
@@ -1172,7 +1172,7 @@ impl App {
         let games: Vec<pocket_ui::recents::Recent> =
             feed::games(&self.recents.list, front.as_ref(), |r| self.recent_visible(r), kids.as_deref()).into_iter().cloned().collect();
         // What the cases need, read here (cheap: names, the covers' places, the moments known); the painting and the files on
-        // a thread (`feed::publish`): leaving the view waits for nothing (Sol 03.12.: a slow card held up Home).
+        // a thread (`feed::publish`): leaving the view waits for nothing (review 03.12.: a slow card held up Home).
         let wanted: Vec<Wanted> = games
             .into_iter()
             .map(|r| {
@@ -1249,7 +1249,7 @@ fn take_continue() -> Option<PathBuf> {
 
 /// An F-key (F1 to F12) as the pause menu presses it for another emulator (Android extras, `TargetKey.java`): on Android 13
 /// such a press can land in pocket-ui's own window instead (docs/ANDROID-EXTRAS.md), and here it must do nothing at all
-/// (Sol's recheck of b203531cf). Kept the same in android/src/lib.rs and android/handheld/app_android.rs
+/// (a recheck of b203531cf). Kept the same in android/src/lib.rs and android/handheld/app_android.rs
 /// (`android_extras` tests).
 fn emulator_f_key(key: &PhysicalKey) -> bool {
     matches!(

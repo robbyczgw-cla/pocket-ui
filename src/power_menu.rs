@@ -198,7 +198,7 @@ mod tests {
         assert_eq!(choices(false), [Choice::Sleep, Choice::Restart, Choice::PowerOff, Choice::RestartUi]);
     }
 
-    /// 28.11.2026 (Sol, notes/rg556-offen.md #17): on the RG556 Start Android left Linux unable to start by itself again
+    /// 28.11.2026 (review #17): on the RG556 Start Android left Linux unable to start by itself again
     /// (only `fastboot set_active b` from a computer brings pocket-ui OS back). The RG556's power menu has no Start Android;
     /// every other device's menu is as before.
     #[test]

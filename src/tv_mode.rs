@@ -86,7 +86,7 @@ pub fn safe_percent() -> u8 {
 static WINDOW: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// The window's size as the App last laid a page out from it (`main.rs` `page_size`): the surface puts the safe area's
-/// canvas in its middle at this size, also after the window changed size in place (Sol review).
+/// canvas in its middle at this size, also after the window changed size in place.
 pub fn note_window(w: u32, h: u32) {
     WINDOW.store(u64::from(w) << 32 | u64::from(h), Ordering::Relaxed);
 }

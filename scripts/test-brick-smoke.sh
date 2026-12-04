@@ -242,8 +242,8 @@ drop_case dtime time
 check dtime "wall time over --max-seconds (a long suspend): ends by itself, the screen is not touched" 'grep -q ended $W/dtime.dev && grep -q watcher-gone $W/dtime.watch && grep -q "took over 4 s" $W/dtime.lost'
 
 drop_case dhalf half
-check dhalf "half-open connection: no heartbeat for the grace time, the device half ends, the watcher with it (Sol P1)" 'grep -q ended $W/dhalf.dev && grep -q watcher-gone $W/dhalf.watch && grep -q "no heartbeat" $W/dhalf.lost'
+check dhalf "half-open connection: no heartbeat for the grace time, the device half ends, the watcher with it (review P1)" 'grep -q ended $W/dhalf.dev && grep -q watcher-gone $W/dhalf.watch && grep -q "no heartbeat" $W/dhalf.lost'
 drop_case dhup hup
-check dhup "SIGHUP: the run ends there and does not go on after the clean-up (Sol P1)" 'grep -q ended $W/dhup.dev && grep -q watcher-gone $W/dhup.watch && grep -q "hang-up" $W/dhup.lost && ! grep -q "^RESULT .* 6-" $W/dhup.out'
+check dhup "SIGHUP: the run ends there and does not go on after the clean-up (review P1)" 'grep -q ended $W/dhup.dev && grep -q watcher-gone $W/dhup.watch && grep -q "hang-up" $W/dhup.lost && ! grep -q "^RESULT .* 6-" $W/dhup.out'
 
 [ $fails -eq 0 ] && echo "ALL OK" || { echo "$fails FAILED"; exit 1; }

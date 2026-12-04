@@ -1358,7 +1358,7 @@ Passed file validation.\n  - Done.\n - PortMaster Multiverse: Cache out of date.
         let stderr = format!("{HM_TIMEOUT}\n{}PortMaster: download checksum failed\n", "2026-12-01 22:19:27.167 | DEBUG    | harbourmaster.harbour:_install_port:1918 - Extracting x\n".repeat(30));
         assert_eq!(failure_message(&stderr, HM_START), "PortMaster: download checksum failed");
         assert_eq!(failure_message("Error: Unknown port celeste65.zip\n", ""), "Error: Unknown port celeste65.zip");
-        // The timeout right before it changes nothing (Sol 01.12.).
+        // The timeout right before it changes nothing (review 01.12.).
         assert_eq!(failure_message(&format!("{HM_TIMEOUT}\nPortMaster: download checksum failed\n"), ""), "PortMaster: download checksum failed");
         // A Python exception that is a sentence keeps the sentence.
         assert_eq!(failure_message("ValueError: Archive contains a name unsupported by FAT/exFAT.\n", ""), "Archive contains a name unsupported by FAT/exFAT.");

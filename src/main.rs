@@ -267,7 +267,7 @@ const SAVE_WAIT_SLOW: Duration = Duration::from_secs(4);
 const REPEAT_DELAY: Duration = Duration::from_millis(300);
 const REPEAT_EVERY: Duration = Duration::from_millis(70);
 
-/// The shelf's held direction after a button event, whichever page the event goes to (review SOL-08): it ends when it is
+/// The shelf's held direction after a button event, whichever page the event goes to: it ends when it is
 /// let go (Left/Right repeat as Up/Down) or when another button is pressed, which may open a page whose input never
 /// shows the shelf the release; it used to repeat on behind Settings and after it.
 fn repeat_after(held: Option<(Button, Instant)>, button: Button, pressed: bool) -> Option<(Button, Instant)> {
@@ -2099,9 +2099,9 @@ impl App {
             self.starter.looking_around = false;
         }
         // By series: the series' shelves made again for Home (`app_series`), and for a console's or a series' list: a game
-        // put into the crate from it leaves its series, and a series of one goes back to its console (Sol 01.12.2026; the
+        // put into the crate from it leaves its series, and a series of one goes back to its console (review 01.12.2026; the
         // Cabinet's shelves are those lists, its player may never pass Home). Not while the index is let go during a game
-        // (big libraries on small devices): the open series stays as it was until the index is back (Sol 01.12.2026).
+        // (big libraries on small devices): the open series stays as it was until the index is back (review 01.12.2026).
         let index_back = !self.curator.connections.index.is_empty();
         if self.screen == Screen::Home || (index_back && matches!(self.screen, Screen::Games(_) | Screen::Series(_))) {
             self.series_before_home();
@@ -2581,7 +2581,7 @@ impl App {
         self.frozen_note_session(&run);
         // An error nobody asked for: Settings > On start doesn't start this game by itself next time.
         // A standalone emulator closed by Quit often exits non-zero (ARMSX2: 1 on its second SIGTERM,
-        // `on_start::ended_failed`): not counted as failed. The log says only that (Sol review 01.12.: a hang or crash
+        // `on_start::ended_failed`): not counted as failed. The log says only that (review 01.12.: a hang or crash
         // during the quit ends the same way).
         if !ok && quit_requested {
             println!("game exit status not ok after Quit: not counted as a failed game (ARMSX2 always ends so)");
@@ -2599,7 +2599,7 @@ impl App {
             standalone_notice.or(swap)
         };
         // Cartridge mode: a message about this game (a save that failed) keeps the Pocket on; the switch-off's line below doesn't.
-        // The start's swap notice (an emulator stood in) is news, no trouble: it doesn't keep the Pocket on (Sol review 30.11.).
+        // The start's swap notice (an emulator stood in) is news, no trouble: it doesn't keep the Pocket on (review 30.11.).
         let to_read = self.notice.as_ref().is_some_and(|n| !self.swap_told.contains(n.text()));
         // The start resumed this game after a switch-off after sleeping: why it was off, now on the shelf.
         self.switched_off_after_game();
@@ -2690,7 +2690,7 @@ impl App {
         if !retry && reapply.is_none() {
             #[cfg(target_os = "linux")]
             {
-                // Cartridge mode waits for it before its power off (`app_cartridge`, Sol review 30.11.).
+                // Cartridge mode waits for it before its power off (`app_cartridge`, review 30.11.).
                 self.spool_drain = pocket_ui::save_history::drain_spool_in_background();
             }
             self.sync_after_game(&run.path);
@@ -3130,7 +3130,7 @@ impl App {
             return;
         }
         // A first save of this slot still on its way to the card (pocket-core's writer): Load goes through, pocket-core
-        // waits for it (Sol review 30.11.).
+        // waits for it (review 30.11.).
         let loadable = menu.saved.is_some()
             || (menu.item() == MainItem::Load
                 && menu.states.as_ref().zip(menu.shown()).is_some_and(|(st, t)| st.target_path(t).is_some_and(pocket_ui::state_writer::pending_on_card)));
@@ -3189,13 +3189,13 @@ impl App {
             Button::Start if !self.pad.is_pressed(Button::Select) => self.open_quick_settings_over_game(),
             // Cartridge mode's Shelf: Quit as it is for any game, the Pocket staying on (`app_cartridge`).
             // The choice lives on this menu: Keep playing closes it, B on the save question clears it, Quit anyway keeps it
-            // (Sol review P2).
+            // (review P2).
             b if b == CONFIRM && menu.item() == MainItem::Shelf => {
                 menu.sel = menu.items().iter().position(|i| *i == MainItem::Quit).unwrap_or(menu.sel);
                 menu.to_shelf = true;
                 println!("cartridge mode: Shelf chosen");
                 self.menu_input(b);
-                // Quit refused (a RetroArch state still being written, Sol recheck P2): the menu stays on its main page, not
+                // Quit refused (a RetroArch state still being written, recheck P2): the menu stays on its main page, not
                 // quitting, and the choice is taken back. The save question keeps it until its answer.
                 if let Some(m) = self.menu.as_mut().filter(|m| !m.quitting && m.page == Page::Main) {
                     m.to_shelf = false;
@@ -5042,7 +5042,7 @@ impl App {
         let place = format!("{} of {}   {}", self.manual.page + 1, manual::pages().len(), manual::title(manual::pages()[self.manual.page].1));
         let x = left + title_w + 36;
         // Not under the clock and battery pill: 24 px short of its left edge, as a title is (`sheet_header`). A fixed 260
-        // for the pill ran into a charging pill's "100%, charging" on the RG Rotate's larger page (Sol 01.12.2026).
+        // for the pill ran into a charging pill's "100%, charging" on the RG Rotate's larger page (review 01.12.2026).
         let corner = self.status_corner();
         let pill_left = pocket_ui::pause_page::status_pill_left(c.w, c.h, &mut self.text, &corner);
         let place = self.text.fit(Face::Body, NU_SMALL, &place, pill_left - 24 - x);
@@ -6091,7 +6091,7 @@ impl App {
             let (previews, sample) = self.look_previews.take().unwrap_or_default();
             if let Some(setup) = self.setup.as_mut() {
                 setup.paint_look(c, &mut self.text, &previews, sample);
-                // Android: its hint pills are what a finger taps (Sol, 26.11.: the look step stopped a player without a pad).
+                // Android: its hint pills are what a finger taps (review 26.11.: the look step stopped a player without a pad).
                 setup.register_touch(&mut self.hits);
             }
             self.look_previews = Some((previews, sample));
@@ -6446,7 +6446,7 @@ impl App {
             let (aw, ah) = (art.w as i32, art.h as i32);
             let ay = top + (c.h - 120 - top - ah) / 2;
             c.blit_sprite(art, art_x + (c.w - 48 - art_x - aw) / 2, ay, 0);
-            // A quiet line under the console, as every look names a system's games ("13 games"; Muse's review A13:
+            // A quiet line under the console, as every look names a system's games ("13 games"; a review A13:
             // the console stood there without a word).
             if let Some(item) = self.items.get(self.sel).copied() {
                 let count = self.describe(item).2;
@@ -9256,7 +9256,7 @@ impl App {
                 let page_before = self.setup.as_ref().map(|s| s.at());
                 let done = self.setup.as_mut().is_some_and(|s| s.press(button));
                 // A button changed the page (A on Your games' Real box pictures row opens its page): a finger already on
-                // the screen began on the last page, so its tap must not land on this one's START (Sol 28.11.2026).
+                // the screen began on the last page, so its tap must not land on this one's START (review 28.11.2026).
                 if self.setup.as_ref().map(|s| s.at()) != page_before {
                     self.touch_rec.reset();
                 }
@@ -9583,7 +9583,7 @@ impl ApplicationHandler<UserEvent> for App {
         if self.tv_sheet.is_some() && self.tv_sheet_event(el, &ev) {
             return;
         }
-        // Several controllers (review SOL-09): what goes on is what changed for all of them together (`merge_pad`).
+        // Several controllers: what goes on is what changed for all of them together (`merge_pad`).
         let Some(ev) = self.merge_pad(el, ev) else { return };
         // The same rule as sleep's (`pad::counts_as_input`): a resting or drifting stick is nobody using the device.
         if matches!(ev, UserEvent::Touch(_)) || matches!(&ev, UserEvent::Pad(pe) if pocket_ui::pad::counts_as_input(pe)) {
@@ -9628,7 +9628,7 @@ impl ApplicationHandler<UserEvent> for App {
             self.touch_event(el, t);
             return;
         }
-        // The shelf's key repeat ends with the release or another press, whatever page they go to (SOL-08).
+        // The shelf's key repeat ends with the release or another press, whatever page they go to.
         if let UserEvent::Pad(PadEvent::Button { button, pressed, .. }) = &ev {
             self.held = repeat_after(self.held, *button, *pressed);
         }
@@ -11463,7 +11463,7 @@ mod repeat_tests {
         assert_eq!(repeat_after(l2, Button::Up, false), l2);
     }
 
-    /// Two controllers in the menus (review SOL-09): what `user_event` passes on after `PadState::merge`, then the
+    /// Two controllers in the menus: what `user_event` passes on after `PadState::merge`, then the
     /// shelf's repeat as `repeat_after` and `App::press` keep it.
     fn shelf(pad: &mut pocket_ui::pad::PadState, held: &mut Option<(Button, Instant)>, e: pocket_ui::pad::PadEvent) {
         for m in pad.merge(e) {

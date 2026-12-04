@@ -1350,7 +1350,7 @@ impl Cards {
         // The list takes what its longest name needs (German, Large text), from 46 up to 60 % of the width.
         let room = c.w - 2 * MARGIN - 44;
         // Each row ends in a tick box (ticked: fetched and shown), the same width in every language, so a long word for
-        // Off (Desactivado) never squeezes the name (Sol 27.11.2026).
+        // Off (Desactivado) never squeezes the name (review 27.11.2026).
         let box_w = |px: u32| (px as i32 * 3 / 4).max(16);
         // A narrow screen (640x480 is painted at its own size) gets tighter paddings and up to two thirds for the list.
         let narrow = c.w < 800;
@@ -1360,7 +1360,7 @@ impl Cards {
         let lw = need(text, 37).clamp(room * 46 / 100, room * if narrow { 66 } else { 60 } / 100);
         let x = MARGIN;
         let lead = "Changed any time in";
-        // Under the rows, always (Neon 28.11.2026): the ticks send nothing, START does.
+        // Under the rows, always (review 28.11.2026): the ticks send nothing, START does.
         let promise = text.wrap_prose(Face::Body, 24, NOTHING_BEFORE_START, lw);
         let promise_h = promise.len() as i32 * crate::type_scale::line(24, 10) + 10;
         let step = |px: u32| crate::type_scale::line(px, 12);
@@ -1384,7 +1384,7 @@ impl Cards {
             }
         });
         // Every name whole: its type gets smaller before a name is cut.
-        // Tall rows (88) take a size bigger where the names fit (Neon 28.11.2026: thin at 640x480 in Retro).
+        // Tall rows (88) take a size bigger where the names fit (review 28.11.2026: thin at 640x480 in Retro).
         let top_px = if row >= 88 { 44 } else { label_px };
         let label_px = [top_px, label_px, 32, 28, 24, 21, 18].into_iter().filter(|px| *px <= top_px).find(|px| need(text, *px) <= lw).unwrap_or(18);
         let mut y = top;
@@ -2106,7 +2106,7 @@ mod tests {
         assert_eq!(c.press(Button::Start), Out::Done);
         assert!(c.take_switches().is_none(), "none ticked: still off");
 
-        // Left on the first card keeps the ticks (Sol 27.11.2026).
+        // Left on the first card keeps the ticks (review 27.11.2026).
         let mut c = cards(new(), &["screenscraper", "shelf_by_series"]);
         c.press(Button::East);
         assert_eq!(c.press(Button::Left), Out::Stay);

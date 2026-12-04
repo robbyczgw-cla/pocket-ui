@@ -311,7 +311,7 @@ pub fn missing_choices(phone: &Phone, plays_with: &BTreeMap<String, String>, fou
         .iter()
         .filter_map(|&system| {
             let system = crate::document_library::SYSTEM_IDS.into_iter().find(|id| *id == system)?;
-            // A built-in core chosen (`own`, armGBA, the DS's two cores) is no app to install (Sol 02.12.2026).
+            // A built-in core chosen (`own`, armGBA, the DS's two cores) is no app to install (review 02.12.2026).
             let package = plays_with.get(system).filter(|p| !crate::play_route::own_choice(p))?;
             let installed = phone.apps_for(system).iter().any(|a| &a.package == package);
             (!installed).then(|| (system, format!("{} is set to {}, which isn't installed. Change it on a game's Runs on page.", crate::document_library::system_name(system), package)))

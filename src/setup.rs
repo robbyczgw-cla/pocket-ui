@@ -617,7 +617,7 @@ pub struct Setup {
     screenscraper_login: Option<(String, String)>,
     screenscraper_logout: bool,
     /// The Real box pictures page (`Step::Cards` with `Mode::Pictures`) has been painted since it opened: until then a
-    /// START is the last page's (a tap on its hint that the app's touch map still holds) and is not taken (Sol 27.11.2026).
+    /// START is the last page's (a tap on its hint that the app's touch map still holds) and is not taken (review 27.11.2026).
     pictures_painted: bool,
     cheat_data: Option<crate::cheat_data::Page>,
     extras_demo_online: Option<bool>,
@@ -1067,7 +1067,7 @@ pub fn look_preview_rect(screen: (i32, i32), first: bool) -> (i32, i32, i32, i32
         // (what MENU does in a game and where the look changes later; the pointer to more gives way first). Under 960
         // lines a row's note also takes two lines beside its pills ("Clean and narrow, the look pocket-ui started / with."
         // on 1024 px, `pill_row`), a little lower than the row: one line was kept, and that note took it, so the Brick's
-        // first start showed none of the three (Neon polish 21.11.2026).
+        // first start showed none of the three (review polish 21.11.2026).
         // Retro's wider letters put two of the three notes on two lines there (Colours and Appearance).
         // At larger text the second line gives way too.
         // Large text: as before, the picture keeps its share (`the_look_pictures_use_the_room_of_the_page`).
@@ -3741,7 +3741,7 @@ impl Setup {
         matches!(&self.step, Step::Cards(c) if c.mode == features::Mode::Pictures)
     }
 
-    /// Add games takes touch: its tiles of ways and its hints. On Android every step takes it (Sol P1-1, 26.11.: a phone or
+    /// Add games takes touch: its tiles of ways and its hints. On Android every step takes it (review P1-1, 26.11.: a phone or
     /// a handheld without a pad couldn't leave the welcome): its hint pills are its buttons.
     pub fn takes_touch(&self) -> bool {
         self.takes_touch_on(crate::device::android_profile())
@@ -4081,7 +4081,7 @@ impl Setup {
     /// (`after_welcome`) is for the way in from the welcome only: with the radio on it put the selection back on the
     /// first network row (nav explorer 02.12.2026, RG DS Plus).
     /// Left on Continue, it stays on Continue while a new scan adds or drops networks above it, until the player moves
-    /// (Sol 02.12.2026: an index alone landed on Scan again once a network came).
+    /// (review 02.12.2026: an index alone landed on Scan again once a network came).
     fn back_from_games(&mut self) {
         let sel = self.sel;
         let on_continue = self.wifi_left_continue;
@@ -4118,7 +4118,7 @@ impl Setup {
     /// it) and the games come next; an unsure one opens the time zone step, which can be skipped.
     /// Sent here from the phone page: back to it instead (`back_to_phone`). The time zone is asked once only.
     fn leave_wifi(&mut self) {
-        // Noted now: a scan while "Your games" is open may move the rows under the index (Sol 02.12.2026).
+        // Noted now: a scan while "Your games" is open may move the rows under the index (review 02.12.2026).
         self.wifi_left_continue = self.wifi_tail_at(self.sel.checked_sub(self.lead())) == Some(WifiRow::Continue);
         if std::mem::take(&mut self.wifi_for_phone) {
             self.back_to_phone();
@@ -4919,7 +4919,7 @@ impl Setup {
                 Button::Down => *sel = (*sel + 1).min(crate::cozy_level::CozyLevel::ALL.len() - usize::from(!self.cozy_as_now)),
                 // A level: taken for all the cozy switches. The row the page opened on (the level the switches stand at, or
                 // "As now"): every switch as it is, as START does; taking the level again would still reset a choice
-                // within it, such as Playful cases set On on its own (Sol 02.12.2026).
+                // within it, such as Playful cases set On on its own (review 02.12.2026).
                 Button::East => {
                     self.cozy_chosen = if *sel == self.cozy_start { None } else { crate::cozy_level::CozyLevel::ALL.get(*sel).copied() };
                     return true;
@@ -5935,13 +5935,13 @@ impl Setup {
                 _ => String::new(),
             };
             let name = match r {
-                // A step of the first start: "Next", not a game's "Continue" (Neon 26.11.: Reprendre, 続きから).
+                // A step of the first start: "Next", not a game's "Continue" (review 26.11.: Reprendre, 続きから).
                 FoundRow::Continue => "Next",
                 FoundRow::More if games > 0 => "Add more…",
                 FoundRow::More => "Add games…",
                 FoundRow::Later => "I'll add games later",
                 FoundRow::BoxArt => "Box art",
-                // Named by what it brings (the lead, 26.11.); "ScreenScraper" whole, never shortened.
+                // Named by what it brings (26.11.); "ScreenScraper" whole, never shortened.
                 FoundRow::ScreenScraper => "Real box pictures (ScreenScraper)",
                 FoundRow::Apps => "Emulator apps",
                 FoundRow::Folder(_) | FoundRow::Get(_) => folder_row.as_str(),
@@ -6856,7 +6856,7 @@ impl Setup {
         if self.kids_later {
             lines.push("Kids Mode needs games it can start. Set it up later in Settings › System › Kids mode.");
         }
-        // What HOME does in a game is said once, on the last page ("You're all set"; Neon 26.11.: twice was too much).
+        // What HOME does in a game is said once, on the last page ("You're all set"; review 26.11.: twice was too much).
         lines.push("Change the look any time in Settings › Look.");
         // Whole lines only, and none over the hint bar: the last ones give way on a short screen.
         let mut y = top;
@@ -7205,7 +7205,7 @@ fn focus_bar(c: &mut Canvas, top: i32, h: i32) {
 
 /// The bar of `focus_bar` without telling the navigation explorer where the focus is.
 fn focus_mark(c: &mut Canvas, top: i32, h: i32) {
-    // The text's colour: light on dark, dark on the light look's cream (Neon 26.11.: a white bar there was invisible).
+    // The text's colour: light on dark, dark on the light look's cream (review 26.11.: a white bar there was invisible).
     crate::retro::pill(c, MARGIN - 28, top + 6, 8, h - 12, 4, pal().chalk);
 }
 
@@ -8332,7 +8332,7 @@ mod tests {
         assert_eq!(s.at(), "welcome");
     }
 
-    /// Neon 0.8.2 #2: on Android, the first start run again opened "Your handheld" on the Home app row (A brought up
+    /// review 0.8.2 #2: on Android, the first start run again opened "Your handheld" on the Home app row (A brought up
     /// Android's Home question) and took the emulator apps found, as "Use the apps found" stood On. The rule since
     /// ed30ab028/daa905d1c: clicking a rerun through with A changes nothing. Missed before: the Android walks were all
     /// first starts. Now the rerun opens the page on Next and the apps switch Off; a first start takes the apps found and,
@@ -8383,7 +8383,7 @@ mod tests {
                 // B from the look comes back on Next too.
                 press(&mut s, &[Button::South]);
                 assert!(matches!(s.step, Step::Handheld { sel } if s.handheld_rows()[sel] == HandheldRow::Continue));
-                // Switched On by the player, the rerun takes the apps as a first start does (Sol 02.12.2026).
+                // Switched On by the player, the rerun takes the apps as a first start does (review 02.12.2026).
                 press(&mut s, &[Button::South]);
                 assert_eq!(s.at(), "your games");
                 s.games_counted = Some(3);
@@ -8519,7 +8519,7 @@ mod tests {
         check(&mut s);
     }
 
-    /// Sol P1-1 (26.11.2026): on Android a finger alone gets through the first start. Before, only Add games took touch:
+    /// review P1-1 (26.11.2026): on Android a finger alone gets through the first start. Before, only Add games took touch:
     /// a phone or a handheld without a pad stood on the welcome for good. Every step's A pill is a target there; on the
     /// Linux handhelds (pad first) the steps stay buttons only.
     #[test]
@@ -8616,7 +8616,7 @@ mod tests {
         assert!(s.press(Button::East), "A on a level ends the first start");
         assert_eq!(s.take_cozy(), Some(CozyLevel::Plain));
         assert_eq!(s.take_cozy(), None, "taken once");
-        // A on the level the switches already stand at takes nothing: every switch stays (Sol 02.12.2026: taking Cozy again
+        // A on the level the switches already stand at takes nothing: every switch stays (review 02.12.2026: taking Cozy again
         // reset Playful cases set On on its own).
         let (mut s, _hw) = setup("cozy", "UTC", Some(IW_AT));
         s.enter_look();
@@ -8679,7 +8679,7 @@ mod tests {
         assert!(matches!(&s.step, Step::Cards(c) if c.picker() && c.picks() == crate::screenscraper::Show::default()), "the picker, today's kinds ticked");
         let mut px = vec![0u32; 1024 * 768];
         s.paint(&mut Canvas::new(&mut px, 1024, 768), &mut Text::builtin());
-        // A finger picks a kind as on Your games' rows (Sol 27.11.2026: touch-only Android reached only the first).
+        // A finger picks a kind as on Your games' rows (review 27.11.2026: touch-only Android reached only the first).
         assert!(s.row_taps() && s.stage_touch.borrow().list_state() == Some((0, 4)), "the four rows take a finger");
         s.ways_steps(2);
         assert!(matches!(&s.step, Step::Cards(c) if c.choice() == 2), "a tap on Real box backs selects it");
@@ -10322,7 +10322,7 @@ mod tests {
                 }
                 let (brick, plus) = (tall[&(1024, 768)], tall[&(1280, 960)]);
                 // The first start at Normal text keeps two lines under its rows on the Brick (what MENU does in a game, where
-                // the look changes later: Neon polish 21.11.2026), which the Plus has room for beside its picture: a point more.
+                // the look changes later: review polish 21.11.2026), which the Plus has room for beside its picture: a point more.
                 let most = if first && size == crate::text_size::TextSize::Normal { 0.06 } else { 0.05 };
                 if (brick - plus).abs() > most {
                     failed.push(format!("{size:?} {}: the Brick's picture is {:.1} % of its height, the Plus's {:.1} %", if first { "first start" } else { "Settings › Look" }, brick * 100.0, plus * 100.0));
@@ -10334,7 +10334,7 @@ mod tests {
         assert!(failed.is_empty(), "{failed:#?}");
     }
 
-    /// Neon polish 21.11.2026: the Brick's first start (1024x768, English, Normal text) cut the Shelf's line to "The one you
+    /// review polish 21.11.2026: the Brick's first start (1024x768, English, Normal text) cut the Shelf's line to "The one you
     /// pick shows its…" and showed none of the three lines under the rows: a row's note on two lines beside its pills took
     /// the one line kept for them. The test above measured where the picture is, not what the step says. On every screen,
     /// for every look, at Normal and Medium text (Retro: Normal): the look's line whole, and under the rows what HOME (MENU)
@@ -10638,7 +10638,7 @@ mod tests {
     }
 
     /// The PortMaster browser, opened from Settings > Games > Box art & downloads, with two ready ports and two that need files.
-    /// Without Wi-Fi (fable52-style no-Wi-Fi rule, Reddit RG28XX user 23.11.2026): the PortMaster row said "No Wi-Fi"
+    /// Without Wi-Fi (the no-Wi-Fi rule, an RG28XX user 23.11.2026): the PortMaster row said "No Wi-Fi"
     /// and A did nothing, so a handheld without Wi-Fi had no way to ports at all. Now it offers the card, and the page
     /// installs what is ready there; problems stay on the card with their reason.
     #[test]

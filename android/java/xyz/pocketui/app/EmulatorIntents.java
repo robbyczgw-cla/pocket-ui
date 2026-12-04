@@ -161,7 +161,7 @@ final class EmulatorIntents {
             if (app[3] == null) intent.setDataAndType(uri, "application/octet-stream");
             else {
                 // The game's own path where the app can read it: NetherSX2 boots no disc from a content URI, DuckStation finds
-                // no .bin beside a .cue's URI. Single-file games in DuckStation and Dolphin keep our URI (Sol).
+                // no .bin beside a .cue's URI. Single-file games in DuckStation and Dolphin keep our URI.
                 String path = canonical(file);
                 String value = FileAccess.wantsPath(pkg, path) ? FileAccess.bootValue(path, uri.toString(), readsSharedFilesSurely(context, pkg)) : uri.toString();
                 intent.putExtra(app[3], value);
@@ -202,7 +202,7 @@ final class EmulatorIntents {
     }
     /** `readsSharedFiles`, but no when Android doesn't say: a path the app can't open is a game that never arrives. */
     static boolean readsSharedFilesSurely(Context context, String pkg) {
-        // Android 10 has no All files access; legacy storage can't be read from outside, so its guess decides there (Sol).
+        // Android 10 has no All files access; legacy storage can't be read from outside, so its guess decides there.
         if (android.os.Build.VERSION.SDK_INT == 29) return readsSharedFiles(context, pkg);
         try {
             android.content.pm.PackageManager pm = context.getPackageManager();

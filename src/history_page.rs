@@ -1094,7 +1094,7 @@ mod tests {
         assert!(hits.iter().any(|(_, h)| *h == Hit::Row(0)));
     }
 
-    /// Review SOL-2026-10-24 #15: a tap on a tab opens that span, also the one two steps away.
+    /// Review #15: a tap on a tab opens that span, also the one two steps away.
     #[test]
     fn a_tap_on_a_tab_opens_that_span() {
         let today = day_of(2026, 10, 23);

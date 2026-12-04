@@ -499,7 +499,7 @@ fn hint_wifi() -> bool {
 /// The look's request on a thread of its own. It only reads the signed list over HTTPS, so it leaves the card to the
 /// shelf's jobs: no `background_io::pause_for_update` (that is for looking on the card and installing, `App::updates`).
 /// Until 27.11.2026 it took one, and the look a minute after the start stopped a running ScreenScraper run, which then
-/// only came back when the library was read again (Sol, the 0.8 check).
+/// only came back when the library was read again (review, the 0.8 check).
 fn look<T, F, D>(url: String, fetch: F, done: D)
 where
     T: Send + 'static,

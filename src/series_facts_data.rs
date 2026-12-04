@@ -1,4 +1,4 @@
-// The series cards' facts (`series_facts::ALL`), alphabetical; the stories are Neon's, sources in docs/SERIES-SOURCES.md.
+// The series cards' facts (`series_facts::ALL`), alphabetical; the stories are written for pocket-ui, sources in docs/SERIES-SOURCES.md.
 [
 // Ace Attorney: https://en.wikipedia.org/wiki/Ace_Attorney
 Facts {

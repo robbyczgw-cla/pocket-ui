@@ -43,7 +43,7 @@ impl App {
         if let Some(done) = self.cabinet.series_fronts.get(&key) {
             return done.clone().map_or(SeriesFront::Plain, SeriesFront::Cases);
         }
-        // Being stacked: nothing to do until it is in (no case made again in each frame meanwhile; Sol's recheck).
+        // Being stacked: nothing to do until it is in (no case made again in each frame meanwhile; a recheck).
         if self.cabinet.series_composing.contains(&key) {
             return SeriesFront::Reading;
         }

@@ -123,7 +123,7 @@ pub fn fit_parts(line: &str, max: i32, measure: &mut dyn FnMut(&str) -> i32) -> 
 }
 /// A title card's name on a tile `max` wide with `rows` lines of room under the console: (type size, lines), in the
 /// largest of 24, 21 and 18 px where its first word fits whole; a long word may break after a hyphen ("Banjo-" /
-/// "Kazooie", Neon's review 26.11.2026: the tile showed the console alone). As many lines as rows under the console, two to four.
+/// "Kazooie", a review 26.11.2026: the tile showed the console alone). As many lines as rows under the console, two to four.
 /// The largest size that shows the whole name, else the smallest, ending in "…" at a word. None only where no size takes
 /// the first word: the tile shows the console alone rather than "Ne…".
 pub fn tile_name(title: &str, max: i32, rows: i32, measure: &mut dyn FnMut(&str, u32) -> i32, fit: &mut dyn FnMut(&str, u32, i32) -> String) -> Option<(u32, Vec<String>)> {

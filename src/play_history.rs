@@ -500,7 +500,7 @@ pub fn summarise(log: &Log, period: Period, today: i64, d: &dyn Describe) -> Sum
     let mut longest: Option<(usize, &crate::play_log::Session)> = None;
     let mut new_in_period: Vec<bool> = vec![false; groups];
     // Per console, from the sessions themselves: merged versions are one game, but each console keeps the time and
-    // sessions played on it (review SOL-2026-10-24 #9). The games of each: the merged games played on it.
+    // sessions played on it. The games of each: the merged games played on it.
     let mut by_system: HashMap<&str, (SystemTime, Vec<usize>)> = HashMap::new();
     for s in &log.sessions {
         let day = local_day(s.start, s.tz);
@@ -888,7 +888,7 @@ struct StatsKey {
 static STATS_CACHE: std::sync::Mutex<Option<(StatsKey, serde_json::Value)>> = std::sync::Mutex::new(None);
 
 /// A hash of everything in a log that the numbers come from (games, sessions with their parts, statuses, carried
-/// totals, damage): two logs with the same counts are still told apart (review SOL-2026-10-24 #14). A few
+/// totals, damage): two logs with the same counts are still told apart. A few
 /// hundred microseconds for years of play, against the milliseconds counting takes.
 fn fingerprint(log: &Log) -> u64 {
     use std::hash::{Hash, Hasher};
@@ -1170,7 +1170,7 @@ mod tests {
         assert_eq!(y26.games.len(), 1, "but the game was played in 2026 too");
     }
 
-    /// The pause menu's "played 42 min today" (Neon polish 21.11.2026): today's part of the game's sessions only (one
+    /// The pause menu's "played 42 min today" (review polish 21.11.2026): today's part of the game's sessions only (one
     /// from last night counts from midnight), not another game's, and the running session only since midnight.
     #[test]
     fn played_today_counts_this_game_since_midnight_and_the_running_session() {
@@ -1289,7 +1289,7 @@ mod tests {
         assert!(plain.leaned_into.is_empty() && plain.genres.is_empty());
     }
 
-    /// Review SOL-2026-10-24 #9: with Merge versions the game is one, but each console keeps the time played on it.
+    /// Review #9: with Merge versions the game is one, but each console keeps the time played on it.
     #[test]
     fn merged_versions_leave_each_console_its_own_time() {
         let today = day_of(2026, 10, 23);
@@ -1310,7 +1310,7 @@ mod tests {
         assert_eq!(top, Some(("nds".to_string(), 56, false)));
     }
 
-    /// Review SOL-2026-10-24 #14: two different logs with the same counts and the same last session are two
+    /// Review #14: two different logs with the same counts and the same last session are two
     /// histories, not one from the cache.
     #[test]
     fn the_read_api_cache_tells_logs_apart() {

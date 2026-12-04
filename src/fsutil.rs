@@ -770,7 +770,7 @@ fn process_alive(pid: i32) -> bool {
 }
 
 /// Removes the temporary files of [`write_atomic`] / [`replace_file`] below `dir` (to `depth` folders down) whose
-/// writer is gone: an exit or a kill between creating one and renaming it leaves it for ever (review SOL 2026-10-24
+/// writer is gone: an exit or a kill between creating one and renaming it leaves it for ever (review
 /// #12: sixteen `battery-history.bin.<pid>-0.tmp` on the device). Only names of exactly that shape go, and only when
 /// their process doesn't hold them open and either is no longer running or the file is older than `max_age` (a pid
 /// used again by another process). A live writer's file is never touched. Links are not followed. Returns the
@@ -857,7 +857,7 @@ pub fn held_open_by(pid: i32, path: &Path) -> bool {
 /// Waits (up to `within`) for a write that was asked for to be complete: `path` is another file than `before` (its
 /// [`Stamp`] taken just before the writer was asked) or has changed since, it isn't empty, it looks the same twice
 /// `poll` apart, and the process `writer` (when known) no longer has it open. A file that was merely written a moment
-/// before the request, or one still being written with a pause in between, is no confirmation (review SOL-12).
+/// before the request, or one still being written with a pause in between, is no confirmation.
 pub fn wait_new_version(path: &Path, before: Option<Stamp>, within: std::time::Duration, poll: std::time::Duration, writer: Option<i32>) -> bool {
     let end = std::time::Instant::now() + within;
     let mut last = None;
@@ -881,7 +881,7 @@ mod tests {
     /// A move between two file systems (a Dolphin or Azahar state from STORAGE to the games card, `standalone`) that fails
     /// half way, a full card: the file already at the destination (the slot's earlier state) stays whole, the one moved
     /// stays where it was, and nothing else is left. Before, the copy went straight into the destination, cut it short,
-    /// and the caller then removed the source too (review 03.12., Neon); no test crossed file systems.
+    /// and the caller then removed the source too (review 03.12., review); no test crossed file systems.
     #[test]
     fn a_move_across_file_systems_that_fails_keeps_both_files() {
         let d = crate::testutil::TestDir::new("fsutil-move-across");
@@ -1082,7 +1082,7 @@ mod tests {
 
     #[test]
     fn a_file_written_just_before_the_request_is_no_confirmation() {
-        // Review SOL-12: "written within the last second and the same size twice" took a file that was there
+        // Review: "written within the last second and the same size twice" took a file that was there
         // before as the one just asked for.
         let d = dir("version-old");
         fs::create_dir_all(&d).unwrap();
@@ -1151,7 +1151,7 @@ mod tests {
 
     #[test]
     fn temp_files_of_writers_that_are_gone_are_reaped_and_a_live_writers_never() {
-        // Review SOL 2026-10-24 #12: a writer killed between its temporary file and the rename leaves it for ever.
+        // Review 2026-10-24: a writer killed between its temporary file and the rename leaves it for ever.
         let d = dir("reap");
         let sub = d.join("game-settings/ports");
         fs::create_dir_all(&sub).unwrap();

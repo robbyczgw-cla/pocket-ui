@@ -305,7 +305,7 @@ fn hostile_files_are_not_readable_quickly_and_never_panic() {
     assert!(started.elapsed() < std::time::Duration::from_secs(10), "all of it quickly ({:?})", started.elapsed());
 }
 
-/// Sol 26.11.2026 (P1): an object stream whose `/Length` is an object inside itself read that stream again for the
+/// review 26.11.2026 (P1): an object stream whose `/Length` is an object inside itself read that stream again for the
 /// length, and again, until the stack overflowed and the program ended. Now at most a few hops, then `endstream`.
 #[test]
 fn an_indirect_length_that_leads_back_into_its_own_stream_ends() {
@@ -335,7 +335,7 @@ fn an_indirect_length_that_leads_back_into_its_own_stream_ends() {
     assert!(r.is_ok(), "no stack overflow");
 }
 
-/// Sol 26.11.2026 (P1): a cross-reference stream of one-byte rows could claim millions of objects; the count was checked
+/// review 26.11.2026 (P1): a cross-reference stream of one-byte rows could claim millions of objects; the count was checked
 /// only after all of them were in the table. Now every one is counted before it goes in, and plain streams count
 /// against the same budget as inflated ones.
 #[test]
@@ -352,7 +352,7 @@ fn a_table_of_millions_of_compact_rows_stops_at_the_limit() {
     assert!(started.elapsed() < std::time::Duration::from_secs(3), "{:?}", started.elapsed());
 }
 
-/// Sol 26.11.2026 (P1): a dictionary of millions of entries, or one set of resources shared by every page, could take
+/// review 26.11.2026 (P1): a dictionary of millions of entries, or one set of resources shared by every page, could take
 /// memory out of all proportion to the file. Every value is counted against one budget before it is made, and the
 /// resources a page inherits are shared, not copied per page.
 #[test]
@@ -394,7 +394,7 @@ fn huge_dictionaries_and_shared_resources_stay_within_the_budget() {
     assert!(started.elapsed() < std::time::Duration::from_secs(10), "{:?}", started.elapsed());
 }
 
-/// Sol 26.11.2026 (P1, round 3 and 4): memory for parsed values is budgeted in bytes as they are made, the clock is
+/// review 26.11.2026 (P1, round 3 and 4): memory for parsed values is budgeted in bytes as they are made, the clock is
 /// read inside the lexer's loop too, a name longer than the PDF standard's ends the reading before it is copied, and
 /// no dictionary is copied deeply. Each hostile file is "not readable" at once, with what it parsed counted under
 /// [`MAX_PARSED_BYTES`].

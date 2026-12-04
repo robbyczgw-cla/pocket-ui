@@ -158,7 +158,7 @@ fn on_the_square_the_paused_game_stands_large_beside_the_rows() {
                 bad.push(format!("{what} {state}: the rows {rows:?} are no taller than before (110 a row at least)"));
             }
             // Beside the rows, never over them; its top on the first row's (Retro: its window's, a frame above), or the rows
-            // in the middle of a window taller than they are (Neon, 02.12.2026: a void under them beside a DS window).
+            // in the middle of a window taller than they are (review 02.12.2026: a void under them beside a DS window).
             let centred = win[3] > rows[3] && ((win[1] + win[3] / 2) - (rows[1] + rows[3] / 2)).abs() <= 40;
             if win[0] < rows[0] + rows[2] || ((win[1] - rows[1]).abs() > 40 && !centred) {
                 bad.push(format!("{what} {state}: the window {win:?} is not beside the rows {rows:?}"));
@@ -176,7 +176,7 @@ fn on_the_square_the_paused_game_stands_large_beside_the_rows() {
         }
     }
     // A PlayStation game's Disc row (no window there: its line stands in the window's place): the rows' column, and so
-    // the window beside it, stays where it is whichever disc is in (Sol: the value's width moved the window).
+    // the window beside it, stays where it is whichever disc is in (review: the value's width moved the window).
     for lang in ["en", "es"] {
         let mut seen = None;
         for state in ["menu:pocket-core:0:disc=1/3", "menu:pocket-core:0:disc=10/12"] {

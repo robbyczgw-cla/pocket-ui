@@ -332,7 +332,7 @@ mod tests {
         assert_eq!(short_title(&["Mario"], "Mario Kart - Super Circuit", None), "Super Circuit", "a sub-series' word goes with the series");
         assert_eq!(short_title(&["Donkey Kong"], "Donkey Kong Country 2: Diddy's Kong Quest", None), "2: Diddy's Kong Quest");
         assert_eq!(short_title(&["The Legend of Zelda"], "Legend of Zelda, The - The Minish Cap", None), "Minish Cap", "the moved The, and the subtitle's");
-        assert_eq!(short_title(&["Sonic the Hedgehog"], "Sonic the Hedgehog 2", Some(1992)), "2", "Neon's review: \"Sonic the Hedgeho…\" twice");
+        assert_eq!(short_title(&["Sonic the Hedgehog"], "Sonic the Hedgehog 2", Some(1992)), "2", "a review: \"Sonic the Hedgeho…\" twice");
         assert_eq!(short_title(&["Sonic the Hedgehog"], "Sonic the Hedgehog", Some(1991)), "1991");
         assert_eq!(short_title(&["Mega Man", "Mega Man X"], "Mega Man X", Some(1993)), "Mega Man X", "a sub-series keeps its name");
         assert_eq!(short_title(&["Final Fantasy"], "Final Fantasy VII", Some(1997)), "VII");

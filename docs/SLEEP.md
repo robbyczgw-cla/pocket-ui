@@ -251,7 +251,7 @@ and are unchanged.
   write fails, SIGTERM, which pocket-core takes as the same Quit with the same exit save) and waits until the game's
   process group is gone (`quit::POWER_OFF_WAIT`, longer while it writes its exit save, up to `SAVE_LIMIT`). A game still
   there after that has not shown that its progress was written: a power off the player asked for (power menu, quick
-  settings) then stays on, says "The game didn't quit. Save it, then switch off again." and leaves the game running (no `resume.json`; Sol review #4). The low-battery guard, the heat guard and
+  settings) then stays on, says "The game didn't quit. Save it, then switch off again." and leaves the game running (no `resume.json`; review #4). The low-battery guard, the heat guard and
   the switch-off after sleeping (its state was confirmed saved before) still switch off after the wait; one of them whose
   alert came while a refused power off of the same game was under way gets only what is left of that wait
   (`System::quit_wait`), so the two together wait once; one that comes later (the game played on) gets the whole wait. The refusal wraps on the screen (`sleep::overlay_lines`).

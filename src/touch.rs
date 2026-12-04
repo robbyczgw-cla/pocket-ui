@@ -144,7 +144,7 @@ impl Axes {
 ///
 /// Who publishes: every pad reader of a lid (`pad::linux`), from each lid event and from the level it reads when it
 /// starts (a swivel already turned at start sends no event), tagged with its source number. Sources only grow, so a
-/// retiring reader's late event can't undo what its replacement published (Sol review 01.12.2026). The touch reader
+/// retiring reader's late event can't undo what its replacement published (review 01.12.2026). The touch reader
 /// seeds the level itself when nobody has published yet (`seed`), so a tap before the lid reader's start is turned too.
 ///
 /// The window that stays: the level changes here when the pad thread reads the event, sway turns the picture when
@@ -197,7 +197,7 @@ impl Default for Swivel {
 
 /// Whether the touch reader follows the swivel: on a handheld whose lid turns the screen (the RG Rotate), unless
 /// `POCKETUI_TOUCH_ROTATE` names a turn. That override is the documented way to correct a panel's turn by hand, and it
-/// wins on every handheld (Sol recheck 01.12.2026: followed, the swivel's turn replaced it as soon as a level was known).
+/// wins on every handheld (recheck 01.12.2026: followed, the swivel's turn replaced it as soon as a level was known).
 pub fn follows_swivel(turns_screen: bool, env: Option<&str>) -> bool {
     turns_screen && Rotation::from_env(env).is_none()
 }
@@ -1385,7 +1385,7 @@ pub(crate) mod tests {
     }
 
     /// A lid reader that is being retired (its node was replaced) can still deliver an event after its replacement
-    /// published the level it read at its start. Before the Sol review of 01.12.2026 the last writer won: the old
+    /// published the level it read at its start. Before the review of 01.12.2026 the last writer won: the old
     /// reader's late "turned" left every tap mapped for a turned picture while the swivel was open.
     #[test]
     fn a_retiring_lid_readers_late_level_does_not_undo_its_replacements() {
@@ -1417,7 +1417,7 @@ pub(crate) mod tests {
     }
 
     /// `lid-rotate` reads `system.lid.transform_closed` / `transform_open` (defaults 90 and 0) through `get_setting`; the touch
-    /// reader follows the same values. Before the Sol review of 01.12.2026 the turn was always transform 90's: with
+    /// reader follows the same values. Before the review of 01.12.2026 the turn was always transform 90's: with
     /// `transform_closed=270` every tap on the turned picture landed on the point opposite.
     #[test]
     fn the_turn_follows_the_transforms_lid_rotate_reads() {
@@ -1445,7 +1445,7 @@ pub(crate) mod tests {
     }
 
     /// `POCKETUI_TOUCH_ROTATE` corrects a panel's turn by hand (docs/DEVICE-TESTS.md) and wins on every handheld. Before
-    /// the Sol recheck of 01.12.2026 the RG Rotate's reader followed the swivel anyway, so once a lid level was known the
+    /// the recheck of 01.12.2026 the RG Rotate's reader followed the swivel anyway, so once a lid level was known the
     /// override was dropped and a tap landed where the swivel's turn put it.
     #[test]
     fn the_touch_rotate_override_wins_over_the_swivel() {
@@ -1567,7 +1567,7 @@ pub(crate) mod tests {
     }
 
     // A finger lift that never arrives (events lost across a suspend, a full queue): "works again by itself" in the
-    // incident of 2026-10-26 (Muse's review, 3b). The parser used to hold the dead finger for good.
+    // incident of 2026-10-26 (a review, 3b). The parser used to hold the dead finger for good.
 
     fn feed_secs(p: &mut MtParser, t0: Instant, secs: f64, evs: &[RawEvent]) -> Vec<TouchEvent> {
         evs.iter().filter_map(|e| p.feed_at(*e, t0 + Duration::from_secs_f64(secs))).collect()
@@ -2220,7 +2220,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_touch_screen_that_appears_late_is_found_and_read() {
-        // Sol's finding: it was opened once at the start and never looked for again.
+        // A finding: it was opened once at the start and never looked for again.
         let bus = FakeBus::new(vec![Look::Missing, Look::Missing, Look::Missing, device("ft5x06", vec![DOWN.to_vec(), UP.to_vec()], 60)]);
         let (got, log, waits, opens) = collect(|send| bus.run(send));
         assert_eq!(got, [Phase::Down, Phase::Up]);

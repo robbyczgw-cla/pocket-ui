@@ -1468,7 +1468,7 @@ impl App {
             }
         }
         // "Before load" of a session that didn't end with a Quit (a crash) is gone with it. A Load sent before this
-        // (deferred) resume may have one on its way: it lands first, then goes (Sol review 01.12.).
+        // (deferred) resume may have one on its way: it lands first, then goes (review 01.12.).
         self.drain_state_writes();
         slots::clear_undo(&self.states);
         self.undo_mem = None;
@@ -1521,7 +1521,7 @@ impl App {
             }
         }
         // A hardware core resumes some 30 frames in (`resume_in`), by when rewind has recorded the boot: that history
-        // belongs to another timeline, as after a manual load (SOL-11). Also after a state that was undone again.
+        // belongs to another timeline, as after a manual load. Also after a state that was undone again.
         if resumed != Resume::NoState {
             self.ex.rewind.clear();
             self.ex.verify.iter_mut().for_each(|v| v.hashes.clear());
@@ -1557,7 +1557,7 @@ impl App {
                 println!("not resumed: the battery save is newer than the resume state of {}", path.display());
                 // Game Boy consoles share the in-game save between armGBA and the other cores, so a switch makes it newer
                 // than a core's own moment as a matter of course: that moment goes into a free slot (Load has it) instead
-                // of being dropped at the next Quit (`Core::keep_resume_point`; Sol P0 01.12.2026).
+                // of being dropped at the next Quit (`Core::keep_resume_point`; review P0 01.12.2026).
                 let aside = if pocket_ui::armgba::is_system(&self.video_src.0) {
                     pocket_ui::frozen_phone::set_aside_refused(&self.states, self.core.resumed_from())
                 } else {
@@ -1688,7 +1688,7 @@ impl App {
         let moment = match self.save_to(&path) {
             Ok(()) => {
                 pocket_ui::freeze_guard::note_kept(&save_runtime_file(pocket_ui::freeze_guard::KEPT_FILE), false);
-                // The battery note belongs to the new Auto at once, before Previous quit's files move (Sol review 01.12.).
+                // The battery note belongs to the new Auto at once, before Previous quit's files move (review 01.12.).
                 slots::battery_unsaved(&path, battery.is_err());
                 if let Some(plan) = prev.take() {
                     slots::commit_prev(&path, plan);
@@ -1925,9 +1925,9 @@ impl App {
         }
         // A slot saved a moment ago may still be on its way to the card: the load reads the new one. When that save
         // failed, the player hears so first ("Couldn't save slot 2") and the older state is not loaded behind it.
-        // Also when a frame already showed that toast (Sol review 30.11.): the first Load after a failed save says so
+        // Also when a frame already showed that toast (review 30.11.): the first Load after a failed save says so
         // again and loads nothing; pressing Load once more is the player's choice of the older state.
-        // Before load read from its copy here (`undo_mem`) needs no wait for its own write (Sol review 01.12.): the
+        // Before load read from its copy here (`undo_mem`) needs no wait for its own write (review 01.12.): the
         // new Before load queues behind it, so the files still land in order.
         let undo = slots::undo_path(&self.states);
         let from_memory = path == undo && self.undo_mem.is_some();
@@ -1942,7 +1942,7 @@ impl App {
         }
         self.toggled.iter_mut().for_each(controls::HoldToggle::clear);
         // The state to load: Before load's copy here while it is the newest (`undo_mem`), else the file (also in a
-        // recovery, Sol review 01.12.: an older Before load file must not stand in for the copy here).
+        // recovery, review 01.12.: an older Before load file must not stand in for the copy here).
         let data = match self.undo_mem.as_ref() {
             Some(mem) if from_memory => Ok(mem.clone()),
             _ => pocket_ui::state_file::read(path),
@@ -2008,7 +2008,7 @@ impl App {
                 why.into()
             }
             // The core may have put part of the state in place (its battery save among it) before it gave up
-            // (SOL-02): `load_keeping_undo` went back to the moment just written as "Before load".
+            //: `load_keeping_undo` went back to the moment just written as "Before load".
             slots::Loaded::Refused(why) => {
                 println!("couldn't load {}: {why}", path.display());
                 format!("Couldn't load {label}: {why}")
@@ -2043,7 +2043,7 @@ impl App {
     fn load_earlier(&mut self, name: &str, listed: Option<u64>) {
         use pocket_ui::timeline;
         // Slot saves on their way reach the card before the listed time is checked, not between the check and the
-        // read (Sol review 30.11.: a pause capture could replace the file while Load waited for a slot save).
+        // read (review 30.11.: a pause capture could replace the file while Load waited for a slot save).
         let _ = self.drain_state_writes();
         match timeline::to_load(&self.states, name, listed) {
             Ok(e) => {
@@ -3304,7 +3304,7 @@ fn main() {
     let data = data_dir();
     let values = GameSettings::load(&data, &system, &rom).effective();
     // The CPU is this game's only once the game before (a port's session, a handed-over pocket-core) has put it back:
-    // its caps would otherwise be noted as the system's (`power::Lease`, review SOL 2026-10-24 #1). Held until the
+    // its caps would otherwise be noted as the system's (`power::Lease`, review). Held until the
     // restore at the end; uncontended it is one `flock`.
     let perf_lease = pocket_ui::power::Lease::for_game("pocket-core");
     Power::system().recover();
@@ -3554,7 +3554,7 @@ fn main() {
         }
         pocket_ui::fast_switch::announce_saved();
         // Pending older-saves captures to the spool on the card after the announcement: the Brick's card is mounted
-        // `sync`, so even unsynced writes would hold the next game (Sol review 03.12.). One the drain after this game
+        // `sync`, so even unsynced writes would hold the next game (review 03.12.). One the drain after this game
         // misses is drained after the next one, or at the next start (`save_history::drain_spools`).
         app.core.spool_pending_history();
     }

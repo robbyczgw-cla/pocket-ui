@@ -74,7 +74,7 @@ impl System {
 
     /// What has its own emulator choice on this shelf: the shelf itself, or on a merged one (`region_pairs`) the lead's
     /// folder and each part with games, each as a system with its own emulators, default and games (`megadrive` and
-    /// `genesis`: Settings › Games › Emulators lists both, Sol 02.12.2026). A shelf without parts is itself, not copied.
+    /// `genesis`: Settings › Games › Emulators lists both, review 02.12.2026). A shelf without parts is itself, not copied.
     pub fn choice_systems(&self) -> Vec<std::borrow::Cow<'_, System>> {
         if self.parts.is_empty() {
             return vec![std::borrow::Cow::Borrowed(self)];
@@ -852,7 +852,7 @@ fn scan_files(files: Vec<PathBuf>, exts: &[String], broken: &mut Vec<BrokenDisc>
     // A playlist none of whose discs can start (a file missing, or a sheet just found broken) can't start either.
     for (sheet, names, nested) in &sheets {
         // A playlist with a disc that is there in a folder beside it (`nested_disc_here`) starts from that one, whatever is
-        // missing next to it (Sol's review of the night QA fix, 27.11.2026).
+        // missing next to it (a review of the night QA fix, 27.11.2026).
         if kind_of(sheet) != "m3u" || *nested {
             continue;
         }
@@ -1587,7 +1587,7 @@ mod tests {
         put("Win Discs/Win (Disc 2).chd", "x");
         // A disc the playlist doesn't name stays a game; one two folders down was never on the shelf.
         put("Extras/Bonus.iso", "x");
-        // A playlist with one disc in its folder and one beside it that is gone still starts from the first (Sol, 27.11.);
+        // A playlist with one disc in its folder and one beside it that is gone still starts from the first (review 27.11.);
         // one whose discs are all gone, in its folder and beside it, can't start and is named as broken.
         put("Mixed.m3u", "Mixed/Disc 1.iso\nMixed Disc 2.iso\n");
         put("Mixed/Disc 1.iso", "x");

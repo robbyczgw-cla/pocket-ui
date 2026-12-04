@@ -37,7 +37,7 @@ pub const LIT_AFTER: (f32, f32) = (110.0, 270.0);
 /// The power light starts coming up this long (ms) after the game is in, as its switch is slid on (`insert_scene::switch_on_cue`).
 pub const LED_AFTER_MS: u64 = 90;
 /// How long a console's light takes to come on after its lid, tray or door has shut (`pose_of`'s `led`): quick, the launch
-/// fade follows the clunk (Neon 03.12.: over 150 ms it was swallowed by the fade).
+/// fade follows the clunk (review 03.12.: over 150 ms it was swallowed by the fade).
 const LED_RISE_MS: f32 = 40.0;
 /// A console that turned round to its back for its game (the PSP) turns back to its front once its door has shut, as long as
 /// the turn there (`TURN_MS`) and in the same motion, before its display lights: its power light and display come this much
@@ -284,7 +284,7 @@ const LIT_KEEPS: u32 = 40;
 
 /// The light a display is lit in, from the glass in the picture: its mean colour taken towards white, the darker the glass
 /// the further, but muted ([`MUTED_MAX`] at most per channel): in a dark room only the display is bright and it must not
-/// glare (12.11., Fable 5.2: the first version lit nearly white). One rule for every handheld; `Display::lit` keeps its
+/// glare (12.11., a review: the first version lit nearly white). One rule for every handheld; `Display::lit` keeps its
 /// result, and a test keeps the two together.
 pub fn display_light(px: &[u32], mask: &[bool]) -> u32 {
     let (mut sum, mut n) = ([0u64; 3], 0u64);
@@ -872,7 +872,7 @@ mod tests {
         // to seat, rear occlusion, and which face a player in front of the console sees.
         let expected = [
             ("psx", Kind::Lid, false, (0, 1), false),
-            // Laid on its open tray from above (03.12., Neon: it came from below the tray, at the floor, and slid up onto it).
+            // Laid on its open tray from above (03.12., review: it came from below the tray, at the floor, and slid up onto it).
             ("ps2", Kind::Tray, false, (0, 1), false),
             ("gamecube", Kind::Lid, false, (-1, 1), false),
             ("snes", Kind::Cart, false, (0, 1), false),
@@ -1065,7 +1065,7 @@ mod tests {
         }
     }
 
-    /// The scenes made from photos on 2026-11-11 (fable52/IDEEN-ANIMATION.md, place 1): each has its own console and
+    /// The scenes made from photos on 2026-11-11 (the animation ideas, place 1): each has its own console and
     /// mechanism, never the plain animation's fallback.
     const PHOTO_SCENES_1111: [(&str, &str, Kind); 7] = [
         ("nes", "Super Mario Bros. 3 (USA).nes", Kind::Door),

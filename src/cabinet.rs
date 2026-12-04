@@ -898,7 +898,7 @@ mod tests {
             assert_eq!(step(&cab, (1, from), Button::Up, &scroll, &a), Some((0, 1)), "from case {from}, scrolled {scrolled}");
         }
         assert_eq!(step(&cab, (0, 1), Button::Left, &|_| 0.0, &a), Some((0, 0)), "Just Play one step left");
-        // The newest game's system hidden: the newest one shown (Sol 03.12.2026).
+        // The newest game's system hidden: the newest one shown (review 03.12.2026).
         let hidden = Cabinet::build(vec![Case { item: Item::JustPlay, ff: DvdCase, medium: DvdCase.typical() }, Case { item: Item::Recent(1), ff: JewelCase, medium: JewelCase.typical() }], Vec::new(), Vec::new(), vec![(0, (0..3).map(|g| case(0, g, HandheldCart)).collect())]);
         assert_eq!(step(&hidden, (1, 0), Button::Up, &|_| 0.0, &a), Some((0, 1)));
         // No game played yet: the nearest case, as on every other shelf.

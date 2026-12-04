@@ -322,7 +322,7 @@ pub(crate) fn tv_scale_with(w: i32, h: i32, room: i32, bigger: bool) -> Option<f
 /// `SQUARE_TV`; a handheld game's handheld in its place `SQUARE_HAND`) in whole template pixels at `share` of the
 /// height, at most what the showcase's `room` holds and never over the
 /// scene's top (`above`: the lines from the board up to it; a library of short cases only, N64 and SNES boxes, has a
-/// taller room than that, and the TV stood under the shelf's position arrows, Sol 01.12.2026); None on every
+/// taller room than that, and the TV stood under the shelf's position arrows, review 01.12.2026); None on every
 /// other canvas. A quarter of the width, the rule of the wide screens, left it at 180x158 of the panel's 720 with half
 /// the showcase empty over it (a hand test on the Rotate, 01.12.2026: the TV could be larger).
 /// `paint_cabinet_tv` steps it back for the console beside it and the case out of the shelf.
@@ -432,7 +432,7 @@ impl App {
                 g -= 1.0;
             }
             // Never under the old size, nor over the scene's top (a natively painted square's dense TV, `DENSE_H`, could be
-            // taller than the room under the title block, Sol 01.12.2026).
+            // taller than the room under the title block, review 01.12.2026).
             f = g.max(old.min(big));
         }
         let fkey = (f * 100.0).round() as i32;

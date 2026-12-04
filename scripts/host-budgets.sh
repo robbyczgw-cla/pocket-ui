@@ -1,7 +1,7 @@
 #!/bin/sh
 # Host timing budgets as warnings (25.11.2026, gate false reds): runs the tests of scripts/host-budgets.txt one at a time, so
 # nothing else competes while they measure, and prints each red one as a warning. scripts/gate.sh never runs them; the nightly
-# run on main does (tools/nightly-gate.sh counts the warnings in NIGHTLY.md). A real slowdown is there every night by name.
+# run on main does (the nightly run counts the warnings in its report). A real slowdown is there every night by name.
 #   sh scripts/host-budgets.sh [tree]
 # Prints "host-budget: WARNING <test>" with its first failure lines, then "HOST-BUDGETS: N warnings (M tests run)".
 # Exit 0 (with warnings too); 2 bad usage, the tests did not build or none ran (a renamed test must not pass silently).

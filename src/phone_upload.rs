@@ -2021,7 +2021,7 @@ mod tests {
     fn disc_sheets_may_name_only_files_beside_them() {
         let env = Env::new(IDLE);
         for (name, sheet) in [
-            ("Out.cue", "FILE \"/tmp/sol-review-secret.bin\" BINARY\n  TRACK 01 MODE2/2352\n"),
+            ("Out.cue", "FILE \"/tmp/private-secret.bin\" BINARY\n  TRACK 01 MODE2/2352\n"),
             ("Up.cue", "FILE \"../../outside.bin\" BINARY\n"),
             ("Win.cue", "FILE C:\\games\\x.bin BINARY\n"),
             ("Text.cue", "FILE \"ok.bin\" BINARY\nCDTEXTFILE \"/etc/passwd\"\n"),

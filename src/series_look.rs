@@ -18,7 +18,7 @@ use crate::media::Medium;
 use crate::text::Text;
 
 /// Whether a series' spine carries its logo and ScreenScraper's run fetches logos (`wheel`). Off in 0.8 (Alex,
-/// 27.11.2026, after Neon's look: the series' spines stay their name; the logos come in 0.8.1): no logo is fetched, none
+/// 27.11.2026, after a look: the series' spines stay their name; the logos come in 0.8.1): no logo is fetched, none
 /// drawn, logos already on the card stay unused.
 pub const SERIES_LOGOS: bool = false;
 
@@ -59,7 +59,7 @@ pub fn title_key(name: &str) -> String {
     key(Kind::Series, name)
 }
 
-/// The order a series' logo is looked for in (the lead's look, 27.11.2026: "Castlevania", not "Super Castlevania IV"):
+/// The order a series' logo is looked for in (review, 27.11.2026: "Castlevania", not "Super Castlevania IV"):
 /// 1. the games named as the series itself (`series`: its name and aliases; "Metroid" says the series where "Metroid
 ///    Zero Mission" names one game);
 /// 2. games whose title starts with the series' name and has no number ("Castlevania - Dracula X");
@@ -316,11 +316,11 @@ pub fn logo_ground(logo: &Pic, spine: u32) -> u32 {
     }
 }
 
-/// A warm anthracite: dark enough for the logos, apart from a black page (Neon's look, 27.11.2026).
+/// A warm anthracite: dark enough for the logos, apart from a black page (a look, 27.11.2026).
 const DARK_GROUND: u32 = 0x2c2a29;
 const LIGHT_GROUND: u32 = 0xeae6de;
 
-/// A logo darker than this on the dark ground gets a thin light edge round it (deep blue letters, Neon's look).
+/// A logo darker than this on the dark ground gets a thin light edge round it (deep blue letters, a look).
 const EDGE_BELOW: u32 = 110;
 
 /// A series' spine with its logo (`logo`, from [`upright_logo`]): the painted spine of `m` at `k` times its shelf size

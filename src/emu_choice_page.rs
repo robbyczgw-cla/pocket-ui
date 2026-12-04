@@ -222,8 +222,8 @@ impl EmuChoicePage {
     }
 
     /// A save that didn't reach the file (the Brick's late write error): the page stands on what the file says again, so
-    /// the next Save changes writes the choice instead of finding it already there (Sol 03.12.2026).
-    /// A change made after that save and not saved yet stays on the page (Sol 03.12.2026).
+    /// the next Save changes writes the choice instead of finding it already there (review 03.12.2026).
+    /// A change made after that save and not saved yet stays on the page (review 03.12.2026).
     pub fn restore(&mut self, cfg: Cfg) {
         let draft = self.unsaved().then(|| (self.runner.clone(), self.ra.clone()));
         self.cfg = cfg;
@@ -851,7 +851,7 @@ mod tests {
         all
     }
 
-    /// Sol 03.12.2026: the Brick's write failed after the page had taken the choice as saved; Save changes again found
+    /// review 03.12.2026: the Brick's write failed after the page had taken the choice as saved; Save changes again found
     /// nothing to change and said "Saved" while the old emulator still started. After `restore` the same choice is
     /// written again.
     #[test]

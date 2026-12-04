@@ -14,7 +14,7 @@ final class FileAccess {
      * `sdk`: the device's Android; `target`: the app's target SDK; `readGranted`: its storage permission; `allFiles`: its
      * All files access op (AppOpsManager mode, -1 before Android 11); `allFilesGranted`: its MANAGE_EXTERNAL_STORAGE
      * permission, which counts when the op is MODE_DEFAULT (as Environment.isExternalStorageManager reads it). Up to Android
-     * 10 (which still honours requestLegacyExternalStorage for any target, Sol 29.11.) and for apps that target 29 or older
+     * 10 (which still honours requestLegacyExternalStorage for any target, review 29.11.) and for apps that target 29 or older
      * (29 may have asked for legacy storage, no public API tells) the storage permission reads paths; else only All files
      * access does. Leans to yes: a wrong no blocks a RetroArch that works.
      */
@@ -26,7 +26,7 @@ final class FileAccess {
     /**
      * `readsPaths` without its guesses, for a start that would otherwise land on a "no disc" screen: All files access (the op
      * allowed, or at its default with the permission granted), or the storage permission before Android 10 (no scoped
-     * storage at all). An Android 10 app on legacy storage counts as no: no public API tells whether it asked for it (Sol).
+     * storage at all). An Android 10 app on legacy storage counts as no: no public API tells whether it asked for it.
      */
     static boolean readsPathsSurely(int sdk, boolean readGranted, int allFiles, boolean allFilesGranted) {
         return (sdk <= 28 && readGranted) || allFiles == ALLOWED || (allFiles == DEFAULT && allFilesGranted);

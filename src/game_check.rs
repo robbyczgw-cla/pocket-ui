@@ -567,7 +567,7 @@ impl Run<'_> {
             let dirs = self.bios_dirs();
             match crate::systems_grid::details(&info, &dirs).1 {
                 Bios::Needed { missing: Some(message), .. } => {
-                    // Not on Android: its player's Saturn core needs the BIOS (`document_library::SATURN_BIOS_MISSING`, Sol 03.12.).
+                    // Not on Android: its player's Saturn core needs the BIOS (`document_library::SATURN_BIOS_MISSING`, review 03.12.).
                     let optional = crate::hostsys::find(&id).is_some_and(|s| s.plays_without_bios(crate::device::android_profile()));
                     let message = match line.and_then(|l| l.tip).filter(|_| optional) {
                         Some(tip) => format!("{tip} Put {} into roms/bios.", wanted.first().unwrap_or(&"")),
@@ -696,7 +696,7 @@ impl Run<'_> {
             if is_litter(&path) || !meta.is_file() || !files.iter().any(|k| k.size == meta.len()) {
                 continue;
             }
-            // Only a file the start reads: on the Brick a good syscard2.pce is no PC Engine CD BIOS (Sol 02.12.2026: it
+            // Only a file the start reads: on the Brick a good syscard2.pce is no PC Engine CD BIOS (review 02.12.2026: it
             // said "Rename syscard2.pce to syscard2.pce").
             let read = |k: &&Known| wanted.iter().any(|w| w.rsplit('/').next().is_some_and(|b| b.eq_ignore_ascii_case(k.name)));
             if let Some(k) = crc_of(&path, self.stop)?.and_then(|crc| known_as(files, meta.len(), crc)).filter(read) {

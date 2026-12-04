@@ -202,6 +202,6 @@ kept), hue and saturation taken back from the photo with PixelLab's value kept, 
 `neogeo/over.png` is new: the console in front of its slot's front edge, so the cartridge goes into the slot. After
 conversion: the GBC's glass 15 % darker (an unlit screen; the photo's studio-lit one left no room for its light), a few light
 specks left of the lettering on the Lynx's and the NGPC's bezel given the plastic's colour round them. The DS was converted
-too and not kept (Neon: no better). Game Gear's and DS's `display.fuzz` 16: at 24 their light ran onto the bezel.
+too and not kept (review: no better). Game Gear's and DS's `display.fuzz` 16: at 24 their light ran onto the bezel.
 PixelLab: 23 credits (3 of them for the DS not kept). The conversion script and its lettering boxes are kept with the
 working files, outside the repository.

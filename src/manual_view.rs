@@ -258,7 +258,7 @@ impl ManualView {
                 centre(c, text, kit::ROW_FONT, room_h / 2 - 20, light, &self.title);
                 centre(c, text, SMALL, room_h / 2 + 30, soft, &line);
                 // Loading: how much came so far, and a bar whose bright part moves on with every piece that comes, so a
-                // slow Wi-Fi never looks frozen (Neon, 26.11.2026). The size isn't known ahead: no percent.
+                // slow Wi-Fi never looks frozen (review 26.11.2026). The size isn't known ahead: no percent.
                 if matches!(wait, Wait::Loading) {
                     let (bw, bh) = (c.w / 3, 8);
                     let (bx, by) = ((c.w - bw) / 2, room_h / 2 + 70);
@@ -282,7 +282,7 @@ impl ManualView {
         }
         let hints_x = kit::pill_hints(c, text, hits, &self.hints());
         // Where you are: "3 / 32", and the zoom level while zoomed, on the hint bar's line at the left: never over the
-        // page (the lead, 26.11.2026: a pill at the top left hid the start of a heading). Left out where the hints
+        // page (26.11.2026: a pill at the top left hid the start of a heading). Left out where the hints
         // take the whole line.
         if !self.pages.is_empty() {
             let mut label = format!("{} / {}", self.page + 1, self.pages.len());
@@ -309,7 +309,7 @@ pub fn decode(path: &std::path::Path) -> Option<Image> {
     let mut d = jpeg_decoder::Decoder::new(bytes.as_slice());
     d.read_info().ok()?;
     let info = d.info()?;
-    // The header's size before anything is decoded (Sol 26.11.2026: jpeg-decoder sizes a progressive picture's
+    // The header's size before anything is decoded (review 26.11.2026: jpeg-decoder sizes a progressive picture's
     // buffers from it before its own check).
     if !crate::image::size_ok(info.width as u32, info.height as u32) {
         return None;

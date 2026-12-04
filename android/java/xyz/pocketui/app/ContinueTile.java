@@ -11,7 +11,7 @@ import android.service.quicksettings.TileService;
  * off and opens pocket-ui.
  */
 public class ContinueTile extends TileService {
-    /** The game the tile shows: a tap starts that one, also when a new list came since (Sol 03.12.). */
+    /** The game the tile shows: a tap starts that one, also when a new list came since (review 03.12.). */
     private volatile String shown;
 
     @Override public void onStartListening() {

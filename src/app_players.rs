@@ -70,7 +70,7 @@ fn demo(case: &str) -> Option<(SeatsView, usize)> {
 }
 
 impl App {
-    /// Several controllers (review SOL-09): a pad event of one device becomes what changed for all of them together
+    /// Several controllers: a pad event of one device becomes what changed for all of them together
     /// (`PadState::merge`): nothing (another controller holds that button already, or still), the event, or for a
     /// device that went away the releases it causes. All but the last go through `user_event` right here, the last
     /// is returned for it. Controllers coming and going also update the Players item and page.
@@ -87,7 +87,7 @@ impl App {
         let gone = matches!(pe, PadEvent::Disconnected { .. });
         let mut merged = self.pad.merge(pe);
         // The power key's release that `Mux` makes up for a device that went away is no release: sleep forgets the press
-        // (it confirmed a held power menu entry; Sol review 29.11.2026). Other buttons' releases stay.
+        // (it confirmed a held power menu entry; review 29.11.2026). Other buttons' releases stay.
         if gone {
             let before = merged.len();
             merged.retain(|e| !matches!(e, PadEvent::Button { button: pocket_ui::pad::Button::Power, pressed: false, .. }));

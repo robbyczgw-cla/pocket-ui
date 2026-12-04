@@ -62,7 +62,7 @@ Run the diagnostic fixtures locally with `python3 scripts/audio-bench/test_sessi
 
 ## UI sounds through a game (off the device)
 
-`ui-guest.sh [OUT]` (from the audit branch fix/audio-after-guest-sol, `AUDIO_BENCH_HOST`): `examples/audio_ui_guest`
+`ui-guest.sh [OUT]` (from an audio audit, `AUDIO_BENCH_HOST`): `examples/audio_ui_guest`
 drives the real UI mixer (`ui_sound`) through a launch, the pause menu over a guest (a silent pulse client at
 ROCKNIX's 1024, or the same with 256 forced as a pocket-core game does), the game's end (`ui_sound::game_ended`),
 240 clicks every 250 ms and, after 3 s of quiet, 20 more. `analyze-ui-guest.py` aligns every click on the Nav WAV

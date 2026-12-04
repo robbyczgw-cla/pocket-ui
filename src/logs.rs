@@ -971,7 +971,7 @@ mod tests {
             assert_eq!(data.join(crate::crash::LOG_FILE).exists(), notice, "crash.log line only with the notice");
             assert!(fs::read_dir(logs_of(&data)).unwrap().flatten().any(|e| e.file_name().to_string_lossy().starts_with("boot-")), "logs archived");
         }
-        // begin_boot_now's own code (comments left out) asks for no notice on Android (Sol).
+        // begin_boot_now's own code (comments left out) asks for no notice on Android.
         let src = include_str!("logs.rs");
         let body = &src[src.find("pub fn begin_boot_now(").unwrap()..];
         let body: String = body[..body.find("\n}\n").unwrap()].lines().filter(|l| !l.trim_start().starts_with("//")).collect::<Vec<_>>().join("\n");

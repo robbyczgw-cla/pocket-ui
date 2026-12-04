@@ -252,7 +252,7 @@ fn visible(lib: &Path, stub: &Option<Stub>, (size, device): (&str, &str), state:
     text.lines().map(str::to_string).collect()
 }
 
-/// Neon polish 21.11.2026: the Brick's first start, in English at Normal text, cut the Shelf's line to "The one you pick
+/// review polish 21.11.2026: the Brick's first start, in English at Normal text, cut the Shelf's line to "The one you pick
 /// shows its…" and showed none of the three lines under the rows (a note on two lines beside its pills took the one line
 /// kept for them; the Brick's Normal is a few pixels larger, `type_scale::brick_base`). The unit tests paint without the
 /// Brick's sizes, the share tests measure pictures, not words. On the Plus, the Brick and the Smart Pro, in Barlow and
@@ -283,7 +283,7 @@ fn the_first_start_says_all_of_it_on_the_brick() {
     assert!(bad.is_empty(), "{}", bad.join("\n"));
 }
 
-/// Neon polish 21.11.2026: Pocket Sync on the Brick said "Keep saves the same on your other Bricks", "Pair a Brick",
+/// review polish 21.11.2026: Pocket Sync on the Brick said "Keep saves the same on your other Bricks", "Pair a Brick",
 /// "Which Bricks: Bricks with pocket-ui OS…", "A paired Brick is listed by its model", though it pairs any handheld with
 /// pocket-ui; "Pocket" there is any of them. A line wrapped or cut short is painted piece by piece, and each piece went
 /// through the Brick's words again: the headings were right and the paragraphs under them still said "Bricks". On the
@@ -336,7 +336,7 @@ fn game_frame(dir: &Path) -> PathBuf {
     path
 }
 
-/// Neon polish 21.11.2026, the lead's choice A: on Continue, Options and Save & quit the pause menu's right two thirds
+/// review polish 21.11.2026, choice A: on Continue, Options and Save & quit the pause menu's right two thirds
 /// stood empty (dark); they now show the paused game in Save's window. With a picture of the game behind the menu, the
 /// window (`pause-preview`) is there on each of the three rows, where Save's is (the same rectangle), on the Plus, the
 /// Brick and the Smart Pro in Barlow and Retro, and on the Brick within five points of the Plus's share.

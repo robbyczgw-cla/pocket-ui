@@ -1,4 +1,4 @@
-//! The low-battery safeguard (review B12 / SOL-05): a device left dark in light sleep (a suspend that keeps
+//! The low-battery safeguard (review B12): a device left dark in light sleep (a suspend that keeps
 //! failing, or `<data>/no-autosuspend` while testing) or played on until the cell is empty used to run until the
 //! battery browned out, with the game in memory lost. Now a reading every [`EVERY`]:
 //!
@@ -231,7 +231,7 @@ pub fn warning_text(percent: u8) -> String {
 /// (lead 03.12.2026).
 pub fn warning_text_at(percent: u8, critical: u8) -> String {
     if percent <= critical {
-        // No "in a minute": a reading the voltage vetoes warns too and doesn't switch off (Sol 03.12.).
+        // No "in a minute": a reading the voltage vetoes warns too and doesn't switch off (review 03.12.).
         format!("Battery empty ({percent}%). Connect the charger.")
     } else {
         format!("Battery low ({percent}%). At {critical}% the game is saved and the Pocket switches off.")
@@ -349,7 +349,7 @@ mod tests {
     }
 
     /// Android's player shows the battery in its pause menu's corner from the guard's reading: sysfs is closed to an app
-    /// there, and the corner stood without a battery on every modern Android (Neon's Android analysis 02.12.2026).
+    /// there, and the corner stood without a battery on every modern Android (an Android analysis 02.12.2026).
     #[test]
     fn androids_player_corner_shows_the_guards_reading() {
         use crate::status_corner::Battery;
@@ -658,7 +658,7 @@ mod tests {
         assert_eq!(guard.observe_reading(read_for_guard(&battery, model)), Some(Alert::Critical(1)));
     }
 
-    /// Lead 03.12.2026 (Sol's review of the 10 %/5 % levels): a Pocket started at 4 % with the cell still at 3.75 V gave
+    /// Lead 03.12.2026 (a review of the 10 %/5 % levels): a Pocket started at 4 % with the cell still at 3.75 V gave
     /// no warning at all, the veto dropped the whole reading; later, the voltage down, it switched off with nothing said
     /// before. Now the veto only holds the switch-off back: the warning comes. A vetoed 0 % stays silent (false zero).
     #[test]

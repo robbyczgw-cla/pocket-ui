@@ -76,7 +76,7 @@ impl App {
     /// The sheet over the page, and its hints (as the Battery page's "Reset the battery reading?").
     pub(crate) fn paint_android_files(&mut self, c: &mut Canvas) {
         // Only the sheet can be touched: the page's targets go, its two ways are the hint pills (a tap is that button's
-        // press, `tap_button`), so a device without a pad gets out too (Sol P1-1, 26.11.).
+        // press, `tap_button`), so a device without a pad gets out too (review P1-1, 26.11.).
         self.hits.clear();
         c.shade_rect(0, 0, c.w, c.h, pal().void, 225);
         pocket_ui::text::boxes::covered();

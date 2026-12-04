@@ -506,7 +506,7 @@ fn file_source_rule_sync_peers_device_copies_and_saves() {
     }
 }
 
-// Sol review 19.11.2026 #2 over real connections: two games with one file name in two folders keep their own saves,
+// review 19.11.2026 #2 over real connections: two games with one file name in two folders keep their own saves,
 // and a save never lands on a file the card has in other letters.
 #[test]
 fn saves_in_two_folders_with_one_name_stay_apart_and_letters_never_collide() {

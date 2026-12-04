@@ -1,7 +1,7 @@
 # Host timing budgets (25.11.2026, gate false reds): tests whose verdict is a time measured on the build host (CPU or wall clock),
 # nothing a player sees. A loaded host turned them red in trains and in the 0.7.2 release suite (cabinet_art 3.03x against
 # 3.0x at load 21-26, 2.62x alone). scripts/gate.sh skips them in every tier, the merge gate and GATE_FULL=1 (nightly, release
-# check) alike; scripts/host-budgets.sh runs them alone and prints warnings, the nightly run counts them in NIGHTLY.md.
+# check) alike; scripts/host-budgets.sh runs them alone and prints warnings, the nightly run counts them in its report.
 # A real slowdown shows there every night, by name and number. Behaviour tests that also time something stay in the gate.
 #   test <target> <name>   target: lib (cargo test --lib) or the integration suite's name; the name as nextest prints it
 #   suite <name>           a whole integration suite of budgets

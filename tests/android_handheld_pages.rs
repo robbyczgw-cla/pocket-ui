@@ -280,7 +280,7 @@ fn the_card_offers_choose_cover_on_android_and_reset_once_one_is_chosen() {
 /// language, with its two ways in the hint bar. `POCKETUI_TEST_SHOTS=<dir>` keeps the pictures to look at.
 #[test]
 fn read_your_games_is_a_pocket_ui_sheet_in_the_menus_language() {
-    // Dark and light (Sol/lead 26.11.: the sheet looked at in both).
+    // Dark and light (review/lead 26.11.: the sheet looked at in both).
     let light = Card::with("light");
     for lang in ["en", "de"] {
         let page = light.paint("android-files", true, lang);
@@ -301,7 +301,7 @@ fn read_your_games_is_a_pocket_ui_sheet_in_the_menus_language() {
             let _ = std::fs::copy(card.dir.path().join("shot.png"), std::path::Path::new(&dir).join(format!("read-your-games-{lang}.png")));
         }
     }
-    // A finger gets out too (Sol P1-1): the two ways are the only targets, the pills at the bottom, nothing of the page
+    // A finger gets out too (review P1-1): the two ways are the only targets, the pills at the bottom, nothing of the page
     // behind (a tap there must never start a game).
     let hits = card.dir.path().join("hits.txt");
     card.paint_with_hits("android-files", true, "en", Some(&hits));
@@ -314,7 +314,7 @@ fn read_your_games_is_a_pocket_ui_sheet_in_the_menus_language() {
     assert!(!sees(&shelf, "Read your games"), "{shelf}");
 }
 
-/// Sol P1-1 (26.11.2026): on Android a finger alone gets through the first start. Every step of it, the look step
+/// review P1-1 (26.11.2026): on Android a finger alone gets through the first start. Every step of it, the look step
 /// included (the App paints that one itself, `previewing`), offers its A pill to tap; on Linux the same steps don't.
 #[test]
 fn every_first_start_step_offers_its_a_pill_to_a_finger_on_android() {

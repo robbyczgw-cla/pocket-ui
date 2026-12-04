@@ -211,40 +211,44 @@ sourcecheck; expect "nightly source guard refuses moved checkout" 2 'source chan
 git -C "$F" checkout -q main
 
 # Test the prepared real driver too, using a temporary HOME, with no contact to the held release host.
-driver=$ROOT/maintainer/release-prevention/build-all.sh
+driver=$ROOT/tools/release-driver.sh
 if [ -f "$driver" ]; then
-    mkdir -p "$TMP/home/pocket-review" "$TMP/driver/scripts"
-    ln -s "$F" "$TMP/home/pocket-review/pocket-ui"
+    # The driver's workspace folder under $HOME, read from the driver itself (its `R=$HOME/<folder>` line).
+    ws=$(sed -n 's|^R=\$HOME/\([^;]*\);.*|\1|p' "$driver" | head -1)
+    # and the name it gives the release worktree (`WT=${WT:-$R/<prefix>$TAG}`), for the tag "fixture" used below.
+    wtn=$(sed -n 's|.*WT=\${WT:-\$R/\([A-Za-z-]*\)\$TAG}.*|\1|p' "$driver" | head -1)fixture
+    mkdir -p "$TMP/fakehome/$ws" "$TMP/driver/scripts"
+    ln -s "$F" "$TMP/fakehome/$ws/pocket-ui"
     cp "$driver" "$TMP/driver/scripts/build-all.sh"
     cat > "$TMP/driver/scripts/0-bump.sh" <<'BUMP'
 #!/bin/sh
 echo bump >> "$RELEASE_FIXTURE_CALLS"
 BUMP
     : > "$RELEASE_FIXTURE_CALLS"
-    OUT=$(HOME="$TMP/home" STOP_AFTER=bump FULL_SUITE_RECEIPT="$TMP/missing.json" \
+    OUT=$(HOME="$TMP/fakehome" STOP_AFTER=bump FULL_SUITE_RECEIPT="$TMP/missing.json" \
         bash "$TMP/driver/scripts/build-all.sh" 9.9.9 fixture "$NEXT" 2099-01-01 2>&1); RC=$?
     expect "build-all refuses cut before creating worktree or bump" 2 'PRE-CUT: REFUSED'
-    [ ! -e "$TMP/home/pocket-review/wt-relfixture" ] && [ ! -s "$RELEASE_FIXTURE_CALLS" ] && ok "refused driver has no bump side effects" || bad "refused driver changed release state"
+    [ ! -e "$TMP/fakehome/$ws/$wtn" ] && [ ! -s "$RELEASE_FIXTURE_CALLS" ] && ok "refused driver has no bump side effects" || bad "refused driver changed release state"
     fresh 0
-    OUT=$(HOME="$TMP/home" STOP_AFTER=bump FULL_SUITE_RECEIPT="$TMP/fresh.json" \
+    OUT=$(HOME="$TMP/fakehome" STOP_AFTER=bump FULL_SUITE_RECEIPT="$TMP/fresh.json" \
         bash "$TMP/driver/scripts/build-all.sh" 9.9.9 fixture "$NEXT" 2099-01-01 2>&1); RC=$?
     expect "build-all accepts receipt and reaches bump" 0 'stopped after bump'
     grep -qx bump "$RELEASE_FIXTURE_CALLS" && ok "approved driver invokes bump" || bad "approved driver lost bump"
-    work=$TMP/home/pocket-review/wt-relfixture
+    work=$TMP/fakehome/$ws/$wtn
     git -C "$work" checkout -q --detach "$SHA"
     : > "$RELEASE_FIXTURE_CALLS"
-    OUT=$(HOME="$TMP/home" STOP_AFTER=bump FULL_SUITE_RECEIPT="$TMP/fresh.json" \
+    OUT=$(HOME="$TMP/fakehome" STOP_AFTER=bump FULL_SUITE_RECEIPT="$TMP/fresh.json" \
         bash "$TMP/driver/scripts/build-all.sh" 9.9.9 fixture "$NEXT" 2099-01-01 2>&1); RC=$?
     expect "build-all refuses an existing worktree at a different commit" 2 'PRE-CUT: REFUSED: existing'
     [ ! -s "$RELEASE_FIXTURE_CALLS" ] && ok "wrong existing worktree cannot reach bump" || bad "wrong existing worktree reached bump"
     git -C "$work" checkout -q "release/9.9.9-fixture"
     printf '// dirty\n' >> "$work/src/lib.rs"
-    OUT=$(HOME="$TMP/home" STOP_AFTER=bump FULL_SUITE_RECEIPT="$TMP/fresh.json" \
+    OUT=$(HOME="$TMP/fakehome" STOP_AFTER=bump FULL_SUITE_RECEIPT="$TMP/fresh.json" \
         bash "$TMP/driver/scripts/build-all.sh" 9.9.9 fixture "$NEXT" 2099-01-01 2>&1); RC=$?
     expect "build-all refuses an existing dirty release worktree" 2 'PRE-CUT: REFUSED: existing'
     git -C "$work" checkout -q -- src/lib.rs
     git -C "$work" checkout -qb wrong-branch
-    OUT=$(HOME="$TMP/home" STOP_AFTER=bump FULL_SUITE_RECEIPT="$TMP/fresh.json" \
+    OUT=$(HOME="$TMP/fakehome" STOP_AFTER=bump FULL_SUITE_RECEIPT="$TMP/fresh.json" \
         bash "$TMP/driver/scripts/build-all.sh" 9.9.9 fixture "$NEXT" 2099-01-01 2>&1); RC=$?
     expect "build-all refuses an existing worktree on the wrong branch" 2 'PRE-CUT: REFUSED: existing'
 fi

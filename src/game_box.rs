@@ -1023,7 +1023,7 @@ impl BoxView {
         self.view_h = view_h;
         self.body = (top, px, pw);
         self.link_at = vec![(-1, 0); d.links.len()];
-        // The real back across the back's width (the lead's review 26.11.2026: whole in the view it was small in a large
+        // The real back across the back's width (review 26.11.2026: whole in the view it was small in a large
         // empty back), at most `REAL_BACK_VIEWS` views tall: its top at rest, the rest one scroll down (L1/R1, R2 zooms).
         let real = inp.back.filter(|b| b.w > 0 && b.h > 0).map(|b| {
             let (rw, rh) = b.fit(pw - 2 * pad - 10, ((view_h - 2 * pad) as f32 * REAL_BACK_VIEWS) as i32);
@@ -1161,7 +1161,7 @@ fn paint_back_body(c: &mut Canvas, text: &mut Text, d: &CardData, pictures: &[Ca
     ty += type_scale::grow(28) + 22;
     // ScreenScraper's descriptions run long (up to 4000 characters): on a wide back they stop where the pictures do (six
     // lines at least; three under them on a narrow back), the whole text is on the page (SELECT), and the facts follow across the back, so they are in view
-    // and nothing stands empty beside them when it scrolls (Neon 26.11.2026). Other descriptions keep the back as it was.
+    // and nothing stands empty beside them when it scrolls (review 26.11.2026). Other descriptions keep the back as it was.
     let compact = matches!(d.summary, Summary::ScreenScraper(_)) && !d.plain;
     match about {
         Some(about) => {
@@ -1401,7 +1401,7 @@ mod tests {
         assert!((turn_height(776, 1.0, 1.05) - 776.0 * 0.92).abs() < 0.01);
     }
 
-    /// Neon 26.11.2026: a long ScreenScraper description pushed the facts out of view, and on the Mini V2's wide back the
+    /// review 26.11.2026: a long ScreenScraper description pushed the facts out of view, and on the Mini V2's wide back the
     /// picture column stood empty beside them when scrolled. The description stops by the pictures (ending in "…"): on
     /// the Mini V2 the facts are in view unscrolled, on the Brick (whose back shows less) after two presses of Down; a
     /// description from elsewhere keeps the back as it was (the facts stay below its end).

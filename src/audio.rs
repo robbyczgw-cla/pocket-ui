@@ -475,7 +475,7 @@ const STOP_WAIT: std::time::Duration = std::time::Duration::from_millis(300);
 
 impl Drop for Audio {
     fn drop(&mut self) {
-        // The writer thread used to outlive this (SOL-13): waiting forever for the prefill, or writing silence.
+        // The writer thread used to outlive this: waiting forever for the prefill, or writing silence.
         self.stop.store(true, Ordering::Relaxed);
         let _ = self.ended.recv_timeout(STOP_WAIT);
         let pw = self.pw_stats.as_mut().map(|s| s.finish());
@@ -2313,7 +2313,7 @@ mod tests {
         assert_eq!(audio.diagnostics()["writer_finished"], true);
     }
 
-    /// SOL-13: the writer thread kept its stream and ran on after `Audio` was dropped, waiting forever for the prefill
+    /// the writer thread kept its stream and ran on after `Audio` was dropped, waiting forever for the prefill
     /// or writing silence. It ends now, and the stream is closed, by the time the drop returns.
     #[test]
     #[ignore = "timing tier: scripts/test-timing.sh (serial)"]

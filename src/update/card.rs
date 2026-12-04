@@ -411,7 +411,7 @@ pub fn remove_after_use(file: &Path) -> bool {
 /// content matches the hash in their name, our README and the Mac's `._` shadows of those, then `assets/` and the folder
 /// only when nothing else is left. A save or anything else the player put beside them stays, and with it the folder;
 /// a package of another release too. Symbolic links to folders are never followed: a linked update folder or `assets`
-/// keeps what is behind it (Sol review).
+/// keeps what is behind it.
 fn remove_used(file: &Path, used: &[PathBuf], named: &std::collections::HashSet<String>) -> bool {
     let linked = |p: &Path| std::fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_symlink());
     let remove = |f: &Path| -> std::io::Result<()> {

@@ -183,7 +183,7 @@ pub fn still(id: u64) -> bool {
     current().is_some_and(|s| s.id == id)
 }
 
-/// One action on the emulator at a time (review N4 / SOL-03): Save, Load, Quit, the resume load, the save before
+/// One action on the emulator at a time (review N4): Save, Load, Quit, the resume load, the save before
 /// sleep, an options restart, and the setting hotkeys all step Dolphin's slot with chords it counts globally and pass
 /// states through the same transit and quick-slot files; two at once hit the wrong slot or park one file over
 /// another's backup. Every worker takes its [`Turn`] first and waits for the one before to finish.
@@ -323,7 +323,7 @@ pub fn launch(system: &str, emulator: &str, core: &str, rom: &Path, data_dir: &P
         id,
     };
     migrate(&session, data_dir);
-    // A slot parked by a Save or Load that pocket-ui didn't see through (Azahar's quick slot, Dolphin's `.s00`, SOL-04)
+    // A slot parked by a Save or Load that pocket-ui didn't see through (Azahar's quick slot, Dolphin's `.s00`, review)
     // goes back before anything passes through it again.
     if let Some((quick, auto, undo, prev)) = transit_of(&session) {
         azahar::recover_from(&quick, &auto, &[&undo, &prev]);
@@ -784,7 +784,7 @@ pub fn no_states_line() -> Option<&'static str> {
 /// session's [`Turn`] held.
 fn save_target(s: &Session, target: Target) -> bool {
     let Some(dest) = s.state_path(target) else { return false };
-    // What the file is before we ask: only another version of it afterwards confirms the save (SOL-12).
+    // What the file is before we ask: only another version of it afterwards confirms the save.
     let before = crate::fsutil::stamp(&dest);
     let ok = match (s.emu, target) {
         (Emu::Armsx2, _) => pine::call(pine::SAVE_STATE, &[armsx2_slot(target)]).is_some() && wait_written(s.emu, &dest, before),
@@ -1139,7 +1139,7 @@ mod pine {
 /// the patch reads the GameCube pad of port 1, which start_dolphin_wii.sh configures for exactly that.
 /// Moves a state an emulator just saved into its slot (`from`) to its place `to` (`fsutil::move_file`, which never damages
 /// `to`). When the move fails, the state is kept beside the slot (`<slot>.pocket-ui-unmoved-<time>`) before the slot's own
-/// state is put back over it, so it is never gone from both places (Sol review 03.12.: the callers removed it). True when
+/// state is put back over it, so it is never gone from both places (review 03.12.: the callers removed it). True when
 /// it reached `to`.
 fn move_saved_state(from: &Path, to: &Path) -> bool {
     let Err(e) = crate::fsutil::move_file(from, to) else { return true };
@@ -1436,7 +1436,7 @@ mod azahar {
 
     /// Moves the quick slot aside while the resume state passes through it. None when there is none. Refused while
     /// an earlier backup is still there (it is the player's own slot; `recover` puts it back first): parking again
-    /// would replace it (SOL-04).
+    /// would replace it.
     pub(super) fn park(quick: &Path) -> std::io::Result<Option<PathBuf>> {
         let backup = backup_of(quick);
         if backup.symlink_metadata().is_ok() {
@@ -1471,7 +1471,7 @@ mod azahar {
     }
 
     /// [`recover`] where a Load may also have linked one of `loads` (Before load, Previous quit) into the slot: such a
-    /// link just goes, it is no new save (Sol review 01.12.2026: Previous quit renamed over a newer Continue).
+    /// link just goes, it is no new save (review 01.12.2026: Previous quit renamed over a newer Continue).
     pub(super) fn recover_from(quick: &Path, auto: &Path, loads: &[&Path]) {
         let backup = backup_of(quick);
         if !backup.exists() {
@@ -2298,7 +2298,7 @@ mod tests {
     /// A Dolphin or Azahar state saved through the emulator's slot that can't move to its place (a full games card across
     /// file systems): it is kept beside the slot, the slot gets the player's own state back, and the place keeps its
     /// earlier state. Before, the callers removed the slot's file on any failure, so the new state was gone from both
-    /// places (Sol review 03.12.); no test reached the failure path, it needs the emulator's hotkeys.
+    /// places (review 03.12.); no test reached the failure path, it needs the emulator's hotkeys.
     #[test]
     fn a_saved_state_that_cannot_move_is_kept_aside() {
         let d = TestDir::new("standalone-unmoved");
@@ -2391,7 +2391,7 @@ mod tests {
     #[ignore = "timing tier: scripts/test-timing.sh (serial)"]
     fn timing_actions_take_turns_and_a_finished_games_worker_does_nothing() {
         let _session = SESSION_TESTS.lock().unwrap_or_else(|e| e.into_inner());
-        // Review N4 / SOL-03: Save, Load and Quit each ran on a thread of their own at once (Dolphin's slot steps of
+        // Review N4: Save, Load and Quit each ran on a thread of their own at once (Dolphin's slot steps of
         // two saves landed both in slot 2), and a slow worker of a game that had ended acted on the next one.
         let a = session(1_000_001);
         *SESSION.lock().unwrap() = Some(a.clone());
@@ -2816,7 +2816,7 @@ mod tests {
 
     #[test]
     fn dolphins_parked_slot_is_recovered_at_the_next_start_and_never_parked_over() {
-        // SOL-04: `.s00` (a player's own state, A) parked as `.s00.pocket-ui` while our auto state B passes through;
+        // `.s00` (a player's own state, A) parked as `.s00.pocket-ui` while our auto state B passes through;
         // pocket-ui ends in between. Only Azahar's quick slot was recovered at the next start, so the next transit
         // parked B over A's backup.
         let dir = scratch("dolphin-transit");
@@ -2857,7 +2857,7 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&transit).unwrap(), "PLAYER-A");
         assert_eq!(std::fs::read_to_string(&undo).unwrap(), "UNDO");
         assert_eq!(std::fs::read_to_string(&auto).unwrap(), "AUTO-B", "the auto state is not replaced by the undo");
-        // The same while loading Previous quit (Sol review 01.12.2026): its link is no new save either.
+        // The same while loading Previous quit (review 01.12.2026): its link is no new save either.
         let prev = transit.with_file_name("Game.iso.pocket-prev");
         std::fs::write(&prev, "PREV").unwrap();
         let backup = azahar::park(&transit).unwrap();

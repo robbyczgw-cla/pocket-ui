@@ -29,7 +29,7 @@ impl App {
     pub(crate) fn queue_launch(&mut self, system: String, name: String, path: PathBuf) {
         if self.pending_launch.is_some() { return; }
         // Android: while a save import is on its way (read, asked, put in place), no game starts from anywhere (the shelf, the home screen's
-        // Continue, a shortcut): what it saved meanwhile would be taken for a folder the import replaces (`app_save_backup`, Sol).
+        // Continue, a shortcut): what it saved meanwhile would be taken for a folder the import replaces (`app_save_backup`, review).
         if self.save_backup.importing() {
             println!("launch refused: a save import is on its way, not starting {}", path.display());
             self.toast = Some((pocket_ui::i18n::tr(super::app_save_backup::FINISH_IMPORT), std::time::Instant::now()));
@@ -306,7 +306,7 @@ fn prepare(name: &str, game: &frozen::Game, data: &std::path::Path, kids: bool, 
     pocket_ui::j2me_keys::before_start(system, core, path);
     // N64, PSP, Dreamcast on ROCKNIX's emulators (H700): Runs on › D-pad, the left stick from the D-pad (`dpad_stick_rocknix`).
     // Not for pocket-core: it has its own D-pad as left stick (Options › Controls), and its PPSSPP shares RetroArch's
-    // core name, so a hosted PSP start would write RetroArch's remap (Sol review 29.11.2026).
+    // core name, so a hosted PSP start would write RetroArch's remap (review 29.11.2026).
     if !hosted { pocket_ui::dpad_stick_rocknix::before_start(system, core, path); }
     // Phone games at their own screen size, filling the screen (`j2me_size`).
     pocket_ui::j2me_size::before_start(system, core, path);

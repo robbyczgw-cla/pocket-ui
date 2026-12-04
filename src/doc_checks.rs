@@ -718,7 +718,7 @@ fn the_documentation_index_lists_every_document() {
     assert!(missing.is_empty(), "docs/README.md or docs/INTERNAL.md links every document; missing: {missing:?}");
 }
 
-// Bookkeeping, not a guard (Fable 5.2 friction audit, 14.11.): a warning in the nightly run and the release check.
+// Bookkeeping, not a guard (friction audit, 14.11.): a warning in the nightly run and the release check.
 #[test]
 #[ignore = "release check: bookkeeping (scripts/bookkeeping.sh)"]
 fn developing_md_names_every_source_module() {
@@ -746,7 +746,7 @@ fn developing_md_names_every_source_module() {
     );
 }
 
-// Bookkeeping, not a guard (Fable 5.2 friction audit, 14.11.): a warning in the nightly run and the release check.
+// Bookkeeping, not a guard (friction audit, 14.11.): a warning in the nightly run and the release check.
 #[test]
 #[ignore = "release check: bookkeeping (scripts/bookkeeping.sh)"]
 fn every_environment_variable_is_documented() {
@@ -1636,9 +1636,9 @@ fn every_release_only_test_runs_in_pre_release_and_in_the_nightly() {
         }
     }
     // (5) the nightly (private tooling, not in the export) runs the extras after the full suite.
-    if let Ok(nightly) = std::fs::read_to_string(root().join("maintainer/release-prevention/nightly-gate.sh")) {
+    if let Ok(nightly) = std::fs::read_to_string(root().join("tools/nightly-run.sh")) {
         if !nightly.contains("scripts/release-extras.sh") {
-            bad.push("maintainer/release-prevention/nightly-gate.sh does not run scripts/release-extras.sh".into());
+            bad.push("tools/nightly-run.sh does not run scripts/release-extras.sh".into());
         }
     }
     assert!(bad.is_empty(), "the release-only checks and the nightly run disagree:\n{}", bad.join("\n"));

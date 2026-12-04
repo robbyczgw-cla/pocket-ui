@@ -34,14 +34,14 @@ pub(crate) const FAILED_READ: &str = "The backup could not be read. Your saves a
 /// A handheld is no phone: this view's own words where the Mobile view's name the phone.
 pub(crate) const NO_ROOM: &str = "Not enough room on this device for the backup's saves. Nothing was changed.";
 pub(crate) const KEEP_HERE: &str = "Keep the saves here";
-/// Import, until Android has the file; then while the backup's files are unpacked (Neon: "Reading" before a file was chosen).
+/// Import, until Android has the file; then while the backup's files are unpacked (review: "Reading" before a file was chosen).
 pub(crate) const CHOOSE_FILE: &str = "Choose the backup file when Android asks.";
 pub(crate) const PLACING: &str = "Putting the backup's saves in place.";
 /// A start refused while an import is on its way (`queue_launch`).
 pub(crate) const FINISH_IMPORT: &str = "Finish the save import first: Settings › System › Save backup.";
-/// No saves yet: Import is what a fresh install wants (Neon), so the words name it.
+/// No saves yet: Import is what a fresh install wants, so the words name it.
 pub(crate) const NOTHING_HERE: &str = "No saves here yet. Play a game first, or import a backup.";
-/// The question when games of the backup have saves here (`{n} of the {m} games …` before it), above its rows (Neon: the rows
+/// The question when games of the backup have saves here (`{n} of the {m} games …` before it), above its rows (review: the rows
 /// came before the question).
 pub(crate) const ASK_WHICH: &str = "Keep those saves, or use the backup's? Games without saves here get the backup's either way.";
 
@@ -101,13 +101,13 @@ pub(crate) struct SaveBackupUi {
     /// The page is in front.
     open: bool,
     /// The backup's files are being unpacked beside the saves (after the answer): the page stays until they are in, so no
-    /// game can start and save meanwhile (its new save would be taken for one of the folders the import replaces; Sol).
+    /// game can start and save meanwhile (its new save would be taken for one of the folders the import replaces; review).
     pub(crate) unpacking: bool,
 }
 
 impl SaveBackupUi {
     /// An import is on its way, from the press on Import until it ends: no game may start meanwhile (`queue_launch`), as a
-    /// game's save made after the backup was read would be taken for a folder the import replaces (Sol, three rounds).
+    /// game's save made after the backup was read would be taken for a folder the import replaces (review, three rounds).
     pub(crate) fn importing(&self) -> bool {
         self.unpacking || matches!(self.step, Step::Busy(false) | Step::Ask { .. })
     }
@@ -296,7 +296,7 @@ impl App {
     fn save_backup_wait(&mut self) {
         let turn = self.save_backup.turn.fetch_add(1, Ordering::SeqCst) + 1;
         let (now, proxy) = (self.save_backup.turn.clone(), self.proxy.clone());
-        // Unpacking is not cut off: a cancel would leave Android's worker in `import.part` while a retry starts there (Sol).
+        // Unpacking is not cut off: a cancel would leave Android's worker in `import.part` while a retry starts there.
         let unpacking = self.save_backup.unpacking;
         let spawned = std::thread::Builder::new().name("save-backup".into()).spawn(move || {
             let until = std::time::Instant::now() + ASK_FOR;
@@ -307,7 +307,7 @@ impl App {
                     return;
                 }
                 // No answer for this long: Android's side is stopped (its late answer counts no more) and the page says
-                // nothing was changed, never Busy for good (Sol).
+                // nothing was changed, never Busy for good.
                 if !unpacking && std::time::Instant::now() >= until {
                     bridge("savesCancel", &[]);
                     let _ = proxy.send_event(UserEvent::SaveBackup("cancelled".into(), turn));
@@ -424,7 +424,7 @@ impl App {
         let sel = self.save_backup.sel.min(rows.len() - 1);
         let asking = matches!(self.save_backup.step, Step::Ask { .. });
         // Where the page stands, in words (bright once something happened): under the rows, except the question, which comes
-        // before its answers (Neon). The last line that fits says there is more rather than ending mid-sentence.
+        // before its answers. The last line that fits says there is more rather than ending mid-sentence.
         let line_h = pocket_ui::type_scale::line(NU_SMALL, 12);
         let text_w = right - NU_BTN_PAD - left;
         let colour = if matches!(self.save_backup.step, Step::Rest) { pal().text } else { pal().chalk };
@@ -450,7 +450,7 @@ impl App {
             y += line_h;
         }
         // B on the question cancels the import, as its Cancel row does.
-        // While the backup's files are put in place B does nothing, so the bar names none (Sol).
+        // While the backup's files are put in place B does nothing, so the bar names none.
         let mut hints = if self.save_backup.unpacking { vec![] } else { vec![("B", if asking { "Cancel" } else { "Back" })] };
         if !matches!(self.save_backup.step, Step::Busy(_)) {
             hints.push(("A", "Choose"));
@@ -559,7 +559,7 @@ mod tests {
         }
     }
 
-    /// Sol 03.12.2026: a game started while the backup's files were put in place (B left the page, or the home screen's
+    /// review 03.12.2026: a game started while the backup's files were put in place (B left the page, or the home screen's
     /// Continue) could save into a folder the import then replaced. Every start goes through `queue_launch`, which refuses
     /// then; B stays on the page; a backup read after the page was left is not applied.
     #[test]

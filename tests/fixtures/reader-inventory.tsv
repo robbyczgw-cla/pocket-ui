@@ -655,7 +655,7 @@ src/doc_checks.rs	1	for e in std::fs::read_dir(root().join(dir)).unwrap().flatte
 src/doc_checks.rs	1	for f in std::fs::read_dir(root()).unwrap().flatten() {
 src/doc_checks.rs	1	if !fns_with_ignore_reason(&read("tests/text_size.rs")).iter().any(|(n, _)| n.starts_with("textfit_extras")) {
 src/doc_checks.rs	1	if let Ok(entries) = std::fs::read_dir(root().join("docs/user")) {
-src/doc_checks.rs	1	if let Ok(nightly) = std::fs::read_to_string(root().join("maintainer/release-prevention/nightly-gate.sh")) {
+src/doc_checks.rs	1	if let Ok(nightly) = std::fs::read_to_string(root().join("tools/nightly-run.sh")) {
 src/doc_checks.rs	1	if word(&read(f), "Vitrine") {
 src/doc_checks.rs	1	let Ok(entries) = std::fs::read_dir(dir) else { return };
 src/doc_checks.rs	1	let Ok(text) = std::fs::read_to_string(root().join("scripts/public-exclude.txt")) else {

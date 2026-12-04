@@ -372,7 +372,7 @@ Below each moment: how long its first frame took to paint and at which window si
 
 ### Virtual device
 
-`docs/latency/vdev.json` is now the MacBook Air M4 baseline recorded in the 2026-10-29 night pass: four virtual CPUs,
+`docs/latency/vdev.json` is now the baseline of a build machine (Apple M4) recorded in the 2026-10-29 night pass: four virtual CPUs,
 5.77 GiB Docker MemTotal, one uCity GBC game, the default Shelf look, three measured passes. Every metric and its
 spread are in the JSON; the before/after comparison and limitations are [below](#night-pass-cold-covers-and-large-libraries-2026-10-29).
 The original M1 Max baseline is retained as `docs/latency/vdev-m1max-2026-10-23.json`; do not compare machines as if
@@ -380,7 +380,7 @@ an architecture or VM resource change were a UI regression. Neither file replace
 
 #### Historical M1 Max baseline
 
-`docs/latency/vdev-m1max-2026-10-23.json`, recorded 2026-10-23 on a MacBook Pro M1 Max, colima 6 CPUs / 8 GB, with other virtual
+`docs/latency/vdev-m1max-2026-10-23.json`, recorded 2026-10-23 on another build machine (Apple M1 Max), colima 6 CPUs / 8 GB, with other virtual
 devices running at the same time (one of them at about 140 % CPU), commit `ca07625` plus the speed guard. Six passes
 (two runs of `scripts/latency.sh` merged with `latency.py merge`), ROMs: uCity (GBC), MegaMan & Bass (GBA), Contra III
 (SNES), the default Split look, 7 entries on Home (3 recent games, 4 systems).
@@ -669,7 +669,7 @@ start line's steps, `--cold`), then save the baseline with the CPU numbers above
 
 ### Night pass: cold covers and large libraries (2026-10-29)
 
-MacBook Air M4, aarch64 virtual device, four virtual CPUs, Docker MemTotal 5.77 GiB, 1240×1080 headless sway;
+A build machine (Apple M4), aarch64 virtual device, four virtual CPUs, Docker MemTotal 5.77 GiB, 1240×1080 headless sway;
 only the owned `vdev-perfn` container was used. No physical device was contacted. Before: `e5a7d29` plus the
 benchmark's game-list selector. After: measured `11e3ef4` (the same change rebased as `0674b21` onto `4dbc0ad`).
 Exact binaries, every pass, configurations, sampled memory and warm-bench output:
@@ -757,7 +757,7 @@ verify that covers settle without stutter and the same pictures and controls rem
 
 The Cabinet look started a game only when its cartridge reached the console's slot, 260 ms after A
 (`cabinet::LAUNCH_AT`, gone). Now every look starts the game at A, and the Cabinet and Shelf looks play their launch
-animation over the shelf while the emulator loads (`app_cabinet::launch_animation`). Virtual device on the MacBook Air
+animation over the shelf while the emulator loads (`app_cabinet::launch_animation`). Virtual device on a build machine
 M4 (`VDEV_NAME=boxl`), uCity (GBC) the one game, `latency.sh -- --look <look> --systems gbc --runs 3 --starts 2
 --moves 60 --opens 2 --cycles 3` (the Cabinet with `--moves 0`: with one game there is nothing to move between; `--look
 cabinet` is new: Home there is every shelf at once, so games are started from it, not from a system's list). Medians of

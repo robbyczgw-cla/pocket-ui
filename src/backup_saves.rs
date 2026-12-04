@@ -1310,7 +1310,7 @@ mod tests {
 
     /// A backup whose copy the card couldn't write back (EIO from the file system's sync) is no backup: none is listed and
     /// the page says it failed. Before, the sync's answer was dropped and the folder published as whole (review 03.12.,
-    /// Sol #10); no test made a sync fail.
+    /// review #10); no test made a sync fail.
     #[test]
     fn a_backup_the_card_could_not_write_back_is_not_published() {
         let d = TestDir::new("saves-sync-eio");
@@ -1349,7 +1349,7 @@ mod tests {
 
     /// A backup's file that changed after the comparison (cut short over the file share) is not put back: the save on the
     /// card stays, a missing one stays missing, and the file is named. Before, the restore took whatever the copy read
-    /// (review 03.12., Sol #9); the tests only changed files before the comparison.
+    /// (review 03.12., review #9); the tests only changed files before the comparison.
     #[test]
     fn a_backup_file_cut_short_after_the_comparison_is_not_put_back() {
         let d = TestDir::new("saves-cut-short");
@@ -1376,7 +1376,7 @@ mod tests {
 
     /// dArkOS shows its PSP memory stick twice: read only in `roms/psp/ppsspp` and writable in `saves/psp` (a hard link
     /// stands for the bind mount). The backup takes each save once, under the writable name, so a restore can put it back.
-    /// Before, both went in and the restore named the read-only one as failed (review 03.12., Sol on the first fix).
+    /// Before, both went in and the restore named the read-only one as failed (review 03.12., review on the first fix).
     #[test]
     fn a_save_seen_in_two_places_is_backed_up_once_under_the_writable_one() {
         let d = TestDir::new("saves-alias");
@@ -1391,7 +1391,7 @@ mod tests {
 
     /// A PSP save is a slot folder whose files the game reads together: when one of them can't be put back (cut short in the
     /// backup after the comparison), none is, so the card never holds a new `DATA.BIN` with an old `PARAM.SFO`. Before, the
-    /// files went one by one (review 03.12., Sol on the first fix).
+    /// files went one by one (review 03.12., review on the first fix).
     #[test]
     fn a_psp_save_is_restored_whole_or_not_at_all() {
         let d = TestDir::new("saves-psp-slot");
@@ -1425,7 +1425,7 @@ mod tests {
 
     /// A PSP save slot with one file newer on the card (PARAM.SFO) and one older (DATA.BIN) stays as it is: the comparison
     /// keeps the whole slot, and so does a restore that finds one file got newer after the comparison. Before, the older
-    /// DATA.BIN was replaced beside the newer PARAM.SFO, a mix the game never wrote (review 03.12., Sol recheck).
+    /// DATA.BIN was replaced beside the newer PARAM.SFO, a mix the game never wrote (review 03.12., recheck).
     #[test]
     fn a_psp_save_slot_with_a_newer_file_on_the_card_stays_whole() {
         let d = TestDir::new("saves-psp-newer");
@@ -1459,7 +1459,7 @@ mod tests {
     }
 
     /// The folder sync after a restore's rename fails for real (EIO): that file is named as failed, not counted as put back
-    /// (review 03.12., Sol on the first fix: the folder sync's answer was dropped).
+    /// (review 03.12., review on the first fix: the folder sync's answer was dropped).
     #[test]
     fn a_restored_file_whose_folder_could_not_be_synced_is_not_counted() {
         let d = TestDir::new("saves-dir-sync");

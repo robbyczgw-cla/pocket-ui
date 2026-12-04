@@ -1693,13 +1693,13 @@ impl Core {
             let kept = if std::fs::rename(to, &retry).is_ok() { retry.clone() } else { to.to_path_buf() };
             self.taken = Some((Resume::Failed, kept));
             // The core may have put part of the state in place before it gave up, its battery save among it, which the
-            // next flush would write over the one on disk (SOL-02): back to the start.
+            // next flush would write over the one on disk: back to the start.
             if reached {
                 self.back_to_start(fresh, sram_at_start);
             }
             return Resume::Failed;
         }
-        // The contents decide, not the clock (SOL-02): a battery save on disk that differs from the one in the state
+        // The contents decide, not the clock: a battery save on disk that differs from the one in the state
         // was written later (pocket-core writes the battery save before the state) or brought in from elsewhere.
         // Unless the state's own exit couldn't write the battery save and nothing wrote one since: then the state's is
         // the newer one, and the next flush puts it on the card.
@@ -2377,7 +2377,7 @@ bool retro_serialize(void *d, size_t n) {
 }
 bool retro_unserialize(const void *d, size_t n) {
     if (n != reported) return false;
-    /* A state marked 0xEE in pos[1]: the battery save is restored, then the core gives up (SOL-02). */
+    /* A state marked 0xEE in pos[1]: the battery save is restored, then the core gives up. */
     memcpy(sram, d, sizeof sram);
     if (((const unsigned char *)d)[sizeof sram + 1] == 0xEE) return false;
     memcpy(pos, (const char *)d + sizeof sram, sizeof pos); return true;
@@ -2832,7 +2832,7 @@ with zipfile.ZipFile(sys.argv[1], 'w', zipfile.ZIP_DEFLATED) as z:
 
     #[test]
     fn a_state_the_core_gives_up_on_halfway_does_not_bring_back_its_battery_save() {
-        // SOL-02 A: the core restored the state's battery save (A) and then refused the rest. The newer one on disk
+        // A: the core restored the state's battery save (A) and then refused the rest. The newer one on disk
         // (B) must stay, on disk and in the game.
         let _l = globals();
         let g = Game::new("late-refusal", "srm");
@@ -2851,7 +2851,7 @@ with zipfile.ZipFile(sys.argv[1], 'w', zipfile.ZIP_DEFLATED) as z:
 
     #[test]
     fn a_different_battery_save_wins_whatever_the_clock_says() {
-        // SOL-02 B: a newer battery save (another device, a copy that kept its time, a clock set back) whose time is
+        // B: a newer battery save (another device, a copy that kept its time, a clock set back) whose time is
         // not after the state's: the contents differ, so the game starts fresh with it instead of rolling it back.
         for (name, secs) in [("same-time", 60), ("older-time", 3600)] {
             let _l = globals();
@@ -2868,7 +2868,7 @@ with zipfile.ZipFile(sys.argv[1], 'w', zipfile.ZIP_DEFLATED) as z:
 
     #[test]
     fn a_longer_battery_save_differs_only_in_what_the_core_sees() {
-        // Muse B1 rest asked for SaveIsNewer when a save differed only past the core's length, because the next write
+        // Review B1: rest asked for SaveIsNewer when a save differed only past the core's length, because the next write
         // cut that part off. Writes keep it now (`on_disk`), and the core never sees it: the state resumes, and the
         // data past the core's length is still on the card after the exit.
         let _l = globals();
@@ -3046,7 +3046,7 @@ with zipfile.ZipFile(sys.argv[1], 'w', zipfile.ZIP_DEFLATED) as z:
 
     /// The cartridge clock's file is there and the card won't hand it over at the start (EIO): the game runs, nothing is
     /// written over the clock on the card, and the player is told, as for the battery save. Before, the read error left the
-    /// comparison empty and the next flush replaced the player's clock with the core's fresh one (review 03.12., Sol #6);
+    /// comparison empty and the next flush replaced the player's clock with the core's fresh one (review 03.12., review #6);
     /// the unreadable-save test only covered the battery save.
     #[test]
     fn an_unreadable_cartridge_clock_is_never_written_over() {

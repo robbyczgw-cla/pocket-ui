@@ -2,7 +2,7 @@
 //! `sharpness` and `effect` (and `lcd_colour` for the GBA's LCD grid). Nothing here is saved: the Look is worked out from the
 //! values in use (`derive`), and choosing one writes the two keys in their canonical form (`canonical`). The saved strings,
 //! their parsers (`video::Sharpness::parse`, `Effect::parse`) and the shader are untouched, so no picture changes until the
-//! player picks a Look. Concept and wording: PICTURE-OPTIONS-CLARITY.md, Variant B ("Review Opus", "Review Sol").
+//! player picks a Look. Concept and wording: a picture-options clarity review, variant B.
 //!
 //! Which Looks a console is offered depends on its kind (`Kind`): a handheld gets LCD grid, a TV console, arcade or
 //! computer gets Scanlines and Old TV, and neither gets the other's (historically wrong, and a shorter row). A saved

@@ -41,7 +41,7 @@ impl Battery {
     /// "87 %", "87 %, charging".
     pub fn label(&self) -> String {
         // In English on every platform: the painter translates the whole line ("{n}%, charging" -> "{n} %, lädt"). A word
-        // translated here first left Android's handheld view with "100%, lädt", a line no table has (Neon 26.11.2026).
+        // translated here first left Android's handheld view with "100%, lädt", a line no table has (review 26.11.2026).
         format!("{}%{}", self.percent, if self.charging { ", charging" } else { "" })
     }
 }
@@ -580,7 +580,7 @@ mod tests {
         assert_eq!(pill.layout(&Corner::default(), widths), None);
     }
 
-    /// Neon 26.11.2026: Android's handheld view showed "100%, lädt" (its label translated "charging" alone, so no table
+    /// review 26.11.2026: Android's handheld view showed "100%, lädt" (its label translated "charging" alone, so no table
     /// line matched the whole). The label is English on every platform and reads in the player's language when painted.
     #[test]
     fn the_battery_line_reads_in_the_players_language_with_its_space() {

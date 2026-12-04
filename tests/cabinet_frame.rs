@@ -165,7 +165,7 @@ fn on_the_720_square_the_tv_is_bigger_and_the_rightmost_case_keeps_clear_of_it()
     let wide = [("gba", "Game Boy Advance", "gba"), ("megadrive", "Mega Drive", "md"), ("psx", "PlayStation", "bin"), ("snes", "Super Nintendo", "sfc")];
     // Without the SNES box the Mega Drive's console stands beside the TV.
     let narrow = [("megadrive", "Mega Drive", "md"), ("psx", "PlayStation", "bin")];
-    // Short boxes only: the showcase is taller than the room under the title block (Sol 01.12.2026), the TV stays under it.
+    // Short boxes only: the showcase is taller than the room under the title block (review 01.12.2026), the TV stays under it.
     let short = [("n64", "Nintendo 64", "z64"), ("snes", "Super Nintendo", "sfc")];
     for (lib, console, least) in [(&wide[..], Some(false), 497), (&narrow[..], Some(true), 316), (&short[..], None, 316)] {
         let tmp = tempfile::tempdir().unwrap();

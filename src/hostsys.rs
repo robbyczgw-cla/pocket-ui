@@ -506,7 +506,7 @@ pub fn rocknix_first_on(system: &str, model: Option<crate::device::Model>) -> bo
 /// The PSP memory stick on ROCKNIX: standalone PPSSPP's, `<roms>/psp` (`PSP/SAVEDATA` there), for every PSP game, so an
 /// in-game save made in one emulator continues in the other. pocket-core used to take the game's own folder, which differs
 /// for a game in a subfolder (`roms/psp/Lumines/`) or on a read-only ArkOS card in TF2 (`/storage/games-external/psp`;
-/// Sol review 29.11.2026, when the small chips left standalone PPSSPP). None (the game's folder stays the memory stick):
+/// review 29.11.2026, when the small chips left standalone PPSSPP). None (the game's folder stays the memory stick):
 /// the game is in `<roms>/psp` itself, pocket-core already saved in the game's folder before 0.8.1 (a writable `PSP/SAVEDATA`
 /// with something in it; PPSSPP makes the empty folder at every start), or there is no `<roms>/psp`. `bios_dir` is `<roms>/bios`.
 pub fn psp_memory_stick(rom: &Path, bios_dir: &Path) -> Option<PathBuf> {
@@ -994,7 +994,7 @@ mod tests {
     }
 
     /// Standalone PPSSPP keeps one memory stick, `<roms>/psp`; pocket-core gave a game in a subfolder or on a read-only ArkOS
-    /// card that folder's own, so its in-game saves were not found or not written (Sol review 29.11.2026). Saves pocket-core
+    /// card that folder's own, so its in-game saves were not found or not written (review 29.11.2026). Saves pocket-core
     /// already made in a game's folder stay found; the empty `SAVEDATA` PPSSPP makes at every start doesn't count.
     #[test]
     fn every_psp_game_shares_standalone_ppsspps_memory_stick() {
@@ -1182,7 +1182,7 @@ mod tests {
         assert!(!s.analog, "the Saturn pad is digital: the left stick works the D-pad");
         assert_eq!(s.save_ext, "srm");
         assert!(s.default_without_bios, "standalone YabaSanshiro boots without a BIOS (HLE)");
-        // Android's player has no YabaSanshiro: its Saturn core needs the BIOS, so a missing one is missing there (Sol 03.12.).
+        // Android's player has no YabaSanshiro: its Saturn core needs the BIOS, so a missing one is missing there (review 03.12.).
         assert!(s.plays_without_bios(false) && !s.plays_without_bios(true));
     }
 

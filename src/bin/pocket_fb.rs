@@ -2329,7 +2329,7 @@ mod tests {
         assert_eq!(untwist(Turn::Ccw, &[1, 2, 3, 4, 5, 6], (2, 1), 1), [4, 5, 6, 1, 2, 3], "a native port's screenshot comes back the right way up");
         assert_eq!(parse_args(["--wayland", "w", "--ipc", "i", "--turn", "ccw"].map(String::from).into_iter()).map(|a| a.turn), Ok(Turn::Ccw));
         assert!(parse_args(["--wayland", "w", "--ipc", "i", "--turn", "sideways"].map(String::from).into_iter()).is_err());
-        // Sol's review: a 720x480 screen whose virtual size holds two pages passed start.sh's check as 720x960. pocket-fb
+        // A review: a 720x480 screen whose virtual size holds two pages passed start.sh's check as 720x960. pocket-fb
         // reads fbdev's own xres and yres and refuses it.
         let args = parse_args(["--wayland", "w", "--ipc", "i", "--panel", "720x960"].map(String::from).into_iter()).unwrap();
         assert_eq!(args.panel, Some((720, 960)));

@@ -16,12 +16,12 @@
 //! (`perf_fan::FanKeeper`), with its own note in [`OUTSIDE_RESTORE_FILE`]. Only the zone's `active` trip
 //! points are ever written; its `passive`, `hot` and `critical` trips stay as the kernel set them.
 //!
-//! **The note comes first** (review SOL 2026-10-24 #2): the whole restore plan is written atomically
+//! **The note comes first**: the whole restore plan is written atomically
 //! (`fsutil::write_atomic`) before the first sysfs write; when that fails nothing is changed (the game runs
 //! with the system's settings, and the log says so). The note goes only once everything is back; a note that
 //! can't be read is kept as `<note>.bad` and the CPU goes to safe settings (`schedutil`, full speed).
 //!
-//! **One owner at a time** (review SOL 2026-10-24 #1): whoever changes the CPU for a game (pocket-core, a port's
+//! **One owner at a time**: whoever changes the CPU for a game (pocket-core, a port's
 //! session in pocket-ui, a PS2/GameCube/Wii/3DS game) holds the [`Lease`] (`flock` on [`LEASE_FILE`]) from before
 //! it notes the originals until it has put them back. So the next game notes the system's own limits, never the
 //! caps of the one before that is still putting them back, and two owners never share a note.
@@ -1242,7 +1242,7 @@ mod tests {
         assert!(!second.recover());
     }
 
-    // ---- review SOL 2026-10-24 #2: the note first, and never thrown away unread
+    // ---- review: the note first, and never thrown away unread
 
     #[test]
     fn without_its_restore_note_nothing_is_changed() {
@@ -1322,7 +1322,7 @@ mod tests {
         assert!(!f.0.join("restore.json").exists());
     }
 
-    // ---- review SOL 2026-10-24 #1: one owner of the CPU at a time
+    // ---- review: one owner of the CPU at a time
 
     #[test]
     fn the_next_game_notes_the_cpu_only_after_the_game_before_put_it_back() {

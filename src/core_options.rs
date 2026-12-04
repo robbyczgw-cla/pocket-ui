@@ -1355,7 +1355,7 @@ mod tests {
     }
 
     /// Options › Emulator used to show PPSSPP's Backend row, so a game or console can have `ppsspp_backend = vulkan` saved
-    /// (Sol review 28.11.2026). On Linux that value must not come back, at the start or on a reload (Restore defaults, a
+    /// (review 28.11.2026). On Linux that value must not come back, at the start or on a reload (Restore defaults, a
     /// changed setting): the PSP would draw in software. On Android a saved value still counts as before.
     #[test]
     fn a_psp_backend_saved_before_the_row_was_hidden_gives_way_to_opengl_on_linux() {

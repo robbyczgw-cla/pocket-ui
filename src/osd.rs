@@ -258,7 +258,7 @@ mod tests {
         out
     }
 
-    /// Neon's Brick audit (20.11.2026, #3 and anim #6): the pill was 680 px on the Brick's 1024 too (66 % of its width
+    /// A Brick audit (20.11.2026, #3 and anim #6): the pill was 680 px on the Brick's 1024 too (66 % of its width
     /// against the Plus's 53 %) and sat on the clock ("65%01:00") and over the quick settings' title.
     #[test]
     fn on_the_brick_the_pill_keeps_the_plus_share_and_stays_off_the_clock_and_title() {

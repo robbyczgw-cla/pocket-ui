@@ -2,7 +2,7 @@ package xyz.pocketui.app;
 
 /**
  * Android extras (docs/ANDROID-EXTRAS.md): whether a key our pause menu pressed a moment ago may still go out. `input keyevent`
- * goes to whatever window has the focus, so a delayed Save, Load or Teach press must never land elsewhere (Sol's review of
+ * goes to whatever window has the focus, so a delayed Save, Load or Teach press must never land elsewhere (a review of
  * d69eadf3e: in the 1.5 s of a Teach row the shelf or Android's own UI could come in front, or the app could go away and
  * come back with another game). Every window that comes in front (any app, our own shelf, Android's panels) and every menu
  * that opens moves the gate on; a press made before is dropped. No Android types (`ExtrasKeysTest`).

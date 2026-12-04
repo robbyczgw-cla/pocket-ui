@@ -675,7 +675,7 @@ impl Sys {
         let step = move |v: u8| (v as i32 + dir * STEP as i32).clamp(MIN_BRIGHTNESS as i32, 100) as u8;
         self.persist_at = Some(now + PERSIST_AFTER);
         // A level from before a game moved it: read where it is now, off this thread, and step from there; every press does,
-        // until a fresh level is in (`take_polled`), so a second press never steps from the old one (Sol review).
+        // until a fresh level is in (`take_polled`), so a second press never steps from the old one.
         let known = if self.brightness_stale { None } else { self.brightness_now(now) };
         let Some(v) = known else {
             let (hw, polled) = (self.hw.clone(), self.polled.clone());
@@ -2361,7 +2361,7 @@ mod tests {
     }
 
     /// Android (29.11.2026): START + Vol in the player set the brightness to 70 % while the shelf knew 40 %; back on the shelf
-    /// START + Vol+ went to 45 % (Sol review). It must step from the game's level.
+    /// START + Vol+ went to 45 %. It must step from the game's level.
     #[test]
     fn a_brightness_key_after_the_brightness_moved_elsewhere_steps_from_where_it_is() {
         let (mut s, hw) = sys();
@@ -3622,7 +3622,7 @@ mod tests {
     }
 
     /// The pad still works alongside: a D-pad move takes the held key's "let go to confirm" back, and letting go then
-    /// runs nothing (Sol review 29.11.2026: it powered off the entry the pad moved to). Only an armed menu runs.
+    /// runs nothing (review 29.11.2026: it powered off the entry the pad moved to). Only an armed menu runs.
     #[test]
     fn a_pad_move_disarms_the_held_power_key() {
         use crate::powerkey::MenuKey;

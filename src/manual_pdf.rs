@@ -30,16 +30,16 @@ pub const MAX_INFLATE_TOTAL: usize = 64 << 20;
 pub const MAX_TIME: Duration = Duration::from_secs(5);
 /// The most values (numbers, names, strings, array and dictionary entries) parsed from one file, with repeats: a real
 /// manual parses a few thousand. Counted before anything is made of them, so a dictionary of millions of entries, or
-/// one shared by every page, stops here (Sol 26.11.2026).
+/// one shared by every page, stops here (review 26.11.2026).
 /// 300 000 values come to at most some 30 MB of parsed values with their maps and vectors, also on the smallest
-/// handhelds (Sol 26.11.2026: 4 million was no safe budget).
+/// handhelds (review 26.11.2026: 4 million was no safe budget).
 pub const MAX_ELEMENTS: usize = 300_000;
 /// The most entries in one array or dictionary (the study's widest: a page tree of 72 kids).
 pub const MAX_ENTRIES: usize = 50_000;
 /// The most bytes all parsed values of one file may take, counted as they are made and never given back (so it bounds
 /// the peak too): a value's own size plus its slot in a vector or map, a name's letters on top.
 /// One budget for everything made from the file: parsed values, names, every copy of a value, stream data copied or
-/// inflated (the lead, 26.11.2026: one global byte budget, every growth counts, over it = not readable).
+/// inflated (26.11.2026: one global byte budget, every growth counts, over it = not readable).
 pub const MAX_PARSED_BYTES: usize = 32 << 20;
 /// The longest name taken: the PDF standard's limit, checked before the name is made.
 pub const MAX_NAME: usize = 127;
@@ -223,7 +223,7 @@ impl<'a> Lexer<'a> {
                 }
                 // A long name costs as much as its length (it is copied).
                 // A name is short (the PDF standard: at most 127 bytes): a longer one ends the file's reading before
-                // anything is made of it. Its letters are counted as the string they become (Sol 26.11.2026).
+                // anything is made of it. Its letters are counted as the string they become (review 26.11.2026).
                 if self.i - s > MAX_NAME {
                     ELEMENTS.with(|e| e.set(0));
                     return None;
@@ -335,7 +335,7 @@ struct Doc<'a> {
     /// When the reading gives up ([`MAX_TIME`]).
     until: Instant,
     /// How deep `obj_at` is in itself: an indirect `/Length` in an object stream reads that stream, whose `/Length`
-    /// may be indirect again (Sol 26.11.2026: a file can make that a loop and the stack overflows). At most
+    /// may be indirect again (review 26.11.2026: a file can make that a loop and the stack overflows). At most
     /// [`MAX_LENGTH_HOPS`].
     hops: std::cell::Cell<u32>,
     /// Objects read so far ([`MAX_PARSES`]).
@@ -643,7 +643,7 @@ impl<'a> Doc<'a> {
                     // No usable length: up to `endstream`.
                     _ => s + self.b[s..].windows(9).position(|w| w == b"endstream")?,
                 };
-                // The dictionary moves into the stream, it is not copied (Sol 26.11.2026).
+                // The dictionary moves into the stream, it is not copied (review 26.11.2026).
                 Some((n, Obj::Stream(d, s, e)))
             }
     }
@@ -733,7 +733,7 @@ impl<'a> Doc<'a> {
     }
 
     /// The pages in reading order, each read as the tree is walked: the resources a page inherits are shared
-    /// (`Rc`), never copied per page, and nothing of a page is kept but its [`Page`] (Sol 26.11.2026).
+    /// (`Rc`), never copied per page, and nothing of a page is kept but its [`Page`] (review 26.11.2026).
     fn page_list(&self) -> Vec<Page> {
         let mut out = Vec::new();
         let Some(root) = self.trailer.get("Root").and_then(|r| self.resolve(r)) else { return out };

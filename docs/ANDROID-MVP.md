@@ -515,7 +515,7 @@ must not be represented as directly playable cartridges. Winlator is outside thi
 ## Building and evidence
 
 The Android code is on main (since 2026-10-30; no long-lived branch). The signed APK from main, in one command, on a Mac
-with Android SDK 35, NDK 27.2, JDK 17 and `cargo-ndk` (the MacBook Air has all of them):
+with Android SDK 35, NDK 27.2, JDK 17 and `cargo-ndk` (the build machine has all of them):
 
     scripts/android/build-apk.sh        # -> android/build/pocket-android-mvp.apk (+ .apk.sha256)
 

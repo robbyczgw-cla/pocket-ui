@@ -226,7 +226,7 @@ pub fn game_key(path: &Path, system: &str, gambatte: bool) -> Option<String> {
 
 /// Whether a game started with `core` gets Gambatte's key ([`game_key`]): Gambatte's, and armGBA's while Settings → Game
 /// Boy core says Gambatte, as the Mobile view keys every Game Boy game by that setting (`ui::game_key`). So armGBA shares
-/// the in-game save of the core the setting starts, and both views find its moments in one folder (Sol P0, 01.12.2026).
+/// the in-game save of the core the setting starts, and both views find its moments in one folder (review P0, 01.12.2026).
 pub fn gambatte_key(core: &str, gambatte_setting: bool) -> bool {
     core == "gambatte" || (core == crate::armgba::CORE && gambatte_setting)
 }
@@ -240,7 +240,7 @@ fn fnv(start: u64, s: &str) -> u64 {
 /// for `<states>/<system>/<stem>` (`slots::base_at`); this answers with the player's folder of that game, so the open case,
 /// Continue and the card's slots read what the player wrote, and the other way round. The key is the player's own
 /// ([`game_key`] of the file): asked with the ROM, two files with one name in a system (internal storage and the card) are
-/// two games (Sol review 03.12.2026 #14: the shelf kept the first one's key for both). Asked by name only, a name two
+/// two games (review 03.12.2026 #14: the shelf kept the first one's key for both). Asked by name only, a name two
 /// files share answers None: no moment is better than the other game's.
 #[derive(Debug, Default)]
 pub struct StateKeys {
@@ -628,7 +628,7 @@ mod tests {
 
     /// armGBA's Game Boy key follows Settings → Game Boy core as the Mobile view's does (`ui::game_key`): under Gambatte it
     /// shares Gambatte's folder (its in-game save) and the shelf finds its moments where the player wrote them; otherwise
-    /// mGBA's (Sol P0 01.12.2026: the handheld view keyed it without Gambatte, the Mobile view with it).
+    /// mGBA's (review P0 01.12.2026: the handheld view keyed it without Gambatte, the Mobile view with it).
     #[test]
     fn armgba_s_game_boy_key_follows_the_setting_in_both_views() {
         assert!(gambatte_key("gambatte", true) && gambatte_key("gambatte", false));
@@ -657,7 +657,7 @@ mod tests {
         assert!(plain.base(&data, "gb", "Tetris", None).is_some() && gambatte.base(&data, "gba", "Ace Combat Advance", None) == plain.base(&data, "gba", "Ace Combat Advance", None));
     }
 
-    /// Sol review 03.12.2026 #14: `Tetris.gb` in the Game Boy folder of internal storage and of the card are two games
+    /// review 03.12.2026 #14: `Tetris.gb` in the Game Boy folder of internal storage and of the card are two games
     /// with two keys in the player. The shelf kept the first one's key for both, so the card's copy showed the other's
     /// moment (and Continue then opened a fresh game). Each file finds its own moments; by name only, a shared name
     /// finds none rather than the wrong one. The keys are the player's as before: nothing on disk moves.

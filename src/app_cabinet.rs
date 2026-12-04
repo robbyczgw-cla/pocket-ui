@@ -903,7 +903,7 @@ impl CabinetUi {
         self.series_labels.clear();
         self.logo_files.clear();
         self.series_gen += 1;
-        // The shelf's painted tiles hold the old spines: painted again (Sol's recheck).
+        // The shelf's painted tiles hold the old spines: painted again (a recheck).
         self.colors_gen += 1;
     }
 

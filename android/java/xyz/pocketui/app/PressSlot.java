@@ -6,7 +6,7 @@ import java.util.concurrent.atomic.AtomicReference;
 /**
  * Android extras (docs/ANDROID-EXTRAS.md): the one pause-menu key press that may run at a time, and its token. A press whose
  * time ran out (a hung Shizuku call) can be taken over; the taker ends exactly that press (its token goes, now or as soon as
- * it makes one), never another's (Sol's recheck of 38cfee80f: a late clean-up could remove a newer press's token). No Android
+ * it makes one), never another's (a recheck of 38cfee80f: a late clean-up could remove a newer press's token). No Android
  * types (`scripts/android/test/ExtrasKeysTest.java`).
  */
 final class PressSlot {

@@ -184,7 +184,7 @@ pub fn menu_note(c: &mut Canvas, text: &mut Text, note: &str, room: i32) {
 /// The paused game's line (`paused_here`) stays on one line: its part after " · " ("Played 42 min today": the menu
 /// says it is paused; every language keeps the " · "), then a size or two smaller (Retro's pixel letters step down by
 /// whole pixels, about a third at a time, so that comes last). Every other line (a save's name and age, Quit's words)
-/// keeps all its words and its size, on up to three lines (Sol: "La vez anterior" went missing, and a German save's
+/// keeps all its words and its size, on up to three lines (review: "La vez anterior" went missing, and a German save's
 /// date lost its time on two): the square's window is at most 53 % wide, so its foot stands far above the hints.
 /// Never broken between a number and the word after it (`glue_numbers`).
 fn note_lines(text: &mut Text, note: &str, room: i32) -> (u32, Vec<String>) {
@@ -268,7 +268,7 @@ fn on_window() -> u32 {
 // ---- The main page ----
 
 /// Continue, Options and Save & quit show the paused game in the window at the right, as Save and Load show their
-/// save there: the right two thirds of the page stood empty (dark) on them (Neon polish 21.11.2026, the lead's choice A).
+/// save there: the right two thirds of the page stood empty (dark) on them (review polish 21.11.2026, choice A).
 /// The window stands where Save's does, so nothing moves between the rows. Only where there is a picture of the game.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RowKind {
@@ -447,7 +447,7 @@ pub fn paint_main(c: &mut Canvas, text: &mut Text, v: &MainPage) -> MainOut {
         (type_scale::panel_factor(), 0)
     };
     // The room under the square's window for its line, at the page's type (the rows' larger type is for the rows): three
-    // lines there (a save's name and age keeps its words on up to three, `finish_main`; Sol: a narrow DS window's ran
+    // lines there (a save's name and age keeps its words on up to three, `finish_main`; review: a narrow DS window's ran
     // into the hints with two).
     let tail = note_tail() + if square { type_scale::line(SMALL, 8) } else { 0 };
     let rows_type = square.then(|| type_scale::panel(rows_k));
@@ -505,7 +505,7 @@ pub fn paint_main(c: &mut Canvas, text: &mut Text, v: &MainPage) -> MainOut {
             let block_h = rows_h.max(ih + 2 * r + tail);
             let dy = ((hint_top - 24 - block_top - block_h) / 2).max(0);
             // A window taller than the rows (a DS game's) has them in the middle of its height, and a window narrower
-            // than its room stands in the middle of it (Neon: the short rows at the top beside a DS window left a void
+            // than its room stands in the middle of it (review: the short rows at the top beside a DS window left a void
             // under them, and a wide gap between them).
             let rows_dy = ((ih + 2 * r - rows_h) / 2).max(0);
             let x = left + (c.w - pad - left - iw - 2 * r) / 2;
@@ -1043,7 +1043,7 @@ mod tests {
             "the BIOS explanation entered the hint band");
     }
 
-    /// Neon polish 21.11.2026 (choice A): the rows that show the paused game, and the line under it.
+    /// review polish 21.11.2026 (choice A): the rows that show the paused game, and the line under it.
     #[test]
     fn continue_options_and_quit_show_the_game_with_how_long_it_was_played() {
         for row in [RowKind::Continue, RowKind::Options, RowKind::Quit] {
@@ -1228,7 +1228,7 @@ mod tests {
     }
 
     /// The line under the square's window stays on one line in every language, look and text size, and a number never
-    /// ends a line before its unit (the lead on the 0.8.2 square pause, 02.12.2026: "played 42 / min today").
+    /// ends a line before its unit (the 0.8.2 square pause, 02.12.2026: "played 42 / min today").
     #[test]
     fn the_square_s_line_under_the_picture_is_one_line_in_every_language() {
         use crate::font_style::{for_this_thread, FontStyle, RetroLetters};
@@ -1263,7 +1263,7 @@ mod tests {
         assert!(bad.is_empty(), "{}", bad.join("\n"));
     }
 
-    /// A save's line under the square's window keeps every word (Sol: "La vez anterior · …" lost the save's name when
+    /// A save's line under the square's window keeps every word (review: "La vez anterior · …" lost the save's name when
     /// it was shortened like the paused game's line), on two or three lines where one is too narrow.
     #[test]
     fn the_square_s_other_lines_under_the_picture_keep_every_word() {
@@ -1273,7 +1273,7 @@ mod tests {
         let (px, lines) = note_lines(&mut text, note, 500);
         assert_eq!(px, SMALL, "{lines:?}");
         assert!(lines.len() == 2 && lines[0].starts_with("Previous quit"), "{lines:?}");
-        // Three lines where two don't hold it, the time included (Sol: German Retro Large lost "14:02").
+        // Three lines where two don't hold it, the time included (review: German Retro Large lost "14:02").
         let note = "Slot 1 · replaces the save from 23 October 2026, 14:02, played for 3 hours";
         let (_, lines) = note_lines(&mut text, note, 360);
         assert!(lines.len() == 3 && lines.iter().any(|l| l.contains("14:02")) && !lines.concat().contains('…'), "{lines:?}");

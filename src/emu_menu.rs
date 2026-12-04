@@ -249,7 +249,7 @@ mod tests {
 
     #[test]
     fn an_n64_game_offers_the_d_pad_as_its_left_stick_and_a_game_boy_does_not() {
-        // Fable 5.2 gaps #8: on a Brick or RG35XX Plus (no sticks) Mario 64 could not walk. The row sits under the stick row.
+        // Review gaps #8: on a Brick or RG35XX Plus (no sticks) Mario 64 could not walk. The row sits under the stick row.
         let (mut m, mut s) = menu_for("n64", with_controls(), &[]);
         let rows = m.control_rows();
         assert_eq!(rows.len(), m.control_count());

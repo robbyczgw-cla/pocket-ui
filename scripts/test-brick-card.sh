@@ -629,7 +629,7 @@ for SH in dash "busybox ash"; do
   check "gpu: without brick-egl the card still starts, on the CPU copy" "! grep -q -- '--gl' $WORK/log && grep -q 'GL: no bin/brick-egl' $C/pocket-ui/logs/boot.log && grep -q '^pocket-fb --wayland' $WORK/log"
 done
 
-# Sol review #5: once the bridge's sockets were there, the launcher waited for pocket-ui for ever: one that never showed a
+# review #5: once the bridge's sockets were there, the launcher waited for pocket-ui for ever: one that never showed a
 # picture kept the Brick on a black screen (no crash count, no Safe mode) and still became the known good version after
 # STABLE_SECS; a bridge that ignored TERM held every restart. The fixtures' pocket-ui and bridge always ended, so no test saw it.
 for SH in dash bash "busybox ash"; do

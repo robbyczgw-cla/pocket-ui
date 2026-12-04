@@ -92,7 +92,7 @@ final class ShizukuLink {
      * Shizuku is not there or not allowed.
      */
     /**
-     * Each press's process under its own token file (`TargetKey`): a late one never displaces another's (Sol's recheck of
+     * Each press's process under its own token file (`TargetKey`): a late one never displaces another's (a recheck of
      * 5a47a70b7), and each removes only its own entry.
      */
     private static final java.util.concurrent.ConcurrentHashMap<java.io.File, IRemoteProcess> presses = new java.util.concurrent.ConcurrentHashMap<>();
@@ -134,7 +134,7 @@ final class ShizukuLink {
             android.util.Log.w(TAG, "shizuku: " + cmd[0] + " failed", e);
             return "exit=-1 " + e;
         } finally {
-            // Every way out ends the process it started (Sol's review of 82c82f0ba: an error after newProcess left it behind).
+            // Every way out ends the process it started (a review of 82c82f0ba: an error after newProcess left it behind).
             if (mine != null) presses.remove(token, mine);
             if (p != null) try { p.destroy(); } catch (Exception ignored) { }
         }

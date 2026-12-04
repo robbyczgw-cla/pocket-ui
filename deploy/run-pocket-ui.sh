@@ -103,7 +103,7 @@ CODE_PREVIOUS=78
 
 log() { echo "launcher: $*" >>"$LOG"; }
 
-# Runs a helper ($2...) with a time limit of $1 seconds, then SIGKILL 2 s later (Sol finding SOL-07).
+# Runs a helper ($2...) with a time limit of $1 seconds, then SIGKILL 2 s later (review finding review).
 bounded() {
   secs=$1
   shift

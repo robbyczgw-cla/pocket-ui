@@ -143,7 +143,7 @@ impl Feedback {
 
 /// Game rumble switched while the game runs (the pause menu Options): pocket-ui writes `haptics.json`, and this
 /// process reads the small file again about once a second and follows a changed value. The value, not the file's time:
-/// a write between two looks, or on a card with coarse file times, is never missed (Sol review).
+/// a write between two looks, or on a card with coarse file times, is never missed.
 struct GamesRumbleWatch {
     data: std::path::PathBuf,
     next: Instant,

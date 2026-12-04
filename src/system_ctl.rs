@@ -237,7 +237,7 @@ const SERVICE: Duration = Duration::from_secs(30);
 /// most 30 s together, never a minute and a half.
 const ZONE_STEP: Duration = Duration::from_secs(10);
 /// `rocknix-bluetooth enable|disable` (a worker): it waits for BlueZ and then starts the pairing agent, so a slow
-/// BlueZ start must not be cut before the agent (Sol review 29.11.2026).
+/// BlueZ start must not be cut before the agent (review 29.11.2026).
 const BLUETOOTH: Duration = Duration::from_secs(60);
 
 /// Runs a command under `timeout`, true if it started and exited with 0. Output is dropped. A helper that doesn't
@@ -2203,7 +2203,7 @@ mod tests {
         assert!(hw.timezone_chosen());
     }
 
-    /// Review 01.12.2026 (Sol P1): a handheld set up before this fix, New York chosen on purpose and no note, must keep it
+    /// Review 01.12.2026 (review P1): a handheld set up before this fix, New York chosen on purpose and no note, must keep it
     /// when the first start is run again from Settings: a set-up handheld notes the zone it has, once.
     #[test]
     fn a_set_up_handheld_keeps_the_zone_it_has() {

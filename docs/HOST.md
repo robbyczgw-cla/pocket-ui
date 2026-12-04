@@ -430,7 +430,7 @@ reference within 2/255; LCD grid and colours; the CRT mask; N64 at 2× gets 240 
 
 ## Look (Options → Picture, 2026-11-04)
 
-The Picture page has one row, **Look**, where it had *Screen sharpness* and *Screen effect* (concept and the reviews that shaped it: `PICTURE-OPTIONS-CLARITY.md`, outside the repository). It is **not a saved value**: `look::derive` works the Look out from the values in use, `sharpness` and `effect`; choosing one writes those two keys (`look::Look::canonical`) and `lcd_colour=on` for the Game Boy Advance's LCD grid; nothing named `look` is ever written, sent to pocket-core (`set look` does not exist) or returned by `GameSettings::effective`. The saved strings (`sharp crisp soft`, `none grid scanlines crt softglow smooth`) and their parsers are unchanged; only the labels moved (`crt` is *Old TV*, `softglow` *Bloom*, `smooth` *Smooth*).
+The Picture page has one row, **Look**, where it had *Screen sharpness* and *Screen effect* (from a picture-options clarity review). It is **not a saved value**: `look::derive` works the Look out from the values in use, `sharpness` and `effect`; choosing one writes those two keys (`look::Look::canonical`) and `lcd_colour=on` for the Game Boy Advance's LCD grid; nothing named `look` is ever written, sent to pocket-core (`set look` does not exist) or returned by `GameSettings::effective`. The saved strings (`sharp crisp soft`, `none grid scanlines crt softglow smooth`) and their parsers are unchanged; only the labels moved (`crt` is *Old TV*, `softglow` *Bloom*, `smooth` *Smooth*).
 
 | Look | `sharpness` | `effect` |
 |---|---|---|
@@ -2472,7 +2472,7 @@ the Pocket's motor at the same time, and the Players page (A on each controller)
     for itself but leaves the restore at its end to pocket-ui; started any other way it restores as before. `small`
     needs the force to have worked now (after a wake ROCKNIX's 1024 is back whatever was set before) and a quantum the
     10 ms buffer holds (≤ 256).
-  - **Off the device** (`scripts/audio-bench/ui-guest.sh`, from the audit branch fix/audio-after-guest-sol: the real
+  - **Off the device** (`scripts/audio-bench/ui-guest.sh`, from an audio audit: the real
     mixer, each Nav click aligned on its WAV and compared, D+N and padded frames; a guest at ROCKNIX's 1024 through
     pulse, or one at 256, then 240 clicks every 250 ms with no pause): before 202709 padded frames after the guest,
     D+N up to +5.6 dB, and the first click after quiet broken in either case; after 0 padded frames and -72.4 dB in

@@ -272,7 +272,7 @@ impl Step {
 /// 2. the game's CRC, where it is one save on each side (the same game under another name or folder);
 /// 3. system and file name without the folder, case-insensitive, where that is one save on each side.
 ///
-/// What stays ambiguous stays unpaired (Sol review 19.11.2026: `gba/A/Game.srm` was paired with `gba/B/Game.srm`
+/// What stays ambiguous stays unpaired (review 19.11.2026: `gba/A/Game.srm` was paired with `gba/B/Game.srm`
 /// although `gba/B/Game.srm` was here too); an unpaired save is only ever sent to or fetched into a free place
 /// (`expect` "none", [`collides`]), so nothing is overwritten for it.
 pub fn pair(local: &[Entry], remote: &[Entry]) -> Vec<(Option<Entry>, Option<Entry>)> {
@@ -595,7 +595,7 @@ pub enum Origin {
 
 /// This device's records, by save path, and the id its changes are counted under (`.1`; empty: the device's id).
 ///
-/// A history that is lost must not look like the old one (Sol review 19.11.2026 #3): with the count starting at 1
+/// A history that is lost must not look like the old one (review 19.11.2026 #3): with the count starting at 1
 /// again under the same id, a peer's older save with a higher count of this device looked newer and would have
 /// replaced the newer save here. A new history therefore counts under a new id ([`Versions::open`]): its saves are
 /// independent of every version the peers know, so different bytes become a question, never a silent winner.

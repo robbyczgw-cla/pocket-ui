@@ -231,7 +231,7 @@ struct App {
     copy_started: bool,
     copy_restore_due: bool,
     /// A copy was left because its game was playing: the restore looks again from then on, every half minute while the
-    /// shelf is shown, until no game holds one back (Sol recheck 03.12.2026).
+    /// shelf is shown, until no game holds one back (recheck 03.12.2026).
     copy_restore_retry: Option<Instant>,
     /// The notes' newest time when the folder last failed: nothing is tried again until a newer game note or a new choice.
     copy_blocked: Option<std::time::SystemTime>,
@@ -1531,7 +1531,7 @@ impl ApplicationHandler<BridgeEvent> for App {
             WindowEvent::RedrawRequested => {
                 if let Err(e) = self.paint() {
                     // A buffer the window wasn't ready to hand over (just resized or resumed): the next frame is asked
-                    // for, else an idle page could keep the old picture (Sol, 02.12.2026).
+                    // for, else an idle page could keep the old picture (review 02.12.2026).
                     log::error!("paint: {e}");
                     self.redraw();
                 }
@@ -2208,7 +2208,7 @@ impl App {
 
 /// An F-key (F1 to F12) as the pause menu presses it for another emulator (Android extras, `TargetKey.java`): on Android 13
 /// such a press can land in pocket-ui's own window instead (docs/ANDROID-EXTRAS.md), and here it must do nothing at all
-/// (Sol's recheck of b203531cf). Kept the same in android/src/lib.rs and android/handheld/app_android.rs
+/// (a recheck of b203531cf). Kept the same in android/src/lib.rs and android/handheld/app_android.rs
 /// (`android_extras` tests).
 fn emulator_f_key(key: &PhysicalKey) -> bool {
     matches!(

@@ -1,4 +1,4 @@
-//! The pairing pages with a QR code and PC streaming's address keyboard on the Brick's 1024x768 (Neon's Brick audit,
+//! The pairing pages with a QR code and PC streaming's address keyboard on the Brick's 1024x768 (a Brick audit,
 //! 20.11.2026, #4 #5 #6 #16). The Brick paints natively with the text sizes of 960 lines, so a QR code of fixed pixels
 //! left the words beside it a third of the width: Tailscale cut three of its four steps with "…" in Normal English,
 //! the web pairing its instructions and how long the code holds; RomM's code shrank to a quarter of the height in Large

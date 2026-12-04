@@ -188,7 +188,7 @@ pub fn hints(selected: Option<Item>, home: bool, starred: bool, system_page: boo
         // HOME opens the quick settings on Home and the shelf (`quick::Sys`).
         hints.push(("HOME", "Quick settings"));
     }
-    // A series' card (`app_series`): early, so it stays among the four the bar shows (Sol's review 26.11.2026: last, it
+    // A series' card (`app_series`): early, so it stays among the four the bar shows (a review 26.11.2026: last, it
     // gave way to SELECT).
     if let Some(Item::Series(_)) = selected {
         hints.push(("X", "Details"));
@@ -478,7 +478,7 @@ mod tests {
         let shown = crate::kit::top_hints(&hints(Some(Item::System(0)), true, false, true), crate::kit::MAX_HINTS);
         assert!(shown.contains(&("X", "Details")), "{shown:?}");
         assert!(!hints(Some(Item::System(0)), true, false, false).iter().any(|h| h.0 == "X"), "a system without one (Ports)");
-        // Neon's review 26.11.2026: a series said "A Play" and had no X; it opens (its games) and X shows its card.
+        // A review 26.11.2026: a series said "A Play" and had no X; it opens (its games) and X shows its card.
         for page in [false, true] {
             // What the bar shows (four at most, `kit::top_hints`), not only what the list holds.
             let h = crate::kit::top_hints(&hints(Some(Item::Series(0)), true, false, page), crate::kit::MAX_HINTS);

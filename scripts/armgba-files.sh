@@ -12,7 +12,7 @@ set -eu
 SHA=b2e0d452032666ae178a6bfb3cf220a80e33d5a8edb2749c291a24fbe21890a3
 COMMIT=a70182ade0ff4e8eef3f0c987627739e0aa12401
 ZLIB=51b7f2abdade71cd9bb0e7a373ef2610ec6f9daf
-# The corresponding source (armGBA and zlib), the same bytes from both builds: pinned apart from any manifest (Sol P1).
+# The corresponding source (armGBA and zlib), the same bytes from both builds: pinned apart from any manifest (review P1).
 SRC_SHA=cd454aa89fbd4b4ae68a2044f23b4376f21324c62ebcbafd7c68290be680b6cb
 # Every file a staged armgba/ must have; SHA256SUMS alone only covers what was supplied.
 NEED='LICENSE LICENSE-MPL-2.0 LICENSE-SameBoy LICENSE-zlib SOURCE.txt source.tar.gz build-armgba.sh brick-build-cores.sh brick-clear-cache.h brick-core-source.py'

@@ -1573,7 +1573,7 @@ fn a_500_set_arcade_folder_cannot_use_up_the_days_unknown_games() {
 }
 
 /// A guest's day starts without its limits: the few requests that may go before an answer says them (`PROBES`) are
-/// not spent on arcade guesses, which come back as 404 without any limits (Sol review). One arcade set may go first.
+/// not spent on arcade guesses, which come back as 404 without any limits. One arcade set may go first.
 #[test]
 fn a_guests_first_requests_are_not_spent_on_arcade_guesses() {
     let c = card("arcade-guest");
@@ -1619,7 +1619,7 @@ fn arcade_guesses_leave_half_of_the_days_unknown_games() {
 }
 
 /// An arcade set ScreenScraper knew (in the index) whose picture is still missing: its picture is not asked on a day
-/// the account says is half spent on unknown games, even when this handheld's own count was low (Sol recheck: a
+/// the account says is half spent on unknown games, even when this handheld's own count was low (recheck: a
 /// picture's 404 counts as an unknown game too).
 #[test]
 fn a_known_arcade_sets_picture_waits_when_the_account_says_the_day_is_half_spent() {
@@ -1639,7 +1639,7 @@ fn a_known_arcade_sets_picture_waits_when_the_account_says_the_day_is_half_spent
 }
 
 /// A signed-in arcade-only library whose account read failed once (no limits known, a probe spent) is not held back
-/// for the day: the next pass reads the account again and asks (Sol recheck).
+/// for the day: the next pass reads the account again and asks (recheck).
 #[test]
 fn a_failed_account_read_doesnt_hold_an_arcade_folder_back_for_the_day() {
     let c = card("arcade-retry");
@@ -1791,7 +1791,7 @@ fn the_disc_with_a_serial_goes_before_the_ones_without() {
 
 #[test]
 fn look_up_again_takes_screenscrapers_part_of_the_game_away() {
-    // Sol/Neon 03.12.2026: "Wrong pictures? Look up again" left a wrong match's spine, back, labels and facts behind.
+    // review/review 03.12.2026: "Wrong pictures? Look up again" left a wrong match's spine, back, labels and facts behind.
     let c = card("forget-all");
     let game = c.game("gba", "Test Quest (Europe).gba", &[7; 64]);
     let faces = [Face::BoxSide, Face::BoxBack, Face::Support, Face::SupportTexture, Face::Wheel];
@@ -1814,7 +1814,7 @@ fn look_up_again_takes_screenscrapers_part_of_the_game_away() {
     assert!(path(&c.data, Face::BoxSide, "gba", &other.1).exists(), "another game's spine stays");
 }
 
-/// Sol review 03.12.2026: a disc whose serial ScreenScraper didn't know, on a day already half spent on unknown games,
+/// review 03.12.2026: a disc whose serial ScreenScraper didn't know, on a day already half spent on unknown games,
 /// must not be noted as unknown for good: its name questions were never asked, so a later day asks it again.
 #[test]
 fn a_disc_whose_name_questions_wait_for_another_day_is_not_noted_as_unknown() {

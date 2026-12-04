@@ -26,13 +26,13 @@ pub fn game_dir(data_dir: &Path, system: &str, rom: &Path) -> PathBuf {
 
 /// A region as a folder name: two or three lowercase letters as ScreenScraper writes them ("us", "de", "wor"), anything
 /// else "xx". The region comes from the network: it never becomes a path of its own ("../..", "/", a separator,
-/// nothing, other letters; Sol 26.11.2026).
+/// nothing, other letters; review 26.11.2026).
 pub fn region_id(region: &str) -> &str {
     if (2..=3).contains(&region.len()) && region.bytes().all(|b| b.is_ascii_lowercase()) { region } else { "xx" }
 }
 
 /// Where the game's manual of `region` is kept, whether or not it is there yet: the cache belongs to the manual picked
-/// (a player who switches to German gets the German one, Sol 26.11.2026).
+/// (a player who switches to German gets the German one, review 26.11.2026).
 pub fn dir_of(data_dir: &Path, system: &str, rom: &Path, region: &str) -> PathBuf {
     game_dir(data_dir, system, rom).join(region_id(region))
 }
@@ -169,7 +169,7 @@ pub enum Fetched {
 }
 
 /// A name in the game's folder no other run and no region uses (`.part-…`, `.pdf-…`): two downloads of the same game,
-/// or stems that differ only after a dot, never share one (Sol 26.11.2026).
+/// or stems that differ only after a dot, never share one (review 26.11.2026).
 fn staging(game_dir: &Path, what: &str) -> PathBuf {
     static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -179,7 +179,7 @@ fn staging(game_dir: &Path, what: &str) -> PathBuf {
 /// Writes the pages of the PDF `bytes` into `dir` (by way of a staging folder beside it, so a half-written manual is
 /// never read; it goes on any failure). None: not a manual pocket-ui can read (no page, or no page that is a picture,
 /// or pages that together are more than the file: a PDF that uses one picture on many pages would write it again for
-/// each, Sol 26.11.2026). The game's manuals of other regions go once this one is there.
+/// each, review 26.11.2026). The game's manuals of other regions go once this one is there.
 pub fn save_pages(bytes: &[u8], dir: &Path) -> std::io::Result<Option<usize>> {
     let Some(pages) = crate::manual_pdf::pages(bytes) else { return Ok(None) };
     if !pages.iter().any(|p| matches!(p, crate::manual_pdf::Page::Jpeg { .. })) {
@@ -311,7 +311,7 @@ impl<'a> Client<'a> {
                 }
                 F::Status(status) => {
                     let _ = std::fs::remove_file(&pdf);
-                    // The day's end (430, 431) is in the day's ledger already (`answered` above, Sol 26.11.2026):
+                    // The day's end (430, 431) is in the day's ledger already (`answered` above, review 26.11.2026):
                     // opening the manual again sends nothing more today.
                     if let Some(r) = refusal_for(status, b"", self.login.is_some()) {
                         return Err(r);
@@ -328,7 +328,7 @@ impl<'a> Client<'a> {
 }
 
 /// One manual opened at a time, from its download to its pages on the card: a B and A again on the same game waits for
-/// the first run to end instead of writing beside it (Sol 26.11.2026).
+/// the first run to end instead of writing beside it (review 26.11.2026).
 static PUBLISH: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// What opening a game's manual came to.

@@ -1,7 +1,7 @@
 //! Continue's freeze guard: a game that hung is never written over the Continue that worked (docs/user/continue.md,
 //! "A game that got stuck").
 //!
-//! RG556, 01.12.2026 (notes/rg556-armsx2-freeze-2026-12-01.md): two PS2 games hung in ARMSX2 (the emulator ran on, the
+//! RG556, 01.12.2026: two PS2 games hung in ARMSX2 (the emulator ran on, the
 //! game inside stood still). Quit wrote that hang into the Continue state, so every Continue after it hung again.
 //! Now the Quit (and the save before sleep) asks first whether the game is stuck; if so the Continue it had stays as it
 //! is, nothing is written, and the shelf says so ([`KEPT`]).
@@ -75,7 +75,7 @@ impl Watch {
             self.pressed |= new;
         }
         // Once the picture has stood still that long, every new frame is looked at: a game that answers at last is
-        // never judged on a sample from before (Sol review 01.12.2026).
+        // never judged on a sample from before (review 01.12.2026).
         let due = self.since_sample >= SAMPLE_EVERY || self.hash.is_none() || self.still >= STILL_FOR;
         if let Some(data) = picture.filter(|d| !d.is_empty() && due) {
             self.since_sample = Duration::ZERO;
@@ -400,7 +400,7 @@ mod tests {
             let buttons = if i % 120 < 6 { [1, 8, 4][(i / 120) % 3] } else { 0 };
             w.play(Duration::from_micros(16_667), buttons, None, || true);
         }
-        assert!(w.stuck(), "a core that says 'same frame' for 40 s, never a new one (Sol review 01.12.2026): {}", w.line());
+        assert!(w.stuck(), "a core that says 'same frame' for 40 s, never a new one (review 01.12.2026): {}", w.line());
     }
 
     #[test]
@@ -412,7 +412,7 @@ mod tests {
         assert!(!w.stuck(), "a hardware-rendered core: nothing to compare");
     }
 
-    // The two real hangs on the RG556, 01.12.2026 (notes/rg556-armsx2-freeze-2026-12-01.md), and normal play.
+    // The two real hangs on the RG556, 01.12.2026, and normal play.
     const RTL_HANG: &str = "\
 [    2.4603] OSD [LoadStateFromSlot]: Loaded state from slot 99.
 [   32.3054] PerfLog: 49.7 fps | EE 15% GS 2% VU 0% GPU 0% | frame 1496
@@ -467,7 +467,7 @@ mod tests {
         // A stuck game stays stuck across a pause interval.
         let log = format!("{RTL_HANG}[  124.0] PerfLog: 12.0 fps | EE 3% GS 1% VU 0% GPU 0% | frame 4650\n");
         assert!(armsx2_stuck(&log, Picture::Unknown));
-        // A paused interval that shows drawing: the game ran on after the still part (Sol review 01.12.: a lit loading
+        // A paused interval that shows drawing: the game ran on after the still part (review 01.12.: a lit loading
         // screen, then play, then the pause menu before the next full report).
         let log = format!("{RTL_HANG}[  124.0] PerfLog: 30.0 fps | EE 20% GS 12% VU 6% GPU 9% | frame 4650\n");
         assert!(!armsx2_stuck(&log, Picture::Lit));

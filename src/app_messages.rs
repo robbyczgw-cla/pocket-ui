@@ -35,7 +35,7 @@ impl App {
 
     /// Whether a notice is painted over the page this frame and owns A and B (Home's own or `paint_notice_over_page`),
     /// asked before the page paints its hint bar. Not under Kids Mode's screens: they take every button first
-    /// (`kids_pad`), so their own hints stay (Sol 02.12.2026). Not while something is painted over the notice either
+    /// (`kids_pad`), so their own hints stay (review 02.12.2026). Not while something is painted over the notice either
     /// (`overlay_over_notice`).
     pub(crate) fn notice_over_page_now(&self) -> bool {
         self.notice.is_some() && !self.android_files_ask && self.running.is_none() && self.sleep.overlay().is_none() && self.kids_view().is_none()
@@ -79,7 +79,7 @@ impl App {
         // Android's "newer pocket-ui is ready" card (walk 03.12.2026, item 8): A is the shelf's (Play, Continue), never an
         // install a player back from a game didn't mean. On the shelf A or B closes the card and does what it always does;
         // over any other page (Settings, a card) it only closes it, as before, so A never also chooses a row the player
-        // can't see behind the card (Sol 03.12.2026). The card names Settings › System › Updates, where the install is.
+        // can't see behind the card (review 03.12.2026). The card names Settings › System › Updates, where the install is.
         if pocket_ui::device::android_profile() && self.notice.as_ref().is_some_and(|n| n.opens_updates() && !n.installs_from_card()) {
             let w = self.where_now();
             let on_shelf = matches!(w.place, super::app_where::Place::Shelf(_)) && w.covers.iter().all(|c| matches!(c, super::app_where::Cover::Notice));

@@ -367,7 +367,7 @@ fn save_safety_a_load_behind_a_failed_slot_save_keeps_the_game() {
         app.load_slot(0);
         assert_eq!(app.core.save_state().unwrap(), vec![42; 16], "a finished, unreported failure stops the Load too");
 
-        // Sol review 30.11.: a game frame showed the failure's toast before the Load. The Load still stops once and says
+        // review 30.11.: a game frame showed the failure's toast before the Load. The Load still stops once and says
         // so again; a second Load is the player's choice of the older state.
         app.save_slot(0);
         app.state_writer.wait();

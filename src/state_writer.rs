@@ -28,7 +28,7 @@ use crate::libretro::Frame;
 pub const MAX_WAITING: usize = 1;
 
 /// While slot saves are on their way, pocket-core's writer lists their files here, one per line (tmpfs; removed when
-/// none is left). pocket-ui reads it (Sol review 30.11.): the pause menu lets Load reach a slot whose first save is still
+/// none is left). pocket-ui reads it (review 30.11.): the pause menu lets Load reach a slot whose first save is still
 /// being written (`pending_on_card`), and a sleep keeps waiting for its Auto state while a big slot save goes first
 /// (`sleep::save_for_sleep`, bounded).
 pub const PENDING_MARK: &str = "/tmp/pocket-core-slot-writes";
@@ -276,7 +276,7 @@ mod tests {
         }
     }
 
-    /// Sol review 30.11.: the pause menu refused Load on a slot whose first save was still being written, and a sleep's
+    /// review 30.11.: the pause menu refused Load on a slot whose first save was still being written, and a sleep's
     /// 10 s wait ran out behind a big slot save. pocket-ui sees what is on its way in the list, and the list goes once
     /// the card has it.
     #[test]

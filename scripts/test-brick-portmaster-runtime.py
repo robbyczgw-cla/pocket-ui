@@ -539,7 +539,7 @@ if a[5]: pathlib.Path(a[5]).write_text("download|"+str(len(data))+"|"+a[3]+"\\n"
         self.assertFalse((self.current().parent / "previous").exists(), "no second generation for a few small files")
 
     def test_a_failed_extra_keeps_the_runtime_and_is_retried(self):
-        """Sol review: libpng16 published without the zlib 1.2.9 it needs would fail to load. Nothing is published until
+        """review: libpng16 published without the zlib 1.2.9 it needs would fail to load. Nothing is published until
         every missing extra is checked in the cache; what arrived waits there and is not fetched twice."""
         (self.app / "bin/portmaster-run").write_text('#!/bin/sh\necho started\n')
         self.run_helper("ensure")

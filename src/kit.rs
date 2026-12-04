@@ -723,7 +723,7 @@ pub fn row_value_in(c: &mut Canvas, text: &mut Text, font: u32, right: i32, base
 
 /// A row of a shelf-family list (the first start's lists, Settings' pages there, the search's results): a spine-coloured
 /// bar, the selected one the pulled-out label's paper, lifted off a light page by the label's shadow (the selection in
-/// Light was paper on paper, the weakest in the app: Muse's review A11). The caller paints ink on the selected one.
+/// Light was paper on paper, the weakest in the app: a review A11). The caller paints ink on the selected one.
 pub fn shelf_row(c: &mut Canvas, x: i32, y: i32, w: i32, h: i32, selected: bool) {
     crate::nav_probe::row(c, (x, y, w, h));
     if selected {
@@ -843,7 +843,7 @@ pub fn empty_state(c: &mut Canvas, text: &mut Text, art: Option<Art>, (x, w): (i
 mod tests {
     use super::*;
 
-    /// Sol 26.11.: the pills Android's first start taps are kept only when asked for, and never pile up (every bar of
+    /// review 26.11.: the pills Android's first start taps are kept only when asked for, and never pile up (every bar of
     /// every page paints through here, all the time).
     #[test]
     fn painted_hints_are_kept_only_when_asked_and_never_pile_up() {

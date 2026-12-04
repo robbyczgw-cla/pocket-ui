@@ -77,7 +77,7 @@ fn home_by_series_has_a_shelf_per_real_series_and_the_other_games_stay_on_their_
     }
 }
 
-/// Sol's recheck 01.12.2026: a console whose games all stand on series' shelves is off
+/// A recheck 01.12.2026: a console whose games all stand on series' shelves is off
 /// Home by series; its list, open by console as Order turns By series, goes Home instead of showing nothing.
 #[test]
 fn a_console_left_without_games_by_series_sends_its_open_list_home() {
@@ -119,7 +119,7 @@ fn the_series_card_and_a_series_shelf_open_at_every_size() {
     }
 }
 
-/// Sol's review 26.11.2026: a new index that sorts a series in before the open one (Home's row, the way back from a game's
+/// A review 26.11.2026: a new index that sorts a series in before the open one (Home's row, the way back from a game's
 /// card and its Connections list kept the old number) must leave the player on the same series.
 #[test]
 fn a_series_sorted_in_before_the_open_one_keeps_the_way_back_on_the_same_series() {
@@ -131,7 +131,7 @@ fn a_series_sorted_in_before_the_open_one_keeps_the_way_back_on_the_same_series(
     assert_eq!(line, format!("before={z} back=true screen={z} home={z} selected={z}"), "{out}");
 }
 
-/// Sol's review 26.11.2026: Settings › Look › Layout opened from Easy (no shelves by series of its own) with Order By
+/// A review 26.11.2026: Settings › Look › Layout opened from Easy (no shelves by series of its own) with Order By
 /// series made the other looks' previews by console.
 #[test]
 fn the_layout_previews_are_by_series_from_easy_too() {
@@ -237,7 +237,7 @@ fn a_series_cover_stacks_its_games_boxes_and_its_spine_carries_a_logo_on_the_car
     assert_eq!(line(&off, "The Legend of Zelda"), "The Legend of Zelda|cases=2|name", "{off:?}");
 }
 
-/// Sol's review 26.11.2026: the cabinet's preview of a real library by series read its covers on the UI thread (`inline`).
+/// A review 26.11.2026: the cabinet's preview of a real library by series read its covers on the UI thread (`inline`).
 /// With box art for every game, the previews read none on the spot: the cabinet's thread does, as on the shelf.
 #[test]
 fn the_layout_previews_by_series_read_no_cover_on_the_spot() {

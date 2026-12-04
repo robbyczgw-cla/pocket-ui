@@ -23,7 +23,7 @@ fails=0
 ok() { echo "ok   first start: $*"; }
 bad() { echo "FAIL first start: $*"; fails=$((fails + 1)); }
 case $W in */storage* | */run/* | */flash*) echo "FAIL first start: WORK must not contain /storage, /run/ or /flash ($W)"; exit 1 ;; esac
-# WORK is never emptied: everything goes into a fresh folder of our own below it (Sol P0: WORK could be an extraction folder)
+# WORK is never emptied: everything goes into a fresh folder of our own below it (review P0: WORK could be an extraction folder)
 mkdir -p "$W" && W=$(mktemp -d "$(cd "$W" && pwd)/first-boot.XXXXXX") || { echo "FAIL first start: cannot make a work folder in ${4}"; exit 1; }
 case $W in */storage* | */run/* | */flash*) echo "FAIL first start: work folder $W contains /storage, /run/ or /flash"; exit 1 ;; esac
 R=$W/root; S=$R/storage; F=$R/flash
@@ -56,7 +56,7 @@ want=$(awk '$1 ~ /^[dD]$/ && $2 ~ /^\/storage\/roms\/[^\/]+\/?$/' "$CONF" | wc -
 # ---- the card: 16 GB, p1 FAT (/flash), p2 STORAGE (/storage), p3 GAMES (exFAT) when the first start makes one
 GB16=15558144
 # GAMES: AURKNIX's own fs-resize makes it (resize_storage_*G on the FAT); on our cards only when the initramfs hook really put
-# games-first-start.sh over fs-resize (decided after the first hook run, below: Sol P1); --games-drive says the model must have one.
+# games-first-start.sh over fs-resize (decided after the first hook run, below: review P1); --games-drive says the model must have one.
 GAMES=0; ls "$F" | grep -q '^resize_storage_[0-9]*G$' && GAMES=1
 layout() {
 { echo "major minor  #blocks  name"; echo "179 0 $GB16 mmcblk0"; echo "179 1 2097152 mmcblk0p1"; echo "179 2 $((GAMES ? 10485760 : GB16 - 2113536)) mmcblk0p2"
@@ -151,7 +151,7 @@ tr_paths() { sed -e "s#/storage#$S#g" -e "s#/proc/mounts#$W/mounts#g" -e "s#/pro
   -e "s#/etc/os-release#$W/sys/etc/os-release#g" -e "s#\"/flash\"#\"$F\"#g" -e "s#/flash/#$F/#g" -e "s#/bin/sh -c#/bin/bash -c#g"; }
 translate() { # file: in place, with the shim
   local t; t=$(mktemp "$W/tr.XXXXXX"); { head -n 1 "$1" | grep '^#!' | sed 's#^\#!.*#\#!/bin/bash#'; echo ". '$W/shim.sh'"; sed '1{/^#!/d}' "$1" | tr_paths; } >"$t"
-  chmod --reference="$1" "$t"; mv "$t" "$1"; }   # the card's own mode: a 0644 script fails as on the device (Sol P2)
+  chmod --reference="$1" "$t"; mv "$t" "$1"; }   # the card's own mode: a 0644 script fails as on the device (review P2)
 cp "$W/sys/usr/bin/automount" "$R/usr/bin/automount"; chmod --reference="$SYSTEM/usr/bin/automount" "$R/usr/bin/automount"; translate "$R/usr/bin/automount"
 
 # ---- one start: the initramfs hook, then the service with its drop-ins
@@ -175,7 +175,7 @@ service() {
   done
   # our STORAGE scripts as the drop-ins start them, with the card's paths moved
   for f in "$S"/pocket-ui/*.sh; do [ -f "$f" ] && ! grep -q "^\. '$W/shim.sh'" "$f" && translate "$f"; done
-  # as systemd: a failing command without the "-" prefix fails the unit and nothing after it runs (Sol P1)
+  # as systemd: a failing command without the "-" prefix fails the unit and nothing after it runs (review P1)
   local cmd ign rc
   for f in "$W/exec.start" "$W/exec.post"; do
     while IFS= read -r l; do
@@ -213,7 +213,7 @@ have=$((want - $(printf '%s' "$missing" | wc -w)))
 where=$(awk -v m="$S/roms" '$2 == m { d = $1 } END { print d }' "$W/mounts"); where=${where#$S/}
 if [ "$want" -gt 0 ] && [ -z "$missing" ]; then ok "a fresh card shows all $want system folders of system-dirs.conf in /storage/roms (roms = ${where:-the STORAGE folder})"
 else bad "a fresh card shows $have of the $want system folders of system-dirs.conf in /storage/roms (roms = ${where:-the STORAGE folder, nothing mounted}); missing: $(printf '%s' "$missing" | cut -c1-120); log: $(tail -n 2 "$W/log/automount.log" 2>/dev/null | tr '\n' ' ')"; fi
-# a card with a GAMES drive must show the drive's roms/, not STORAGE's (games copied from a PC go there: Sol P1)
+# a card with a GAMES drive must show the drive's roms/, not STORAGE's (games copied from a PC go there: review P1)
 if [ "$GAMES" = 1 ]; then
   case $(readlink -f "$S/roms") in "$W/fs/mmcblk0p3"/*) ok "/storage/roms is the GAMES drive's roms/" ;; *) bad "the card has a GAMES drive, but /storage/roms is $(readlink -f "$S/roms" | sed "s#^$W/##")" ;; esac
 fi

@@ -35,7 +35,7 @@ if LC_ALL=C grep -a -q dsperate "$STAGE/pocket-ui"; then
   python3 -I scripts/dsperate-files.py --check "$STAGE/cores"
   FILES="$FILES cores"
 fi
-# armGBA (src/armgba.rs BUNDLED): a pocket-ui that offers it carries the verified core, licences and source (Sol P1 01.12.2026).
+# armGBA (src/armgba.rs BUNDLED): a pocket-ui that offers it carries the verified core, licences and source (review P1 01.12.2026).
 if LC_ALL=C grep -a -q 'cores/armgba_libretro.so' "$STAGE/pocket-ui"; then
   [ -n "${ARMGBA_DIR:-}" ] || { echo 'release-app: ARMGBA_DIR must name the pinned armGBA build (scripts/build-armgba.sh)' >&2; exit 1; }
   sh scripts/armgba-files.sh "$ARMGBA_DIR" "$STAGE/cores"
