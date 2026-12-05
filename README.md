@@ -68,9 +68,9 @@ Also since 0.8:
 - **Smoother N64 on the TrimUI Brick**, Dreamcast in widescreen, and menus in Simplified Chinese, Vietnamese and
   Japanese.
 - **pocket-ui for Android** starts like the handhelds, wakes straight back into your game, shows its own volume bar and
-  can open its pause menu over other emulator apps (Settings › System › Android extras).
+  can open its pause menu over other emulator apps (Handheld view: Settings › Games › Emulators › Pause menu in emulator apps).
 
-All the details: [CHANGELOG.md](CHANGELOG.md) and the [Releases page](../../releases).
+All the details: [CHANGELOG.md](CHANGELOG.md) and the [Releases page](https://github.com/robbyczgw-cla/pocket-ui/releases).
 
 ## Image or app?
 
@@ -146,7 +146,7 @@ OpenABL replaces the bootloader (`abl_a` and `abl_b`), while your Android apps a
 your computer. Running it again after flashing overwrites the original backup on the handheld. Follow the
 [install guide](docs/INSTALL-DUAL-BOOT.md#installing-openabl-once) for the steps and the way back.
 
-**Download:** pick your handheld at [pocketui.xyz/install](https://pocketui.xyz/install) and get the right file in one click. Looking for every file and the checksums? They are on the [Releases page](../../releases/latest).
+**Download:** pick your handheld at [pocketui.xyz/install](https://pocketui.xyz/install) and get the right file in one click. Looking for every file and the checksums? They are on the [Releases page](https://github.com/robbyczgw-cla/pocket-ui/releases/latest).
 
 ## Quick answers
 
@@ -169,13 +169,13 @@ More answers in the [FAQ](https://pocketui.xyz/faq).
 
 - [Try it in your browser](https://pocketui.xyz/try): real pocket-ui in a browser tab, nothing to install
 - [Guide](https://pocketui.xyz/guide): walk through your first evening with screenshots
-- [Manual](docs/user/index.md): the complete user guide (also on your handheld under Settings → Help & tools)
+- [Manual](https://pocketui.xyz/docs/): the complete user guide, searchable, with the TrimUI Brick's and Android's own pages (also on your handheld under Settings → Help & tools → Manual; [source here](docs/user/index.md))
 - [What's new](CHANGELOG.md): full changelog
 - [Status](docs/STATUS.md): every feature and where it's been tested
 - Discord: https://discord.gg/sDqUV4M49g (help, ideas and device testers)
 
 Run into a bug? Use **Settings → Help & tools → Report a problem** to pack your logs into one zip (on Android it copies or shares the report, in the Handheld view and under Settings → Report a problem in the Mobile view), then
-[open an issue](../../issues) or email robby@robbyczesany.com. Real-hardware reports help a ton.
+[open an issue](https://github.com/robbyczgw-cla/pocket-ui/issues) or email robby@robbyczesany.com. Real-hardware reports help a ton.
 
 ## How it's made
 
