@@ -18,7 +18,7 @@ pull it off the shelf, click it in, and pick up right where you left off.</p>
   <a href="https://pocketui.xyz/install"><b>SD card image for retro handhelds</b></a> ·
   <a href="https://pocketui.xyz/install#android"><b>App for Android</b></a> ·
   <a href="https://pocketui.xyz/try">Try it in your browser</a> ·
-  <a href="https://pocketui.xyz/#trailer">Watch the trailer</a> ·
+  <a href="https://youtu.be/kzV0gkhulpw">Watch the tour</a> ·
   <a href="https://discord.gg/sDqUV4M49g">Discord</a>
 </p>
 
