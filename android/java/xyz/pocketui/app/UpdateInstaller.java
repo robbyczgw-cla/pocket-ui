@@ -15,6 +15,7 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.SystemClock;
 import android.provider.Settings;
+import android.util.Log;
 import org.json.JSONArray;
 import org.json.JSONObject;
 import java.io.*;
@@ -30,6 +31,7 @@ public final class UpdateInstaller {
     private static final String SIGNER = "This APK has a different signing key. Nothing was installed.";
     private static final String CANCELLED = "Cancelled. Nothing was installed.";
     private static final String NETWORK = "Couldn't reach the update server. Check Wi-Fi.";
+    private static final String TAG = "pocket-update";
     private static UpdateInstaller instance;
     private final Context context;
     private volatile String phase = "idle", message = "";
@@ -154,7 +156,8 @@ public final class UpdateInstaller {
                 // A debuggable QA identity can exercise the same no-Wi-Fi failure without disconnecting ADB.
                 Network n = wifi(qa(a) && a.getIntent().getBooleanExtra("updateOffline", false));
                 if (context.getCacheDir().getUsableSpace() < size * 2 + 32 * 1024 * 1024) throw new IOException("There isn't enough space for this update. Nothing was installed.");
-                File file = new File(context.getCacheDir(), "pocket-update.apk.part");
+                File file = new File(context.getCacheDir(), "pocket-update.apk.part"), apk = new File(context.getCacheDir(), "pocket-update.apk");
+                apk.delete();
                 ready = file;
                 Exception failure = null;
                 for (int i = 0; i < urls.length(); i++) {
@@ -164,6 +167,8 @@ public final class UpdateInstaller {
                 }
                 if (failure != null) throw failure;
                 phase = "checking"; check(n, true);
+                // The checked download gets the name of a finished APK before Android reads it.
+                synchronized (this) { if (file.renameTo(apk)) { file = apk; ready = apk; } }
                 validate(file, r.getString("version"));
                 readyVersion = r.getString("version");
                 check(n, true);
@@ -212,19 +217,45 @@ public final class UpdateInstaller {
     }
     @SuppressWarnings("deprecation") private void validate(File file, String version) throws Exception {
         PackageManager pm = context.getPackageManager();
-        int flags = Build.VERSION.SDK_INT >= 28 ? PackageManager.GET_SIGNING_CERTIFICATES : PackageManager.GET_SIGNATURES;
+        // GET_SIGNATURES always: Android 9 to 13 read an APK file's certificates only for that flag, and with
+        // GET_SIGNING_CERTIFICATES alone return no signingInfo at all.
+        int flags = PackageManager.GET_SIGNATURES | (Build.VERSION.SDK_INT >= 28 ? PackageManager.GET_SIGNING_CERTIFICATES : 0);
         PackageInfo old = pm.getPackageInfo(context.getPackageName(), flags);
         PackageInfo apk = pm.getPackageArchiveInfo(file.getAbsolutePath(), flags);
-        if (apk == null || !context.getPackageName().equals(apk.packageName) || !version.equals(apk.versionName))
+        // Size and SHA-256 already match the signed offer. When Android can't describe the file, its installer still
+        // checks package, key and version itself, so this never turns into a wrong "different key".
+        if (apk == null) { Log.w(TAG, "the APK's details couldn't be read here; Android's installer checks them"); return; }
+        if (!context.getPackageName().equals(apk.packageName) || !version.equals(apk.versionName))
             throw new IOException("This APK isn't the offered pocket-ui update. Nothing was installed.");
-        Signature[] a = signers(old), b = signers(apk);
-        if (a == null || b == null || a.length == 0 || a.length != b.length || !new HashSet<>(Arrays.asList(a)).equals(new HashSet<>(Arrays.asList(b)))) throw new IOException(SIGNER);
+        Boolean same = sameSigner(old, apk);
+        if (Boolean.FALSE.equals(same)) throw new IOException(SIGNER);
+        if (same == null) Log.w(TAG, "the signing keys couldn't be compared here; Android's installer checks them");
         long current = Build.VERSION.SDK_INT >= 28 ? old.getLongVersionCode() : old.versionCode;
         long candidate = Build.VERSION.SDK_INT >= 28 ? apk.getLongVersionCode() : apk.versionCode;
         if (candidate <= current) throw new IOException("This update is older than the installed app. Nothing was installed.");
     }
-    @SuppressWarnings("deprecation") private static Signature[] signers(PackageInfo p) {
-        return Build.VERSION.SDK_INT >= 28 ? p.signingInfo == null ? null : p.signingInfo.getApkContentsSigners() : p.signatures;
+    /** TRUE: the APK is signed with the installed app's key, or with a newer key whose proof names it (key rotation,
+     *  signature scheme v3); FALSE: another key; null: Android gave no certificates for one side. */
+    @SuppressWarnings("deprecation") static Boolean sameSigner(PackageInfo installed, PackageInfo apk) {
+        if (Build.VERSION.SDK_INT >= 28 && installed.signingInfo != null && apk.signingInfo != null)
+            return sameSigner(digests(installed.signingInfo.getApkContentsSigners()), digests(apk.signingInfo.getApkContentsSigners()),
+                apk.signingInfo.hasMultipleSigners() ? null : digests(apk.signingInfo.getSigningCertificateHistory()));
+        // Both sides from the same older view (a rotated key shows its first certificate there on both sides).
+        return sameSigner(digests(installed.signatures), digests(apk.signatures), null);
+    }
+    static Boolean sameSigner(Set<String> installed, Set<String> apk, Set<String> apkHistory) {
+        if (installed == null || apk == null || installed.isEmpty() || apk.isEmpty()) return null;
+        if (installed.equals(apk)) return true;
+        return installed.size() == 1 && apk.size() == 1 && apkHistory != null && apkHistory.containsAll(installed);
+    }
+    /** SHA-256 of each certificate, as apksigner prints it; null when Android gave none. */
+    static Set<String> digests(Signature[] signers) {
+        if (signers == null) return null;
+        Set<String> out = new HashSet<>();
+        try {
+            for (Signature s : signers) { if (s == null) return null; out.add(hex(MessageDigest.getInstance("SHA-256").digest(s.toByteArray()))); }
+        } catch (java.security.NoSuchAlgorithmException e) { return null; }
+        return out;
     }
     void permissionResult(Activity a) {
         if (!"permission".equals(phase)) return;

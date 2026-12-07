@@ -22,7 +22,7 @@ PYTHON
 javac --release 8 -d "$reader_test_dir/classes" "@$reader_test_dir/java-sources" \
   android/java/xyz/pocketui/app/{GameCopy,GameDirect,SaveBackup,SaveCopy,UpdateInstaller,Views,NetworkRule}.java \
   android/java/xyz/pocketui/app/{PadChord,PadMenu,EmulatorKeys,PressGate,FrontApp,TargetKey,LaunchNote,PressSlot,ExtrasJournal,RunningGame,RootMark,FileAccess,ContinueFeed}.java \
-  scripts/android/test/{GameDirectTest,JavaReaderRule,ViewsTest,ExtrasKeysTest,ContinueFeedTest}.java
+  scripts/android/test/{GameDirectTest,JavaReaderRule,ViewsTest,ExtrasKeysTest,ContinueFeedTest,UpdateSignerTest}.java
 java -Xmx128m -cp "$reader_test_dir/classes" xyz.pocketui.app.JavaReaderRule --seeds "$reader_test_dir/seeds"
 "$reader_test_dir/corpus" "$reader_test_dir/faults" "$reader_test_dir/seeds"
 java -Xmx128m -cp "$reader_test_dir/classes" xyz.pocketui.app.GameDirectTest
@@ -31,4 +31,6 @@ java -Xmx128m -cp "$reader_test_dir/classes" xyz.pocketui.app.ViewsTest
 java -Xmx128m -cp "$reader_test_dir/classes" xyz.pocketui.app.ExtrasKeysTest
 # The home screen's Continue: the view's list as the widget reads it, and no game from a Recents replay (docs/ANDROID-CONTINUE-WIDGET.md).
 java -Xmx128m -cp "$reader_test_dir/classes" xyz.pocketui.app.ContinueFeedTest
+# Updates: an APK with the app's own key goes on to Android's installer, another key is refused (docs/UPDATE-CHANNEL.md).
+java -Xmx128m -cp "$reader_test_dir/classes" xyz.pocketui.app.UpdateSignerTest
 python3 -I scripts/android/test/run-java-reader-rule.py "$reader_test_dir/classes" "$reader_test_dir/faults"
