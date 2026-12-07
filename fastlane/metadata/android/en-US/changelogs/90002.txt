@@ -1,0 +1,1 @@
+• Fixes in-app updates: an update with the app's own key installs again.
