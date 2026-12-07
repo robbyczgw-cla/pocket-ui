@@ -37,11 +37,13 @@ pub enum Model {
     /// portrait-native (1080x1920); sway turns it, so pocket-ui sees 1920x1080. Two sticks, a fan, touch, one card slot.
     /// Experimental.
     Rg556,
-    /// A one-screen handheld of ROCKNIX's RK3566 image on the Generic U-Boot (RG353 family, RG503, RGB30, RK2023): one
-    /// profile like the H700's (1 GB counted, no fan; Cortex-A55), one row per model in `RK3566_BOARDS`.
+    /// A one-screen handheld of ROCKNIX's RK3566 image (on the Generic U-Boot: RG353 family, RG503, RG ARC, RGB30, RGB20 Pro,
+    /// RGB10 Max 3, RK2023; on the Specific one: the X55): one profile like the H700's (1 GB counted, no fan; Cortex-A55),
+    /// one row per model in `RK3566_BOARDS`.
     Rk3566(&'static H700Board),
-    /// A handheld of ROCKNIX's RK3326 image (the R36S): four Cortex-A35, 1 GB, no fan, our slowest chip. The card boots the
-    /// R36S tree by name (ROCKNIX's U-Boot script has no R36S branch, docs/SD-IMAGE-RK3326.md); one row in `RK3326_BOARDS`.
+    /// A handheld of ROCKNIX's RK3326 images (the R36S; the BatleXP G350, EE clones, Powkiddy RGB20S and RGB10X): four
+    /// Cortex-A35, 1 GB, no fan, our slowest chip. Each card boots its model's tree by name (docs/SD-IMAGE-RK3326.md); one row
+    /// per model in `RK3326_BOARDS`.
     Rk3326(&'static H700Board),
     #[cfg(feature = "brick")] Brick(crate::brick_profile::Board),
 }
@@ -100,10 +102,12 @@ pub fn h700_board(model: &str, compatible: &[&str]) -> Option<&'static H700Board
 }
 
 /// The one-screen handhelds of ROCKNIX's RK3566 image that its Generic U-Boot tells apart (`doc/board/anbernic/rgxx3.rst` in
-/// U-Boot; ROCKNIX 20261101's `device_trees/`), in the same shape as `H700_BOARDS` (docs/DEVICES.md, "RK3566"). Sizes are the
-/// panels' (rocknix.org's device pages). The RG353M has no tree of its own: U-Boot gives it the RG353P's and only changes
-/// `model`, so it is found by `model` first. Wi-Fi: the RK2023's chip is optional (a chip that answers wins either way).
-/// The RG353M/P/V start a ROCKNIX card only with Android wiped from their eMMC (ROCKCHIP-NATIVE.md); the profile is the same.
+/// U-Boot plus ROCKNIX's `u-boot-Generic/patches/004-rgb20pro.patch`; ROCKNIX 20261101's `device_trees/`), and the Powkiddy
+/// X55, the Specific image's own tree; in the same shape as `H700_BOARDS` (docs/DEVICES.md, "RK3566"). Sizes are the
+/// panels' (rocknix.org's device pages; for the newer rows the panel driver's mode and the tree's `rotation`). The RG353M has
+/// no tree of its own: U-Boot gives it the RG353P's and only changes `model`, so it is found by `model` first. Wi-Fi: the
+/// RK2023's chip is optional (a chip that answers wins either way). The RG353M/P/V and the RG ARC-D start a ROCKNIX card only
+/// with Android wiped from their eMMC (ROCKCHIP-NATIVE.md, rocknix.org's RG ARC page); the profile is the same.
 pub const RK3566_BOARDS: &[H700Board] = &[
     board("rg353m", "Anbernic RG353M", &[], (640, 480), true, true, false),
     board("rg353p", "Anbernic RG353P", &["anbernic,rg353p"], (640, 480), true, true, false),
@@ -117,26 +121,48 @@ pub const RK3566_BOARDS: &[H700Board] = &[
     board("rgb30", "Powkiddy RGB30", &["powkiddy,rgb30"], (720, 720), true, true, false),
     board("rgb20sx", "Powkiddy RGB20SX", &["powkiddy,rgb20sx"], (720, 720), true, true, false),
     board("rk2023", "Powkiddy RK2023", &["powkiddy,rk2023"], (640, 480), true, false, false),
+    // The RG ARC (`rk3566-anbernic-rg-arc-d.dts`, `-rg-arc-s.dts`, 20261101): the st7701 panel's 480x640 mode with
+    // `rotation = <90>` (`panel-sitronix-st7701.c` `rg_arc_mode`, ROCKNIX's 0014 timing patch), no analog sticks (no
+    // `adc-joystick`; six face buttons, C and Z are InputPlumber's stick clicks, `anbernic_arc.yaml`), Wi-Fi on SDIO,
+    // two TF slots. The D adds touch and an eMMC with Android (the profile is the same); the S has no eMMC.
+    board("rg-arc-d", "Anbernic RG ARC-D", &["anbernic,rg-arc-d"], (640, 480), false, true, false),
+    board("rg-arc-s", "Anbernic RG ARC-S", &["anbernic,rg-arc-s"], (640, 480), false, true, false),
+    // `rk3566-powkiddy-rgb10max3.dts`: `powkiddy,rgb10max3-panel` is 720x1280 (`panel-sitronix-st7703.c`) with
+    // `rotation = <270>`, so 1280x720 landscape, painted natively as the Smart Pro (`scaled_layout::logical_size`). Two
+    // sticks, Wi-Fi (RTL8723DS), two TF slots, no menu key (InputPlumber's `01-powkiddy.yaml`). Its tree's `model` is
+    // "Powkiddy RGB10MAX3" (`RK3566_TREE_MODELS`).
+    board("rgb10max3", "Powkiddy RGB10 Max 3", &["powkiddy,rgb10max3"], (1280, 720), true, true, false),
+    // ROCKNIX's own tree (`0018-...-add-device-tree-for-powkiddy-rgb2...patch`): `rocknix,generic-dsi` with a 1024x768
+    // mode, no rotation; painted natively as the Brick. Two sticks, Wi-Fi, two TF slots (TF-OS and a games slot), no menu
+    // key (no `adc-keys-home` in the tree, although InputPlumber gives it the `anbernic_gen1` map).
+    board("rgb20-pro", "Powkiddy RGB20 Pro", &["powkiddy,rgb20-pro"], (1024, 768), true, true, false),
     // Not in ROCKNIX's image: AURKNIX's (a ROCKNIX fork, `rk3566-miniloong.dts`, release 20261125). Its tree says
     // `model = "MINILOONG Pocket1"` (`RK3566_TREE_MODELS`) and keeps the Powkiddy X55's `compatible`, so only `model` tells it.
     // The 720x960 panel is turned by sway (`rotation = <270>`, fbcon 3, `transform 270`): pocket-ui sees 960x720, laid out on
     // 1280x960 and reduced by 3:4 as on the dArkOS port. One stick (L3, no R3), F is BTN_MODE (rocknix-joypad), two TF slots.
     board("miniloong", "MiniLoong Pocket 1", &[], (960, 720), true, true, false),
+    // The Specific image's default tree (`RK3566_DEFAULT_FDT` in scripts/image/pins-rk3566.sh; the Generic U-Boot does not
+    // detect it, so it has a card of its own). `model = "Powkiddy x55"`, lower-case x (`RK3566_TREE_MODELS`). The
+    // `powkiddy,x55-panel` (`panel-himax-hx8394.c`) is 720x1280 with `rotation = <270>`: 1280x720 landscape. Two sticks,
+    // Wi-Fi (RTL8821CS on `sdmmc1`), two TF slots (`sdmmc0`, `sdmmc2`), no menu key (`01-powkiddy_x55.yaml`). The MiniLoong's
+    // tree borrows this `compatible`: `rk3566_board` looks at `model` first, so each keeps its own row.
+    board("x55", "Powkiddy X55", &["powkiddy,x55"], (1280, 720), true, true, false),
 ];
 
 /// Rows whose device tree's `model` is not the name people know them by: (key, `model`). `rk3566_board` finds them by it,
 /// and the installers' lists hold it (`rk3566_tree_model`).
-pub const RK3566_TREE_MODELS: &[(&str, &str)] = &[("miniloong", "MINILOONG Pocket1")];
+pub const RK3566_TREE_MODELS: &[(&str, &str)] = &[("rgb10max3", "Powkiddy RGB10MAX3"), ("miniloong", "MINILOONG Pocket1"), ("x55", "Powkiddy x55")];
 
 /// The device tree's `model` of an RK3566 row: its name, or the one in `RK3566_TREE_MODELS`.
 pub fn rk3566_tree_model(b: &H700Board) -> &'static str {
     RK3566_TREE_MODELS.iter().find(|(k, _)| *k == b.key).map_or(b.name, |(_, m)| m)
 }
 
-/// A second card slot (TF2) on an RK3566 row: the `rg*` keys (the Anbernics, the Powkiddy RGB30 and RGB20SX), as before, and
-/// the MiniLoong Pocket 1 (`sdmmc2` in its tree, TF2).
+/// A second card slot (TF2) on an RK3566 row: the `rg*` keys (the Anbernics with the RG ARC-D/S, the Powkiddy RGB30, RGB20SX,
+/// RGB20 Pro and RGB10 Max 3), as before, the MiniLoong Pocket 1 (`sdmmc2` in its tree, TF2) and the Powkiddy X55 (`sdmmc0`
+/// and `sdmmc2`). The RK2023 has one slot.
 pub fn rk3566_second_card_slot(b: &H700Board) -> bool {
-    b.key.starts_with("rg") || b.key == "miniloong"
+    b.key.starts_with("rg") || b.key == "miniloong" || b.key == "x55"
 }
 
 /// The RK3566 model with this device tree `model` or `compatible` entry: `model` first (the RG353M), as `h700_board` the other way round.
@@ -164,18 +190,33 @@ pub enum Rk3566Home {
 
 pub fn rk3566_home(b: &H700Board) -> Rk3566Home {
     match b.key {
-        "rgb30" | "rgb20sx" | "rk2023" => Rk3566Home::RightStickClick,
+        // The Powkiddys: no F key in their trees (`01-powkiddy.yaml`, `01-powkiddy_x55.yaml`, `01-anbernic-gen1.yaml` for
+        // the RGB20 Pro without `adc-keys-home`). The RG ARC's F key is `adc-keys-home`'s BTN_BACK (`anbernic_arc.yaml`).
+        "rgb30" | "rgb20sx" | "rk2023" | "rgb10max3" | "rgb20-pro" | "x55" => Rk3566Home::RightStickClick,
         _ => Rk3566Home::FKey,
     }
 }
 
-/// The handhelds of ROCKNIX's RK3326 image pocket-ui has a profile for (docs/DEVICES.md, "RK3326"): the R36S, read from
-/// ROCKNIX's `rk3326-gameconsole-r36s.dts` (tag 20261001; model "Game Console R36S", compatible `gameconsole,r35s`,
-/// `gameconsole,r36s`, pad `r36s_Gamepad` with two sticks, L2/R2 as keys and FN as BTN_MODE). 640x480 on every panel
-/// revision (the 2024 panels only need another overlay, the screen size stays). No Wi-Fi by the maker's specification;
-/// a chip that answers (some later boards, a USB dongle) still wins (`system_ctl::AutoHw`). The R35S shares the tree.
+/// The handhelds of ROCKNIX's RK3326 images pocket-ui has a profile for (docs/DEVICES.md, "RK3326"), read from ROCKNIX
+/// 20261101's trees (the cards' FAT, decompiled). The R36S: `rk3326-gameconsole-r36s.dts` (model "Game Console R36S",
+/// compatible `gameconsole,r35s`, `gameconsole,r36s`, pad `r36s_Gamepad` with two sticks, L2/R2 as keys and FN as BTN_MODE),
+/// 640x480 on every panel revision (the 2024 panels only need another overlay, the screen size stays); the R35S shares the
+/// tree. The others boot from ROCKNIX's image b (untested on hardware): every one has ROCKNIX's ADC pad
+/// (`rocknix-singleadc-joypad`, the R36S's) with FN as BTN_MODE (the RGB10X's "-" key), and two card slots. The EE clones'
+/// screens differ (rocknix.org: 3.5" 640x480, 4" 720x720 and others; ROCKNIX takes the panel from the stock tree): 640x480 is
+/// the common one, and a 720x720 one is laid out by the size sway gives (`scaled_layout::logical_size`). No Wi-Fi chip in
+/// any of these trees; a chip that answers (some later boards, a USB dongle) still wins (`system_ctl::AutoHw`).
+/// Not here: the RG351V and RG351M, whose 20261101 trees have no pad node (only the volume keys).
 pub const RK3326_BOARDS: &[H700Board] = &[
     board("r36s", "Game Console R36S", &["gameconsole,r36s"], (640, 480), true, false, false),
+    // `rk3326-batlexp-g350.dts`: 640x480 (generic-dsi), two sticks (`retrogame_joypad`).
+    board("g350", "BatleXP G350", &["batlexp,g350"], (640, 480), true, false, false),
+    // `rk3326-gameconsole-eeclone.dts`: two sticks (`r36s_Gamepad`); the K36 and other R36S look-alikes.
+    board("eeclone", "Generic EE clone", &["gameconsole,eeclone"], (640, 480), true, false, false),
+    // `rk3326-powkiddy-rgb20s.dts`: 640x480 (generic-dsi), two sticks (`r36s_Gamepad`).
+    board("rgb20s", "Powkiddy RGB20S", &["powkiddy,rgb20s"], (640, 480), true, false, false),
+    // `rk3326-powkiddy-rgb10x.dts`: 640x480 (the RK2023's NV3051D panel), one stick (`retrogame_joypad_s1_f2`).
+    board("rgb10x", "Powkiddy RGB10X", &["powkiddy,rk3326-rgb10x"], (640, 480), true, false, false),
 ];
 
 /// The RK3326 model with this device tree `model` or `compatible` entry.
@@ -202,8 +243,33 @@ pub fn wifi_or<'a>(wifi: &'a str, _none: &'a str) -> &'a str {
     wifi
 }
 
+/// Below this much memory (`MemTotal`, KiB) a Pocket counts as a 1 GB board (H700, RK3326, Brick, RG DS Plus, the 1 GB
+/// RK3566s): one shows about 0.9 GB, a 2 GB board about 1.9 GB. No swap on any of them.
+pub const SMALL_MEMORY_KB: u64 = 1536 << 10;
+
+/// This Pocket's memory in KiB from sysinfo(2) (what `/proc/meminfo` calls `MemTotal`), asked once; None when unknown.
+pub fn mem_total_kb() -> Option<u64> {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    static TOTAL: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    return None;
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    *TOTAL.get_or_init(|| {
+        // SAFETY: a plain C struct of numbers, all zero is a valid value.
+        let mut info: libc::sysinfo = unsafe { std::mem::zeroed() };
+        // SAFETY: sysinfo(2) fills the struct it is given and touches nothing else.
+        let ok = unsafe { libc::sysinfo(&mut info) } == 0;
+        ok.then(|| info.totalram as u64 * info.mem_unit.max(1) as u64 / 1024).filter(|kb| *kb > 0)
+    })
+}
+
+/// A Pocket with about 1 GB of memory ([`SMALL_MEMORY_KB`]); unknown: no.
+pub fn small_memory() -> bool {
+    mem_total_kb().is_some_and(|kb| kb < SMALL_MEMORY_KB)
+}
+
 /// The Mobile view's player (Android, this module as `device`): Android cools itself, there is no fan to set
-/// (`device::no_fan` on the Linux side, review 19.11. #2).
+/// (`device::no_fan` on the Linux side).
 #[cfg(all(target_os = "android", not(feature = "handheld")))]
 pub fn no_fan() -> bool {
     true

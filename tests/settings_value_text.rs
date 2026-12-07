@@ -144,7 +144,7 @@ fn the_pc_streaming_value_shows_whole_in_every_translated_language() {
     let tmp = dir.path().to_path_buf();
     let stub = wayland(&tmp);
     for (lang, retro, row, value) in [("de", false, "PC-Streaming", "Kein PC"), ("de", true, "PC-Streaming", "Kein PC"), ("es", false, "Streaming desde PC", "Ningún PC"), ("es", true, "Streaming desde PC", "Ningún PC"), ("pt", false, "Streaming do PC", "Nenhum PC"), ("pt", true, "Streaming do PC", "Nenhum PC"), ("fr", false, "Streaming PC", "Aucun PC"), ("fr", true, "Streaming PC", "Aucun PC"), ("it", false, "Streaming dal PC", "Nessun PC"), ("it", true, "Streaming dal PC", "Nessun PC")] {
-        let shown = painted(&tmp, &stub, "settings:0", lang, retro);
+        let shown = painted(&tmp, &stub, "settings:advanced:4", lang, retro);
         let all = shown.join(" | ");
         assert!(shown.iter().any(|s| s.contains(row)), "{lang} retro={retro}: the row is there: {all}");
         assert!(shown.iter().any(|s| s.trim_end_matches(" >").trim() == value), "{lang} retro={retro}: the value {value:?} whole: {all}");

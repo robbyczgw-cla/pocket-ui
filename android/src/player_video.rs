@@ -17,6 +17,10 @@ pub(super) fn moment(path: &Path, bytes: &[u8], image: Option<&Image>) -> Result
 }
 
 pub(super) fn image(frame: Frame) -> Arc<Image> {
+    image_ref(&frame)
+}
+
+pub(super) fn image_ref(frame: &Frame) -> Arc<Image> {
     let rgb = frame.to_rgb();
     Arc::new(Image {
         w: frame.width,

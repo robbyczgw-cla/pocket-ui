@@ -19,7 +19,7 @@ pub fn is_r36s_n64(system: &str) -> bool {
 /// The watch is running before this returns (at most `watch_ready`): a new thread's start waits on a lock the core's
 /// dlopen holds for as long as the core takes to load (a futex wait in /proc; glibc's loader lock, which a thread's start
 /// takes for its thread-locals). A watch thread first scheduled after the main thread entered dlopen printed nothing for
-/// the whole stall it is there for (nightly 27.11.2026, `tests/r36s_n64_start.rs`: 7 of 24 parallel runs on the Air).
+/// the whole stall it is there for (nightly 27.11.2026, `tests/r36s_n64_start.rs`: 7 of 24 parallel runs on the aarch64 build machine).
 pub fn watch_r36s_n64(started: Instant) {
     if N64_START.set(started).is_err() { return; }
     let (ready, is_ready) = std::sync::mpsc::channel();

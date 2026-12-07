@@ -35,9 +35,12 @@ On Android handhelds, every physical input works including analogue L2/R2 trigge
 trigger halfway won't false-fire, and Odin's L2/R2 mode setting works in any mode). R2 on a game card opens its Controls.
 
 **A and B:** Menus (both Mobile and Handheld views) follow your handheld's Android Controller style (on Odin, Xbox style
-confirms with bottom, Odin style with right; Settings → Controls → Buttons in Handheld view adjusts **Button symbols** only).
-In-game controls stay faithful to the original console layout (right button = console A) across Odin, Xbox- and
-Switch-style pads. Flipping Odin's Controller style mid-game pauses safely and keeps Player 1 assigned.
+confirms with bottom, Odin style with right; Settings → Controls → Buttons in Handheld view has **Button symbols** and
+**Game buttons**, no Button layout). In-game controls stay faithful to the original console layout (right button = console A)
+across Odin, Xbox- and Switch-style pads. A handheld whose own setting makes the right button send A (a "Nintendo" switch
+on Retroid or Anbernic) needs **Game buttons: Nintendo** in Settings → Controls → Buttons: on **Auto** a pad of unknown
+make counts as Xbox (A at the bottom). Xbox, PlayStation and Nintendo pads always keep their places. Game rumble goes to
+the handheld's own motor when its built-in pad has none of its own. Flipping Odin's Controller style mid-game pauses safely and keeps Player 1 assigned.
 
 **Multiplayer:** Plugging in or pairing a Bluetooth/USB controller adds Player 2 to 4 automatically while your built-in pad
 stays Player 1 (single-player games accept input from any pad). Disconnecting a pad pauses the game and reclaims its
@@ -91,8 +94,9 @@ installed external emulator apps (linking to official pages for missing ones, ne
 missing BIOS files with their folders. An app you already chose for a system stays chosen, even when it isn't installed
 right now: the games page says so instead of switching to another app. Supports English, German, Spanish, Brazilian Portuguese, French, Italian, Korean, Simplified Chinese, Vietnamese and Japanese;
 choose Shelf, Easy, Split or Cabinet, Cozy or Quick animations, and Dark or Light mode. Re-run anytime via Settings →
-First start. Run again, the emulator apps found are only taken when you switch that row on. Your handheld opens on
-Next, on the first start too, so A never brings up Android's Home app question; Up picks **Start on the shelf**.
+First start. When you re-run setup, newly detected emulator apps are only selected if you switch their row on. The Your
+handheld step opens focused on Next so pressing A through setup won't accidentally trigger Android's Home app prompt; press
+Up to highlight **Start on the shelf**.
 
 **Covers and pictures:** choosing "Download on Wi-Fi" loads box art, screenshots and Wikipedia descriptions on demand as
 you browse over unmetered Wi-Fi (never bulk-scraping your whole card in the background; cached art works offline).
@@ -180,10 +184,11 @@ Automatic Mapping and Touchscreen › Hide With External Controller. Hit **Start
 the game card as **Setting up Dolphin** (or NetherSX2, DuckStation, Azahar). ARMSX2 needs no card: it hides its touch
 buttons by itself while your pad is there.
 
-**Landscape by itself:** with the [pause menu in other emulators](#pause-menu-in-other-emulators) on, pocket-ui also keeps
-NetherSX2, ARMSX2 and DuckStation in landscape while your game plays (either way up), even when the app would follow the
-way the screen is held. Azahar keeps its own choice (some like the 3DS screens stacked), so set it on its card. On a
-square screen the app follows the system's turn, as pocket-ui does, and the lock screen is never turned.
+**Automatic landscape:** with [Pause menu in other emulators](#pause-menu-in-other-emulators) turned on, pocket-ui also keeps
+NetherSX2, ARMSX2 and DuckStation locked in landscape while you play (either way up), even if the app would normally rotate
+with the screen. Azahar keeps its own orientation setting (since many players prefer stacked 3DS screens), which you can
+configure from its setup card. On square screens, apps follow the system's rotation just like pocket-ui does, and the lock
+screen is never rotated.
 
 **Leaving a game:** close via each app's own menu to return straight to pocket-ui: ARMSX2 Back → **Close**, Dolphin
 Back → **Exit Emulation**, hakuX Back → **Exit**, Azahar Back → side menu → **Close Game → OK** (Azahar launches in a
@@ -194,13 +199,13 @@ pocket-ui still tracks your play time.
 
 ## Android extras
 
-> **Optional. pocket-ui works fully without this.**
+> **Optional. pocket-ui works completely without this.**
 
-Android extras are for players who want pocket-ui to feel even more like the whole handheld. Open them in the Handheld view: Settings → System → **Android extras**. Nothing changes until you set one up, and every step can be undone. The top row, **Level**, shows how far you have come.
+Android extras lets you make pocket-ui feel even more like a dedicated handheld system. Open it in Handheld view under Settings → System → Advanced → **Android extras**. Nothing changes until you enable a step, and every change can be undone. The top row, **Level**, shows which features are active.
 
 | Level | What you do | What it gives you | How to undo it |
 |---|---|---|---|
-| **1. Standard** (nothing to set up) | Nothing | Everything pocket-ui does without special rights: the shelf, the player, the [Home app](settings-system.md) option, pocket-ui's own volume bar, Settings → System → **Run in background** (Android stops holding pocket-ui back, for example during a download with the screen off) and the clock and battery in the header | Nothing to undo |
+| **1. Standard** (nothing to set up) | Nothing | Everything pocket-ui does without special rights: the shelf, the player, the [Home app](settings-system.md) option, pocket-ui's own volume bar, Settings → System → Advanced → **Run in background** (Android stops holding pocket-ui back, for example during a download with the screen off) and the clock and battery in the header | Nothing to undo |
 | **2. ADB grant** (once, from a computer) | `adb shell pm grant xyz.pocketui.app android.permission.WRITE_SECURE_SETTINGS`, then **A** on the **ADB grant** row (**Check again**) | The four switches: **No pop-up notifications**, **No animations**, **Stay awake while charging** and, on Android 10 and older, **Hide system bars**. The grant stays after restarts | Switch **Off** the switches you turned **On** in pocket-ui (Android's earlier values come back). A setting of your own that you switched **Off** here stays off after a revoke: turn it back on in Android. Then `adb shell pm revoke xyz.pocketui.app android.permission.WRITE_SECURE_SETTINGS`, or uninstall pocket-ui |
 | **3. Shizuku** (no computer, Android 11 or newer) | Install Shizuku, turn on Wireless debugging, pair and start Shizuku, then allow pocket-ui | Everything from level 2, with the grant given and taken back by one **A** on the **ADB grant** row, **Save state** and **Load state** in the [pause menu over other emulators](#pause-menu-in-other-emulators) (Android 13 and newer), and the whole system log in a [problem report](#report-a-problem) | **A** on **ADB grant** (**Take back**), then uninstall or stop Shizuku. After a restart Shizuku has to be started again (13.6.0 and newer can start by itself on a trusted Wi-Fi), your switches keep working |
 | **4. Root** (only if your handheld is already rooted) | **A** on **Root (Magisk)** (**Check root**) and allow pocket-ui in Magisk | The same as Shizuku, through Magisk. Nothing more on the page today | **A** on **ADB grant** (**Take back**) |
@@ -227,7 +232,7 @@ You need a computer with Android's free Platform-Tools (`adb`) and a USB data ca
    ```
 
    If the command returns with no text, it worked.
-4. In pocket-ui, open Settings → System → **Android extras**, highlight **ADB grant** and press **A** (**Check again**). It says **Granted**, and **Level** says **ADB grant**.
+4. In pocket-ui, open Settings → System → Advanced → **Android extras**, highlight **ADB grant** and press **A** (**Check again**). It says **Granted**, and **Level** says **ADB grant**.
 5. Highlight a switch and press **A** (**Change**) to turn it **On**.
 
 What the switches do, all over Android and not only inside pocket-ui:
@@ -239,7 +244,9 @@ What the switches do, all over Android and not only inside pocket-ui:
 | **Stay awake while charging** | The screen stays on while the handheld is plugged in | |
 | **Hide system bars** | Android's status and navigation bars stay hidden in every app | Android 10 and older only. Android 11 removed this setting, so the row is not shown there. pocket-ui's own screens and player hide the bars anyway |
 
-pocket-ui writes down Android's previous values first, so **Off** puts back what was there (a setting Android didn't have yet comes back as Android's default). A switch you had already turned on in Android stays as it is until you change it here; **Off** then really turns it off, and **Take back** on **ADB grant** returns it to your own setting.
+pocket-ui saves Android's previous values first, so turning a switch **Off** puts back what was there before (or Android's
+default if none was set). If you already had a setting turned on in Android, it stays as-is until you toggle it here;
+turning it **Off** disables it, and pressing **Take back** on **ADB grant** restores your original Android setting.
 
 ### Level 3: Shizuku
 
@@ -264,7 +271,7 @@ For tinkerers, and not needed: Shizuku covers nearly everything. If your handhel
 
 This row works at every level. It needs no computer and no Shizuku.
 
-1. Open Settings → System → **Android extras**, highlight **Pause menu in other emulators** and press **A** (**Accessibility page**).
+1. Open Settings → System → Advanced → **Android extras**, highlight **Pause menu in other emulators** and press **A** (**Accessibility page**).
 2. Find **pocket-ui pause menu** (often under *Downloaded apps* or *Installed services*), switch it **On** and confirm.
 3. Back in pocket-ui the row says **On**.
 
@@ -312,8 +319,11 @@ RetroArch can't read them, the shelf says so instead of starting it. Allow it **
 or install RetroArch from [retroarch.com](https://www.retroarch.com/?page=platforms).
 
 Two systems also offer a second built-in core here: Nintendo DS steps through melonDS and **DSperate**, and Game Boy,
-Game Boy Color and Game Boy Advance through their usual core and **armGBA** ([armGBA](systems.md#armgba)). Each keeps its
-own saved moments and the in-game save is shared; a game that has moments from the other core says so when it starts.
+Game Boy Color and Game Boy Advance through their usual core and **armGBA** ([armGBA](systems.md#armgba)). Game Boy
+Advance plays on armGBA by default (mGBA where your app has no armGBA), with **mGBA** to choose; a game whose newest Continue (or, without one, newest save
+slot) came from mGBA keeps mGBA. Each
+core keeps its own saved moments and the in-game save is shared; a game that has moments from the other core says so
+when it starts.
 
 ## Save backup
 
@@ -345,8 +355,8 @@ Reinstall pocket-ui, point it at the same ROM folder, and missing saves restore 
 device are never overwritten blindly: identical files skip, newer saves win over older copies, and conflicts are flagged
 without losing either version, and failed reads never touch your phone's save. Requires write permission to your ROM
 folder (grant when picking the folder; if denied or missing, **Saved copies** reads **Off** or **Folder missing**).
-A game's saves are never brought back while that game plays: starting a game whose saves are just coming back waits
-a moment for them, and a game you are playing gets its copy checked again after you quit it.
+Saves are never restored while a game is running. If you launch a game while its saves are still restoring, pocket-ui waits
+a moment for the restore to finish. If you are already playing, your backup copy is synced again after you quit.
 Don't manually rename files inside `pocket-ui saves`.
 
 ## Help

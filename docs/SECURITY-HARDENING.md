@@ -292,7 +292,7 @@ Everything ES does, with a sign-in that works on a handheld, and nothing else:
 | Auth key in the menu | The key is typed on a screen anyone looking at the Pocket can read, as the Wi-Fi password is. Use short-lived keys. The sign-in by QR code needs no secret on the Pocket |
 | Not covered | Exit nodes, subnet routes, Taildrop, Funnel and `serve` are not offered; they can still be used from a shell on the Pocket |
 
-### Device checks (not done for the page: the device is off-limits to development agents)
+### Device checks (not done for this page: no development device was used)
 
 | Check | Expected |
 |---|---|

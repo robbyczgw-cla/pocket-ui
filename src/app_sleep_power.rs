@@ -37,8 +37,9 @@ impl App {
         self.sleep.config.value(rows()[0])
     }
 
-    /// `--snapshot sleep[:<row>][:screen][:never][:keys=<presses>]`: the page with that row selected; `screen` with the
-    /// short press on Screen off and the hold on Sleep, `never` with both times on Never, or `old` with a legacy file.
+    /// `--snapshot sleep[:<row>][:screen][:never][:turn][:keys=<presses>]`: the page with that row selected; `screen` with the
+    /// short press on Screen off and the hold on Sleep, `never` with both times on Never, `turn` with the RG Rotate's Swivel
+    /// closed on Rotate picture, or `old` with a legacy file.
     pub(crate) fn sleep_power_snapshot(&mut self, state: &str) -> bool {
         let Some(rest) = state.strip_prefix("sleep") else { return false };
         if !(rest.is_empty() || rest.starts_with(':')) {
@@ -60,6 +61,10 @@ impl App {
         }
         if parts.contains(&"old") {
             config.screen_off = Some(180);
+        }
+        // The RG Rotate's Swivel closed row on Rotate picture (`sleep:2:turn:device=rgrotate`).
+        if parts.contains(&"turn") {
+            config.swivel = pocket_ui::sleep_settings::Swivel::Turn;
         }
         let mut config = config.for_device(pocket_ui::device::current().screen_off_only());
         if pocket_ui::device::current().screen_off_only() {
@@ -96,25 +101,34 @@ impl App {
         // The same footer and scrolling window as Controllers and Cozy extras: help gives way before rows do.
         let fixed = !pocket_ui::sleep_settings::Config::adjustable(page.row()) && page.row() == Row::ShortPress;
         let hints: &[(&str, &str)] = if fixed { &[("B", "Back")] } else { &[("B", "Back"), ("A", "Next"), ("< >", "Change")] };
-        let mut desc = config.explain(page.row()).to_string();
         // The Brick's own card says what its power button does in that row's own explanation instead.
         #[cfg(feature = "brick")]
         let note_here = !pocket_ui::sleep_settings::brick_choice();
         #[cfg(not(feature = "brick"))]
         let note_here = true;
-        if pocket_ui::device::current().screen_off_only() && note_here {
-            #[cfg(feature = "brick")]
-            let note = pocket_ui::sleep_settings::no_sleep();
-            #[cfg(not(feature = "brick"))]
-            let note = pocket_ui::sleep_settings::NO_SLEEP;
-            desc = format!("{note}\n{desc}");
-        }
+        // Not on the RG Rotate's Swivel closed row: its Sleep is the screen-off sleep the row explains, and with the note in
+        // front the German explanation was cut with "…" in the four lines beside the hint bar (snapshot 02.12.2026).
+        let note_here = note_here && page.row() != Row::Swivel;
+        let testing_off = self.sleep.autosuspend_marker();
+        let desc = footer_desc(
+            config,
+            page.row(),
+            pocket_ui::device::current().screen_off_only(),
+            note_here,
+            testing_off,
+        );
         // The Brick's larger type needs room for both the screen-off note and the selected row's explanation.
         // The existing scrolling window below reserves the whole footer before choosing the visible rows.
         #[cfg(feature = "brick")]
-        let lines = if pocket_ui::device::brick() && pocket_ui::kit::short_screen(c.h) { 8 } else { 4 };
+        let lines = if pocket_ui::device::brick() && pocket_ui::kit::short_screen(c.h) {
+            8
+        } else if testing_off {
+            5
+        } else {
+            4
+        };
         #[cfg(not(feature = "brick"))]
-        let lines = 4;
+        let lines = if testing_off { 5 } else { 4 };
         let foot = pocket_ui::kit::footer(c, &mut self.text, &mut self.hits, hints, &desc, lines, pal().text);
         // Reserve the group heading as well as complete rows, even when the scroll window begins inside that group.
         let visible = (((foot - 12 - top - heading_h - 14) / row).max(1) as usize).min(rows().len());
@@ -151,5 +165,50 @@ impl App {
         pocket_ui::kit::scrollbar(c, top, y - top, first, visible, rows().len());
         // The heading makes row spacing uneven; explicit areas above keep taps on the row they name.
         self.hits.list(page.sel, rows().len(), 0.0, row as f32);
+    }
+}
+
+/// The footer text for Settings → System → Sleep & power: prepends the screen-off note on screen-off-only devices, or
+/// the testing warning when a persistent `no-autosuspend` marker disables idle deep sleep.
+fn footer_desc(
+    config: pocket_ui::sleep_settings::Config,
+    row: Row,
+    screen_off_only: bool,
+    note_here: bool,
+    autosuspend_marker: bool,
+) -> String {
+    let mut desc = config.explain(row).to_string();
+    if screen_off_only && note_here {
+        #[cfg(feature = "brick")]
+        let note = pocket_ui::sleep_settings::no_sleep();
+        #[cfg(not(feature = "brick"))]
+        let note = pocket_ui::sleep_settings::NO_SLEEP;
+        desc = format!("{note}\n{desc}");
+    } else if !screen_off_only && autosuspend_marker {
+        desc = format!("{}\n{desc}", pocket_ui::sleep_settings::AUTOSUSPEND_OFF);
+    }
+    desc
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sleep_power_footer_names_a_no_autosuspend_marker_on_sleeping_handhelds() {
+        let config = pocket_ui::sleep_settings::Config::default();
+        let plain = footer_desc(config, Row::SleepAfter, false, true, false);
+        assert!(!plain.contains(pocket_ui::sleep_settings::AUTOSUSPEND_OFF));
+
+        let marked = footer_desc(config, Row::SleepAfter, false, true, true);
+        assert!(marked.starts_with(pocket_ui::sleep_settings::AUTOSUSPEND_OFF), "{marked}");
+        assert!(marked.ends_with(config.explain(Row::SleepAfter)), "{marked}");
+
+        // Screen-off-only handhelds (Brick, SM8550, RG556, RG Rotate) keep their own note (or stay quiet when
+        // `note_here` is false, e.g. Brick's own card or RG Rotate's Swivel row) and never show the testing note.
+        let screen_only = footer_desc(config, Row::ScreenOff, true, true, true);
+        assert!(!screen_only.contains(pocket_ui::sleep_settings::AUTOSUSPEND_OFF), "{screen_only}");
+        let screen_only_quiet = footer_desc(config, Row::ScreenOff, true, false, true);
+        assert!(!screen_only_quiet.contains(pocket_ui::sleep_settings::AUTOSUSPEND_OFF), "{screen_only_quiet}");
     }
 }

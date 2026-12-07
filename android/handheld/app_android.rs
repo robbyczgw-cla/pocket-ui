@@ -126,7 +126,7 @@ fn android_main(app: AndroidApp) {
     std::env::set_var("HOME", &data);
     // The BIOS checks (Console page, Add games, Game check) look in the `bios` folder of each games folder this view reads, as
     // the player takes them (`bios_for`), not in Linux's `/storage/roms/bios`.
-    // Last, the player's own copies (`BiosFiles.java`, `<files>/bios`): a BIOS it took in before still plays (review 03.12.).
+    // Last, the player's own copies (`BiosFiles.java`, `<files>/bios`): a BIOS it took in before still plays.
     let _ = PRIVATE_FILES.set(files.clone());
     pocket_ui::hostsys::set_games_roots(bios_roots);
     *ANDROID.lock().unwrap_or_else(|p| p.into_inner()) = Some(app);
@@ -163,6 +163,13 @@ fn look_for_games() {
 /// The folders this view reads and its system list: the ROMs folders of internal storage and of every card, with their real
 /// names (`android_handheld`), then the games folders taken on the first start (`android_first_start::kept_folders`).
 fn system_list(data: &Path) -> (Vec<PathBuf>, String) {
+    // Once a process: what each /storage entry is and why it is or isn't read, for a tester's report.
+    static LOGGED: std::sync::Once = std::sync::Once::new();
+    LOGGED.call_once(|| {
+        for line in pocket_ui::android_handheld::storage_report(Path::new("/storage")) {
+            log::info!("storage: {line}");
+        }
+    });
     let mut roots = pocket_ui::android_handheld::roms_roots(Path::new("/storage"));
     // No ROMs folder yet: the systems are listed under internal storage's, read again when the view comes back.
     if roots.is_empty() {
@@ -173,9 +180,28 @@ fn system_list(data: &Path) -> (Vec<PathBuf>, String) {
             roots.push(kept);
         }
     }
-    // The Android games the player marked are a system of their own, in this view's folder (`app_android_games`).
+    // The Android games (Ports & apps) are a system of their own, in this view's folder (`app_android_games`).
     let systems = pocket_ui::android_games::with_es_entry(&pocket_ui::play_route_cfg::es_systems(&roots), &data.join(pocket_ui::android_games::FOLDER));
     (roots, systems)
+}
+
+/// The system list written again when the folders changed (a card put in or taken out while the view was away): a few
+/// directory listings of /storage and one small file compared, written only when it differs (`keep_system_list`).
+fn refresh_system_list() {
+    let Some(data) = std::env::var_os("POCKETUI_DATA").map(PathBuf::from) else { return };
+    let (roots, systems) = system_list(&data);
+    let es = std::env::var_os("POCKETUI_ES_SYSTEMS").map(PathBuf::from).unwrap_or_else(|| data.join("es_systems.cfg"));
+    match pocket_ui::android_handheld::files::keep_system_list(&es, &systems) {
+        Ok(true) => {
+            log::info!("folders changed, reading {roots:?}");
+            // What each /storage entry is now (a card put in since the start's line).
+            for line in pocket_ui::android_handheld::storage_report(Path::new("/storage")) {
+                log::info!("storage: {line}");
+            }
+        }
+        Ok(false) => {}
+        Err(e) => log::error!("es_systems.cfg: {e}"),
+    }
 }
 
 /// A games folder taken on the first start: kept, and the system list written again with it (the App reads it again).
@@ -461,7 +487,7 @@ pub(crate) fn spawn_game(proxy: EventLoopProxy<UserEvent>, run: &Run, env: &[(&s
     };
     // An Android game: its app, started as a home screen starts it (`app_android_games`).
     if run.system == pocket_ui::android_games::SYSTEM_ID {
-        return spawn_android_game(proxy, run);
+        return spawn_android_game(proxy, run, env);
     }
     // Another app (`play_route::Way::App`): the route's emulator is its package. Our own player is pocket-core's route (hosted).
     if let super::Player::Other(package) = &run.player {
@@ -489,7 +515,15 @@ pub(crate) fn spawn_game(proxy: EventLoopProxy<UserEvent>, run: &Run, env: &[(&s
     // The chosen core's own moments (DSperate's and armGBA's are apart, `frozen_phone::namespace`): another core's Continue
     // is no moment this start shows.
     let moment = !fresh && pocket_ui::slots::auto_candidates(&pocket_ui::slots::auto_path(&pocket_ui::frozen_phone::namespace(&files.join("states").join(&key).join(stem), core)), false).iter().any(|f| f.exists());
-    let settings = pocket_ui::android_handheld::launch_settings(&launcher, &view, Some(picture), &pocket_ui::android_handheld::sidecar_cheats(&run.path), moment);
+    let mut settings = pocket_ui::android_handheld::launch_settings(&launcher, &view, Some(picture), &pocket_ui::android_handheld::sidecar_cheats(&run.path), moment);
+    // The start's note (a swap, a save that didn't come from RomM, …) goes to the player, which says it over the game's
+    // first seconds as pocket-core does on Linux.
+    if let Some((_, note)) = env.iter().find(|(k, _)| *k == pocket_ui::swap_note::ENV) {
+        if let Ok(mut v) = serde_json::from_str::<serde_json::Value>(&settings) {
+            v["start_note"] = note.clone().into();
+            settings = v.to_string();
+        }
+    }
     let hold = env.iter().find(|(k, _)| *k == pocket_ui::startup::HOLD_UNTIL).and_then(|(_, v)| v.parse::<f64>().ok());
     if hold.is_some() {
         bridge("holdLaunch", &[]);
@@ -544,12 +578,18 @@ fn spawn_app_game(proxy: EventLoopProxy<UserEvent>, run: &Run, package: &str, en
     if !said.is_empty() {
         log::warn!("launch: {said}");
         bridge("releaseLaunch", &[]);
+        // The shelf says why (`app_start_failed`), not a guess at a missing BIOS from the Linux folders.
+        *APP_START_FAILED.lock().unwrap_or_else(|p| p.into_inner()) = Some(Some(pocket_ui::android_handheld::start_refused_word(&said).to_string()));
         let _ = proxy.send_event(UserEvent::GameExited { secs: 0, ok: false, pgid: None, start: Default::default(), moments: false });
         return None;
     }
     log::info!("launch: {} {path} in {package} hold {hold:?}", run.system);
     *PLAYING.lock().unwrap_or_else(|p| p.into_inner()) = Some((Instant::now(), run.path.clone(), run.system.clone()));
     *APP_PACKAGE.lock().unwrap_or_else(|p| p.into_inner()) = Some(package.to_string());
+    // Home or the screen off during the start's scene cancels it, as for our own player (`android_suspended`): before, this
+    // start left `RELEASED` as it was and its scene's thread let the app go whatever came, so the emulator opened behind the
+    // player's back on the home screen.
+    RELEASED.store(hold.is_none(), std::sync::atomic::Ordering::SeqCst);
     // This start's number: the watch after the scene acts only while it is the start (`watch_app_start`).
     let turn = LAUNCH_TURN.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
     let unix = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
@@ -558,11 +598,18 @@ fn spawn_app_game(proxy: EventLoopProxy<UserEvent>, run: &Run, package: &str, en
     if let Some(until) = hold {
         let skip = pocket_ui::startup::skip_path();
         std::thread::spawn(move || {
-            while pocket_ui::startup::clock_ms() < until && !skip.exists() {
+            use std::sync::atomic::Ordering;
+            while pocket_ui::startup::clock_ms() < until && !skip.exists() && LAUNCH_TURN.load(Ordering::SeqCst) == turn {
                 std::thread::sleep(Duration::from_millis(5));
             }
-            // Away only from now: the shade pulled down during the scene is no leaving for the app (review 03.12.).
-            APP_LEFT.store(false, std::sync::atomic::Ordering::SeqCst);
+            // Cancelled meanwhile (`android_suspended` moved the turn on and told the Activity): nothing to let go.
+            if LAUNCH_TURN.load(Ordering::SeqCst) != turn {
+                return;
+            }
+            // Away only from now: the shade pulled down during the scene is no leaving for the app.
+            APP_LEFT.store(false, Ordering::SeqCst);
+            // Released before the app takes the screen: the suspend that brings is the hand-over, no cancel.
+            RELEASED.store(true, Ordering::SeqCst);
             bridge("releaseLaunch", &[]);
             watch_app_start(proxy, turn);
         });
@@ -574,7 +621,7 @@ fn spawn_app_game(proxy: EventLoopProxy<UserEvent>, run: &Run, package: &str, en
 
 /// After the start's scene the Activity hands the game to the emulator app on its own (`launchApp`), and that can still fail
 /// (`LaunchNote` FAILED, Android refusing the app): then the start ends here and the shelf says why
-/// (`android_handheld::app_start_failed`) instead of waiting for a game that never comes (lead 27.11.2026).
+/// (`android_handheld::app_start_failed`) instead of waiting for a game that never comes.
 fn watch_app_start(proxy: EventLoopProxy<UserEvent>, turn: u64) {
     use std::sync::atomic::Ordering;
     // Another start, or this one cancelled (`android_suspended`): not this watch's any more.
@@ -589,6 +636,15 @@ fn watch_app_start(proxy: EventLoopProxy<UserEvent>, turn: u64) {
     if bridge("launchFailed", &[]) != "true" {
         if bridge("launchOnItsWay", &[]) != "true" {
             APP_HANDED.store(turn, Ordering::SeqCst);
+            // An app that closed at once may have given the focus back before this: that focus was no way back then
+            // (`app_back_in_focus` wanted the hand-over), so it is looked at again, a moment later: an app still opening
+            // (after the shade was pulled down meanwhile) has the focus by then, and is no way back.
+            if APP_LEFT.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(1500));
+                if current() && APP_HANDED.load(Ordering::SeqCst) == turn {
+                    let _ = proxy.send_event(UserEvent::AppHanded);
+                }
+            }
         }
         return;
     }
@@ -608,23 +664,57 @@ pub(crate) fn take_app_start_error(name: &str) -> Option<String> {
     Some(pocket_ui::android_handheld::app_start_failed(name, why.as_deref()))
 }
 
-/// An Android game of the shelf (`android_games`): Android starts its app at once (no scene, as in the Mobile view); the way
-/// back is this Activity coming to the front again (`android_resumed`), the play time counted from here. An app that went
-/// ends the start at once (the shelf says so and loses it).
-fn spawn_android_game(proxy: EventLoopProxy<UserEvent>, run: &Run) -> Option<i32> {
+/// An Android game of the shelf (`android_games`, Ports & apps): the start's scene runs first (its case into the crate), then
+/// the Activity opens the app as a home screen does (`launchGameApp`); the way back is this Activity coming to the front again
+/// (`android_resumed`), the play time counted from here. An app that went ends the start at once, or after the scene when
+/// Android refuses it then (`watch_app_start`): the shelf says so and loses it.
+fn spawn_android_game(proxy: EventLoopProxy<UserEvent>, run: &Run, env: &[(&str, String)]) -> Option<i32> {
+    use std::sync::atomic::Ordering;
     *PROXY.lock().unwrap_or_else(|p| p.into_inner()) = Some(proxy.clone());
     let package = pocket_ui::android_games::package_of(&run.path).unwrap_or_default();
-    let refused = if package.is_empty() { "no package".to_string() } else { bridge("launchApp", &[&package]) };
+    let hold = env.iter().find(|(k, _)| *k == pocket_ui::startup::HOLD_UNTIL).and_then(|(_, v)| v.parse::<f64>().ok());
+    // Held without our player's warm-up (`holdLaunch` starts it): no game of ours comes.
+    if hold.is_some() {
+        bridge("holdAppLaunch", &[]);
+    }
+    // Not away yet: the app takes the focus from this window first (`back_from_app`), as an emulator app does.
+    APP_LEFT.store(false, Ordering::SeqCst);
+    let refused = if package.is_empty() { "no package".to_string() } else { bridge("launchGameApp", &[&package]) };
     if !refused.is_empty() {
         log::warn!("launch: android app {package}: {refused}");
+        bridge("releaseLaunch", &[]);
         let _ = proxy.send_event(UserEvent::GameExited { secs: 0, ok: false, pgid: None, start: Default::default(), moments: false });
         return None;
     }
-    log::info!("launch: android app {package}");
+    log::info!("launch: android app {package} hold {hold:?}");
     *PLAYING.lock().unwrap_or_else(|p| p.into_inner()) = Some((Instant::now(), run.path.clone(), run.system.clone()));
     let unix = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
     pocket_ui::android_handheld::files::park_unrecovered_note(&playing_note());
     let _ = pocket_ui::fsutil::write_atomic(&playing_note(), serde_json::json!({"path": run.path, "system": run.system, "name": run.name, "at": unix}).to_string().as_bytes());
+    // Home or the screen off during the scene cancels it, as for any start (`android_suspended`).
+    RELEASED.store(hold.is_none(), Ordering::SeqCst);
+    let turn = LAUNCH_TURN.fetch_add(1, Ordering::SeqCst) + 1;
+    match hold {
+        Some(until) => {
+            let skip = pocket_ui::startup::skip_path();
+            std::thread::spawn(move || {
+                while pocket_ui::startup::clock_ms() < until && !skip.exists() && LAUNCH_TURN.load(Ordering::SeqCst) == turn {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                if LAUNCH_TURN.load(Ordering::SeqCst) != turn {
+                    return;
+                }
+                // Away only from now: the shade pulled down during the scene is no leaving for the app.
+                APP_LEFT.store(false, Ordering::SeqCst);
+                RELEASED.store(true, Ordering::SeqCst);
+                bridge("releaseLaunch", &[]);
+                watch_app_start(proxy, turn);
+            });
+        }
+        None => {
+            std::thread::spawn(move || watch_app_start(proxy, turn));
+        }
+    }
     None
 }
 
@@ -834,7 +924,7 @@ fn back() -> bool {
 
 #[no_mangle]
 pub extern "system" fn Java_xyz_pocketui_app_HandheldActivity_nativeBack(_: *mut jni::sys::JNIEnv, _: jni::sys::jobject) -> jni::sys::jboolean {
-    back() as jni::sys::jboolean
+    back()
 }
 
 /// The view ends and its process with it (`HandheldActivity.onDestroy`): the lists handed to the card writer and the play
@@ -852,8 +942,12 @@ pub extern "system" fn Java_xyz_pocketui_app_HandheldActivity_nativeConfiguratio
 
 /// Android's photo picker answered "Choose cover…" (`app_cover_pick`), from the UI thread or the copy's thread.
 #[no_mangle]
-pub extern "system" fn Java_xyz_pocketui_app_HandheldActivity_nativeCoverPicked(mut env: jni::JNIEnv, _: jni::objects::JObject, outcome: jni::objects::JString) {
-    let outcome: String = env.get_string(&outcome).map(Into::into).unwrap_or_else(|_| "failed".into());
+pub extern "system" fn Java_xyz_pocketui_app_HandheldActivity_nativeCoverPicked<'local>(
+    mut env: jni::EnvUnowned<'local>, _: jni::objects::JObject<'local>, outcome: jni::objects::JString<'local>,
+) {
+    let outcome: String = env
+        .with_env(|env| Ok::<_, jni::errors::Error>(outcome.try_to_string(env).unwrap_or_else(|_| "failed".into())))
+        .resolve::<jni::errors::LogErrorAndDefault>();
     if let Some(proxy) = PROXY.lock().unwrap_or_else(|p| p.into_inner()).clone() {
         let _ = proxy.send_event(UserEvent::CoverPicked(outcome));
     } else {
@@ -863,14 +957,16 @@ pub extern "system" fn Java_xyz_pocketui_app_HandheldActivity_nativeCoverPicked(
 
 /// Only the Mobile view's direct start uses it (`launchInternal`); this view starts by path.
 #[no_mangle]
-pub extern "system" fn Java_xyz_pocketui_app_HandheldActivity_nativePrepareDocument(
-    env: jni::JNIEnv, _: jni::objects::JObject, fd: jni::sys::jint, _: jni::objects::JString, _: jni::objects::JString,
-) -> jni::sys::jstring {
+pub extern "system" fn Java_xyz_pocketui_app_HandheldActivity_nativePrepareDocument<'local>(
+    mut env: jni::EnvUnowned<'local>, _: jni::objects::JObject<'local>, fd: jni::sys::jint,
+    _: jni::objects::JString<'local>, _: jni::objects::JString<'local>,
+) -> jni::objects::JString<'local> {
     if fd >= 0 {
         // SAFETY: Java handed this descriptor over to us.
         unsafe { libc::close(fd) };
     }
-    env.new_string("Not in the handheld view").map(|s| s.into_raw()).unwrap_or(std::ptr::null_mut())
+    env.with_env(|env| env.new_string("Not in the handheld view"))
+        .resolve::<jni::errors::LogErrorAndDefault>()
 }
 
 /// The Android key code of a key TV mode reads (`tv_mode`): winit names a few of them (Enter, the media keys) and hands
@@ -953,7 +1049,7 @@ impl App {
                 };
                 if let Some(button) = button {
                     *PROXY.lock().unwrap_or_else(|p| p.into_inner()) = Some(self.proxy.clone());
-                    // As on Linux, each button enters as the role Settings → Buttons → Button layout gives it (review #10).
+                    // As on Linux, each button enters as the role Settings → Buttons → Button layout gives it.
                     static REMAP: Mutex<Option<pocket_ui::button_layout::Remap>> = Mutex::new(None);
                     let e = PadEvent::Button { source: 0, button, pressed: *state == ElementState::Pressed };
                     let e = REMAP.lock().unwrap_or_else(|p| p.into_inner()).get_or_insert_with(Default::default).event(e);
@@ -966,7 +1062,7 @@ impl App {
             // same way back (`android_resumed`). And back from an Android dialog over this view (the Home app question): no
             // suspend and resume came, so the row reads Android's answer here. Not consumed: the App sees it too.
             // The shade pulled down over the view (its Continue tile shows the list) or a dialog over it: the list of now,
-            // so a change made here a moment ago (Kids Mode turned on) is what the tile shows (review 03.12.). Painted once.
+            // so a change made here a moment ago (Kids Mode turned on) is what the tile shows. Painted once.
             WindowEvent::Focused(false) => {
                 APP_LEFT.store(true, std::sync::atomic::Ordering::SeqCst);
                 self.continue_feed_write();
@@ -981,7 +1077,7 @@ impl App {
                     self.android_resumed();
                 }
                 // The Quick Settings tile tapped over this view: no `resumed` comes, the shade only took the focus. After the
-                // way back above, which takes a tap itself (review 03.12.: taken first, it was refused while the game still ran).
+                // way back above, which takes a tap itself (taken first, it was refused while the game still ran).
                 if let Some(path) = take_continue() {
                     let _ = self.continue_from_home_screen(&path);
                 }
@@ -1030,8 +1126,11 @@ impl App {
         // A button held as the view went (a start, Home): its repeat ends, the next press is a press.
         self.held = None;
         // Home or the screen off during the start's scene: no game comes up behind the player's back, and no play time
-        // counts while away (review of 12.11.2026, #12). The shelf is there again on the way back.
-        if !RELEASED.load(Ordering::SeqCst) && PLAYING.lock().unwrap_or_else(|p| p.into_inner()).take().is_some() {
+        // counts while away. The shelf is there again on the way back.
+        // Also a start the scene let go that the Activity hasn't handed to Android yet (its runnable still queued): it would
+        // open the game after the player went Home.
+        let queued = || bridge("launchOnItsWay", &[]) == "true";
+        if (!RELEASED.load(Ordering::SeqCst) || queued()) && PLAYING.lock().unwrap_or_else(|p| p.into_inner()).take().is_some() {
             LAUNCH_TURN.fetch_add(1, Ordering::SeqCst);
             RELEASED.store(true, Ordering::SeqCst);
             bridge("cancelLaunch", &[]);
@@ -1040,8 +1139,20 @@ impl App {
             self.game_exited(0, false, Default::default(), false);
         }
         // In the background Android may end the process at any time: recents, play time and settings handed to the card
-        // writer (`fsutil::write_json_soon`) are on the disk first (review 03.12.2026, 2c).
+        // writer (`fsutil::write_json_soon`) are on the disk first.
         pocket_ui::fsutil::settle();
+    }
+
+    /// The folders of now (a card put in, a ROMs folder moved onto it, All files access given): the system list made again
+    /// on a thread (listing every system's folder takes a moment on a card), then the rescan (`UserEvent::FoldersRead`).
+    /// Back in front and on opening Game check (Discord #testers 05.12.2026: a ROMs folder moved onto the card while the view
+    /// was open was never read).
+    pub(crate) fn android_read_folders_again(&mut self) {
+        let proxy = self.proxy.clone();
+        std::thread::spawn(move || {
+            refresh_system_list();
+            let _ = proxy.send_event(UserEvent::FoldersRead);
+        });
     }
 
     /// Back in front. After a game: its end, as pocket-core's on Linux, and the way back from the picture the player
@@ -1091,6 +1202,12 @@ impl App {
         self.android_extras_front();
         // The player may have written moments and slots: they are read from the player's folders next.
         forget_keys();
+        // And achievement tallies (this view's player, or the Mobile view's while this process was kept): the cards read
+        // them again at their next look, the cups at the next frame (the old count stayed until a restart).
+        if let Some(a) = self.achievements.loaded() {
+            a.reread();
+        }
+        self.room_look_again();
         let Some((started, path, system)) = PLAYING.lock().unwrap_or_else(|p| p.into_inner()).take() else {
             // No game out from this process. One a process before this one ended in was taken at the cold start, before the
             // shelf (`startup_recents`); a note left because its save failed waits for the next start.
@@ -1104,8 +1221,10 @@ impl App {
                 self.recents.save_soon();
                 self.request_redraw();
             }
+            // A card put in meanwhile (or taken out): the system list names the folders of now before the rescan reads it.
+            // It was the start's, so a card's ROMs/ps2 stayed unread until the view started again.
             // Games copied meanwhile, a card put in, All files access given: the folders are read again (on a thread).
-            self.library_rescan("back in front");
+            self.android_read_folders_again();
             if let Some(path) = asked {
                 let _ = self.continue_from_home_screen(&path);
             }
@@ -1128,7 +1247,7 @@ impl App {
             log::info!("back from {}: it couldn't start ({line})", path.display());
             self.notice = Some(pocket_ui::notice::Notice::new(line));
             self.request_redraw();
-            // A tap on the home screen's Continue meanwhile is still a start (a recheck: it was dropped here).
+            // A tap on the home screen's Continue meanwhile is still a start (it was dropped here).
             if let Some(asked) = asked {
                 let _ = self.continue_from_home_screen(&asked);
             }
@@ -1136,22 +1255,29 @@ impl App {
         }
         // Left for the home screen and back by its Continue: the game it names starts now (the same game again too: the
         // player or the app takes it up), with no way back's scene in between.
-        // A game that can't start now (gone, hidden): the way back's scene as without the tap (review 03.12.).
+        // A game that can't start now (gone, hidden): the way back's scene as without the tap.
         if asked.is_some_and(|asked| self.continue_from_home_screen(&asked)) {
             return;
         }
         let size = self.window.as_ref().map(|w| super::page_size(w));
         let frame = note.as_ref().and_then(|n| pocket_ui::android_handheld::files::return_frame(n, size)).map(std::sync::Arc::new);
         // The whole screen as the player left it is the way back's first picture (`begin_eject`, as the pause menu's grab).
-        // An Android game went into no console: the shelf is there at once, on its case.
-        if system != pocket_ui::android_games::SYSTEM_ID {
-            self.begin_eject(&path, &system, frame);
-        }
+        // An Android game (Ports & apps) comes back out of its crate as any game out of its console.
+        self.begin_eject(&path, &system, frame);
         self.request_redraw();
     }
 }
 
 impl App {
+    /// `UserEvent::AppHanded`: the start was seen handed over while this window may already have had the focus back (an
+    /// app that closed at once): if it has, that is the way back.
+    pub(crate) fn android_app_handed(&mut self) {
+        if app_back_in_focus() && bridge("windowFocused", &[]) == "true" {
+            log::info!("back in focus from the app (the focus came before the hand-over was seen)");
+            self.android_resumed();
+        }
+    }
+
     /// The home screen's Continue (`android_handheld::continue_feed`, docs/ANDROID-CONTINUE-WIDGET.md): the games Continue
     /// would start now, each in its case as the shelf paints it, for the widget, the app shortcuts and the Quick Settings
     /// tile. Run as the view goes behind (Home, a game): the screen is gone, so the cases painted here cost no frame. A case
@@ -1159,8 +1285,11 @@ impl App {
     fn continue_feed_write(&mut self) {
         use pocket_ui::android_handheld::continue_feed::{self as feed, Action, Wanted};
         let t0 = Instant::now();
-        // The game out now (our player or another app): first, though the list has it only when it ends.
-        let playing = PLAYING.lock().unwrap_or_else(|p| p.into_inner()).as_ref().map(|(_, path, system)| (path.clone(), system.clone()));
+        // The game out now (our player or another app): first, though the list has it only when it ends. Not one whose
+        // start's scene still plays: Home now cancels it (`android_suspended`), and it never was played.
+        // Nor one the scene let go that the Activity hasn't handed to Android yet: Home cancels that too.
+        let released = RELEASED.load(std::sync::atomic::Ordering::SeqCst) && bridge("launchOnItsWay", &[]) != "true";
+        let playing = PLAYING.lock().unwrap_or_else(|p| p.into_inner()).as_ref().filter(|_| released).map(|(_, path, system)| (path.clone(), system.clone()));
         let front = playing.map(|(path, system)| {
             let name = self.recents.list.iter().find(|r| r.path == path).map(|r| r.name.clone()).or_else(|| {
                 self.systems.iter().flat_map(|s| &s.games).find(|g| g.path == path).map(|g| g.name.clone())
@@ -1172,7 +1301,7 @@ impl App {
         let games: Vec<pocket_ui::recents::Recent> =
             feed::games(&self.recents.list, front.as_ref(), |r| self.recent_visible(r), kids.as_deref()).into_iter().cloned().collect();
         // What the cases need, read here (cheap: names, the covers' places, the moments known); the painting and the files on
-        // a thread (`feed::publish`): leaving the view waits for nothing (review 03.12.: a slow card held up Home).
+        // a thread (`feed::publish`): leaving the view waits for nothing (a slow card held up Home).
         let wanted: Vec<Wanted> = games
             .into_iter()
             .map(|r| {
@@ -1248,8 +1377,8 @@ fn take_continue() -> Option<PathBuf> {
 }
 
 /// An F-key (F1 to F12) as the pause menu presses it for another emulator (Android extras, `TargetKey.java`): on Android 13
-/// such a press can land in pocket-ui's own window instead (docs/ANDROID-EXTRAS.md), and here it must do nothing at all
-/// (a recheck of b203531cf). Kept the same in android/src/lib.rs and android/handheld/app_android.rs
+/// such a press can land in pocket-ui's own window instead (docs/ANDROID-EXTRAS.md), and here it must do nothing at all.
+/// Kept the same in android/src/lib.rs and android/handheld/app_android.rs
 /// (`android_extras` tests).
 fn emulator_f_key(key: &PhysicalKey) -> bool {
     matches!(

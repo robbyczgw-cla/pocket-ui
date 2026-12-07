@@ -26,6 +26,8 @@ impl App {
             }
         }
         self.tv = tv;
+        // On a TV the type keeps the design's rules, on the panel the handheld's millimetres (`type_scale::set_screen`).
+        pocket_ui::type_scale::set_external_output(self.tv.is_some());
         // A finger that was down when the panel went dark must not finish as a tap later.
         self.touch_rec.reset();
     }

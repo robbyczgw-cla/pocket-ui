@@ -24,14 +24,17 @@ with A, and go back with B. **Every change applies live and saves immediately** 
 
 ## Picture
 
-Pause menu → Options → **Picture** previews your tweaks live over the paused frame with two side-by-side panels:
+Pause menu → Options → **Picture** previews your tweaks live on a plain dark page (the paused game shows only in the preview,
+not dimmed behind it as on the other pages):
 
-- **Whole screen:** zoomed-out preview showing scaling, placement and screen frame.
-- **Actual size:** 1:1 crop from the centre showing scanlines, LCD grid, Old TV mask and Smooth exactly as they look in
-  motion.
+- **The whole screen**, large, as the game will show it: scaling, placement and screen frame.
+- **The 1:1 loupe** on its lower right corner: the pixels from the centre of the screen at their actual size, showing
+  scanlines, LCD grid, Old TV mask and Smooth exactly as they look in motion. A small frame on the whole screen marks
+  where those pixels come from.
 
-Updates live on every press (or shows "No picture" if unavailable). With Large text, the list scrolls cleanly beside the
-preview.
+The preview has the same size for every console: the list shows up to four rows (fewer with larger text) and scrolls when a
+console has more. Under it, a short explanation of the value you have chosen. Updates live on every press (or shows
+"No picture" if unavailable).
 
 ### Screen scaling
 
@@ -208,7 +211,7 @@ RetroArch games on pocket-ui OS get the same HOME combos automatically (respecti
 | HOME + L1 | Quick-load. |
 | HOME + R2 | Toggle fast-forward. |
 | Hold HOME + L2 | Rewind (when **Rewind** is On under Runs on). |
-| HOME + A | Capture a screenshot into Settings → Screen & sound → Screenshots. |
+| HOME + A | Capture a screenshot into Settings → Games → Screenshots. |
 | HOME + Y | Toggle RetroArch's FPS counter (follows Over the game switch). |
 | HOME + X | Open RetroArch's own menu. |
 | HOME + START, twice | Quit RetroArch and save Continue state (double-tap prevents accidents). |
@@ -230,7 +233,7 @@ RG Rotate (pre-alpha, at your own risk), TrimUI Brick and Android's Handheld vie
 | **Fast-forward speed** | 2x, 3x, **4x**, 8x, As fast as possible | Fast-forward multiplier for HOME + R2 (mutes audio, displays "FF 4x"). |
 | **Rewind** | **Off**, On | Buffers the last minute so holding HOME + L2 rewinds smoothly ("REWIND", muted; costs extra CPU/battery). |
 | **Earlier states** | Off, **On** | Auto-snapshots every 5 minutes (last 30 min) plus session start for pause menu **Earlier** ([Earlier](pause-menu-saves.md#earlier)). **Defaults Off on N64, PSP, DS, Dreamcast and Saturn** (8 to 40 MB states). Capped at 100 MB/game and 1 GB total. |
-| **Over the game** | **Off**, FPS, FPS + sensors, Pixel Path (with Pixel Path in the pause menu) | Live overlay: **FPS** ("60 FPS   CPU 23%"), **FPS + sensors** (adds temp, fan, battery; [details](pause-menu.md#the-fps-line-and-sensors)), or **Pixel Path** ([details](pause-menu.md#pixel-path-over-the-game)). Defaults to Settings → Playing → [Over the game](settings-playing.md#over-the-game). |
+| **Over the game** | **Off**, FPS, FPS + sensors, Pixel Path (with Pixel Path in the pause menu) | Live overlay: **FPS** ("60 FPS   CPU 23%"), **FPS + sensors** (adds temp, fan, battery; [details](pause-menu.md#the-fps-line-and-sensors)), or **Pixel Path** ([details](pause-menu.md#pixel-path-over-the-game)). Defaults to Settings → System → Advanced → [Over the game](settings-playing.md#over-the-game). |
 | **Rumble** | Off, Low, **Medium**, High | Vibration intensity for rumble-capable games. With [Game rumble](settings-sound.md#game-rumble) Off, no game rumbles and the row's line says so. |
 | **Performance** | Battery, **Auto**, Max | **Auto** *(formerly Balanced)* scales dynamically; **Battery** caps CPU around half speed for light 2D; **Max** locks top clocks. |
 | **Fan** | Very quiet, **Quiet**, Auto, Cool | Game cooling curve (smooth with [Smooth fan](performance.md#smooth-fan) On; hidden on fanless H700 and TrimUI Brick). |
@@ -239,7 +242,7 @@ RG Rotate (pre-alpha, at your own risk), TrimUI Brick and Android's Handheld vie
 - Rewind starts Off because state history uses noticeable CPU (especially on SNES); loading a state resets the rewind
   buffer.
 - Performance and Fan reset automatically when you exit, even after a crash.
-- Games without overrides inherit Settings → Playing → [Performance & fan](performance.md) (or
+- Games without overrides inherit Settings → System → Advanced → [Performance & fan](performance.md) (or
   [Quick settings](quick-settings.md#quick-settings)); **Restore defaults** reverts to those baselines.
 
 ### Run-ahead
@@ -307,7 +310,8 @@ means Leave unchanged.
 Save states never cross emulators; switching emulators boots from your in-game save. For Game Boy, Game Boy Color and
 Game Boy Advance you can also pick **pocket-core · armGBA** where it is on your handheld: it keeps its own saved
 moments beside the other cores' (nothing is replaced), and the game's start tells you when the other core has moments
-for it ([armGBA](systems.md#armgba)).
+for it. On the TrimUI Brick and Smart Pro armGBA is the Game Boy Advance default, and a game whose newest Continue (or,
+without one, newest save slot) came from gpSP or mGBA keeps that core ([armGBA](systems.md#armgba)).
 
 The choice is stored as ROCKNIX's `<console>.emulator` and `<console>.core` lines in `system.cfg`, so ROCKNIX's own menu
 sees it too. If you edit those lines by hand (over Samba or SSH) while pocket-ui runs, it uses them after **Restart
@@ -327,15 +331,15 @@ special characters (`[`, `*`, `$`) save at the console level.
 
 ## This game
 
-Press **START** on any game card or box to configure it right from the shelf before launching (on Android's Handheld
-view the page has the picture rows and **Runs on**, the settings Android's player uses):
+Press **START** on any game card or box to configure it right from the shelf before launching. Settings are grouped the
+same way as Pause → Options (on Android's Handheld view the page shows **Picture**, **Controls** and **Runs on**, the
+settings Android's player uses):
 
 | Row | What it holds |
 |---|---|
-| **Screen scaling**, **Look** (Sharpness & Effect under Custom), **Screen frame** (+ colour/finish), **Screen orientation**, **Resolution** (N64/PSP/Dreamcast/PS1), **Mode 7** (SNES), **Widescreen** (Dreamcast) | All [Picture](#picture) settings (previewed once in-game). |
-| **Fast-forward speed**, **Rewind**, **Earlier states**, **Over the game**, **Rumble**, **Performance**, **Fan**, **Run-ahead** | Same rows as [Speed, rumble, fan](#speed-rumble-fan). |
-| **Save state**, **Load state**, **Change slot**, **Fast-forward**, **Rewind**, **Screenshot**, **Over the game**, **Zoom** | All [Shortcuts](#shortcuts). |
+| **Picture** | Opens [Picture](#picture) settings for this game: Screen scaling, Look (Sharpness & Effect under Custom), Screen frame (+ colour/finish), Screen orientation, Resolution (N64/PSP/Dreamcast/PS1), Mode 7 (SNES) and Widescreen (Dreamcast), previewed once in-game. |
 | **Controls** | Button remapping and stick/D-pad options ([Controls](#controls)). |
+| **Speed & shortcuts** | Opens [Speed, rumble, fan](#speed-rumble-fan) (Fast-forward speed, Rewind, Earlier states, Over the game, Rumble, Performance, Fan, Run-ahead) and all [Shortcuts](#shortcuts) (Save state, Load state, Change slot, Fast-forward, Rewind, Screenshot, Over the game, Zoom). |
 | **Runs on** | Emulator selection ([Runs on](#runs-on); B returns here). |
 | **Resolution** and emulator rows | [Options](options-big.md) for PS2, GameCube, Wii, 3DS and Xbox (applied next launch). |
 | **Use the console's settings** | Clears this game's override so it inherits its console defaults again (shown only when customised). |

@@ -200,7 +200,7 @@ impl Show {
     pub fn fetches(self, face: Face) -> bool {
         match face {
             // A series' logo is its spine: shown and fetched with the real spines.
-            Face::BoxSide | Face::Wheel => self.spines,
+            Face::BoxSide => self.spines,
             Face::SupportTexture | Face::Support => self.labels,
             Face::BoxBack => self.backs,
             _ => true,
@@ -508,13 +508,10 @@ pub enum Face {
     Support,
     /// The cartridge's or disc's label as a texture (`support-texture`).
     SupportTexture,
-    /// The game's logo, see-through round it (`wheel`): a series' spine on the shelf by series (`series_look`), from one
-    /// game of the series only (`series_logo_games`).
-    Wheel,
 }
 
 impl Face {
-    pub const ALL: [Face; 9] = [Face::Cover, Face::Snap, Face::Title, Face::BoxBack, Face::BoxSide, Face::BoxTexture, Face::Support, Face::SupportTexture, Face::Wheel];
+    pub const ALL: [Face; 8] = [Face::Cover, Face::Snap, Face::Title, Face::BoxBack, Face::BoxSide, Face::BoxTexture, Face::Support, Face::SupportTexture];
 
     /// ScreenScraper's media type.
     pub fn media(self) -> &'static str {
@@ -527,7 +524,6 @@ impl Face {
             Face::BoxTexture => "box-texture",
             Face::Support => "support-2D",
             Face::SupportTexture => "support-texture",
-            Face::Wheel => "wheel",
         }
     }
 
@@ -542,7 +538,6 @@ impl Face {
             Face::BoxTexture => "boxtextures",
             Face::Support => "supports",
             Face::SupportTexture => "supporttextures",
-            Face::Wheel => "wheels",
         }
     }
 
@@ -853,14 +848,14 @@ pub fn french_day(now_unix: u64) -> u64 {
     (now_unix + 3_600) / 86_400
 }
 
-/// A guest asks ScreenScraper for at most this many games a day on one handheld (the owner, 26.11.2026); pictures of
+/// A guest asks ScreenScraper for at most this many games a day on one handheld; pictures of
 /// games already known come on top of it, within [`GUEST_SHARE`].
 pub const GUEST_GAMES_PER_DAY: u32 = 1000;
 /// A guest uses at most this share (in percent) of the requests a day ScreenScraper allows it, every request counted
 /// (`jeuInfos` and each `mediaJeu`): the guests' quota is shared.
 pub const GUEST_SHARE: u32 = 50;
 /// Requests whose answer says the day's limit (`jeuInfos`, `ssuserInfos`) a quota sends a day while no answer has said
-/// it yet: never a run's worth on a guess, and no picture at all (review 26.11.2026). Counted in the day's file.
+/// it yet: never a run's worth on a guess, and no picture at all. Counted in the day's file.
 pub const PROBES: u32 = 5;
 /// The day's counts, per quota: `{"guest": {…}, "user:<name>": {…}}`, or `{"broken": <day>}`.
 const DAY_FILE: &str = "day.json";
@@ -912,7 +907,7 @@ pub fn quota_of(login: Option<&Login>) -> String {
     login.map_or_else(|| "guest".to_string(), |l| format!("user:{}", l.user.to_lowercase()))
 }
 
-/// The day's file could not be read as one, or not written: no request goes until it can be (review 26.11.2026: a
+/// The day's file could not be read as one, or not written: no request goes until it can be (a
 /// full, read-only or damaged card must not start the day afresh).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Unreadable;
@@ -1254,7 +1249,7 @@ pub fn forget(data_dir: &Path, system: &str, rom: &Path) {
 /// `rom_id::forget`'s.
 pub fn forget_all(data_dir: &Path, system: &str, rom: &Path) {
     forget(data_dir, system, rom);
-    for face in [Face::BoxSide, Face::BoxBack, Face::BoxTexture, Face::Support, Face::SupportTexture, Face::Wheel] {
+    for face in [Face::BoxSide, Face::BoxBack, Face::BoxTexture, Face::Support, Face::SupportTexture] {
         let _ = std::fs::remove_file(path(data_dir, face, system, rom));
     }
     crate::screenscraper_facts::forget(data_dir, system, rom);
@@ -1263,43 +1258,6 @@ pub fn forget_all(data_dir: &Path, system: &str, rom: &Path) {
 /// The series of each game ScreenScraper knows in `system`, by ROM stem (`<data>/screenscraper/<system>.tsv`): for
 /// the series shelf, read on its own thread, never on the UI's. Games it doesn't know, and games without a series, are
 /// not in it.
-/// The games whose logo (`wheel`) the shelf by series asks for: at most one per series. `series`: each series' games
-/// (system, ROM) in the order its spine takes them (`series_look::ranked`, key games first). None for a series that has
-/// a logo on the card already (any of its games'); else its first game the index lists a logo for; else, while none of
-/// its games is in the index yet, its first game (looked up once). Reads the index files, never asks the server: run on
-/// the run's thread.
-pub fn series_logo_games(data_dir: &Path, series: &[Vec<(String, PathBuf)>]) -> Vec<(String, PathBuf)> {
-    let mut indexes: HashMap<String, Index> = HashMap::new();
-    let mut out = Vec::new();
-    for games in series {
-        if games.iter().any(|(sys, rom)| existing(data_dir, Face::Wheel, sys, rom).is_some()) {
-            continue;
-        }
-        let mut known = false;
-        let mut pick = None;
-        for (sys, rom) in games {
-            let index = indexes.entry(sys.clone()).or_insert_with(|| Index::load(data_dir, sys));
-            let stem = rom.file_stem().and_then(|s| s.to_str()).unwrap_or_default();
-            match index.files.get(stem).map(|(_, _, e)| e) {
-                Some(Entry::Found { medias, .. }) => {
-                    known = true;
-                    if medias.iter().any(|m| m.kind == Face::Wheel.media()) {
-                        pick = Some((sys.clone(), rom.clone()));
-                        break;
-                    }
-                }
-                Some(Entry::Missing) => known = true,
-                None => {}
-            }
-        }
-        match pick {
-            Some(g) => out.push(g),
-            None if !known => out.extend(games.first().cloned()),
-            None => {}
-        }
-    }
-    out
-}
 
 pub fn series_of(data_dir: &Path, system: &str) -> HashMap<String, (Vec<String>, Option<u32>)> {
     Index::load(data_dir, system)
@@ -1783,7 +1741,7 @@ impl<'a> Client<'a> {
                         return Ok(None);
                     }
                     // Decoded whole before it is kept: a PNG whose header is right and whose picture is broken would
-                    // otherwise stay on the card as "there" and never show (review 26.11.2026).
+                    // otherwise stay on the card as "there" and never show.
                     if crate::image::png_size(&part).is_some() && crate::image::load_png(&part).is_some() {
                         // A card that refuses the name: tried again on the next run, the picture stays listed.
                         if std::fs::rename(&part, dest).is_ok() { Got::Saved } else { Got::NoAnswer }

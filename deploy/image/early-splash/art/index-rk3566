@@ -15,4 +15,14 @@ model rgb20sx Powkiddy RGB20SX
 compatible rgb20sx powkiddy,rgb20sx
 model rk2023 Powkiddy RK2023
 compatible rk2023 powkiddy,rk2023
+model rg-arc-d Anbernic RG ARC-D
+compatible rg-arc-d anbernic,rg-arc-d
+model rg-arc-s Anbernic RG ARC-S
+compatible rg-arc-s anbernic,rg-arc-s
+model rgb10max3 Powkiddy RGB10MAX3
+compatible rgb10max3 powkiddy,rgb10max3
+model rgb20-pro Powkiddy RGB20 Pro
+compatible rgb20-pro powkiddy,rgb20-pro
 model miniloong MINILOONG Pocket1
+model x55 Powkiddy x55
+compatible x55 powkiddy,x55

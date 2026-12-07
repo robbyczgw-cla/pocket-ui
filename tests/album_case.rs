@@ -169,7 +169,7 @@ fn the_case_opens_its_photos_are_reached_and_every_word_is_translated() {
                 assert_eq!(focus.len(), 1, "{name}: one photo has the focus");
                 let mut hints = case.hints();
                 hints.sort();
-                assert_eq!(hints, ["A", "B", "LEFT RIGHT", "X"], "{name}: the case's bar names its keys");
+                assert_eq!(hints, ["< >", "A", "B", "X"], "{name}: the case's bar names its keys");
                 assert!(case.problems.trim().is_empty(), "{name}: {}", case.problems);
                 assert!(album_words(&case.misses).is_empty(), "{name}: painted untranslated: {:?}", album_words(&case.misses));
                 // Left: the photo before it comes on top (the one on top always lies in the middle): the fan moves.
@@ -180,7 +180,7 @@ fn the_case_opens_its_photos_are_reached_and_every_word_is_translated() {
                 let close = shot(root, stub_ref, "box:gba:Golden Sun:da", lang, size);
                 let mut h = close.hints();
                 h.sort();
-                assert_eq!(h, ["B", "LEFT RIGHT", "X"], "{name}: up close");
+                assert_eq!(h, ["< >", "B", "X"], "{name}: up close");
                 assert!(album_words(&close.misses).is_empty(), "{name}: up close, untranslated: {:?}", album_words(&close.misses));
                 // B, B: back to the case, then the case shuts: the box's front again.
                 let shut = shot(root, stub_ref, "box:gba:Golden Sun:dabb", lang, size);

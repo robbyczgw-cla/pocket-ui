@@ -329,7 +329,7 @@ pub const GROUPS: &[Group] = &[
     },
     Group {
         name: "Speed, rumble, fan",
-        // What is in it, not "Settings you rarely need." (review 19.11. #2); without a fan `EXTRAS_DESC_NO_FAN` (`group_desc`).
+        // What is in it, not "Settings you rarely need."; without a fan `EXTRAS_DESC_NO_FAN` (`group_desc`).
         desc: EXTRAS_DESC_FAN,
         settings: &[
             Setting {
@@ -378,7 +378,7 @@ pub const GROUPS: &[Group] = &[
             Setting {
                 key: "performance",
                 name: "Performance",
-                desc: "Auto: the system decides how fast the CPU runs.\nBattery limits the CPU to half speed: enough for Game Boy and NES.\nMax keeps the CPU at full speed for demanding games.\nWhat games use unless you save one here: Quick settings, or Settings › Playing › Performance & fan.",
+                desc: "Auto: the system decides how fast the CPU runs.\nBattery limits the CPU to half speed: enough for Game Boy and NES.\nMax keeps the CPU at full speed for demanding games.\nWhat games use unless you save one here: Quick settings, or Settings › System › Advanced › Performance & fan.",
                 // "auto" was "balanced" until 2026-10-23: `GameSettings::load` reads the old value as "auto".
                 choices: &[c("battery", "Battery"), c("auto", "Auto"), c("performance", "Max")],
                 default: 1,
@@ -387,7 +387,7 @@ pub const GROUPS: &[Group] = &[
             Setting {
                 key: "fan",
                 name: "Fan",
-                desc: "Auto keeps the system's cooling profile.\nVery quiet: fan only when it gets warm. Quiet starts it later, Cool earlier.\nThe system's setting comes back when you quit.\nWhat games use unless you save one here: Quick settings, or Settings › Playing › Performance & fan.",
+                desc: "Auto keeps the system's cooling profile.\nVery quiet: fan only when it gets warm. Quiet starts it later, Cool earlier.\nThe system's setting comes back when you quit.\nWhat games use unless you save one here: Quick settings, or Settings › System › Advanced › Performance & fan.",
                 choices: &[c("veryquiet", "Very quiet"), c("quiet", "Quiet"), c("auto", "Auto"), c("cool", "Cool")],
                 // Quiet, as Games: fan starts (`perf_fan::games_fan_default`).
                 default: 1,
@@ -456,6 +456,89 @@ pub fn value_descs(key: &str) -> &'static [(&'static str, &'static str)] {
         _ => &[],
     }
 }
+
+/// The Picture page's explanation of a row beside the preview (the pause menu's, Android's player's): only what the
+/// value chosen does, so the preview keeps its room (photos of 04.12.2026: four lines explaining every value of
+/// Screen scaling at once). A row whose `desc` gives each value a line shows that line; the long ones of Resolution,
+/// Mode 7 and Widescreen have short lines per value. Pages without a preview (This game's settings) keep `desc`.
+/// `gba_colours`: the GBA's LCD colours are on (the Look's line says so).
+pub fn picture_help(key: &str, value: &str, gba_colours: bool, android: bool) -> &'static str {
+    let Some(s) = setting(key) else { return "" };
+    let line = |i: usize| desc_lines(s.desc, i, i + 1);
+    match key {
+        LOOK => look::Look::from_value(value).map_or(s.desc, |l| look::explain(l, gba_colours)),
+        "sharpness" | "effect" => value_descs(key).iter().find(|(v, _)| *v == value).map_or(s.desc, |(_, d)| *d),
+        // One line per value, in the choices' order.
+        "scaling" => line(s.choices.iter().position(|c| c.value == value).unwrap_or(0)),
+        "frame" => match value {
+            "none" => FRAME_NONE,
+            "auto" => line(0),
+            "ambient" | "glow" => line(1),
+            _ => line(2),
+        },
+        "orientation" => line(if value == "normal" { 0 } else { 1 }),
+        // On: "Matches the real Game Boy Advance screen: / softer, darker colours as games were designed.", on Linux also
+        // "Skipped if core colour correction is already on." (pocket-core's check; Android's player has none).
+        "lcd_colour" if value == "on" => desc_lines(s.desc, 0, if android { 2 } else { 3 }),
+        "lcd_colour" => LCD_COLOURS_OFF,
+        k if k == crate::render_scale::KEY => if value == "1" { RESOLUTION_ORIGINAL } else { RESOLUTION_HIGHER },
+        k if k == crate::mode7_hd::KEY => match (value, android) {
+            ("original", false) => MODE7_ORIGINAL,
+            ("original", true) => MODE7_ORIGINAL_ANDROID,
+            ("hd", false) => MODE7_HD,
+            ("hd", true) => MODE7_HD_ANDROID,
+            _ => MODE7_WIDE,
+        },
+        k if k == crate::dc_widescreen::KEY => match value {
+            "patch" => WIDESCREEN_PATCH,
+            "hack" => WIDESCREEN_HACK,
+            _ => WIDESCREEN_OFF,
+        },
+        // A frame's colours: what the row is.
+        _ => line(0),
+    }
+}
+
+/// Every line `picture_help` can give, on Linux and Android, for every console: the room the Picture page keeps for its
+/// explanation is the longest of them, so it is the same on every console.
+pub fn picture_help_all() -> Vec<&'static str> {
+    let mut out: Vec<&'static str> = Vec::new();
+    let Some(g) = GROUPS.iter().find(|g| g.name == "Picture") else { return out };
+    for s in g.settings {
+        for c in s.choices {
+            for (gba, android) in [(false, false), (true, false), (false, true), (true, true)] {
+                let d = picture_help(s.key, c.value, gba, android);
+                if !out.contains(&d) {
+                    out.push(d);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Lines `from..to` of a `desc` of several lines (the whole of the last line where `to` passes it; the last line where
+/// `from` does).
+fn desc_lines(desc: &'static str, from: usize, to: usize) -> &'static str {
+    let starts: Vec<usize> = std::iter::once(0).chain(desc.match_indices('\n').map(|(i, _)| i + 1)).collect();
+    let from = from.min(starts.len() - 1);
+    let a = starts[from];
+    let b = starts.get(to.max(from + 1)).map_or(desc.len(), |&i| i - 1);
+    &desc[a..b]
+}
+
+pub const RESOLUTION_ORIGINAL: &str = "The console's own resolution, as it drew its 3D. Takes effect the next time the game starts.";
+pub const RESOLUTION_HIGHER: &str = "Sharper 3D that works the GPU harder. Takes effect the next time the game starts.";
+pub const MODE7_ORIGINAL: &str = "Turning floors as the console drew them, played with Snes9x. Takes effect the next time the game starts.";
+pub const MODE7_ORIGINAL_ANDROID: &str = "Turning floors as the console drew them. Takes effect the next time the game starts.";
+pub const MODE7_HD: &str = "Sharper turning floors, played with bsnes-hd. Takes effect the next time the game starts.";
+pub const MODE7_HD_ANDROID: &str = "Sharper turning floors. Takes effect the next time the game starts.";
+pub const MODE7_WIDE: &str = "Sharper floors that also fill a wide screen's sides. Takes effect the next time the game starts.";
+pub const WIDESCREEN_OFF: &str = "The game's own 4:3 picture. Takes effect the next time the game starts.";
+pub const FRAME_NONE: &str = "No frame: black around the game.";
+pub const LCD_COLOURS_OFF: &str = "The game's colours as it sends them, brighter than the real screen.";
+pub const WIDESCREEN_PATCH: &str = "16:9 with a fix made for this game, if it has one. Takes effect the next time the game starts.";
+pub const WIDESCREEN_HACK: &str = "16:9 for every 3D game, but the sides can show gaps. Takes effect the next time the game starts.";
 
 /// Explanations a row shows besides `value_descs` and its `desc`: the Look's (`look::explain`).
 pub fn extra_descs(key: &str) -> Vec<&'static str> {

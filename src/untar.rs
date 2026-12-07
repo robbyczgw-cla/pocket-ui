@@ -1,4 +1,4 @@
-//! Unpacking store packages and app releases, which runs as root (B4 in the internal review).
+//! Unpacking store packages and app releases, which runs as root.
 //!
 //! - Every header is read here before tar sees the archive: only regular files and folders with
 //!   relative paths and no `..` pass. Symlinks, hardlinks, devices, FIFOs, sparse and unknown

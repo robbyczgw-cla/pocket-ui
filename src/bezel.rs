@@ -463,7 +463,7 @@ pub fn find_pack_frame(frames_dir: &Path, system: &str) -> Option<(PathBuf, Rect
 
 /// A PNG as premultiplied RGBA (grey, RGB, palette and 16-bit are converted).
 pub fn load_png_rgba(path: &Path) -> Option<(u32, u32, Vec<u8>)> {
-    // Bounded like every PNG (`image::png_reader`, review N2).
+    // Bounded like every PNG (`image::png_reader`).
     let mut reader = crate::image::png_reader(std::io::BufReader::new(std::fs::File::open(path).ok()?))?;
     let mut buf = vec![0; reader.output_buffer_size()];
     let info = reader.next_frame(&mut buf).ok()?;
@@ -1278,7 +1278,7 @@ mod tests {
         }
     }
 
-    /// Alex's RG Rotate (01.12.2026): a GBA at exactly 3x spans the 720x720 screen's whole width (the CubeXX's too), so a
+    /// An RG Rotate (01.12.2026): a GBA at exactly 3x spans the 720x720 screen's whole width (the CubeXX's too), so a
     /// handheld frame has room only above and below it, and its dark glass showed there as a strip of leftover border ("lassen
     /// oben unten bissl was übrig"). The DS's stacked screens at the full height had the same strips beside them. The body
     /// now meets the picture (a TV's tube keeps only its thin edge): just outside it the frame is about as bright as further

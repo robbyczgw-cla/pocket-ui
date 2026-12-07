@@ -17,7 +17,7 @@ what pressing A does.
 | **Earlier states** | Automatic snapshots kept by [Earlier](pause-menu-saves.md#earlier) (part of Save states; capped at 1 GB total and 100 MB per game, oldest dropped first) | nothing (cleaned up with Save states) |
 | **Saves** | In-game saves and virtual memory cards | nothing (never deleted here) |
 | **Older saves** | Automatic copies of older in-game saves (up to 64 MB total, 10 per game; oldest dropped first) | nothing (restore from a game's card → More → **Older saves**, [details below](#older-saves)) |
-| **Screenshots** | Screenshots taken with HOME + A | nothing (delete in [Settings → Screen & sound → Screenshots](playing.md#looking-at-your-screenshots) or from your PC) |
+| **Screenshots** | Screenshots taken with HOME + A | nothing (delete in [Settings → Games → Screenshots](playing.md#looking-at-your-screenshots) or from your PC) |
 | **Box art and pictures** | Downloaded box art, screenshots and title screens | clears the cache |
 | **Logs** | pocket-ui log files | clears logs from earlier boots |
 | **Backups** | Contents of the backup folder | clears older pocket-ui settings backups |
@@ -59,8 +59,9 @@ you can undo a restore at any time.
 
 ## When the SD card is nearly full
 
-Once free space dips below 1 GB, pocket-ui alerts you once on the shelf ("The SD card is nearly full: 812 MB left …") at
-boot or after quitting a game, and highlights the Free row in red. The warning stays quiet until you free up at least
+Once free space dips below 1 GB, pocket-ui alerts you once on the shelf ("The SD card is nearly full (812 MB left). Saves
+need room too …") at boot or after quitting a game, and highlights the Free row in red. **A** on that message
+opens this page, to see what takes up the space. The warning stays quiet until you free up at least
 1.5 GB again. Why 1 GB? Modern 3D save states are big: a single PS2 state runs 20 to 40 MB and GameCube/Wii states hit
 40 to 100 MB, and a session keeps both an exit state and a "Before load" state (up to 200 MB). Below 1 GB free, pocket-ui
 also pauses writing new [Earlier](pause-menu-saves.md#earlier) snapshots (which never exceed 1 GB total anyway). Think of
@@ -79,7 +80,10 @@ open Storage. It never modifies or repairs the card.
   (Settings → Games → Add games shows how), then check the card on a computer. Since it uses Linux ext4, a Linux PC is the easiest option without
   extra Windows/macOS drivers.
 - **Read-only** (red): after a serious error, the OS locked the card read-only so saves and states can't be written.
-  Reboot once; if it stays read-only, back up and check the card as above.
+  Reboot once; if it stays read-only, back up and check the card as above. You don't have to open Storage to find
+  out: at the start and after a game, the shelf says so once ("The SD card can't save new progress right now …"), and **A** on that
+  message opens the [web companion](web-companion.md), whose Saves tab downloads all your saves to a computer (a
+  backup on the card itself can't be written any more).
 - **Can't tell:** the OS couldn't read those counters (common on a PC or virtual device). This means "unknown", not
   "healthy".
 - Shows "…" briefly while checking.

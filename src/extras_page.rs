@@ -7,7 +7,7 @@ pub const TITLE: &str = "Box art & downloads";
 
 pub fn hints(action: Option<&str>) -> Vec<(&str, &str)> {
     let mut hints = Vec::new();
-    if action == Some("Change") { hints.push(("Left/Right", "Change")); }
+    if action == Some("Change") { hints.push(("< >", "Change")); }
     if let Some(action) = action { hints.push(("A", action)); }
     hints.push(("B", "Back"));
     hints

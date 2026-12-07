@@ -181,7 +181,7 @@ fi
 # Android compile checks, and the shell suites when a script or a path they read changed. The timing tier, the full Brick
 # tier, the German/Spanish matrix and the other slow suites run when the change touches them, every night on
 # main (tools/nightly-gate.sh) and before a release (scripts/release-check.sh): GATE_FULL=1 runs all of it.
-tier=full heavy= skip= nightly_tests= parts_ran=0 brick_full=1 brick_text=1 i18n_matrix=1 android=1 android_skip= text_lane=0 why_text= text_suites= text_tests=
+tier=full heavy= skip= nightly_tests= parts_ran=0 brick_full=1 brick_text=1 i18n_matrix=1 android=1 android_skip= text_lane=0 why_text= text_suites= text_tests= nav_android=0 why_nav= nav_test=
 if [ "$docs_only" -eq 0 ] && [ "$comments_only" -eq 0 ] && [ -n "$changed" ] && [ -z "${GATE_FULL:-}" ] && [ -f scripts/gate-parts.py ]; then
     # The English text of the translation lines the change touched: scripts/gate-parts.py sends a translation-only change to
     # the Android page tests only when one of those texts is drawn from a source Android uses. A remote gate gets the file
@@ -235,7 +235,7 @@ if [ "$docs_only" -eq 0 ]; then
     grep -E '^(compile-first:|check-platforms:)' "$compile_log"
 fi
 compile_check_done=$(date +%s)
-# Cheap checks first (13.11.): the list scripts/preflight.sh gives every agent before queueing - translation audit and the
+# Cheap checks first (13.11.): the list scripts/preflight.sh runs before queueing - translation audit and the
 # doc_checks/document_check/manual/i18n unit tests - runs right after the compile stage, so the cheap reds that cost most trains
 # show up here (minutes) and not after the full build and the suites. Same script, same list.
 if [ "$docs_only" -eq 0 ] && [ -f scripts/preflight.sh ]; then
@@ -555,6 +555,22 @@ if [ "$trc" -eq 0 ] && [ "$docs_only" -eq 0 ] && [ "$text_lane" -eq 1 ]; then
         text_lane_s=$(( $(date +%s) - text_started ))
         echo "gate: text lane ($why_text): release text checks $text_lane_s s$([ "$trc" -eq 0 ] || echo ", RED")"
     fi
+fi
+# The navigation explorer in Android's handheld view (05.12.2026, gate-parts.py NAV_ANDROID): a change to the hint bar, the
+# game card, its sheets or the notices over it runs that one release-check case here, not first in the nightly release extras.
+if [ "$trc" -eq 0 ] && [ "$docs_only" -eq 0 ] && [ "${nav_android:-0}" -eq 1 ] && [ -n "$nav_test" ]; then
+    nav_started=$(date +%s)
+    # The name must still exist (an --exact filter that matches nothing passes); --list runs nothing.
+    # shellcheck disable=SC2086  # pflag is words
+    nav_list=$(nice -n "$nice_increment" cargo test $pflag --test nav_explorer -q -- --ignored --list --exact "$nav_test" 2>&1) \
+        || { trc=1; printf '%s\n' "$nav_list" >>"$T"; }
+    if [ "$trc" -eq 0 ] && ! printf '%s\n' "$nav_list" | grep -q "^$nav_test: test\$"; then
+        echo "GATE: Android navigation: no test named $nav_test (scripts/gate-parts.py NAV_ANDROID_TEST)"
+        trc=1
+    fi
+    # shellcheck disable=SC2086
+    [ "$trc" -ne 0 ] || nice -n "$nice_increment" cargo test $pflag --test nav_explorer -q -- --ignored --exact "$nav_test" >>"$T" 2>&1 || trc=1
+    echo "gate: Android navigation ($why_nav): explorer case $(( $(date +%s) - nav_started )) s$([ "$trc" -eq 0 ] || echo ", RED")"
 fi
 brick_done=$(date +%s)
 # No timing assertion runs while a lane or its compiler may still be active.

@@ -32,7 +32,8 @@
 #               stay as they are and no POCKETUI_DATA is set anywhere
 # Afterwards scripts/verify-device.sh. It never suspends, reboots or presses a button on the device; against pocket-ui's
 # idle timer (not told about the game) a harmless "b" goes into its command FIFO every 20 s.
-# Needs on the device: python3, wpctl, and /storage/.config/pocket-ui/no-autosuspend (the device must not deep-sleep).
+# Needs on the device: python3, wpctl, and /storage/.config/pocket-ui/no-autosuspend (the device must not deep-sleep;
+# the bench touches it, since a marker counts for 24 h after its last touch).
 # Exit: 0 measured, 2 usage/setup, 3 the device is not in its normal state afterwards or a game did not run, 4 aborted.
 set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -287,6 +288,8 @@ command -v python3 >/dev/null || fail "python3 is missing" 2
 [ -n "$(pidof "$PNAME" dolphin-emu-nogui armsx2-qt azahar retroarch pocket-core cemu rpcs3-sa)" ] && fail "a game is running already" 2
 cap=$(rd "$BATD/capacity"); bst=$(rd "$BATD/status"); BAT0=$cap
 [ -n "$cap" ] && [ "$cap" -le "$BAT_MIN" ] && [ "$bst" != Charging ] && fail "battery at $cap % (guard $BAT_MIN %)" 2
+# The marker counts for 24 h after its last touch (docs/SLEEP.md): the run starts that day now, once the checks passed.
+touch "$NOSLEEP" || fail "could not touch $NOSLEEP: the device could deep-sleep during the run" 2
 if [ -f "$BAK/stamp" ]; then
   say "an earlier run left its backup in $BAK: putting it back first"
   restore_saves || fail "could not restore the earlier backup" 2

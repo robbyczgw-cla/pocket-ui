@@ -40,7 +40,7 @@ fn the_cozy_page_fits_every_screen_language_and_text_size() {
             for large in [false, true] {
                 // Each level selected: the page opens on Cozy, Up is Plain, Down Everything. A mix of the player's own
                 // (the lived-in shelf on, no level has it) adds "As now" and opens there; Up is Everything, Plain is three
-                // rows up (the owner, 02.12.2026).
+                // rows up.
                 for (keys, level) in [("", "Cozy"), ("u", "Plain"), ("d", "Everything"), ("", "As now"), ("u", "mix Everything"), ("uuu", "mix Plain")] {
                     let mix = level == "As now" || level.starts_with("mix");
                     i += 1;
@@ -132,7 +132,7 @@ fn probe_strings(probe: &std::path::Path) -> Vec<([i32; 4], String)> {
 }
 
 /// The selected row (its focus mark) holds the text painted in it: no string that starts in it reaches out of it (German
-/// names in Large stood 6 px above the Brick's 86-px rows of "How do you like to play?", review 20.11.).
+/// names in Large stood 6 px above the Brick's 86-px rows of "How do you like to play?").
 fn rows_hold_their_text(strings: &[([i32; 4], String)], name: &str, failed: &mut Vec<String>) {
     let Some((f, _)) = strings.iter().find(|(_, s)| s.starts_with("‹nav:focus›")) else {
         failed.push(format!("{name}: no selected row marked"));

@@ -25,7 +25,7 @@ pub const PAIRING_VALID: Duration = Duration::from_secs(5 * 60);
 pub const PAIRING_TRIES: u8 = 5;
 /// Paired browsers kept at most; pairing one more forgets the one unused longest.
 pub const MAX_BROWSERS: usize = 16;
-/// A paired browser is valid this long after its pairing, the same as its cookie (review F6); then it needs a new
+/// A paired browser is valid this long after its pairing, the same as its cookie; then it needs a new
 /// code.
 pub const SESSION_LIFETIME: Duration = Duration::from_secs(365 * 24 * 3600);
 /// `last_seen` is written to the card at most this often.
@@ -170,9 +170,11 @@ impl Sessions {
             }
         }
         self.browsers.push(Browser { id, hash: token_hash(&token), name: name.chars().take(60).collect(), paired: now, last_seen: now });
+        // A card that turned read-only (`card_health::READ_ONLY_NOTICE` sends the player here to copy the saves off):
+        // the pairing holds until pocket-ui starts again, instead of none. The code was shown on the
+        // Pocket's screen as always; only the memory of it is shorter.
         if !self.save() {
-            self.browsers.pop();
-            return Err(std::io::Error::other("the SD card refused the write"));
+            eprintln!("web: the paired browser couldn't be saved on the card; it is paired until pocket-ui starts again");
         }
         Ok(token)
     }

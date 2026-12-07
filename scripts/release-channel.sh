@@ -186,9 +186,9 @@ check_binary() {
 }
 
 # The key first, before hashing gigabytes: a signature made with it must verify against src/store.rs's PUBLIC_KEY.
-# The scratch folders ($P, $S, $X below) go on every way out, also when a check ends the script with `die`.
+# The scratch folders ($P, $S, $X, $H below) go on every way out, also when a check ends the script with `die`.
 P=$(mktemp -d)
-trap 'rm -rf "${P:-}" "${S:-}" "${X:-}"' EXIT
+trap 'rm -rf "${P:-}" "${S:-}" "${X:-}" "${H:-}"' EXIT
 printf 'pocket-ui release key check\n' >"$P/probe"
 "$TOOL" sign "$KEY" "$P/probe" >/dev/null || { rm -rf "$P"; die "can't sign with $KEY"; }
 if [ $FOREIGN = 0 ] && ! "$TOOL" verify "$P/probe" >/dev/null 2>&1; then
@@ -237,10 +237,6 @@ else
     sh "$ROOT/scripts/armgba-files.sh" "$ARMGBA_DIR" "$S/cores"
     case " $FILES " in *" cores "*) ;; *) FILES="$FILES cores";; esac
   fi
-  if [ -n "$HAKUX_DIR" ]; then
-    sh "$ROOT/scripts/hakux-files.sh" "$HAKUX_DIR" "$S/hakux"
-    FILES="$FILES hakux"
-  fi
   EPOCH=${SOURCE_DATE_EPOCH:-$(git -C "$ROOT" log -1 --format=%ct 2>/dev/null || echo 315532800)}
   # The same bytes for the same files: fixed order, owner and time (GNU tar; another tar packs without them).
   if tar --version 2>/dev/null | grep -q GNU; then
@@ -253,6 +249,7 @@ fi
 X=$(mktemp -d)
 tar -xzf "$GH/$APP" -C "$X" || die "$APP can't be unpacked"
 for b in pocket-ui pocket-core; do [ -f "$X/$b" ] || die "$APP has no $b"; check_binary "$X/$b"; done
+[ ! -e "$X/hakux" ] || die "$APP must not carry hakux/ (hakuX ships as its own companion archive)"
 # A player that paints Chinese from files needs them in the archive (else Chinese is not offered, and Japanese names lose their letters).
 if grep -aqF NotoSansSC-Regular-CJK.otf "$X/pocket-ui"; then
   sh "$ROOT/scripts/shipped-fonts.sh" --check "$X" || die "$APP lacks the font files (scripts/shipped-fonts.sh)"
@@ -260,30 +257,26 @@ fi
 if [ -n "$GBA_CORE_DIR" ]; then
   sh "$ROOT/scripts/gba-core-files.sh" "$GBA_CORE_DIR" "$X/.expected-cores"
   (cd "$X/.expected-cores" && find . -type f) | while IFS= read -r f; do
-    cmp -s "$X/.expected-cores/$f" "$X/cores/$f" || die "the app archive lacks the verified ARM64 gpSP, licence or source: $f"
+    cmp -s "$X/.expected-cores/$f" "$X/cores/$f" || die "the app archive lacks the verified ARM64 gpSP, licence or source offer: $f"
   done
 fi
 if [ -n "$DS_CORE_DIR" ]; then
   python3 -I "$ROOT/scripts/dsperate-files.py" "$DS_CORE_DIR" "$X/.expected-ds"
   (cd "$X/.expected-ds" && find . -type f) | while IFS= read -r f; do
-    cmp -s "$X/.expected-ds/$f" "$X/cores/$f" || die "the app archive lacks the verified DSperate, licence or source: $f"
+    cmp -s "$X/.expected-ds/$f" "$X/cores/$f" || die "the app archive lacks the verified DSperate, licence or source offer: $f"
   done
 fi
 if [ -n "$BSNES_HD_DIR" ]; then
   sh "$ROOT/scripts/bsnes-hd-files.sh" "$BSNES_HD_DIR" "$X/.expected-bsnes"
   (cd "$X/.expected-bsnes" && find . -type f) | while IFS= read -r f; do
-    cmp -s "$X/.expected-bsnes/$f" "$X/cores/$f" || die "the app archive lacks the verified bsnes-hd, licence or source: $f"
+    cmp -s "$X/.expected-bsnes/$f" "$X/cores/$f" || die "the app archive lacks the verified bsnes-hd, licence or source offer: $f"
   done
 fi
 if [ -n "$ARMGBA_DIR" ]; then
   sh "$ROOT/scripts/armgba-files.sh" "$ARMGBA_DIR" "$X/.expected-armgba"
   (cd "$X/.expected-armgba" && find . -type f) | while IFS= read -r f; do
-    cmp -s "$X/.expected-armgba/$f" "$X/cores/$f" || die "the app archive lacks the verified armGBA, licence or source: $f"
+    cmp -s "$X/.expected-armgba/$f" "$X/cores/$f" || die "the app archive lacks the verified armGBA, licence or source offer: $f"
   done
-fi
-if [ -n "$HAKUX_DIR" ]; then
-  sh "$ROOT/scripts/hakux-files.sh" "$HAKUX_DIR" "$X/.expected-hakux"
-  diff -qr "$X/.expected-hakux" "$X/hakux" || die "the app archive lacks the verified hakuX bundle"
 fi
 # Old binaries can still be packaged for rollback. A player with the DSperate
 # route must carry its verified core, even when a ready archive was supplied.
@@ -298,8 +291,48 @@ fi
 if LC_ALL=C grep -a -q 'cores/armgba_libretro.so' "$X/pocket-ui"; then
   sh "$ROOT/scripts/armgba-files.sh" --check "$X/cores" || die "armGBA bundle missing or stale; build scripts/build-armgba.sh and pass --armgba"
 fi
+# A ROCKNIX player with Xbox support must also publish the companion hakuX archive (only Xbox-capable devices download it).
+if [ "$CHANNEL" != brick ] && LC_ALL=C grep -a -q 'hakux_libretro.so' "$X/pocket-ui"; then
+  [ -n "$HAKUX_DIR" ] || die "hakuX bundle required for ROCKNIX channel: pass --hakux DIR"
+fi
 rm -rf "$X"
 asset "$GH/$APP"
+
+# Companion hakuX archive (Xbox-capable handhelds download it alongside the app update; weak handhelds skip it).
+HAKUX_TAR=
+HAKUX_VER=
+if [ -n "$HAKUX_DIR" ]; then
+  HAKUX_VER=$(sed -n 's/^display_version *= *"\([^ "]*\).*"/\1/p' "$ROOT/deploy/hakux/hakux_libretro.info" | head -1)
+  case $HAKUX_VER in '' | *[!A-Za-z0-9.+-]*) die "unusable display_version in deploy/hakux/hakux_libretro.info: '$HAKUX_VER'" ;; esac
+  HAKUX_TAR=pocket-ui-hakux-$HAKUX_VER-aarch64.tar.gz
+  H=$(mktemp -d)
+  sh "$ROOT/scripts/hakux-files.sh" "$HAKUX_DIR" "$H/hakux"
+  EPOCH=${SOURCE_DATE_EPOCH:-$(git -C "$ROOT" log -1 --format=%ct 2>/dev/null || echo 315532800)}
+  if tar --version 2>/dev/null | grep -q GNU; then
+    tar --sort=name --owner=0 --group=0 --numeric-owner --mtime="@$EPOCH" -cf - -C "$H" hakux | gzip -n9 >"$GH/$HAKUX_TAR"
+  else
+    COPYFILE_DISABLE=1 tar -cf - -C "$H" hakux | gzip -n9 >"$GH/$HAKUX_TAR"
+  fi
+  mkdir -p "$H/check"
+  tar -xzf "$GH/$HAKUX_TAR" -C "$H/check" || die "$HAKUX_TAR can't be unpacked"
+  diff -qr "$H/hakux" "$H/check/hakux" || die "the hakuX archive lacks the verified hakuX bundle"
+  rm -rf "$H"
+  asset "$GH/$HAKUX_TAR"
+fi
+
+# Corresponding GPL source archive for all bundled cores in this release (published as a GitHub release asset;
+# each device package carries SOURCE-OFFER.txt instead of repeating these archives).
+if [ -n "$GBA_CORE_DIR$DS_CORE_DIR$BSNES_HD_DIR$ARMGBA_DIR" ]; then
+  CORE_SRC_TAR=pocket-ui-$VERSION-core-sources.tar
+  set -- --version "$VERSION" --out "$GH/$CORE_SRC_TAR"
+  [ -z "$GBA_CORE_DIR" ] || set -- "$@" --gba-core "$GBA_CORE_DIR"
+  [ -z "$DS_CORE_DIR" ] || set -- "$@" --ds-core "$DS_CORE_DIR"
+  [ -z "$BSNES_HD_DIR" ] || set -- "$@" --bsnes-hd "$BSNES_HD_DIR"
+  [ -z "$ARMGBA_DIR" ] || set -- "$@" --armgba "$ARMGBA_DIR"
+  sh "$ROOT/scripts/core-sources-archive.sh" "$@"
+  sh "$ROOT/scripts/core-sources-archive.sh" --check "$GH/$CORE_SRC_TAR"
+  asset "$GH/$CORE_SRC_TAR"
+fi
 
 # 2. The channel list: carried over from the live one, then each file of this release, signed after each step.
 INDEX=$CH/update.json
@@ -330,6 +363,9 @@ if [ "$DIRECT_APP" = 1 ]; then
     "$TOOL" prefer "$KEY" "$INDEX" app "$BASE_URL/$APP" >/dev/null
     printf '  %-12s %-10s %s (legacy primary; new clients prefer GitHub)\n' app "$VERSION" "$SITE/updates/$CHANNEL/$APP"
   fi
+fi
+if [ -n "$HAKUX_TAR" ]; then
+  add hakux "$HAKUX_VER" "$GH/$HAKUX_TAR"
 fi
 if [ -n "$OS_TAR" ]; then
   [ -f "$OS_TAR" ] || die "no system tar $OS_TAR"

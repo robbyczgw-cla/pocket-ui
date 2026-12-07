@@ -4,8 +4,8 @@
 //!
 //! Not paired: the server's address (typed once with the gamepad keyboard), **Pair with QR code** (RomM's device flow: the
 //! code and its QR code on screen, approved on the phone) and **Pair with a code** (RomM 4.8 and newer: the 8 digits of a
-//! Client API Token's pairing). Paired: the address, **Refresh the games** and **Unpair** (asks once more; downloaded games
-//! stay on the card).
+//! Client API Token's pairing). Paired: the address, **Refresh the games**, **Sync saves** (`romm_saves`: on, off, or
+//! "Pair again" for a pairing that may only read) and **Unpair** (asks once more; downloaded games stay on the card).
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -21,11 +21,24 @@ pub enum Row {
     PairQr,
     PairCode,
     Refresh,
+    /// RomM save sync: A switches it (a pairing that may only read pairs again by QR code).
+    SyncSaves,
     Unpair,
 }
 
 const UNPAIRED: [Row; 3] = [Row::Server, Row::PairQr, Row::PairCode];
-const PAIRED: [Row; 3] = [Row::Server, Row::Refresh, Row::Unpair];
+const PAIRED: [Row; 4] = [Row::Server, Row::Refresh, Row::SyncSaves, Row::Unpair];
+
+/// What the page shows of save sync (`romm_saves::Book`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Saves {
+    /// The switch (as `romm_saves::enabled` reads it, before the pairing's say).
+    pub on: bool,
+    /// Saves that changed here and wait to go up.
+    pub waiting: usize,
+    /// When a sync last reached RomM (0: never).
+    pub synced_at: u64,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Typing {
@@ -74,6 +87,8 @@ pub enum Action {
     StartPairing { server: String },
     ExchangeCode { server: String, code: String },
     Refresh,
+    /// The Sync saves switch, set to this.
+    SetSaves(bool),
     Unpair,
 }
 
@@ -102,12 +117,27 @@ pub struct RommPage {
     pub confirm_unpair: bool,
     /// Ends the pairing's questions when set; a new one for each pairing.
     pub cancel: Arc<AtomicBool>,
+    pub saves: Saves,
+    /// Paired a moment ago on this page: the status names save sync once.
+    pub just_paired: bool,
 }
 
 impl RommPage {
     pub fn new(account: Option<Account>, server: Option<String>, summary: Option<Summary>) -> RommPage {
         let server = server.or_else(|| account.as_ref().map(|a| a.server.clone()));
-        RommPage { sel: 0, view: View::List, account, server, summary, busy: None, error: None, confirm_unpair: false, cancel: Arc::new(AtomicBool::new(false)) }
+        RommPage {
+            sel: 0,
+            view: View::List,
+            account,
+            server,
+            summary,
+            busy: None,
+            error: None,
+            confirm_unpair: false,
+            cancel: Arc::new(AtomicBool::new(false)),
+            saves: Saves { on: true, ..Saves::default() },
+            just_paired: false,
+        }
     }
 
     pub fn rows(&self) -> &'static [Row] {
@@ -123,12 +153,18 @@ impl RommPage {
         self.account.is_some()
     }
 
+    /// The pairing lets this Pocket keep its saves on RomM.
+    pub fn may_sync_saves(&self) -> bool {
+        self.account.as_ref().is_some_and(|a| a.saves)
+    }
+
     pub fn label(&self, row: Row) -> &'static str {
         match row {
             Row::Server => "Server",
             Row::PairQr => "Pair with QR code",
             Row::PairCode => "Pair with a code",
             Row::Refresh => "Refresh the games",
+            Row::SyncSaves => "Sync saves",
             Row::Unpair if self.confirm_unpair => "Press A again to unpair",
             Row::Unpair => "Unpair",
         }
@@ -138,6 +174,8 @@ impl RommPage {
         match row {
             Row::Server => self.server.as_deref().map(crate::romm::shown_server).map(str::to_string).unwrap_or_else(|| "Not set".into()),
             Row::Refresh => self.summary.as_ref().map(|s| games_line(s.games)).unwrap_or_default(),
+            Row::SyncSaves if !self.may_sync_saves() => "Pair again".into(),
+            Row::SyncSaves => if self.saves.on { "On" } else { "Off" }.into(),
             _ => String::new(),
         }
     }
@@ -149,6 +187,9 @@ impl RommPage {
             Row::PairQr => "Shows a QR code to scan on your phone, sign in to RomM and approve this Pocket (RomM 5.0+).",
             Row::PairCode => "In RomM: your profile › Client API Tokens › Pair. Type the 8-digit code it shows.",
             Row::Refresh => "Read the list of games on the server again.",
+            Row::SyncSaves if !self.may_sync_saves() => "Pair again by QR code to sync saves (RomM 5.0 and newer).",
+            Row::SyncSaves if !self.saves.on => "Off: your saves stay on this Pocket.",
+            Row::SyncSaves => "Saves of RomM games sync with every Pocket paired with it.",
             Row::Unpair => "Unlinks this server. Games already downloaded stay on your SD card.",
         }
     }
@@ -230,6 +271,14 @@ impl RommPage {
                 self.busy = Some("Reading the list of games");
                 Action::Refresh
             }
+            Row::SyncSaves => match self.server.clone().filter(|_| !self.may_sync_saves()) {
+                // A pairing that may only read: pair again by QR code, which asks RomM for saves too.
+                Some(server) => self.start_pairing(server),
+                None => {
+                    self.saves.on = !self.saves.on;
+                    Action::SetSaves(self.saves.on)
+                }
+            },
             Row::Unpair => {
                 if !self.confirm_unpair {
                     self.confirm_unpair = true;
@@ -310,6 +359,9 @@ impl RommPage {
             }
             Event::Paired(Ok(account)) => {
                 self.view = View::List;
+                // A new pairing starts with saves syncing when RomM allowed it, and says so once.
+                self.just_paired = account.saves;
+                self.saves = Saves { on: true, ..Saves::default() };
                 self.server = Some(account.server.clone());
                 self.account = Some(account);
                 self.summary = None;
@@ -339,6 +391,86 @@ impl RommPage {
                 }
             }
         }
+    }
+}
+
+/// What the status says of save sync, under the list's lines: after a pairing that syncs saves, that it does and where
+/// to change it; then saves that wait, or when they last synced.
+pub fn saves_lines(page: &RommPage, now: u64) -> Vec<String> {
+    let mut out = Vec::new();
+    if !page.may_sync_saves() || !page.saves.on {
+        return out;
+    }
+    if page.just_paired {
+        out.push("Saves sync with RomM after you play. Switch it off above anytime.".into());
+    }
+    match page.saves.waiting {
+        0 if page.saves.synced_at > 0 => out.push(synced_line(page.saves.synced_at, now)),
+        0 => {}
+        1 => out.push("1 save will go to RomM with the next sync.".into()),
+        n => out.push(format!("{n} saves will go to RomM with the next sync.")),
+    }
+    out
+}
+
+/// When a game's save sync speaks ([`saves_line`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum When {
+    /// Before the game starts: the start's note.
+    Start,
+    /// After it: the shelf's line.
+    AfterGame,
+}
+
+/// [`saves_line`] at a game's start, in `lang`: pocket-core (and Android's player) paint the note as it comes, so it
+/// goes there translated.
+pub fn start_note_in(lang: crate::i18n::Lang, o: &crate::romm_saves::Outcome, game: &str, waits: bool, history: bool) -> Option<String> {
+    saves_line(o, game, When::Start, false, waits, history).map(|l| crate::i18n::tr_in(lang, &l))
+}
+
+/// The one line a game's save sync says, or None when there is nothing to tell. `first`: the first save that ever synced
+/// on this Pocket (said once, so the player knows saves sync now). `waits`: the save here changed and couldn't go up.
+/// `history`: where this Pocket keeps a save RomM's newer one replaced (the game card's Older saves, or a backup folder).
+pub fn saves_line(o: &crate::romm_saves::Outcome, game: &str, when: When, first: bool, waits: bool, history: bool) -> Option<String> {
+    use crate::romm_saves::Outcome as O;
+    // The game's and the other device's names keep their "Pocket" on the Brick, here and in pocket-core (`keep_name`).
+    let game = crate::i18n::keep_name(game);
+    let game = game.as_ref();
+    Some(match o {
+        O::Same => return None,
+        // The first sync is named once; two saves played apart always say where the other one is.
+        O::Sent | O::Fetched { .. } if first => format!("Your saves now sync with RomM · {game}"),
+        O::Fetched { from: Some(d) } => format!("Save from RomM · {game} ({})", crate::i18n::keep_name(d)),
+        O::Fetched { from: None } => format!("Save from RomM · {game}"),
+        O::Sent if when == When::AfterGame => format!("Save sent to RomM · {game}"),
+        O::Sent => return None,
+        O::KeptOurs if history => format!("{game}: kept yours, RomM's is in Older saves"),
+        O::KeptOurs => format!("{game}: kept yours, RomM's is in the backup folder"),
+        O::KeptTheirs { .. } if history => format!("{game}: took RomM's save, yours is in Older saves"),
+        O::KeptTheirs { .. } => format!("{game}: took RomM's save, yours is in the backup folder"),
+        O::KeptAside if history => format!("{game}: your Continue is newer, RomM's save is in Older saves"),
+        O::KeptAside => format!("{game}: your Continue is newer, RomM's save is in the backup folder"),
+        O::NotFetched(_) if when == When::Start => "Couldn't get RomM's newer save · playing this Pocket's save".into(),
+        O::NotFetched(_) => format!("Couldn't get RomM's newer save of {game} · it comes next time"),
+        O::Waiting(Failure::SignedOut) => Failure::SignedOut.words(),
+        O::Waiting(Failure::NoAccess) => "Can't sync saves · Pair again in Settings › System › Advanced › RomM".into(),
+        // Before a start RomM was asked (online): the player is told the save here plays, whether or not one waits.
+        O::Waiting(_) if when == When::Start => "Couldn't reach RomM · playing this Pocket's save".into(),
+        O::Waiting(_) if !waits => return None,
+        O::Waiting(_) => format!("Couldn't reach RomM · {game} goes up with the next sync"),
+        O::Failed(_) => format!("{game} couldn't sync · your save here stays as it is"),
+        O::Late => "RomM took too long · playing this Pocket's save".into(),
+    })
+}
+
+/// "Saves synced just now", "Saves synced 5 min ago", …
+pub fn synced_line(at: u64, now: u64) -> String {
+    let secs = now.saturating_sub(at);
+    match secs {
+        0..=89 => "Saves synced just now".into(),
+        90..=3599 => format!("Saves synced {} min ago", secs / 60),
+        3600..=172_799 => format!("Saves synced {} h ago", secs / 3600),
+        _ => format!("Saves synced {} days ago", secs / 86_400),
     }
 }
 
@@ -379,7 +511,7 @@ mod tests {
     }
 
     fn account() -> Account {
-        Account { server: "http://nas:8080".into(), user: "sam".into(), device_id: None }
+        Account { server: "http://nas:8080".into(), user: "sam".into(), device_id: None, saves: true }
     }
 
     #[test]
@@ -396,8 +528,10 @@ mod tests {
         assert!(matches!(&p.view, View::Pairing { code: Some(c) } if c.user_code == "M9JXERPY"));
         p.event(Event::Paired(Ok(account())));
         assert!(matches!(p.view, View::List));
-        assert_eq!(p.rows(), &[Row::Server, Row::Refresh, Row::Unpair]);
+        assert_eq!(p.rows(), &[Row::Server, Row::Refresh, Row::SyncSaves, Row::Unpair]);
         assert_eq!(p.busy, Some("Reading the list of games"));
+        assert_eq!(p.value(Row::SyncSaves), "On", "saves sync by default after a pairing that allows it");
+        assert_eq!(saves_lines(&p, 0), ["Saves sync with RomM after you play. Switch it off above anytime."], "and the page says so once");
         p.event(Event::Listed(Ok(Summary { games: 12, systems: 3, ..Summary::default() })));
         assert_eq!((p.busy, p.value(Row::Refresh)), (None, "12 games".to_string()));
     }
@@ -442,7 +576,7 @@ mod tests {
     fn unpair_asks_once_more() {
         let mut p = RommPage::new(Some(account()), None, Some(Summary { games: 2, systems: 1, ..Summary::default() }));
         assert_eq!(p.value(Row::Server), "nas:8080");
-        p.sel = 2;
+        p.sel = 3;
         assert_eq!(p.press(A, A, B), Action::Nothing);
         assert_eq!(p.label(Row::Unpair), "Press A again to unpair");
         p.press(Button::Up, A, B);
@@ -474,8 +608,75 @@ mod tests {
         assert_eq!(age_line(1000, 1000 + 3 * 3600), "Read 3 h ago");
         assert_eq!(age_line(1000, 1000 + 3 * 86_400), "Read 3 days ago");
         let p = RommPage::new(None, None, None);
-        for r in [Row::Server, Row::PairQr, Row::PairCode, Row::Refresh, Row::Unpair] {
+        for r in [Row::Server, Row::PairQr, Row::PairCode, Row::Refresh, Row::SyncSaves, Row::Unpair] {
             assert!(!p.describe(r).is_empty() && !p.label(r).is_empty());
         }
+        assert_eq!(synced_line(1000, 1030), "Saves synced just now");
+        assert_eq!(synced_line(1000, 1000 + 300), "Saves synced 5 min ago");
+    }
+
+    #[test]
+    fn sync_saves_switches_and_says_what_waits() {
+        let mut p = RommPage::new(Some(account()), None, None);
+        p.sel = 2;
+        assert_eq!(p.row(), Row::SyncSaves);
+        assert_eq!(p.value(Row::SyncSaves), "On");
+        assert!(saves_lines(&p, 0).is_empty(), "nothing synced yet, nothing waits: no line");
+        assert_eq!(p.press(A, A, B), Action::SetSaves(false));
+        assert_eq!(p.value(Row::SyncSaves), "Off");
+        assert_eq!(p.press(A, A, B), Action::SetSaves(true));
+        p.saves.waiting = 2;
+        assert_eq!(saves_lines(&p, 0), ["2 saves will go to RomM with the next sync."]);
+        p.saves = Saves { on: true, waiting: 0, synced_at: 1000 };
+        assert_eq!(saves_lines(&p, 1000 + 600), ["Saves synced 10 min ago"]);
+        p.saves.on = false;
+        assert!(saves_lines(&p, 0).is_empty(), "off: no word about saves");
+    }
+
+    #[test]
+    fn every_save_sync_says_one_short_line_or_nothing() {
+        use crate::romm_saves::Outcome as O;
+        let line = |o: O, when: When, first: bool, waits: bool| saves_line(&o, "Golden Sun", when, first, waits, true);
+        assert_eq!(line(O::Same, When::AfterGame, false, false), None, "nothing changed: quiet");
+        assert_eq!(line(O::Sent, When::AfterGame, true, false).unwrap(), "Your saves now sync with RomM · Golden Sun", "the first sync is named once");
+        assert_eq!(line(O::Sent, When::AfterGame, false, false).unwrap(), "Save sent to RomM · Golden Sun");
+        assert_eq!(line(O::Sent, When::Start, false, false), None, "a waiting save that went up at the start: no note over the game");
+        assert_eq!(line(O::Fetched { from: Some("RG35XX Plus".into()) }, When::Start, false, false).unwrap(), "Save from RomM · Golden Sun (RG35XX Plus)");
+        assert_eq!(line(O::KeptOurs, When::AfterGame, false, false).unwrap(), "Golden Sun: kept yours, RomM's is in Older saves");
+        assert!(line(O::KeptTheirs { from: None }, When::AfterGame, true, false).unwrap().contains("Older saves"), "a first sync that was two saves still says where the other is");
+        assert!(line(O::KeptTheirs { from: None }, When::Start, false, false).unwrap().contains("Older saves"));
+        assert!(saves_line(&O::KeptTheirs { from: None }, "G", When::Start, false, false, false).unwrap().contains("backup folder"));
+        // The start note goes to pocket-core as finished text: in the interface's language (Plus, 04.12.: it was English).
+        let de = start_note_in(crate::i18n::Lang::De, &O::KeptTheirs { from: None }, "Save Sync Test", false, true).unwrap();
+        assert_eq!(de, "Save Sync Test: Spielspeicher von RomM übernommen, deiner ist unter Ältere Spielspeicher");
+        assert_eq!(line(O::Waiting(Failure::Unreachable), When::AfterGame, false, false), None, "offline with nothing waiting: quiet");
+        assert!(line(O::Waiting(Failure::Unreachable), When::Start, false, false).is_some(), "before a start: always said (RomM may have a newer save)");
+        assert_eq!(line(O::Waiting(Failure::Unreachable), When::AfterGame, false, true).unwrap(), "Couldn't reach RomM · Golden Sun goes up with the next sync");
+        assert!(line(O::Waiting(Failure::SignedOut), When::AfterGame, false, false).unwrap().contains("Pair it again"), "never silent about a lost pairing");
+        assert!(line(O::Waiting(Failure::NoAccess), When::AfterGame, false, false).unwrap().starts_with("Can't sync saves"));
+        assert!(line(O::Failed("x".into()), When::AfterGame, false, false).unwrap().contains("stays as it is"));
+        assert!(line(O::Late, When::Start, false, false).is_some());
+        assert!(line(O::NotFetched(Failure::Broke), When::Start, false, false).unwrap().starts_with("Couldn't get RomM's newer save"), "a save that couldn't come is never silent");
+        assert_eq!(line(O::KeptAside, When::Start, false, false).unwrap(), "Golden Sun: your Continue is newer, RomM's save is in Older saves");
+    }
+
+    #[test]
+    fn a_pairing_that_may_only_read_pairs_again_for_saves() {
+        let read_only = Account { saves: false, ..account() };
+        let mut p = RommPage::new(Some(read_only), None, None);
+        p.sel = 2;
+        assert_eq!(p.value(Row::SyncSaves), "Pair again");
+        assert!(p.describe(Row::SyncSaves).contains("QR code"));
+        let mut off = RommPage::new(Some(account()), None, None);
+        off.saves.on = false;
+        assert_eq!(off.describe(Row::SyncSaves), "Off: your saves stay on this Pocket.");
+        assert!(saves_lines(&p, 0).is_empty());
+        assert_eq!(p.press(A, A, B), Action::StartPairing { server: "http://nas:8080".into() });
+        p.event(Event::Paired(Ok(account())));
+        assert_eq!(p.value(Row::SyncSaves), "On");
+        assert!(p.just_paired);
+        // A server that approved reading only: no promise of saves.
+        p.event(Event::Paired(Ok(Account { saves: false, ..account() })));
+        assert!(!p.just_paired && saves_lines(&p, 0).is_empty());
     }
 }

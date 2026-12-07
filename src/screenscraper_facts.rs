@@ -218,7 +218,7 @@ pub fn load(data_dir: &Path, system: &str, rom: &Path) -> Option<Facts> {
 /// Adds to the card what it lacks (module docs); `lang` the interface's language ("de"), `stem` the ROM's file name
 /// for the region of its year. True when the card changed.
 /// `ours`: the facts from pocket-ui's own offline game list (English, `OpenCard::source_facts`): its Genre gives way to
-/// ScreenScraper's in the player's language (Wikidata's "Role-playing, turn-based" on a German card, lead 26.11.2026);
+/// ScreenScraper's in the player's language (Wikidata's "Role-playing, turn-based" on a German card);
 /// a genre from the player's gamelist stays.
 pub fn fill_card(data: &mut CardData, f: &Facts, lang: &str, stem: &str, ours: &[(&'static str, String)]) -> bool {
     let before = data.clone();
@@ -255,7 +255,7 @@ pub fn fill_card(data: &mut CardData, f: &Facts, lang: &str, stem: &str, ours: &
             fact = true;
         }
     }
-    // Its players' rating, named apart from the player's own "Rating" (review 26.11.2026); not where reviews are known.
+    // Its players' rating, named apart from the player's own "Rating"; not where reviews are known.
     if data.scores.is_none() && !data.facts.iter().any(|(l, _)| *l == "Community rating") {
         if let Some(n) = f.rating {
             data.facts.push(("Community rating", format!("{} of 20 on ScreenScraper", n)));

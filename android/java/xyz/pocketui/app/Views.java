@@ -40,7 +40,7 @@ final class Views {
     }
 
     /** The view in front: its task as it was when it is there (a paused game on top stays: starting a singleTask Activity
-     *  would clear it away, review of 12.11.2026, #5), else its Activity in a task of its own. */
+     *  would clear it away), else its Activity in a task of its own. */
     static void show(android.app.Activity from, String view) {
         String target = (view.equals(HANDHELD) ? HandheldActivity.class : PocketActivity.class).getName();
         android.app.ActivityManager am = (android.app.ActivityManager) from.getSystemService(Context.ACTIVITY_SERVICE);

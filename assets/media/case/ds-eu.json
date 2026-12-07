@@ -1,0 +1,24 @@
+{
+ "res": 2,
+ "front_label": [
+  5,
+  6,
+  147,
+  160
+ ],
+ "spine_label": [
+  5,
+  8,
+  22,
+  156
+ ],
+ "band": null,
+ "tint": false,
+ "source_front": "https://commons.wikimedia.org/wiki/File:Wii-optical-case.png",
+ "source_spine": "https://commons.wikimedia.org/wiki/File:Wii-optical-case.png",
+ "licence": "Public domain",
+ "author": "Evan Amos",
+ "pixellab": "image-to-pixelart v2, output at the final size; front: front-3.png (init_image_strength 250 + fixer), spine: spine-1.png (default init-image strength)",
+ "logos_removed": "none on the cover half (the moulded Wii lettering is on the disc half, which was not used); the booklet and its two clips lie under the label",
+ "note": "European DS: the clear white case with a white spine; the white Wii case (Evan Amos, public domain) fitted to the DS case's size, as the 3DS case"
+}

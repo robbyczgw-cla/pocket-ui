@@ -2,7 +2,7 @@
 //! Settings > Tools: ROCKNIX's tools (the emulators' own menus, RetroArch's menu, the gamepad test and calibration,
 //! the file manager, the terminal, …) and the Store's, started without EmulationStation.
 //!
-//! The list is found on a thread when the page opens (after Store tools left ROCKNIX's folder, `store::migrate_tools_in`).
+//! The list is found on a thread when the page opens.
 //! A ROCKNIX tool starts like PC streaming: its own process group, its windows fullscreen (`control::games_open_fullscreen`),
 //! an app without pause menu, and the page comes back when it ends. Holding HOME for a second stops it (`tool_home`), for
 //! tools that offer no way out with the pad. A Store tool runs on a thread without a window.
@@ -17,7 +17,7 @@ use pocket_ui::palette::*;
 use pocket_ui::quit::Escalation;
 use pocket_ui::text::Face;
 use pocket_ui::tools::{self, Risk, Tool};
-use pocket_ui::tools_page::{Action, Event, ToolsPage};
+use pocket_ui::tools_page::{Action, Event, ToolMessage, ToolsPage};
 use pocket_ui::touch::Area;
 
 use super::{App, Running, SettingsPage, UserEvent, CANCEL, CONFIRM, NU_BTN_PAD, NU_PAD, NU_SMALL};
@@ -36,9 +36,20 @@ pub(crate) struct ToolsUi {
     back_to: Option<SettingsPage>,
 }
 
+/// The bottom toggle row on Settings → System → Advanced → Tools.
+const SHOW_ALL_ROW: &str = "Show all system tools";
+const SHOW_ALL_OFF_LINE: &str = "Shows tools for your consoles and everyday fixes. Turn on for every ROCKNIX script, emulator menu and custom script.";
+const SHOW_ALL_ON_LINE: &str = "Showing every tool on the handheld, including extra emulator menus, system scripts and unknown scripts.";
+
 impl App {
+    fn tool_systems(&self) -> Vec<String> {
+        self.systems.iter().filter(|s| !s.games.is_empty()).map(|s| s.name.clone()).collect()
+    }
+
     pub(crate) fn open_tools(&mut self) -> Option<SettingsPage> {
-        let page = self.tools.page.take().unwrap_or_default();
+        let present = self.tool_systems();
+        let mut page = self.tools.page.take().unwrap_or_else(|| ToolsPage::with_systems(present.clone()));
+        page.present_systems = present;
         self.tools.page = Some(page);
         self.scan_tools();
         Some(SettingsPage::Tools)
@@ -48,7 +59,6 @@ impl App {
     fn scan_tools(&mut self) {
         let (proxy, data_dir) = (self.proxy.clone(), self.data_dir.clone());
         std::thread::spawn(move || {
-            pocket_ui::store::migrate_tools_in(&data_dir);
             let dirs: Vec<&Path> = tools::ROCKNIX_DIRS.iter().map(Path::new).collect();
             let found = tools::scan(&dirs, &data_dir);
             let _ = proxy.send_event(UserEvent::Tools(Event::Scanned(found)));
@@ -56,7 +66,7 @@ impl App {
     }
 
     pub(crate) fn tools_input(&mut self, b: Button) -> Option<SettingsPage> {
-        let back = Some(SettingsPage::List(super::settings_row(SETTINGS_NAME)));
+        let back = Some(super::settings_back(SETTINGS_NAME));
         let Some(page) = self.tools.page.as_mut() else { return back };
         match page.press(b, CONFIRM, CANCEL) {
             Action::Nothing => {}
@@ -71,12 +81,17 @@ impl App {
                 // Settings input sets the page from this: none while the tool runs (`settings_aside_for_app`).
                 return None;
             }
-            Action::RunQuiet(tool) => {
+            Action::RunQuiet { run_id, tool } => {
                 let proxy = self.proxy.clone();
                 std::thread::spawn(move || {
                     println!("tools: running {} ({})", tool.name, tool.script.display());
                     let result = tools::run_quiet(&tool.script);
-                    let _ = proxy.send_event(UserEvent::Tools(Event::Ran { name: tool.name, result }));
+                    let _ = proxy.send_event(UserEvent::Tools(Event::Ran {
+                        run_id,
+                        script: tool.script,
+                        name: tool.name,
+                        result,
+                    }));
                 });
             }
         }
@@ -90,8 +105,8 @@ impl App {
     }
 
     /// Where the page's selection stands: a change is what the menu sounds and haptics answer.
-    pub(crate) fn tools_row(&self) -> Option<(usize, Option<usize>, bool)> {
-        self.tools.page.as_ref().map(|p| (p.sel, p.confirm, p.busy.is_some()))
+    pub(crate) fn tools_row(&self) -> Option<(usize, Option<usize>, bool, bool)> {
+        self.tools.page.as_ref().map(|p| (p.sel, p.confirm, p.busy.is_some(), p.show_all))
     }
 
     /// A Store tool runs: the dots move.
@@ -116,7 +131,8 @@ impl App {
             SettingsPage::Tools => {
                 tools::after_tool();
                 if let (Some(w), Some(page)) = (why, self.tools.page.as_mut()) {
-                    page.message = Some((w, true));
+                    let script = page.selected().map(|t| t.script.clone());
+                    page.message = Some(ToolMessage { script, text: w, error: true });
                 }
             }
             SettingsPage::PcStreaming => {
@@ -173,7 +189,7 @@ impl App {
         }
     }
 
-    /// `--snapshot tools[:<row>][:confirm|:busy|:done|:empty|:loading]`: the page with the demo tools.
+    /// `--snapshot tools[:<row>][:all|:confirm|:busy|:done|:empty|:loading]`: the page with the demo tools.
     pub(crate) fn tools_snapshot(&mut self, state: &str) -> bool {
         let Some(rest) = state.strip_prefix("tools") else { return false };
         let mut parts = rest.trim_start_matches(':').split(':');
@@ -182,12 +198,15 @@ impl App {
             Ok(r) => (r, parts.next().unwrap_or("")),
             Err(_) => (0, first),
         };
-        let mut page = ToolsPage::new();
+        let mut page = ToolsPage::with_systems(self.tool_systems());
+        if matches!(mode, "all" | "confirm") {
+            page.show_all = true;
+        }
         if mode != "loading" {
             page.event(Event::Scanned(if mode == "empty" { Vec::new() } else { tools::demo() }));
         }
         page.sel = row.min(page.len().saturating_sub(1));
-        let find = |p: &ToolsPage, name: &str| p.tools.as_ref().and_then(|t| t.iter().position(|t| t.name == name)).unwrap_or(0);
+        let find = |p: &ToolsPage, name: &str| p.visible_tools().iter().position(|t| t.name == name).unwrap_or(0);
         match mode {
             "confirm" => {
                 page.sel = find(&page, "Cloud backup");
@@ -199,7 +218,14 @@ impl App {
             }
             "done" => {
                 page.sel = find(&page, "Storage report");
-                page.event(Event::Ran { name: "Storage report".into(), result: Ok("Free: 41.2 GB of 238 GB, 1,204 games".into()) });
+                if let Action::RunQuiet { run_id, tool } = page.press(Button::East, Button::East, Button::South) {
+                    page.event(Event::Ran {
+                        run_id,
+                        script: tool.script,
+                        name: tool.name,
+                        result: Ok("Free: 41.2 GB of 238 GB, 1,204 games".into()),
+                    });
+                }
             }
             _ => {}
         }
@@ -221,8 +247,7 @@ impl App {
         let (top, right) = (pocket_ui::kit::header_bottom(c.h) + 12, c.w - pad);
         let list_bottom = pocket_ui::kit::hint_bar_top(c.h) - 16 - DETAILS_H;
         let dots = ".".repeat(1 + (self.started.elapsed().as_millis() / 400 % 3) as usize);
-        let tools: &[Tool] = page.tools.as_deref().unwrap_or(&[]);
-        if tools.is_empty() {
+        if page.is_empty() {
             let (head, line) = if page.tools.is_none() {
                 (format!("Looking for tools{dots}"), String::new())
             } else {
@@ -237,33 +262,64 @@ impl App {
             self.nu_hints(c, &[("B", "Back"), ("X", "Look again")]);
             return;
         }
+        let shown: Vec<Tool> = page.visible_tools().into_iter().cloned().collect();
+        let total_rows = page.len();
         let visible = (((list_bottom - top) / row) as usize).max(3);
-        let first = super::window_start(page.sel, visible, tools.len());
-        if tools.len() > visible {
+        let first = super::window_start(page.sel, visible, total_rows);
+        if total_rows > visible {
             let track = visible as i32 * row;
-            pocket_ui::kit::scrollbar(c, top, track, first, visible, tools.len());
+            pocket_ui::kit::scrollbar(c, top, track, first, visible, total_rows);
         }
-        for (i, t) in tools.iter().enumerate().skip(first).take(visible) {
+        for i in first..(first + visible).min(total_rows) {
             let y = top + (i - first) as i32 * row;
             self.hits.row(Area::new(pad, y, right - pad, row), i);
             let base = y + row / 2 + pocket_ui::type_scale::mid(font);
-            let value = if page.busy == Some(i) { format!("Running{dots}") } else { t.group.label().to_string() };
-            let value_w = self.text.width(Face::Body, font, &value) + 40;
-            let name = self.text.fit(Face::Body, font, &t.name, right - pad - 2 * NU_BTN_PAD - value_w);
             let selected = i == page.sel;
             if selected {
                 pocket_ui::kit::selection(c, pad, y, right - pad, row);
             }
-            self.text.draw(c, Face::Body, font, pad + NU_BTN_PAD, base, if selected { pal().ink } else { pal().text }, &name);
-            let quiet = !selected && t.group != tools::Group::Store;
-            self.text.draw_right(c, Face::Body, font, right - NU_BTN_PAD, base, if selected { pal().ink } else if quiet { pal().dust } else { pal().text }, &value);
+            if let Some(t) = shown.get(i) {
+                let value = if page.is_busy_tool(t) { format!("Running{dots}") } else { t.group.label().to_string() };
+                let value_w = self.text.width(Face::Body, font, &value) + 40;
+                let name = self.text.fit(Face::Body, font, &t.name, right - pad - 2 * NU_BTN_PAD - value_w);
+                self.text.draw(c, Face::Body, font, pad + NU_BTN_PAD, base, if selected { pal().ink } else { pal().text }, &name);
+                let quiet = !selected && t.group != tools::Group::Store;
+                self.text.draw_right(c, Face::Body, font, right - NU_BTN_PAD, base, if selected { pal().ink } else if quiet { pal().dust } else { pal().text }, &value);
+            } else {
+                let v = pocket_ui::settings_values::on_off(page.show_all);
+                let value = if selected { format!("‹ {v} ›") } else { v.to_string() };
+                let value_w = self.text.width(Face::Body, font, &value) + 40;
+                let name = self.text.fit(Face::Body, font, SHOW_ALL_ROW, right - pad - 2 * NU_BTN_PAD - value_w);
+                self.text.draw(c, Face::Body, font, pad + NU_BTN_PAD, base, if selected { pal().ink } else { pal().text }, &name);
+                pocket_ui::kit::row_value(c, &mut self.text, font, right - NU_BTN_PAD, base, &value, selected);
+            }
         }
-        self.hits.list(page.sel, tools.len(), 0.0, row as f32);
+        self.hits.list(page.sel, total_rows, 0.0, row as f32);
         if let Some(t) = page.selected() {
             self.paint_tool_details(c, page, t, list_bottom + 14);
+        } else if page.is_toggle_selected() {
+            self.paint_toggle_details(c, page, list_bottom + 14);
         }
         let hints = [("B", "Back"), ("A", page.a_hint()), ("X", "Look again")];
         self.nu_hints(c, &hints);
+    }
+
+    fn paint_toggle_details(&mut self, c: &mut Canvas, page: &ToolsPage, y0: i32) {
+        let left = NU_PAD + NU_BTN_PAD;
+        let width = c.w - NU_PAD - NU_BTN_PAD - left;
+        c.rect(left, y0, width, 2, pal().spine);
+        let mut y = y0 + 58;
+        let head = self.text.fit(Face::Title, 44, SHOW_ALL_ROW, width);
+        self.text.draw(c, Face::Title, 44, left, y, pal().chalk, &head);
+        y += 50;
+        let body = if page.show_all { SHOW_ALL_ON_LINE } else { SHOW_ALL_OFF_LINE };
+        for line in self.text.wrap_prose(Face::Body, NU_SMALL, body, width).into_iter().take(4) {
+            if y > y0 + DETAILS_H - 20 {
+                return;
+            }
+            self.text.draw(c, Face::Body, NU_SMALL, left, y, pal().text, &line);
+            y += pocket_ui::type_scale::line(NU_SMALL, 12);
+        }
     }
 
     /// Below the list: what the tool is for and how to leave it, or its warning, or what a Store tool printed.
@@ -277,7 +333,7 @@ impl App {
         let head = self.text.fit(Face::Title, 44, &head, width);
         self.text.draw(c, Face::Title, 44, left, y, if confirming { pal().alert } else { pal().chalk }, &head);
         y += 50;
-        let lines: Vec<(String, u32)> = match (&page.message, &t.risk) {
+        let lines: Vec<(String, u32)> = match (page.message_for(t), &t.risk) {
             _ if confirming => {
                 let warn = match &t.risk {
                     Risk::Warn(w) => w.clone(),
@@ -285,7 +341,7 @@ impl App {
                 };
                 vec![(warn, pal().text), ("Press A again to start it. B keeps it closed.".into(), pal().dust)]
             }
-            (Some((msg, err)), _) if page.busy.is_none() => vec![(msg.clone(), if *err { pal().alert } else { pal().text })],
+            (Some((msg, err)), _) if page.busy.is_none() => vec![(msg.to_string(), if err { pal().alert } else { pal().text })],
             (_, risk) => {
                 let mut v = vec![(t.about.clone(), pal().text)];
                 if let Risk::Warn(_) = risk {

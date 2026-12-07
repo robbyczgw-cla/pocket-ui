@@ -1,4 +1,4 @@
-//! The start scene on a short screen and the case's way home, as a player sees them (ritual review 14.11.2026): on a
+//! The start scene on a short screen and the case's way home, as a player sees them: on a
 //! 1024x768 panel (the Brick, the Smart Pro) the console is as small beside the case as it is on the other screens, so it
 //! does not stand over the title and the case; and in the Shelf look the case that went into the console does not stay up
 //! in the air over the shelf as a bare spine, it goes back to its place in the row. Runs the real start (60 Hz series
@@ -145,4 +145,41 @@ fn the_case_that_went_into_the_console_goes_back_to_its_place_in_the_row_not_up_
         let lit = pic.lit_in((0.10, 0.30), (0.15, 0.40));
         assert!(lit < 40, "{size}: {lit} pixels of something hang over the shelf where the case's spine was left");
     }
+}
+
+#[test]
+fn shelf_toast_is_hidden_during_launch_scene() {
+    let tmp = tempfile::tempdir().unwrap();
+    let stub = wayland(tmp.path());
+    let lib = library(tmp.path());
+    let data = lib.join("data");
+    let settings = data.join("settings.json");
+    let mut json: serde_json::Value = std::fs::read_to_string(&settings).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_else(|| serde_json::json!({}));
+    json["theme"] = serde_json::json!("shelf");
+    json["onboarded"] = serde_json::json!(true);
+    json["motion"] = serde_json::json!("full");
+    json["animations"] = serde_json::json!("cozy");
+    std::fs::write(&settings, json.to_string()).unwrap();
+
+    let visible = tmp.path().join("visible.txt");
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_pocket-ui"));
+    if let Some(s) = &stub {
+        cmd.env("WAYLAND_DISPLAY", &s.1);
+    }
+    let out = cmd
+        .args(["--snapshot", "shelf:ps2:shelf:games:0:toasted", tmp.path().join("launch.png").to_str().unwrap()])
+        .env("POCKETUI_MOCK", "1").env("POCKETUI_MOCK_NOW", FIXTURE_NOW)
+        .env("POCKETUI_LANG", "en")
+        .env("POCKETUI_ROOM_TIME", "12:00")
+        .env("POCKETUI_SNAPSHOT_SIZE", "1024x768")
+        .env("POCKETUI_ES_SYSTEMS", lib.join("es_systems.cfg"))
+        .env("POCKETUI_DATA", &data)
+        .env("POCKETUI_SEALED", "0")
+        .env("POCKETUI_SNAPSHOT_LAUNCH_MS", "900")
+        .env("POCKETUI_VISIBLE_TEXT", &visible)
+        .output()
+        .expect("run pocket-ui");
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let shown = std::fs::read_to_string(&visible).unwrap_or_default();
+    assert!(!shown.contains("Open means your moment is waiting"), "shelf toast must not paint over a launch scene:\n{shown}");
 }

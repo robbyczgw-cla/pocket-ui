@@ -50,7 +50,7 @@ Back on Home, your last game stands at **Continue**. Press **A** to pick up wher
 
 ## Box art and ScreenScraper
 
-On Wi-Fi, front covers download automatically with no account. For real box spines, cartridge labels, descriptions and original manuals (plus **Real box backs** if you turn that row on), open Settings → Games → **Box art & downloads** and turn **ScreenScraper** on. It works free as a guest, or press **X** for a free ScreenScraper.fr account with a higher daily limit. Offline, drop PNG covers into `covers` inside each console folder (`roms/gba/covers/`).
+On Wi-Fi, front covers download automatically with no account. For real box spines, cartridge labels, descriptions and original manuals (plus **Real box backs** if you turn that row on), open Settings → Games → **Box art & downloads** and turn **ScreenScraper** on. It works free as a guest, or press **X** for a free ScreenScraper.fr account with a higher daily limit. Offline, drop PNG covers into `covers` inside each console folder (`roms/gba/covers/`; a `.media` folder works too).
 
 ## Updates
 

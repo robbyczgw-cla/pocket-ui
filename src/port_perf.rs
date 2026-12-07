@@ -896,7 +896,7 @@ mod tests {
     #[test]
     #[ignore = "timing tier: scripts/test-timing.sh (serial)"]
     fn timing_the_store_is_read_on_a_thread_and_nobody_waits_for_it() {
-        // Review 2026-10-24: the loader held the lock while it read, and `with` waited for it or read the
+        // The loader held the lock while it read, and `with` waited for it or read the
         // files itself. A slow card (half a second here): the UI's look is None at once, never a wait or a read.
         let d = dir("shared");
         std::fs::create_dir_all(d.join("game-settings/ports")).unwrap();
@@ -1017,7 +1017,7 @@ mod tests {
 
     #[test]
     fn a_launcher_that_execs_its_game_is_still_found() {
-        // Review 2026-10-24: `exec ./game` replaced `bash <launcher>` between two looks; nothing was ever
+        // `exec ./game` replaced `bash <launcher>` between two looks; nothing was ever
         // applied. The same process (pid, parent runemu.sh, start time) lives on as the game.
         let root = dir("exec");
         let runemu: &[&str] = &["/usr/bin/bash", "/usr/bin/runemu.sh", ROM, "-Pports"];

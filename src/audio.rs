@@ -14,8 +14,28 @@
 use std::collections::VecDeque;
 #[cfg(test)]
 use std::ffi::{c_int,c_long,c_ulong,c_void};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+
+static MONO: AtomicBool = AtomicBool::new(false);
+
+/// Settings › Screen & sound › Mono audio: mix left and right channels into one mono signal on both outputs.
+pub fn mono() -> bool {
+    MONO.load(Ordering::Relaxed)
+}
+
+pub fn set_mono(on: bool) {
+    MONO.store(on, Ordering::Relaxed);
+}
+
+/// Downmixes interleaved stereo `i16` frames in place to dual-mono (`(L + R) / 2` on both channels).
+pub fn downmix_mono(samples: &mut [i16]) {
+    for frame in samples.chunks_exact_mut(2) {
+        let avg = ((frame[0] as i32 + frame[1] as i32) / 2) as i16;
+        frame[0] = avg;
+        frame[1] = avg;
+    }
+}
 
 #[path = "audio_startup.rs"]
 mod startup;
@@ -1014,6 +1034,9 @@ impl Audio {
         // Converted before the queue is locked again: the writer thread must not wait for the filter.
         self.scratch.clear();
         self.resampler.process(samples, step, &mut self.scratch);
+        if mono() {
+            downmix_mono(&mut self.scratch);
+        }
         if startup { self.startup_remaining = self.startup_remaining.saturating_sub(self.scratch.len() / 2); }
         crate::mark!("audio-resample", "input={} output={} target={target} step={step:.10} nominal={ratio:.10} startup={startup}", samples.len() / 2, self.scratch.len() / 2);
         self.queue_health.input_frames.fetch_add(samples.len() as u64 / 2, Ordering::Relaxed);
@@ -2313,7 +2336,7 @@ mod tests {
         assert_eq!(audio.diagnostics()["writer_finished"], true);
     }
 
-    /// the writer thread kept its stream and ran on after `Audio` was dropped, waiting forever for the prefill
+    /// The writer thread kept its stream and ran on after `Audio` was dropped, waiting forever for the prefill
     /// or writing silence. It ends now, and the stream is closed, by the time the drop returns.
     #[test]
     #[ignore = "timing tier: scripts/test-timing.sh (serial)"]
@@ -2553,4 +2576,15 @@ fn android_large_core_keeps_sound_through_a_late_video_frame() {
         assert_eq!(health.enqueue(&mut queue, &vec![3456; 800 * 2], target, restart), 0,
             "{system}: catch-up discarded sound after a late frame");
     }
+}
+
+#[cfg(test)]
+#[test]
+fn downmix_mono_averages_channels_without_overflow_and_handles_odd_tail() {
+    let mut buf = vec![i16::MAX, i16::MAX, i16::MIN, i16::MIN, 10_000, -10_000, 10_000, 0, 0, -10_000, 777];
+    downmix_mono(&mut buf);
+    assert_eq!(buf, vec![i16::MAX, i16::MAX, i16::MIN, i16::MIN, 0, 0, 5_000, 5_000, -5_000, -5_000, 777]);
+    let mut empty: Vec<i16> = Vec::new();
+    downmix_mono(&mut empty);
+    assert!(empty.is_empty());
 }

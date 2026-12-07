@@ -90,10 +90,10 @@ pocket-ui closes and EmulationStation comes back. Your games, saves and settings
 The starter pack isn't available on dArkOS (pocket-ui only reads dArkOS's folders). Copy games into EASYROMS instead.	Lo starter pack non funziona in pocket-ui su dArkOS: pocket-ui legge le cartelle dei giochi di dArkOS e non ci scrive. Copia invece i giochi nelle cartelle di dArkOS (la parte EASYROMS).
 Set up Wi-Fi in dArkOS. pocket-ui uses the connection dArkOS makes.	Configura il Wi-Fi in dArkOS. pocket-ui usa la connessione che fa dArkOS.
 Set up in dArkOS. Shows whether it is connected.	Si configura in dArkOS. Mostra se è connesso.
-The clock looks wrong. Play history and the dates on saves will be off until it is set. Set it in dArkOS.	L'orologio sembra sbagliato. La cronologia di gioco e le date dei save saranno sbagliate finché non lo imposti. Impostalo in dArkOS.
 The clock looks wrong, so the update server can't be checked. Set it in dArkOS, or wait for network time over Wi-Fi.	L'orologio sembra sbagliato, quindi il server degli aggiornamenti non si può verificare. Impostalo in dArkOS, oppure aspetta l'ora di rete via Wi-Fi.
 It listens on your Wi-Fi. Set up Wi-Fi in dArkOS; Settings › Connections › Wi-Fi shows the connection.	È in ascolto sul tuo Wi-Fi. Configura il Wi-Fi in dArkOS; Impostazioni › Connessioni › Wi-Fi mostra la connessione.
 Turn on to browse your library in any browser on your Wi-Fi. The URL appears here.	Attivalo per aprire la tua raccolta in un browser sullo stesso Wi-Fi. L'indirizzo da aprire compare qui.
 Pair one in dArkOS, or plug one into the USB-C port. This handheld's own buttons show up here too.	Associane uno in dArkOS, oppure collegalo alla porta USB-C. Qui compaiono anche i tasti di questa console portatile.
 Copy games into dArkOS's EASYROMS folders (one per system), then restart pocket-ui.	Copia i giochi nelle cartelle di dArkOS (la parte EASYROMS, una cartella per sistema), poi riapri pocket-ui.
-Sleep failed. Still on.	Sospensione non riuscita. La console resta accesa.
+Sleep failed. Still on.	Standby non riuscito. La console resta accesa.
+The clock looks wrong, so play history and save dates will be off. Set it in dArkOS.	L'orologio sembra sbagliato, quindi la cronologia di gioco e le date dei save non saranno giuste. Regolalo in dArkOS.

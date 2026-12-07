@@ -130,6 +130,11 @@ fn a_child_has_no_way_out_of_the_mode_on_the_power_menu_or_the_rescue_page() {
         assert!(!door.contains(word), "{word}: {door}");
     }
     assert!(card.screen("rescue", true).contains("Safe mode"), "and the page itself for everyone else, and behind the PIN");
+    // Found in the 0.9 hint-bar check: the grown-up's PIN in safe mode named no key at all; it names Kids Mode's own.
+    let pin = card.screen("rescue:kids-pin", true);
+    for word in ["Numbers", "Next", "Back"] {
+        assert!(pin.contains(word), "{word}: {pin}");
+    }
 }
 
 

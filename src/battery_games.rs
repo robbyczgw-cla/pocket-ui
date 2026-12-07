@@ -1,7 +1,7 @@
 //! Battery per game: what each game has cost while it ran on battery, kept over restarts, and what that means for
 //! the game running now (the pause menu's header shows the charge alone, "28%": [`Left::line`]) and on its card (the
-//! rate it measured, "About 18% an hour", [`card_line`]). A time left is said only on the Battery page (Alex,
-//! 30.11.2026: a time seen in passing misled; the RG556 at 28 % in a PS2 game said over 5 h, it lasted about 1.5 h).
+//! rate it measured, "About 18% an hour", [`card_line`]). A time left is said only on the Battery page
+//! (30.11.2026: a time seen in passing misled; the RG556 at 28 % in a PS2 game said over 5 h, it lasted about 1.5 h).
 //!
 //! * [`Ledger`] is the data: per game (system, file name, emulator) the seconds it ran on battery and the points of
 //!   charge it used meanwhile. It is fed by the battery sampler (`battery_history`), one pair of neighbouring
@@ -198,7 +198,7 @@ pub enum Left {
     /// On the charger with a full battery: "Charging" would not be true any more (first-start walk 2026-11-04).
     Full,
     /// Not enough play on battery anywhere yet; the charge now, whole percent: until an estimate exists the line is that
-    /// number alone ("83%"), not a sentence about missing data (polish review 12.11.).
+    /// number alone ("83%"), not a sentence about missing data.
     Measuring(u8),
     /// Seconds until empty at the rate of `basis`, the charge now being `percent`.
     Time { secs: u64, basis: Basis, percent: u8 },

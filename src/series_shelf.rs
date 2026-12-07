@@ -353,7 +353,7 @@ mod tests {
         }
     }
 
-    /// The lead's review 26.11.2026: "II: The Adventu…", "The Minish …". On a cover tile of the Brick's 1024x768 (107 px,
+    /// "II: The Adventu…", "The Minish …". On a cover tile of the Brick's 1024x768 (107 px,
     /// 16 of them margin, five rows; `app_home_panel::paint_title_tile`, the name under the console) no key game of any series with
     /// a card is cut.
     #[test]

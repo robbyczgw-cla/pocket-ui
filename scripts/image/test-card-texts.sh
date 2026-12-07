@@ -29,7 +29,7 @@ fill() {
 }
 
 echo "== SM8250 (scripts/make-image.sh, scripts/image/check.sh)"
-for m in rp-mini-v2 rp5 flip2; do
+for m in $(echo "$SM8250_MODELS" | awk -F '|' 'NF { print $1 }'); do
   sm8250_pins "$m"
   D=$T/$m
   mkdir -p "$D"
@@ -48,6 +48,11 @@ for m in rp-mini-v2 rp5 flip2; do
   for f in SOURCE-OFFER.txt README.txt grub.cfg bls.conf; do
     check "$m: $f names no other SM8250 model" 'card_names_no_other "$D/$f" SM8250 "$m"'
   done
+  # 05.12.: the Visionox cards say which screen they are for, and the original-screen cards send Visionox units elsewhere.
+  case $m in
+    *-visionox) check "$m: README.txt says Visionox screen only" 'grep -q "Visionox screen only" "$D/README.txt" && ! grep -q "Original screen only" "$D/README.txt"' ;;
+    rp5 | flip2) check "$m: README.txt says original screen only" 'grep -q "Original screen only" "$D/README.txt" && ! grep -q "Visionox screen only" "$D/README.txt"' ;;
+  esac
   check "$m: the BLS entry starts what grub.cfg starts (kernel, $SM8250_DTB_FILE, command line)" 'bls_matches_grub "$D/bls.conf" "$D/grub.cfg"'
   check "$m: grub.cfg is quiet and loads only $SM8250_DTB_FILE" 'grub_cfg_quiet_clean "$D/grub.cfg" && [ "$(grep -c "^ *devicetree /boot/pocket/$SM8250_DTB_FILE\$" "$D/grub.cfg")" = 1 ]'
   [ "$m" != rp-mini-v2 ] || check "rp-mini-v2: the filter changes nothing on the Mini V2's grub.cfg and BLS entry" 'cmp -s "$D/grub.cfg" deploy/sd-efi/grub.cfg && cmp -s "$D/bls.conf" deploy/sd-efi/loader/entries/pocket-ui.conf'
@@ -71,11 +76,14 @@ for fam in H700 SM8550 SM4450 RK3566 RK3326; do
     efi=0; ! is_efi_card "$fam" "$m" || efi=1
     gen=0; ! is_generic "$fam" "$m" || gen=1
     dev=0; ! is_devtest "$fam" "$m" || dev=1
+    imgb=0; ! is_image_b "$fam" "$m" || imgb=1
+    ee=0; [ "$dtb" != rk3326-gameconsole-eeclone ] || ee=1
+    dfdt=0; ! is_default_fdt "$fam" "$m" || dfdt=1
     games=0; ! has_games_drive "$fam" "$m" || games=1
     D=$T/$fam-$m
     mkdir -p "$D"
     for t in README SOURCE-OFFER; do
-      fill "$name" "pocket-ui-$V-$m" "$dtb" <"deploy/image/$t-$f.txt.in" | notes_blocks "$games" "$efi" "$gen" "$dev" >"$D/$t.txt"
+      fill "$name" "pocket-ui-$V-$m" "$dtb" <"deploy/image/$t-$f.txt.in" | notes_blocks "$games" "$efi" "$gen" "$dev" "$imgb" "$ee" "$dfdt" >"$D/$t.txt"
     done
     check "$fam $m: SOURCE-OFFER.txt names $name and pocket-ui-$V-$m.img.xz, no other model" \
       'offer_names_card "$D/SOURCE-OFFER.txt" "$V" "$name" "pocket-ui-$V-$m" && card_names_no_other "$D/SOURCE-OFFER.txt" "$fam" "$m"'

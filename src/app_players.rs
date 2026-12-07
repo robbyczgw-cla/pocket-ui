@@ -87,7 +87,7 @@ impl App {
         let gone = matches!(pe, PadEvent::Disconnected { .. });
         let mut merged = self.pad.merge(pe);
         // The power key's release that `Mux` makes up for a device that went away is no release: sleep forgets the press
-        // (it confirmed a held power menu entry; review 29.11.2026). Other buttons' releases stay.
+        // (it confirmed a held power menu entry). Other buttons' releases stay.
         if gone {
             let before = merged.len();
             merged.retain(|e| !matches!(e, PadEvent::Button { button: pocket_ui::pad::Button::Power, pressed: false, .. }));

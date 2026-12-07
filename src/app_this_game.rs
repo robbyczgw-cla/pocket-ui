@@ -102,10 +102,16 @@ impl App {
         self.text.draw(c, Face::Title, 50, pad + NU_BTN_PAD, pocket_ui::kit::header_title(c.h), pal().chalk, &title);
         let sub = match page.mode {
             Mode::List => format!("This game · {}", page.subject.system_name),
+            Mode::Picture(_) => format!("Picture · {}", page.subject.system_name),
             Mode::Controls(_) => format!("Controls · {}", page.subject.system_name),
+            Mode::SpeedShortcuts(_) => format!("Speed & shortcuts · {}", page.subject.system_name),
         };
         let sub = self.text.fit(Face::Body, 28, &sub, c.w - 2 * pad - 2 * NU_BTN_PAD);
-        self.text.draw(c, Face::Body, 28, pad + NU_BTN_PAD, pad + 104, pal().dust, &sub);
+        // Lower by as much as its letters would meet the title's (`Text::lower_under`; Large on the 720x720 square in
+        // Japanese, Korean and Chinese).
+        let title_base = pocket_ui::kit::header_title(c.h);
+        let clear = self.text.lower_under((Face::Title, 50, &title), (Face::Body, 28, &sub), (pad + 104 - title_base).max(0));
+        self.text.draw(c, Face::Body, 28, pad + NU_BTN_PAD, pad + 104 + clear, pal().dust, &sub);
         let top = pocket_ui::kit::header_bottom(c.h) + 46;
 
         // (name, value or ">" for a page, explanation) of every line, and the selected one.
@@ -118,6 +124,15 @@ impl App {
                 indents = rows.iter().map(|r| page.indented(*r)).collect();
                 (rows.into_iter().map(|r| page.describe(r)).collect(), arrows, page.sel)
             }
+            Mode::Picture(sel) => {
+                let rows = page.picture_rows();
+                indents = rows.iter().map(|r| page.indented(*r)).collect();
+                (rows.iter().map(|r| page.describe(*r)).collect(), vec![true; rows.len()], sel)
+            }
+            Mode::SpeedShortcuts(sel) => {
+                let rows = page.speed_shortcut_rows();
+                (rows.iter().map(|r| page.describe(*r)).collect(), vec![true; rows.len()], sel)
+            }
             Mode::Controls(sel) => {
                 let rows = page.control_rows();
                 (rows.iter().map(|r| (r.name.clone(), r.value.clone(), r.desc.clone())).collect(), vec![true; rows.len()], sel)
@@ -126,9 +141,14 @@ impl App {
         let sel = sel.min(lines.len().saturating_sub(1));
         let font = 34u32;
         let row = pocket_ui::type_scale::row(54, font);
-        // Under the rows: the selected row's explanation (up to three lines), then up to two notes. The rest is rows.
+        // Under the rows: the selected row's explanation, then any notes. On the top-level overview
+        // (4 calm group rows) reserve just enough room for its 1-2 line blurb and notes so all 4
+        // groups fit without scrolling on 1280x720.
         let hints_top = pocket_ui::kit::hint_bar_top(c.h) - 16;
-        let below = 4 * pocket_ui::type_scale::line(NU_SMALL, 12) + 3 * pocket_ui::type_scale::line(24, 8) + 28;
+        let below = match page.mode {
+            Mode::List => 2 * pocket_ui::type_scale::line(NU_SMALL, 12) + 2 * pocket_ui::type_scale::line(24, 8) + 28,
+            _ => 4 * pocket_ui::type_scale::line(NU_SMALL, 12) + 3 * pocket_ui::type_scale::line(24, 8) + 28,
+        };
         let visible = (((hints_top - top - below) / row).max(3) as usize).min(lines.len().max(1));
         let first = super::window_start(sel, visible, lines.len());
         for (k, (name, value, _)) in lines.iter().enumerate().skip(first).take(visible) {
@@ -179,6 +199,12 @@ impl App {
         let (left, width) = (pad + NU_BTN_PAD, c.w - 2 * (pad + NU_BTN_PAD));
         let mut y = top + visible as i32 * row + 30;
         let desc = lines.get(sel).map(|l| l.2.clone()).unwrap_or_default();
+        // Lower by as much as its first line's letters would meet the last row's name (Vietnamese marks in Large on the
+        // 720x720 square reached into "Phím tắt: Lưu trạng thái").
+        let last_base = top + (visible as i32 - 1) * row + row / 2 + pocket_ui::type_scale::mid(font);
+        if let (Some((last, _, _)), Some(first_line)) = (lines.get(first + visible - 1), desc.lines().next()) {
+            y += self.text.lower_under((Face::Body, font, last), (Face::Body, NU_SMALL, first_line), y - last_base);
+        }
         for line in desc.lines() {
             y = self.text.paragraph(c, Face::Body, NU_SMALL, (left, y), width, pocket_ui::type_scale::line(NU_SMALL, 12), hints_top, pal().dust, line);
         }
@@ -205,34 +231,20 @@ impl App {
         }
 
         let hints: &[(&str, &str)] = match page.mode {
-            Mode::Controls(_) => &[("B", "Back"), ("< >", "Change")],
+            Mode::Picture(_) | Mode::SpeedShortcuts(_) | Mode::Controls(_) => &[("B", "Back"), ("< >", "Change")],
             Mode::List => match page.row() {
                 Row::Setting(_) | Row::Standalone(_) => &[("B", "Back"), ("< >", "Change")],
                 Row::Reset => &[("B", "Back"), ("A", "Reset")],
-                Row::Controls | Row::RunsOn => &[("B", "Back"), ("A", "Open")],
+                Row::Picture | Row::SpeedShortcuts | Row::Controls | Row::RunsOn => &[("B", "Back"), ("A", "Open")],
             },
         };
         self.nu_hints(c, hints);
     }
 
-    /// `--snapshot this-game[:<system>[:<game file>]][:<row>][:<key>=<value>...]`: the page for a game of the snapshot
-    /// library, with some values set in memory (nothing is written) to show a frame's sub-choices.
+    /// `--snapshot this-game[:<system>[:<game file>]][:picture|:controls|:speed][:<row>][:<key>=<value>...]`:
+    /// the page for a game of the snapshot library, optionally opened into one of its sub-groups.
     pub(crate) fn this_game_snapshot(&mut self, state: &str) -> bool {
-        let Some(rest) = state.strip_prefix("this-game") else { return false };
-        let mut parts = rest.split(':').filter(|p| !p.is_empty());
-        let (mut system, mut file, mut row, mut sets) = (None::<String>, None::<String>, 0usize, Vec::new());
-        for p in parts.by_ref() {
-            if let Ok(n) = p.parse() {
-                row = n;
-            } else if let Some((k, v)) = p.split_once('=') {
-                sets.push((k.to_string(), v.to_string()));
-            } else if system.is_none() {
-                system = Some(p.to_string());
-            } else {
-                file = Some(p.to_string());
-            }
-        }
-        let system = system.unwrap_or_else(|| "gba".into());
+        let Some((system, file, group, row, sets)) = parse_this_game_snapshot(state) else { return false };
         let Some(sys) = self.systems.iter().find(|s| pocket_ui::region_pairs::same_shelf(&s.name, &system)) else {
             eprintln!("this-game:{system}: no such system in the library");
             return false;
@@ -254,8 +266,73 @@ impl App {
         for (k, v) in sets.into_iter().filter(|(k, _)| k != "emu") {
             page.demo_set(&k, &v);
         }
-        page.sel = row.min(page.rows().len() - 1);
+        match group {
+            Some("picture") if !page.picture_rows().is_empty() => {
+                page.mode = Mode::Picture(row.min(page.picture_rows().len() - 1));
+            }
+            Some("speed") if !page.speed_shortcut_rows().is_empty() => {
+                page.mode = Mode::SpeedShortcuts(row.min(page.speed_shortcut_rows().len() - 1));
+            }
+            Some("controls") if !page.control_rows().is_empty() => {
+                page.mode = Mode::Controls(row.min(page.control_rows().len() - 1));
+            }
+            _ => {
+                page.sel = row.min(page.rows().len() - 1);
+            }
+        }
         self.this_game = Some(page);
         true
+    }
+}
+
+fn parse_this_game_snapshot(state: &str) -> Option<(String, Option<String>, Option<&'static str>, usize, Vec<(String, String)>)> {
+    let rest = state.strip_prefix("this-game")?;
+    let (mut system, mut file, mut group, mut row, mut sets) = (None::<String>, None::<String>, None::<&'static str>, 0usize, Vec::new());
+    for p in rest.split(':').filter(|p| !p.is_empty()) {
+        if let Ok(n) = p.parse() {
+            row = n;
+        } else if let Some((k, v)) = p.split_once('=') {
+            sets.push((k.to_string(), v.to_string()));
+        } else if matches!(p, "picture" | "controls" | "speed") {
+            group = Some(match p {
+                "picture" => "picture",
+                "controls" => "controls",
+                _ => "speed",
+            });
+        } else if system.is_none() {
+            system = Some(p.to_string());
+        } else {
+            file = Some(p.to_string());
+        }
+    }
+    Some((system.unwrap_or_else(|| "gba".into()), file, group, row, sets))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn this_game_snapshot_parses_shorthand_and_explicit_system_groups() {
+        assert_eq!(
+            parse_this_game_snapshot("this-game:picture"),
+            Some(("gba".into(), None, Some("picture"), 0, vec![]))
+        );
+        assert_eq!(
+            parse_this_game_snapshot("this-game:controls:2"),
+            Some(("gba".into(), None, Some("controls"), 2, vec![]))
+        );
+        assert_eq!(
+            parse_this_game_snapshot("this-game:speed:fast_forward=2x"),
+            Some(("gba".into(), None, Some("speed"), 0, vec![("fast_forward".into(), "2x".into())]))
+        );
+        assert_eq!(
+            parse_this_game_snapshot("this-game:snes:picture:1"),
+            Some(("snes".into(), None, Some("picture"), 1, vec![]))
+        );
+        assert_eq!(
+            parse_this_game_snapshot("this-game:snes:mario.sfc:controls:3"),
+            Some(("snes".into(), Some("mario.sfc".into()), Some("controls"), 3, vec![]))
+        );
     }
 }

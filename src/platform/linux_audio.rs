@@ -632,6 +632,7 @@ pub(crate) fn alsa_chain_line(device: &str, rate: u32, dump: &str) -> String {
     )
 }
 
+#[cfg(feature = "brick")]
 pub(crate) fn brick_device(route: Option<&str>, env: Option<String>) -> String {
     let address = route.filter(|a| a.len() == 17 && a.bytes().enumerate().all(|(i, b)| if i % 3 == 2 { b == b':' } else { b.is_ascii_hexdigit() }));
     match address {

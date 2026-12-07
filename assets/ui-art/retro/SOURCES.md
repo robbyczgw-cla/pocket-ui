@@ -3,7 +3,7 @@
 Thirteen 32 x 32 pictures for the Retro style's Settings categories and pause menu rows, made with PixelLab
 (`POST /v2/create-image-pixflux`, text prompt only, no input image; ours under PixelLab's terms). Each prompt ended with
 "16-bit game menu icon, bold simple shapes, bright colours, centered"; view "high top-down", "low detail", "basic shading",
-"single color black outline", no background. Requests and seeds: `pixellab-log.jsonl`. Not touched by hand.
+"single color black outline", no background. Requests and seeds: `pixellab-log.jsonl`. Not touched by hand. quit.png's request is not in `pixellab-log.jsonl`; its prompt and seed are in the table.
 
 | File | Prompt |
 |---|---|
@@ -19,4 +19,4 @@ Thirteen 32 x 32 pictures for the Retro style's Settings categories and pause me
 | load.png | an open yellow folder with a paper sheet inside |
 | options.png | a crossed wrench and screwdriver |
 | quick.png | a bright yellow lightning bolt |
-| quit.png | a bright red door standing half open with warm light coming out of the doorway |
+| quit.png | redone 2026-12-05 (the first was a flat hot pink door that clashed with Cocoa): a warm brown wooden door standing half open with golden light coming out of the doorway, brass doorknob (seed 5; same common ending and settings) |

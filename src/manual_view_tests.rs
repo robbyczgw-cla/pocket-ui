@@ -205,7 +205,20 @@ fn a_large_scan_is_decoded_smaller_a_small_one_as_it_is() {
         let img = decode(&p).unwrap();
         assert_eq!((img.w, img.h), (want, want));
         assert!(img.w <= MAX_EDGE);
+        let small = decode_for(&p, true).unwrap();
+        assert_eq!((small.w, small.h), (want, want));
+        assert!(crate::image::size_ok_for(small.w, small.h, true));
     }
+    // Boundary: 4097x4095 passes the header guard; jpeg-decoder rounds 1/3 up to 1/2 (2049x2048 > 2048*2048), so the
+    // small-memory path must step down again instead of rejecting a valid scan.
+    let (w, h) = (4097u16, 4095u16);
+    let px = vec![128u8; w as usize * h as usize];
+    let mut jpg = Vec::new();
+    jpeg_encoder::Encoder::new(&mut jpg, 50).encode(&px, w, h, jpeg_encoder::ColorType::Luma).unwrap();
+    let p = t.join("4097x4095.jpg");
+    std::fs::write(&p, jpg).unwrap();
+    let small = decode_for(&p, true).expect("4097x4095 manual scan scales down to fit 1 GB cap");
+    assert!(crate::image::size_ok_for(small.w, small.h, true));
 }
 
 /// A kept page's picture through every fault: missing, empty, cut, flipped bytes. Never a panic; the page then shows
@@ -232,7 +245,7 @@ fn file_source_rule_manual_page_picture() {
     assert_eq!(decode(&p).map(|i| (i.w, i.h)), Some((64, 64)), "the whole file decodes");
 }
 
-/// review 26.11.2026 (P1): a page whose JPEG header claims a giant picture was decoded first and checked after; the
+/// A page whose JPEG header claims a giant picture was decoded first and checked after; the
 /// decoder sizes its buffers from the header. Now the header is checked before anything is decoded.
 #[test]
 fn a_page_claiming_a_giant_picture_is_not_decoded() {
@@ -250,7 +263,7 @@ fn a_page_claiming_a_giant_picture_is_not_decoded() {
     assert!(started.elapsed() < std::time::Duration::from_secs(1), "refused from its header");
 }
 
-/// review 26.11.2026 (P1/P2): a page that did not decode was asked for again at once, for ever. Now it is marked: not
+/// A page that did not decode was asked for again at once, for ever. Now it is marked: not
 /// asked for again, and it says it can't be shown.
 #[test]
 fn a_page_that_does_not_decode_is_not_asked_for_again() {

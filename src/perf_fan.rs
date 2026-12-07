@@ -2,7 +2,7 @@
 //!
 //! - **Games: performance / Games: fan** are the defaults below the pause menu's Options > Extras. Which value a
 //!   pocket-core game uses: this game's file, else its console's file, else these. Their start values: Auto
-//!   performance (the system's own) and a Quiet fan (the owner, 2026-10-23, measured with Burnout on ARMSX2: Quiet
+//!   performance (the system's own) and a Quiet fan (measured with Burnout on ARMSX2: Quiet
 //!   averaged PWM 52 against Auto's 64, at most 71 against 80, the CPU at 60–70 °C without throttling). A file that
 //!   names a fan keeps it, "auto" too: the file can't tell a choice from a value written with another change, so
 //!   only a missing key (or no file, a new install) starts on Quiet. `options::GameSettings::load` reads them (`game_defaults`), so pocket-core, the pause

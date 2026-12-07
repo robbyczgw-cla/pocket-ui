@@ -35,6 +35,8 @@ fn capitalised(s: &str) -> String {
 pub(crate) struct Big {
     /// The lines under the selected game's name, made when the selection or the list changes.
     info: Option<(Item, pocket_ui::i18n::Lang, Rc<Info>)>,
+    /// Cached wrapped description lines keyed by `(item, lang, effective_px, room, font_style, retro_letters)`.
+    about_lines: Option<(Item, pocket_ui::i18n::Lang, u32, i32, pocket_ui::font_style::FontStyle, pocket_ui::font_style::RetroLetters, Rc<[String]>)>,
     groups: Vec<Group>,
     /// How many places in front are the favourites, and how many games on the systems behind them.
     front: usize,
@@ -76,8 +78,29 @@ pub(crate) fn colours() -> Colours {
 
 pub(crate) fn paint_background(c: &mut Canvas) {
     let k = colours();
-    for y in 0..c.h {
-        c.rect(0, y, c.w, 1, mix(k.top, k.bottom, (y * 255 / c.h.max(1)) as u32));
+    let ch = c.h;
+    let h = ch.max(1);
+    if c.n() == 1 {
+        let w = c.w as usize;
+        let px = c.pixels_mut();
+        for y in 0..ch {
+            let col = mix(k.top, k.bottom, (y * 255 / h) as u32);
+            px[y as usize * w..(y as usize + 1) * w].fill(col);
+        }
+        return;
+    }
+    // At n > 1 each screen row is filled once with the colour of its last covered design row,
+    // identical to painting every design row 0..c.h in order via `c.rect(0, y, c.w, 1, ...)`.
+    let n = c.n();
+    let (_, _, _, fy) = c.cell(0, 0);
+    let mut y = (n - 1 - fy as i32).min(c.h - 1);
+    while y < c.h {
+        c.rect(0, y, c.w, 1, mix(k.top, k.bottom, (y * 255 / h) as u32));
+        y += n;
+    }
+    let last = c.h - 1;
+    if last >= 0 && y - n != last {
+        c.rect(0, last, c.w, 1, mix(k.top, k.bottom, (last * 255 / h) as u32));
     }
 }
 
@@ -118,7 +141,7 @@ impl App {
 
     /// The pause menu is Continue, Stop and More; More and its other pages (a card that refuses saves) are the normal ones.
     pub(crate) fn big_pause(&self) -> bool {
-        // Cartridge mode's game: the normal menu, whose Shelf and "Save & power off" say what happens (review 30.11.).
+        // Cartridge mode's game: the normal menu, whose Shelf and "Save & power off" say what happens.
         self.big_on() && !self.big.more_open && self.running.is_some() && self.menu.as_ref().is_some_and(|m| matches!(m.page, super::Page::Main) && !m.cartridge)
     }
 
@@ -264,6 +287,7 @@ impl App {
     pub(crate) fn big_after_rebuild(&mut self, was: Option<(Item, bool)>) {
         // The games, their plays or their descriptions may have changed.
         self.big.info = None;
+        self.big.about_lines = None;
         let here = self.big_on() && self.screen == Screen::Home;
         if here && !self.big.built {
             self.sel = self.big_last_played().unwrap_or(0);
@@ -354,6 +378,10 @@ impl App {
         // The failure's page: B goes back, A does the one thing that helps, and plays nothing.
         if let Some((failure, _)) = self.big.failure.as_ref() {
             let fix = failure.fix;
+            // A warning that waited behind the failure (`warn`'s queue) comes up when its page closes.
+            if (b == CANCEL || b == CONFIRM) && self.notice.is_none() && !self.notice_later.is_empty() {
+                self.notice = Some(super::Notice::new(self.notice_later.remove(0)));
+            }
             if b == CANCEL {
                 self.big.failure = None;
             } else if b == CONFIRM {
@@ -414,13 +442,16 @@ impl App {
         let Item::Game(s, _) = *self.items.get(self.sel)? else { return None };
         let system = self.systems.get(s)?.fullname.clone();
         if self.sel < self.big.front {
-            return Some(format!("{}  ·  {system}", pocket_ui::i18n::tr("Favourites")));
+            return Some(format!("Favourites  ·  {system}"));
         }
         if self.big.total < 2 {
             return Some(system);
         }
         let number = self.sel - self.big.front + 1;
-        Some(format!("{}  ·  {system}", pocket_ui::i18n::tr("{n} of {m}").replace("{n}", &number.to_string()).replace("{m}", &self.big.total.to_string())))
+        // In English: the painter translates the line part by part ("{t} · {t2}": "{n} of {m}", the system kept as a name) and
+        // records what it made, so the snapshot check sees a translation. Translated here first, it was painted as an unknown
+        // German line ("53 von 81  ·  PlayStation 2" in the de/es snapshots, 06.12.).
+        Some(format!("{number} of {}  ·  {system}", self.big.total))
     }
 
     /// What stands under the name: "system · year · players", a line or two of what the game is, and how long and how
@@ -478,7 +509,7 @@ impl App {
 
 
     pub(crate) fn big_animating(&self) -> bool {
-        self.big_live() && self.running.is_none() && (self.cabinet.pending > 0 || self.moved_at.elapsed() < Duration::from_millis(320))
+        self.big_live() && self.running.is_none() && self.moved_at.elapsed() < Duration::from_millis(320)
     }
 
     /// On a case with a saved moment: the word on the case itself, as big as the name's neighbours, across its lower edge.
@@ -561,6 +592,9 @@ impl App {
         // The lowest baseline a line may have: clear of the hint bar, which keeps its size on a small screen. A line that
         // would not fit is left out, the last ones first, like a part of the top line.
         let limit = pocket_ui::kit::hint_bar_top(c.h) - 16;
+        // A line's step grows by as much as its type does (`type_scale::grow`: Large, and the Brick's millimetres on a
+        // denser screen, `type_scale::density_for`); the gaps stay. Fixed steps ran the square's Large lines into each other.
+        let step = |design: f32, px: u32| (design * u) as i32 + pocket_ui::type_scale::grow(px);
         if !info.top.is_empty() {
             let px = (30.0 * u).round() as u32;
             let sep = "  ·  ";
@@ -572,7 +606,7 @@ impl App {
                 parts.pop();
             }
             let mut x = (c.w - total(&mut self.text, &parts)) / 2;
-            line += (50.0 * u) as i32;
+            line += step(50.0, px);
             for (i, part) in parts.iter().enumerate() {
                 if i > 0 {
                     x += self.text.draw(c, Face::Body, px, x, line, pal().dust, sep);
@@ -583,20 +617,38 @@ impl App {
         if let Some(about) = info.about.as_deref() {
             let px = (28.0 * u).round() as u32;
             let room = ((c.w as f32 * 0.72) as i32).min(wide);
-            for l in self.big_about_lines(about, px, room) {
-                let w = self.text.width(Face::Body, px, &l);
-                if line + (40.0 * u) as i32 > limit {
+            // Under the top line the larger of the two types sets the step.
+            let mut next = if info.top.is_empty() { step(40.0, px) } else { step(40.0, px.max((30.0 * u).round() as u32)) };
+            let lang = pocket_ui::i18n::current();
+            let eff_px = pocket_ui::type_scale::px(px);
+            let style = pocket_ui::font_style::get();
+            let letters = pocket_ui::font_style::retro_letters();
+            let lines = match self.big.about_lines.as_ref().filter(|(it, l, p, r, st, lt, _)| {
+                *it == item && *l == lang && *p == eff_px && *r == room && *st == style && *lt == letters
+            }) {
+                Some((_, _, _, _, _, _, lines)) => lines.clone(),
+                None => {
+                    let lines: Rc<[String]> = self.big_about_lines(about, px, room).into();
+                    self.big.about_lines = Some((item, lang, eff_px, room, style, letters, lines.clone()));
+                    lines
+                }
+            };
+            for l in lines.iter() {
+                let w = self.text.width(Face::Body, px, l);
+                if line + next > limit {
                     break;
                 }
-                line += (40.0 * u) as i32;
-                self.text.draw(c, Face::Body, px, (c.w - w) / 2, line, pal().chalk, &l);
+                line += next;
+                next = step(40.0, px);
+                self.text.draw(c, Face::Body, px, (c.w - w) / 2, line, pal().chalk, l);
             }
         }
-        if let Some(played) = info.played.as_deref().filter(|_| line + (44.0 * u) as i32 <= limit) {
-            let px = (28.0 * u).round() as u32;
+        let px28 = (28.0 * u).round() as u32;
+        if let Some(played) = info.played.as_deref().filter(|_| line + step(44.0, px28) <= limit) {
+            let px = px28;
             let played = self.text.fit(Face::Body, px, played, wide);
             let w = self.text.width(Face::Body, px, &played);
-            line += (44.0 * u) as i32;
+            line += step(44.0, px);
             self.text.draw(c, Face::Body, px, (c.w - w) / 2, line, pal().dust, &played);
         }
         let moment = self.big_has_moment(item);
@@ -604,21 +656,22 @@ impl App {
             self.big_paint_resume_mark(c, colours);
         }
         // The first open case ever on screen says what open means, once (`big_open_told`).
-        self.big.open_hint_up = moment && !self.big.open_case_told && line + (56.0 * u) as i32 <= limit;
+        let px30 = (30.0 * u).round() as u32;
+        self.big.open_hint_up = moment && !self.big.open_case_told && line + step(56.0, px30) <= limit;
         if self.big.open_hint_up {
-            let px = (30.0 * u).round() as u32;
+            let px = px30;
             let said = self.text.fit(Face::Body, px, "Open means your moment is waiting", c.w - (80.0 * u) as i32);
             let w = self.text.width(Face::Body, px, &said);
-            self.text.draw(c, Face::Body, px, (c.w - w) / 2, line + (56.0 * u) as i32, pal().chalk, &said);
+            self.text.draw(c, Face::Body, px, (c.w - w) / 2, line + step(56.0, px), pal().chalk, &said);
         }
         let word = if moment { "Continue" } else { "Play" };
         // Easy shows three hints: what plays, the quick settings, Settings. Details, Favourite and the jump between
-        // systems are in the tour and the manual (`kit::top_hints`).
+        // systems are in the tour and the manual (`kit::at_most`); a TV remote's sheet still offers them all.
         let mut hints = vec![("A", word), ("HOME", "Quick settings"), ("X", "Details"), ("Y", "Favourite"), ("START", "Settings")];
         if self.big_jumps() {
-            hints.push(("UP/DOWN", "Systems"));
+            hints.push(("Up/Down", "Systems"));
         }
-        let hints = pocket_ui::kit::top_hints(&hints, pocket_ui::kit::EASY_HINTS);
+        let _three = pocket_ui::kit::at_most(pocket_ui::kit::EASY_HINTS);
         self.paint_hint_row(c, &hints);
     }
 

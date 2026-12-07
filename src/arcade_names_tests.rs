@@ -151,7 +151,7 @@ fn offline_the_list_is_missing_and_asked_for_again_next_time() {
 }
 
 /// A game starting while the list comes in: it is not kept, so the next run fetches it again and takes the games off the
-/// `.missing` lists then (review: a cancelled `.missing` read left covers marked missing for good).
+/// `.missing` lists then (a cancelled `.missing` read left covers marked missing for good).
 #[test]
 fn a_stop_while_the_list_comes_in_keeps_nothing_and_the_next_run_does_it_all() {
     let d = TestDir::new("arcade-stop");

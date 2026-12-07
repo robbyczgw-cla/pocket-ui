@@ -5,26 +5,27 @@ and controller remapping. For shelf, search, gameplay and pause-menu buttons, se
 
 ## In Settings
 
-Settings opens straight into **Connections** (**Look** in Android's Handheld view); tap L1/R1 to flip across all eight categories (Connections, Look, Screen &
+Settings opens straight into **Look** on every platform; tap L1/R1 to flip across all eight categories (Connections, Look, Screen &
 sound, Controls, Playing, Games, System, Help & tools; see [Open Settings](settings.md#open-settings)). Their icon bar
 sits along the top: press Up from the first row to jump into it, switch categories with Left/Right, and drop back in
 with Down.
 
-Connections holds Wi-Fi, Bluetooth, Tailscale, Remote access (SSH), Sync, Pocket Sync, Web companion and PC streaming
-where supported. Select with Up/Down, open with A, return with B.
+Connections holds Wi-Fi, Bluetooth and Pocket Sync where supported; network services (Tailscale, Remote access (SSH),
+Sync, Web companion and PC streaming) and other power-user options live under Settings → System →
+[Advanced](settings-system.md#advanced). Select with Up/Down, open with A, return with B.
 
 | Button | What it does |
 |---|---|
 | D-pad Up / Down | Move through rows (Down wraps from last to first; Up from the top jumps to the category icon bar). |
 | On the top icon bar | Left / Right (or L1 / R1) switch categories; Down or A enters the rows; B closes Settings. |
 | L1 / R1 | Jump straight to the previous or next category (wraps at ends; tap any icon on touchscreens). |
-| HOME | Return directly to Home from almost any Settings page (lists, About, Battery, Lights, Night light, Cozy extras, Sleep & power, Curator). Pages mid-operation (updates, downloads, sign-in, pairing, cleanups, remapping) stay open so nothing aborts; use B there. On Home/shelf, HOME still opens Quick settings. |
-| A | Opens rows ending in **›**; resets Screen colour to Neutral; does nothing on Brightness/Volume; toggles or cycles every inline setting (Appearance, Colours, Style, Text size, Motion, Game start animation, Lived-in shelf, Menu sounds, Case sounds, Haptics, Game rumble, On start, Continue where I quit, Console boot screen, Remind me where I was, Screen frames, Over the game, Zoom in the pause menu, Shelf space, Language). |
+| HOME | Return directly to Home from almost any Settings page (lists, Advanced, About, Battery, Lights, Night light, Cozy extras, Sleep & power, Curator, Emulators). Pages mid-operation (updates, downloads, sign-in, pairing, cleanups, remapping) and a Runs on with a choice not saved yet stay open so nothing gets lost; use B there. On Home/shelf, HOME still opens Quick settings. |
+| A | Opens rows ending in **›**; resets Screen colour to Neutral; does nothing on Brightness/Volume; toggles or cycles every inline setting (Appearance, Colours, Style, Text size, Motion, Game start animation, Seasons, Menu sounds, Case sounds, Mono audio, Haptics, Game rumble, On start, Continue where I quit, Console boot screen, Remind me where I was, Screen frames, Over the game, Zoom in the pause menu, Shelf space, Language). |
 | D-pad Left / Right | Adjusts inline rows (without **›**, highlighted with **‹ ›**): toggles switches, cycles values, sets Menu sounds/Brightness/Volume level or Screen colour warmth. On the Buttons page, flips Button layout or Button symbols. |
-| B | Closes Settings straight back to the shelf or game list you came from. |
+| B | From a top-level category list, closes Settings straight back to the shelf or game list; from System → Advanced, returns to System on Advanced (B again closes Settings). |
 
-From any Settings subpage (Wi-Fi, Tools, Battery, etc.), B always steps back to its category list, even if you jumped
-there from a shortcut.
+From any Settings subpage (Wi-Fi, Battery, Tools, etc.), B always steps back to the list that opened it (its category
+list, or System → Advanced for Advanced rows), even if you jumped there from a shortcut.
 
 ### In Wi-Fi
 
@@ -51,7 +52,7 @@ Keyboard controls are covered under [Getting started](getting-started.md#4-conne
 
 | Button | What it does |
 |---|---|
-| HOME, held for 1 second then released | Close the tool and return to Settings → Help & tools → Tools. |
+| HOME, held for 1 second then released | Close the tool and return to Settings → System → Advanced → Tools. |
 | L1 held + SELECT + START | ROCKNIX's exit shortcut for tools that support it (noted on screen). |
 
 All other inputs go directly to the tool; there is no pause menu.
@@ -123,8 +124,8 @@ Opened via START on any PortMaster card ([Performance & fan](performance.md#port
 
 | Screen | Buttons |
 |---|---|
-| Every first-start stage | Up / Down pick rows; Left / Right change values; A continues; B or L1 steps back; START skips setup; L2 toggles Big text; SELECT opens the [manual](settings-system.md#manual). *(Inside keyboards/lists, B, L1 and START belong to them.)* |
-| Your language | Up / Down pick Language, Big text or For a child; Left / Right change live ([Language](language.md)); A starts; Y jumps to Kids mode. |
+| Every first-start stage | Up / Down pick rows; Left / Right change values; A continues; B or L1 steps back; START skips setup; L2 switches Text size (Normal / Large); SELECT opens the [manual](settings-system.md#manual). *(Inside keyboards/lists, B, L1 and START belong to them.)* |
+| Your language | Up / Down pick Language, Text size or For a child; Left / Right change live ([Language](language.md)); A starts; Y jumps to Kids mode. |
 | Wi-Fi (first start) | Up / Down browse networks, Other network…, Wi-Fi country, Time zone, Scan again and Continue; A confirms; X rescans; B goes back. |
 | Time zone (first start) | Up / Down pick Looks right (Keep UTC) or Choose another…; A confirms; X chooses another; B goes back. |
 | Your games | Up / Down pick Continue, Add more… / Add games… / I'll add games later, and Box art (toggle with A or Left/Right); A on Real box pictures opens its page; B goes back. |
@@ -155,7 +156,7 @@ On the shelf, lists, Settings, search and Recent games:
 | Tap a row (or card) | Highlight it; tap again to open or launch. |
 | Swipe up / down | Scroll row-by-row (or smoothly inside the manual). |
 | Swipe left / right | Step cards in Recent games, or browse along a Cabinet shelf (up/down changes shelves). |
-| Tap a bottom button hint (A, B, X, Y, SELECT, START) | Acts just like pressing that button. |
+| Tap a bottom button hint (A, B, X, Y, SELECT, START, HOME) | Acts just like pressing that button. On a hint for a pair of keys ("< >", "L1/R1"), the left half presses the first key and the rest the second. |
 | Tap a keyboard key | Types that letter. |
 | Tap a Curator row on a game card (Echoes, Versions, Stickers) | Select, then tap again to open. |
 
@@ -195,7 +196,7 @@ Available everywhere (shelf, Quick settings and gameplay), with a slim top bar s
 | Vol+ / Vol- | Volume |
 | START + Vol+ / Vol- | Brightness in 5% steps, continuing below 5% into three [Extra dim](quick-settings.md#extra-dim) levels |
 | HOME + Vol+ / Vol- | Brightness via ROCKNIX with pocket-ui's indicator bar and [Extra dim](quick-settings.md#extra-dim) steps |
-| SELECT + Vol+ / Vol- | Screen colour warmth: Vol+ warmer, Vol- cooler (**Cooler 1…10**, **Neutral**, **Warmer 1…10**; synced with Settings → Screen & sound → **Screen colour**, where A resets to Neutral) |
+| SELECT + Vol+ / Vol- | Screen colour warmth: Vol+ warmer, Vol- cooler (**Cooler 1…10**, **Neutral**, **Warmer 1…10**; synced with Settings → System → Advanced → **Screen colour**, where A resets to Neutral) |
 
 RetroArch and standalone emulators apply these changes without drawing pocket-ui's bar; colour warmth and Extra dim
 reach RetroArch, PS2, GameCube and PortMaster only where the display supports system-wide gamma. On the TrimUI Brick,
@@ -227,13 +228,13 @@ Mid-game, the power menu pauses your game cleanly behind it and restores play if
 
 ### Test buttons
 
-**Settings → Controls → Test buttons** lights up every button, trigger and stick on connected controllers and prints
+**Settings → System → Advanced → Test buttons** lights up every button, trigger and stick on connected controllers and prints
 what each press does in menus and games (stickless handhelds like TrimUI Brick and RG35XX Plus draw without sticks).
 Hold HOME for 2 seconds (or B + START together) to exit. See [Test buttons](settings-sound.md#test-buttons).
 
 ### Controller setup
 
-Open **Settings → Controls → Controller setup**, or **Pause → Options → Controls → Controller setup** during any
+Open **Settings → System → Advanced → Controller setup**, or **Pause → Options → Controls → Controller setup** during any
 pocket-core game. Pick a controller at the top (A or Left/Right; identical models show an ID suffix plus remembered
 player number), highlight an action, press A, then press the desired button or analogue L2/R2 trigger on that pad.
 

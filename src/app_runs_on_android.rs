@@ -54,15 +54,27 @@ impl App {
     }
 
     /// What `sys` runs with where there is a phone: pocket-ui's own core (when the player has one), nothing from ES's list.
-    pub(crate) fn phone_inputs(&self, sys: &System, phone: &Phone) -> Inputs<'static> {
-        Inputs { pocket_core: play_route::own_core(&sys.name, phone.gambatte), pocket_cores: Self::phone_pocket_cores(&sys.name, phone), file_ok: true, fell_back: false, default_override: None, rocknix_first: false }
+    /// `path`: one game, whose moments decide its default where armGBA is the default (`Phone::default_core_at`), so its
+    /// Runs on page names the core its start takes.
+    pub(crate) fn phone_inputs(&self, sys: &System, phone: &Phone, path: Option<&Path>) -> Inputs<'static> {
+        let shared = Self::phone_shared_base(&sys.name, path);
+        Inputs { pocket_core: phone.default_core_at(&sys.name, shared.as_deref()), pocket_cores: Self::phone_pocket_cores(&sys.name, phone), file_ok: true, fell_back: false, default_override: None, rocknix_first: false }
+    }
+
+    /// Where a game's moments decide its core (armGBA the default: `play_route::own_core_here`): mGBA's folder, the one
+    /// `slots::base_at` names (armGBA's sits beside it). None for the console as a whole and the other consoles.
+    fn phone_shared_base(system: &str, path: Option<&Path>) -> Option<PathBuf> {
+        path.filter(|_| play_route::armgba_default(system)).map(|p| pocket_ui::slots::base_at(system, p))
     }
 
     /// The cores of our own player that are a choice beside the console's own: DS's two, armGBA on the Game Boys when the
-    /// APK has it (`play_route::named_own_core`; never the default).
+    /// APK has it, and mGBA beside it on Game Boy Advance, where armGBA is the default (`play_route::named_own_core`).
     pub(crate) fn phone_pocket_cores(system: &str, phone: &Phone) -> &'static [&'static str] {
+        const GBA: &[&str] = &["mgba", pocket_ui::armgba::CORE];
         if system == "nds" {
             pocket_ui::ds::CORES
+        } else if play_route::armgba_default(system) && phone.cores.contains(pocket_ui::armgba::CORE) && phone.cores.contains("mgba") {
+            GBA
         } else if pocket_ui::armgba::is_system(system) && phone.cores.contains(pocket_ui::armgba::CORE) {
             pocket_ui::armgba::with_armgba(&[])
         } else {
@@ -78,7 +90,7 @@ impl App {
 
     /// What the page says about the phone for this system.
     pub(crate) fn phone_subject(phone: &Phone, system: &str) -> PhoneSubject {
-        let own = play_route::own_core(system, phone.gambatte).map(|core| {
+        let own = phone.own_core(system).map(|core| {
             let offer = phone.offer(core);
             OwnCore {
                 core: core.to_string(),
@@ -113,7 +125,8 @@ impl App {
         } else {
             emu_choice::From::Default
         };
-        Some((phone.way(&sys.name, game.as_deref(), system.as_deref()), from))
+        let shared = Self::phone_shared_base(&sys.name, path);
+        Some((phone.way_at(&sys.name, game.as_deref(), system.as_deref(), shared.as_deref()), from))
     }
 
     /// `resolve_runner` where there is a phone: our player is `pocket-core` with its core, an app is its package.

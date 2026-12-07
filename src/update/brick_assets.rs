@@ -288,7 +288,7 @@ cp "${{url#file://}}" "$out"
         assert_eq!(std::fs::read(staging.join("fonts/c.otf")).unwrap(), b"font C", "a font file is a part too");
         assert_eq!(std::fs::read(card.join("app/RELEASE")).unwrap(), b"old");
     }
-    /// Alex, 20.11. (Brick update to 0.6.0): "Connecting to update server" flashed for every small part. The real parts path
+    /// (Brick update to 0.6.0): "Connecting to update server" flashed for every small part. The real parts path
     /// with many changed parts, looked at as the page does while they come: one rising bar, one sentence, never "Connecting".
     #[test]
     fn many_changed_parts_download_under_one_rising_bar_without_connecting_between_them() {

@@ -46,7 +46,7 @@ reference is split by topic in [`docs/dev/`](dev/) and is read only when you wor
 - Pictures from files (covers, previews, screenshots, frames) are decoded only through `image::png_reader`,
   `image::load_png`/`load_jpeg`/`load_image` or `bezel::load_png_rgba`, which refuse a header larger than
   `image::MAX_EDGE` / `image::MAX_PIXELS` before allocating anything; a damaged or hostile file is then "no picture",
-  not an out-of-memory abort (review N2).
+  not an out-of-memory abort.
 - UI text uses sentence case and plain words. Buttons are called by the names printed on the Mini V2 (A is the
   right face button).
 - Documents in `docs/user/` describe only what exists. Anything planned is marked "planned".

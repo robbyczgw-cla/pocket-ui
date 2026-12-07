@@ -127,7 +127,7 @@ fn search(bt: &dyn Bluetooth, stop: &AtomicBool) -> Result<(), String> {
 
 impl App {
     /// Text for the Settings list: "On >" / "Off >", from memory; ">" alone until the first read is in. The switch is
-    /// read from system.cfg (the mock: from memory) on a thread, never here (review 2026-10-24).
+    /// read from system.cfg (the mock: from memory) on a thread, never here.
     pub(crate) fn bluetooth_list_value(&mut self) -> String {
         let (real, hw, proxy) = (self.bluetooth.real, self.bluetooth.hw.clone(), self.proxy.clone());
         self.bluetooth.seen.refresh(

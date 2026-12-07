@@ -4,7 +4,7 @@
 //! where; the Activity asks for the file and moves the bytes (`PocketBase.exportSaves`, `importSaves`, `importApply`,
 //! `savesStatus`, `savesCancel` → `SaveBackup.java`). An import only unpacks beside the saves; `save_transfer::commit_import`
 //! then swaps whole folders with a journal (all or nothing, finished at the next start after a kill: `recover_import`).
-//! Until 0.8.3 the row was the Mobile view's alone, and most Android players start in this view (lead 03.12.2026).
+//! Until 0.8.3 the row was the Mobile view's alone, and most Android players start in this view.
 //!
 //! While Android has the file on its way, a thread asks `savesStatus` every quarter second and hands the answer over as
 //! `UserEvent::SaveBackup`; the page says where it stands in words under its rows, and every step is a plain row. A result
@@ -34,14 +34,14 @@ pub(crate) const FAILED_READ: &str = "The backup could not be read. Your saves a
 /// A handheld is no phone: this view's own words where the Mobile view's name the phone.
 pub(crate) const NO_ROOM: &str = "Not enough room on this device for the backup's saves. Nothing was changed.";
 pub(crate) const KEEP_HERE: &str = "Keep the saves here";
-/// Import, until Android has the file; then while the backup's files are unpacked (review: "Reading" before a file was chosen).
+/// Import, until Android has the file; then while the backup's files are unpacked ("Reading" before a file was chosen).
 pub(crate) const CHOOSE_FILE: &str = "Choose the backup file when Android asks.";
 pub(crate) const PLACING: &str = "Putting the backup's saves in place.";
 /// A start refused while an import is on its way (`queue_launch`).
 pub(crate) const FINISH_IMPORT: &str = "Finish the save import first: Settings › System › Save backup.";
 /// No saves yet: Import is what a fresh install wants, so the words name it.
 pub(crate) const NOTHING_HERE: &str = "No saves here yet. Play a game first, or import a backup.";
-/// The question when games of the backup have saves here (`{n} of the {m} games …` before it), above its rows (review: the rows
+/// The question when games of the backup have saves here (`{n} of the {m} games …` before it), above its rows (the rows
 /// came before the question).
 pub(crate) const ASK_WHICH: &str = "Keep those saves, or use the backup's? Games without saves here get the backup's either way.";
 
@@ -101,13 +101,13 @@ pub(crate) struct SaveBackupUi {
     /// The page is in front.
     open: bool,
     /// The backup's files are being unpacked beside the saves (after the answer): the page stays until they are in, so no
-    /// game can start and save meanwhile (its new save would be taken for one of the folders the import replaces; review).
+    /// game can start and save meanwhile (its new save would be taken for one of the folders the import replaces).
     pub(crate) unpacking: bool,
 }
 
 impl SaveBackupUi {
     /// An import is on its way, from the press on Import until it ends: no game may start meanwhile (`queue_launch`), as a
-    /// game's save made after the backup was read would be taken for a folder the import replaces (review, three rounds).
+    /// game's save made after the backup was read would be taken for a folder the import replaces (three rounds).
     pub(crate) fn importing(&self) -> bool {
         self.unpacking || matches!(self.step, Step::Busy(false) | Step::Ask { .. })
     }
@@ -559,7 +559,7 @@ mod tests {
         }
     }
 
-    /// review 03.12.2026: a game started while the backup's files were put in place (B left the page, or the home screen's
+    /// A game started while the backup's files were put in place (B left the page, or the home screen's
     /// Continue) could save into a folder the import then replaced. Every start goes through `queue_launch`, which refuses
     /// then; B stays on the page; a backup read after the page was left is not applied.
     #[test]

@@ -614,6 +614,10 @@ fn leaves(at: &str) -> bool {
     at.starts_with("shelf:") || at == "game" || at.starts_with("game / ")
 }
 
+/// Pages of text with rows in it: Down steps into the rows once they are in view, Up from the first row leaves them and
+/// scrolls the text again (docs/user/library.md, the game card's D-pad Up / Down), so no row is selected then.
+const SCROLLS_PAST_ROWS: &[&str] = &["card"];
+
 /// The page without what covers it ("settings:Sync / notice" is "settings:Sync").
 fn page_of(at: &str) -> &str {
     at.split(" / ").next().unwrap_or(at)
@@ -714,7 +718,7 @@ impl<'a> Explorer<'a> {
         if !f.painted.is_empty() && !f.painter.is_empty() && f.painted != f.painter {
             self.fail(format!("{}: the {} painter painted it, but @where names a page of the {} painter", f.at, f.painted, f.painter));
         }
-        // A handheld without a Wi-Fi chip (tests/no_wifi_walk.rs, review gap #6): no page it reaches tells the player to
+        // A handheld without a Wi-Fi chip (tests/no_wifi_walk.rs): no page it reaches tells the player to
         // use Wi-Fi. Updates is its own (update-from-card).
         // The Manual is docs/user for every handheld; its pages say per feature what needs Wi-Fi.
         if NO_WIFI_DEVICES.contains(&self.profile.device) && !f.at.contains("Updates") && !f.at.starts_with("settings:Manual") {
@@ -958,6 +962,10 @@ impl<'a> Explorer<'a> {
                             // another. They are walked at the same depth, and the other key comes back instead of B
                             // (B closes Settings from every category).
                             let tab = matches!(key, "l1" | "r1") && here.at.starts_with("settings:List ") && f.at.starts_with("settings:List ");
+                            // A view switch: SELECT turns a game's box to its card page and back (docs/user/library.md "SELECT
+                            // Box"/"SELECT Details", remembered per card); both views are the same card. SELECT, named on both
+                            // bars, is the way back, and B on the page goes back one step to the box too (RG Rotate 05.12.2026).
+                            let switch = key == "select" && here.at == "box" && f.at == "card" && f.names_hint("select");
                             if f.at != here.at && !leaves(&f.at) && !ancestors.contains(&f.at) && !self.report.pages.contains_key(&f.at) && (tab || depth < self.max_depth) {
                                 let child_path: Vec<String> = row_path.iter().cloned().chain([key.to_string()]).collect();
                                 let mut more = ancestors.clone();
@@ -965,6 +973,9 @@ impl<'a> Explorer<'a> {
                                 self.explore(child_path.clone(), f.clone(), more, if tab { depth } else { depth + 1 });
                                 if tab {
                                     self.check_tab_back(&here, &f, &child_path, if key == "l1" { "r1" } else { "l1" });
+                                } else if switch {
+                                    self.check_switch_back(&here, &f, &child_path, key);
+                                    self.check_switch_back(&here, &f, &child_path, "b");
                                 } else if key != "b" {
                                     // B undoes what another key opened; not what B itself did.
                                     self.check_back(&here, &f, &child_path, false);
@@ -1041,6 +1052,20 @@ impl<'a> Explorer<'a> {
                 self.explore(child_path.clone(), f.clone(), more, depth + 1);
                 self.check_back(here, &f, &child_path, true);
             }
+            // The card's Delete sheet guards A against a double press (no A for DELETE_A_GUARD after it opens, so the A that
+            // opened it can't also arm it): the explorer's press comes milliseconds after, a player's later. There only, once
+            // more after the guard; that A arms the sheet and stays on it (the second, deleting A is never pressed).
+            Ok((_, false)) if here.names_hint("a") && page_of(&here.at) == "card:Delete" => {
+                std::thread::sleep(pocket_ui::game_card::DELETE_A_GUARD + Duration::from_millis(150));
+                match self.changes(&["a"], here) {
+                    Ok((f, true)) if f.at == here.at => {
+                        self.report.notes.insert(format!("[{}] {}: A works after a pause (a guard against a double press)", self.profile.name, spot(here)));
+                    }
+                    Ok((f, true)) => self.fail(format!("{}: A after the guard went to {} instead of arming the sheet", spot(here), f.at)),
+                    Ok((_, false)) => self.fail(format!("{}: the hint bar names A, and A does nothing", spot(here))),
+                    Err(_) => self.fail(format!("{}: A after the guard ended pocket-ui", spot(here))),
+                }
+            }
             Ok((_, false)) if here.names_hint("a") => self.fail(format!("{}: the hint bar names A, and A does nothing", spot(here))),
             // A row of values whose hint names Left/Right for the change: A stepping it too is a second way, not a hidden one.
             Ok((f, true)) if !here.names_hint("a") && f.at == here.at && (here.names_hint("left") || here.names_hint("right")) => {
@@ -1099,8 +1124,9 @@ impl<'a> Explorer<'a> {
     }
 
     fn check_focus(&mut self, before: &Frame, after: &Frame, dir: &str) {
-        // Grids need no touch-list metadata. A move must still leave a visible selection on a drawn control.
-        if before.focused().is_some() && after.focused().is_none() && after.controls().len() > 1 {
+        // Grids need no touch-list metadata. A move must still leave a visible selection on a drawn control. Not on a page
+        // of text whose rows come into view as it scrolls (`SCROLLS_PAST_ROWS`): Up from its first row reads on above it.
+        if before.focused().is_some() && after.focused().is_none() && after.controls().len() > 1 && !SCROLLS_PAST_ROWS.contains(&page_of(&after.at)) {
             self.fail(format!("{}: after {dir} no drawn control shows the focus", after.at));
         }
         let (Some((sel, _)), Some((was, _))) = (after.list, before.list) else { return };
@@ -1132,6 +1158,17 @@ impl<'a> Explorer<'a> {
             Ok(g) if g.at == parent.at => {}
             Ok(g) => self.fail(format!("{}: {} goes to {} instead of {}", child.at, back.to_uppercase(), g.at, parent.at)),
             Err(_) => self.fail(format!("{}: {} ended pocket-ui", child.at, back.to_uppercase())),
+        }
+    }
+
+    /// A second view of the same thing reached with `key` (SELECT: a game's box and its card page): `key` again shows the
+    /// first view (and B, one step back: `key` "b").
+    fn check_switch_back(&mut self, parent: &Frame, child_entry: &Frame, child_path: &[String], key: &str) {
+        let Some(_child) = self.replay_to(child_path, Some(child_entry)) else { return };
+        match self.press(&[key]) {
+            Ok(g) if g.at == parent.at => {}
+            Ok(g) => self.fail(format!("{}: {} goes to {} instead of back to {}", child_entry.at, key.to_uppercase(), g.at, parent.at)),
+            Err(_) => self.fail(format!("{}: {} ended pocket-ui", child_entry.at, key.to_uppercase())),
         }
     }
 
@@ -1698,35 +1735,42 @@ fn open_named(ui: &mut Ui, name: &str) -> Frame {
     ui.settled(&["a"]).unwrap()
 }
 
-/// Connections must expose every network service directly, reachable with the built-in pad: Tailscale and SSH
-/// (13.11.: they were hidden in Help & tools › For tinkerers), Sync and PC streaming (the tree of 2026-11-13).
+/// Connections stays calm (Wi-Fi, Bluetooth, Pocket Sync), START lands on Look, and network services live under
+/// System › Advanced: reachable with the built-in pad, A opens each page, B returns to Advanced keeping the row,
+/// and B from Advanced returns to System on Advanced.
 fn connections_network_tools(profile: Profile) {
     let card = Card::new(&profile);
     let mut ui = Ui::start(&card, &profile, true, 1, &[]);
-    // START shows Connections' rows at once, on Wi-Fi (SETTINGS-IA package 2: no page of categories in between).
-    let connections = ui.settled(&["start"]).unwrap();
-    assert_eq!(connections.at, "settings:List Connections", "{}: START lands on Connections' rows", profile.name);
-    assert_eq!(connections.focused().as_deref(), Some("Wi-Fi"));
-    assert!(connections.names_hint("l1") && connections.names_hint("r1"), "{}: L1 and R1 at the top: {:?}", profile.name, connections.hints);
-    // Every row with Down (round to the first again): a list may be longer than the screen (eight categories since Settings
-    // v2 put the Brick's header on two lines, and Web companion under the fold).
-    let names = walk_rows(&mut ui, &connections);
-    // The Brick's card has no Moonlight (`brick_hides`).
-    let want: &[&str] = if profile.device == "brick" {
-        &["Wi-Fi", "Bluetooth", "Tailscale", "Remote access (SSH)", "Sync", "Pocket Sync", "Web companion"]
-    } else {
-        &["Wi-Fi", "Bluetooth", "Tailscale", "Remote access (SSH)", "Sync", "Pocket Sync", "Web companion", "PC streaming"]
-    };
-    assert_eq!(names, want, "{}: Connections must show every network service", profile.name);
-    let services: &[&str] = if profile.device == "brick" { &["Tailscale", "Remote access (SSH)", "Sync"] } else { &["Tailscale", "Remote access (SSH)", "Sync", "PC streaming"] };
+    // START opens Look's rows at once, on Layout (0.9: every platform opens on Look).
+    let look = ui.settled(&["start"]).unwrap();
+    assert_eq!(look.at, "settings:List Look", "{}: START lands on Look's rows", profile.name);
+    assert_eq!(look.focused().as_deref(), Some("Layout"));
+    assert!(look.names_hint("l1") && look.names_hint("r1"), "{}: L1 and R1 at the top: {:?}", profile.name, look.hints);
+    // Connections stays calm: Wi-Fi, Bluetooth, Pocket Sync.
+    let connections = open_category(&mut ui, "Connections");
+    let conn_names = walk_rows(&mut ui, &connections);
+    assert_eq!(conn_names, ["Wi-Fi", "Bluetooth", "Pocket Sync"], "{}: Connections stays calm", profile.name);
+    // Network services live under System › Advanced.
+    let system = open_category(&mut ui, "System");
+    let adv = open_named(&mut ui, "Advanced");
+    assert_eq!(adv.at, "settings:Advanced", "{}: A opens System › Advanced", profile.name);
+    let adv_names = walk_rows(&mut ui, &adv);
+    let services: &[&str] = if profile.device == "brick" { &["Tailscale", "Remote access (SSH)", "Sync", "Web companion"] } else { &["Tailscale", "Remote access (SSH)", "Sync", "Web companion", "PC streaming"] };
     for name in services.iter().copied() {
+        assert!(adv_names.iter().any(|r| r == name), "{}: {name} in Advanced: {adv_names:?}", profile.name);
+    }
+    let openable: &[&str] = if profile.device == "brick" { &["Tailscale", "Remote access (SSH)", "Sync"] } else { &["Tailscale", "Remote access (SSH)", "Sync", "PC streaming"] };
+    for name in openable.iter().copied() {
         let selected = select_named(&mut ui, name);
         let page = ui.settled(&["a"]).unwrap();
         assert_ne!(page.at, selected.at, "A opens {name}");
         let back = ui.settled(&["b"]).unwrap();
-        assert_eq!(back.at, connections.at, "B returns to Connections");
+        assert_eq!(back.at, adv.at, "B returns to Advanced");
         assert_eq!(back.focused().as_deref(), Some(name), "B keeps the row");
     }
+    let back_sys = ui.settled(&["b"]).unwrap();
+    assert_eq!(back_sys.at, system.at, "{}: B from Advanced returns to System", profile.name);
+    assert_eq!(back_sys.focused().as_deref(), Some("Advanced"), "{}: B keeps the Advanced row", profile.name);
     let shelf = ui.settled(&["b"]).unwrap();
     assert!(leaves(&shelf.at), "{}: B in the list goes back to the shelf at once: {}", profile.name, shelf.at);
 }
@@ -1755,10 +1799,12 @@ fn web_companion_page(profile: Profile) {
             std::fs::write(data.join("web.json"), r#"{"enabled":true,"trust_tailnet":true}"#).unwrap();
         }
         let mut ui = Ui::start(&card, &profile, true, run, &[("POCKETUI_WIFI_IFACE", "pocketnav0")]);
-        let connections = ui.settled(&["start"]).unwrap();
-        assert_eq!(connections.at, "settings:List Connections", "{}", profile.name);
+        ui.settled(&["start"]).unwrap();
+        open_category(&mut ui, "System");
+        let adv = open_named(&mut ui, "Advanced");
+        assert_eq!(adv.at, "settings:Advanced", "{}", profile.name);
         let page = open_named(&mut ui, "Web companion");
-        assert_ne!(page.at, connections.at, "{}: A opens the Web companion", profile.name);
+        assert_ne!(page.at, adv.at, "{}: A opens the Web companion", profile.name);
         let text = page.text();
         if on {
             assert!(text.contains("Waiting for Wi-Fi") || text.contains("Not listening"), "{}: on, without a network: {text}", profile.name);
@@ -1780,7 +1826,7 @@ fn web_companion_page(profile: Profile) {
         }
         assert!(f.names_hint("b"), "{}: the bar names B: {:?}", profile.name, f.hints);
         let back = ui.settled(&["b"]).unwrap();
-        assert_eq!(back.at, connections.at, "{}: B returns to Connections", profile.name);
+        assert_eq!(back.at, adv.at, "{}: B returns to Advanced", profile.name);
         assert_eq!(back.focused().as_deref(), Some("Web companion"), "{}: B keeps the row", profile.name);
     }
 }
@@ -1892,9 +1938,8 @@ fn walk_rows(ui: &mut Ui, f: &Frame) -> Vec<String> {
 fn every_category_by_r1_l1_and_every_row_by_the_dpad(profile: Profile) {
     let android = profile.extra_env.iter().any(|(k, _)| *k == "POCKETUI_ANDROID_PROFILE");
     let all = ["Connections", "Look", "Screen & sound", "Controls", "Playing", "Games", "System", "Help & tools"];
-    // Android's handheld view has every category since 0.6.0 (Connections: Pocket Sync), and START opens on Look there
-    // (`app_settings_groups::start_group`): R1 goes round from Look, Connections last.
-    let want: Vec<&str> = if android { all[1..].iter().chain(&all[..1]).copied().collect() } else { all.to_vec() };
+    // START opens on Look on every platform (0.9): R1 goes round from Look, Connections last.
+    let want: Vec<&str> = all[1..].iter().chain(&all[..1]).copied().collect();
     let card = Card::new(&profile);
     let mut ui = Ui::start(&card, &profile, true, 1, &[]);
     let mut f = ui.settled(&["start"]).unwrap();
@@ -1907,9 +1952,9 @@ fn every_category_by_r1_l1_and_every_row_by_the_dpad(profile: Profile) {
         assert!(rows.len() >= 2 || (android && name == "Connections" && rows == ["Pocket Sync"]), "{}: {name} has rows: {rows:?}", profile.name);
         match name.as_str() {
             "Screen & sound" => assert_eq!(rows[..2], ["Brightness", "Volume"], "{}: the levels first", profile.name),
-            // Android hides Controller setup (0.8.3: its layouts reach no Android menu or player, `device::ANDROID_HIDES`).
+            // Android hides Haptics too (only Buttons and Game rumble in Controls).
             "Controls" if android => assert_eq!(rows, ["Buttons", "Game rumble"], "{}", profile.name),
-            "Controls" => assert_eq!(rows[..2], ["Buttons", "Controller setup"], "{}", profile.name),
+            "Controls" => assert_eq!(rows[..2], ["Buttons", "Haptics"], "{}", profile.name),
             "Look" => assert!(rows.iter().any(|r| r == "Game start animation"), "{}: {rows:?}", profile.name),
             _ => {}
         }
@@ -2018,9 +2063,9 @@ fn the_brightness_and_volume_rows_change_with_left_and_right() {
     }
 }
 
-/// The tree of 2026-11-13: the buttons in one place. Controls (Controls & sound until Settings v2) starts with Buttons,
-/// Controller setup and Test buttons; Controller setup is a row of its own (it was the third row of Buttons), A opens it and B
-/// comes back to its row; L1 from Controls is Screen & sound, and B leaves Settings.
+/// Controller setup and Test buttons live under System › Advanced; Buttons stays first in Controls (and Controller
+/// setup is not inside Buttons), A opens Controller setup and B comes back to Advanced on its row; L1 from Controls
+/// is Screen & sound, and B leaves Settings.
 #[test]
 fn controller_setup_is_a_row_of_controls_and_sound_and_b_comes_back_to_it() {
     let profile = RG35XX_PLUS;
@@ -2029,20 +2074,25 @@ fn controller_setup_is_a_row_of_controls_and_sound_and_b_comes_back_to_it() {
     ui.settled(&["start"]).unwrap();
     let list = open_category(&mut ui, "Controls");
     let names: Vec<_> = list.controls().into_iter().map(|c| c.name).collect();
-    assert_eq!(names[..3], ["Buttons", "Controller setup", "Test buttons"], "the buttons first, one place: {names:?}");
-    let row = select_named(&mut ui, "Controller setup");
-    let page = ui.settled(&["a"]).unwrap();
-    assert_ne!(page.at, row.at, "A opens Controller setup");
-    assert!(page.text().contains("Controller setup"), "{}", page.text());
-    let back = ui.settled(&["b"]).unwrap();
-    assert_eq!(back.at, row.at, "B comes back to Controls");
-    assert_eq!(back.focused().as_deref(), Some("Controller setup"), "on its row");
+    assert_eq!(names[..3], ["Buttons", "Haptics", "Game rumble"], "Controls stays calm: {names:?}");
     // Buttons keeps its two rows; Controller setup is not one of them any more.
     let buttons = open_named(&mut ui, "Buttons");
     assert!(!buttons.text().contains("Controller setup"), "{}", buttons.text());
     ui.settled(&["b"]).unwrap();
     assert_eq!(ui.settled(&["l1"]).unwrap().at, "settings:List Screen & sound", "L1: the category before");
     assert_eq!(ui.settled(&["r1"]).unwrap().at, "settings:List Controls", "R1: back");
+    // Controller setup under System › Advanced: A opens it, B returns to Advanced on its row.
+    open_category(&mut ui, "System");
+    let adv = open_named(&mut ui, "Advanced");
+    assert_eq!(adv.at, "settings:Advanced");
+    let row = select_named(&mut ui, "Controller setup");
+    let page = ui.settled(&["a"]).unwrap();
+    assert_ne!(page.at, row.at, "A opens Controller setup");
+    assert!(page.text().contains("Controller setup"), "{}", page.text());
+    let back = ui.settled(&["b"]).unwrap();
+    assert_eq!(back.at, row.at, "B comes back to Advanced");
+    assert_eq!(back.focused().as_deref(), Some("Controller setup"), "on its row");
+    ui.settled(&["b"]).unwrap();
     assert!(leaves(&ui.settled(&["b"]).unwrap().at), "B leaves Settings");
 }
 
@@ -2130,8 +2180,9 @@ fn rc03_performance_fan_rows_only_offer_arrows_when_they_can_change() {
         let card = Card::new(&profile);
         let mut ui = Ui::start(&card, &profile, true, 1, &[]);
         ui.settled(&["start"]).unwrap();
-        open_category(&mut ui, "Playing");
-        // Without a fan the page is Performance and has no fan rows at all (review 19.11. #2: three dead "No fan" rows).
+        open_category(&mut ui, "System");
+        open_named(&mut ui, "Advanced");
+        // Without a fan the page is Performance and has no fan rows at all (three dead "No fan" rows).
         let fan = profile.device != RG35XX_PLUS.device;
         let page = open_named(&mut ui, if fan { "Performance & fan" } else { "Performance" });
         if !fan {
@@ -2420,10 +2471,10 @@ exit 0
     // A pre-fix check presses A: keep every external command in the stand-in folder.
     executable(&card.path().join("bin/rm"), "#!/bin/sh\nexit 0\n");
     let mut ex = Explorer::new(&card, profile, true, Vec::new());
-    let mut path = vec!["start".to_string()];
+    // START lands on Look; L1 x3 reaches System, then Advanced › Remote access (SSH).
+    let mut path = vec!["start".to_string(), "l1".to_string(), "l1".to_string(), "l1".to_string()];
     let mut f = ex.replay(&path).unwrap();
-    // START: Connections' rows at once.
-    for name in ["Remote access (SSH)"] {
+    for name in ["Advanced", "Remote access (SSH)"] {
         for _ in 0..MAX_WALK {
             if f.focused().as_deref() == Some(name) { break; }
             path.push("down".to_string());
@@ -2520,7 +2571,8 @@ fn tools_same_result_refresh_paints_loading_before_settling() {
     let card = Card::new(&RG35XX_PLUS);
     let mut ui = Ui::start(&card, &RG35XX_PLUS, true, 1, &[]);
     ui.settled(&["start"]).unwrap();
-    open_category(&mut ui, "Help & tools");
+    open_category(&mut ui, "System");
+    open_named(&mut ui, "Advanced");
     let before = open_named(&mut ui, "Tools");
     assert_eq!(before.at, "settings:Tools");
     ui.capture_delay = Duration::from_millis(50);
@@ -2574,12 +2626,14 @@ fn sync_a_pause_not_by_pocket_ui_is_shown_x_resumes_both_folders_and_b_leaves() 
         let root = paused_syncthing(&card);
         let mut ui = Ui::start(&card, &profile, true, 1, &[("POCKETUI_SYNC_ROOT", root.to_str().unwrap())]);
         ui.settled(&["start"]).unwrap();
-        open_category(&mut ui, "Connections");
+        open_category(&mut ui, "System");
+        open_named(&mut ui, "Advanced");
         let list = select_named(&mut ui, "Sync");
         ui.settled(&["a"]).unwrap();
-        // The poller reads Syncthing on a thread: wait for its first report, not a fixed time.
+        // The poller reads Syncthing on a thread: wait for its first report, not a fixed time. On the paused row: with the
+        // Brick's millimetres on the Plus (`type_scale::density_for`) the list scrolls, and its last row starts below.
         let until = Instant::now() + Duration::from_secs(20);
-        let mut f = ui.settled(&[]).unwrap();
+        let mut f = select_named(&mut ui, "GameCube & Wii saves");
         while !f.text().contains("Paused") && Instant::now() < until {
             std::thread::sleep(Duration::from_millis(20));
             f = ui.settled(&[]).unwrap();
@@ -2770,11 +2824,13 @@ fn launch_response_preserves_the_requested_frames_sound() {
     }
 }
 
-// ---- Android games in Android's handheld view ----------------------------------------------------------------------
+// ---- Ports & apps: Android games in Android's handheld view ----------------------------------------------------------
 
 /// Android's list as `AppDrawer.list` writes it (`POCKETUI_ANDROID_APPS` stands in for it): a mail app, a game Android files
 /// under games, a game it doesn't.
 const ANDROID_APPS: &str = r#"[{"package":"com.example.mail","label":"Mail"},{"package":"com.example.racer","label":"Pixel Racer","game":true},{"package":"com.example.tower","label":"Tower Quest"}]"#;
+/// The same apps with none Android files under games, and an emulator app it does (RetroArch: it plays other games).
+const ANDROID_APPS_NO_GAME: &str = r#"[{"package":"com.example.mail","label":"Mail"},{"package":"com.example.racer","label":"Pixel Racer"},{"package":"com.retroarch.aarch64","label":"RetroArch","game":true}]"#;
 
 /// The card of Android's handheld view with the Android games' system in es_systems.cfg (as `app_android.rs` writes it) for the
 /// first run's data folder, and a Mobile view's launcher.json with other choices in it.
@@ -2811,75 +2867,119 @@ fn home_system(ui: &mut Ui, name: &str) -> Option<Frame> {
     None
 }
 
-/// 17.11.2026: "can we add Android games?" The handheld view had no Android shelf; the Mobile view's drawer did. The
-/// journey on the pad: Settings › Games › Android games lists Android's apps by name with the suggestion as a hint, A puts a game
-/// on the shelf (into the Mobile view's launcher.json, the rest of it kept), Home has the system Android with it, A starts the
-/// game as Android's app (no console, the emulator is Android's), and when it ends the shelf is where it was.
+/// `home_system` until Android's first answer has put the shelf there (it comes on a thread after the first frame).
+fn home_system_soon(ui: &mut Ui, name: &str) -> Option<Frame> {
+    for _ in 0..20 {
+        if let Some(f) = home_system(ui, name) {
+            return Some(f);
+        }
+        std::thread::sleep(Duration::from_millis(150));
+    }
+    None
+}
+
+/// 17.11.2026: "can we add Android games?"; 06.12.2026: ports and recompilations as Android apps stood only in Android's own
+/// app list. The journey on the pad: a game Android files under games stands on Ports & apps by itself, Settings › Games ›
+/// Ports & apps lists Android's apps by name, A puts another app there (into the Mobile view's launcher.json, the rest of it
+/// kept) and takes the game off (remembered as off), A on the shelf starts the game as Android's app (no emulator of ours),
+/// and when it ends the shelf is where it was and the game is in Recent games.
 #[test]
-fn an_android_game_marked_on_the_pad_stands_on_the_shelf_and_starts_its_app() {
+fn an_android_game_stands_on_ports_and_apps_starts_its_app_after_the_scene_and_comes_back() {
     let card = android_games_card();
     let data = card.path().join("run-1/data");
     let mut ui = Ui::start(&card, &ANDROID_ODIN, true, 1, &[(pocket_ui::android_games::APPS_ENV, ANDROID_APPS)]);
     // A game that ends by itself at once: Android's app closed and the view is back.
     executable(&card.path().join("run-1/run-game"), "#!/bin/sh\nprintf '%s\\n' \"$1\" > \"$0.started\"\nsleep 0.3\n");
-    assert!(home_system(&mut ui, "Android").is_none(), "nothing marked: no Android shelf");
+    let shelf = home_system_soon(&mut ui, "Ports & apps").unwrap_or_else(|| panic!("a game Android files under games: Ports & apps on Home by itself:\n{}", ui.log()));
+    assert!(shelf.text().contains("1 game"), "{}", shelf.text());
     ui.settled(&["start"]).unwrap();
     open_category(&mut ui, "Games");
-    let row = select_named(&mut ui, "Android games");
-    assert!(row.text().contains("None"), "the row says none is on the shelf:\n{}", row.text());
+    let row = select_named(&mut ui, "Ports & apps");
+    assert!(row.text().contains("1 game"), "the row counts the game:\n{}", row.text());
     let page = ui.settled(&["a"]).unwrap();
     assert_eq!(page.at, "settings:Android games");
-    assert!(page.text().contains("No Android games on the shelf yet."), "the empty shelf says how games get there:\n{}", page.text());
+    assert!(page.text().contains("Installed games appear on the shelf by themselves."), "the page says how apps get there:\n{}", page.text());
     assert_eq!(walk_rows(&mut ui, &page), ["Mail", "Pixel Racer", "Tower Quest"], "Android's apps by name");
-    assert!(page.text().contains("Looks like a game"), "Android's category is a hint on its row:\n{}", page.text());
-    let racer = select_named(&mut ui, "Pixel Racer");
-    assert!(racer.names_hint("a") && racer.names_hint("b"), "A and B hinted: {:?}", racer.hints);
+    let tower = select_named(&mut ui, "Tower Quest");
+    assert!(tower.names_hint("a") && tower.names_hint("b"), "A and B hinted: {:?}", tower.hints);
     let marked = ui.settled(&["a"]).unwrap();
-    assert!(marked.text().contains("On the shelf") && !marked.text().contains("Looks like a game"), "A put it on the shelf:\n{}", marked.text());
+    assert!(marked.text().matches("On the shelf").count() == 2, "A put it on the shelf beside the game:\n{}", marked.text());
+    select_named(&mut ui, "Pixel Racer");
+    let off = ui.settled(&["a"]).unwrap();
+    assert!(off.text().contains("Taken off") && off.text().matches("On the shelf").count() == 1, "A took the game off:\n{}", off.text());
     let json: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(data.join("launcher.json")).unwrap()).unwrap();
-    assert_eq!(json["android_games"]["com.example.racer"], "Pixel Racer", "the Mobile view's list: {json}");
+    assert_eq!(json["android_games"]["com.example.tower"], "Tower Quest", "the Mobile view's list: {json}");
+    assert_eq!(json[pocket_ui::android_games::OFF_KEY], serde_json::json!(["com.example.racer"]), "taken off, remembered: {json}");
     assert_eq!((&json["light"], &json["plays_with"]["psp"]), (&serde_json::json!(true), &serde_json::json!("org.ppsspp.ppsspp")), "the rest of launcher.json stays");
     let list = ui.settled(&["b"]).unwrap();
-    assert_eq!(list.focused().as_deref(), Some("Android games"), "B back to its row");
+    assert_eq!(list.focused().as_deref(), Some("Ports & apps"), "B back to its row");
     assert!(list.text().contains("1 game"), "the row counts it:\n{}", list.text());
     ui.settled(&["b"]).unwrap();
-    let shelf = home_system(&mut ui, "Android").unwrap_or_else(|| panic!("the Android shelf on Home:\n{}", ui.log()));
-    assert!(shelf.text().contains("1 game"), "{}", shelf.text());
+    let shelf = home_system_soon(&mut ui, "Ports & apps").unwrap_or_else(|| panic!("Ports & apps on Home:\n{}", ui.log()));
     assert!(!shelf.text().contains("android-app"), "Runs on names Android, not an id (Mini V2 18.11.):\n{}", shelf.text());
     let games = ui.settled(&["a"]).unwrap();
-    assert!(games.text().contains("Pixel Racer"), "the game on its shelf, by its app's name:\n{}", games.text());
+    assert!(games.text().contains("Tower Quest") && !games.text().contains("Pixel Racer"), "the shelf has the app put there, not the one taken off:\n{}", games.text());
     let started = card.path().join("run-1/run-game.started");
     ui.press(&["a"]).unwrap();
     ui.wait(|| started.exists(), "A starts the game").unwrap();
-    assert!(std::fs::read_to_string(&started).unwrap().trim_end().ends_with("com.example.racer.app"), "its file: {}", std::fs::read_to_string(&started).unwrap());
+    let said = std::fs::read_to_string(&started).unwrap();
+    assert!(said.lines().next().unwrap_or_default().ends_with("com.example.tower.app"), "its file: {said}");
+    // (The start's scene and its hold: `user_journeys::a_ports_and_apps_game_starts_after_the_insert_scene`; this card has
+    // Motion off.)
     let log = std::fs::read_to_string(ui.run.join("ui.log")).unwrap();
     let launch = log.lines().find(|l| l.starts_with("launch android ")).unwrap_or_else(|| panic!("a launch line:\n{}", ui.log()));
     assert!(launch.contains("(emulator android-app, core )"), "Android starts it, no emulator of ours: {launch}");
     let mut back = ui.settled(&[]).unwrap();
-    for _ in 0..40 {
-        if back.at == games.at { break; }
+    for _ in 0..60 {
+        if back.at == games.at && back.focused() == games.focused() { break; }
         std::thread::sleep(Duration::from_millis(100));
         back = ui.settled(&[]).unwrap();
     }
     assert_eq!(back.at, games.at, "back where it was: {}", ui.log());
-    assert!(back.text().contains("Pixel Racer") && back.focused() == games.focused(), "on the same game:\n{}", back.text());
+    assert!(back.text().contains("Tower Quest") && back.focused() == games.focused(), "on the same game:\n{}", back.text());
+    let recents = std::fs::read_to_string(data.join("recents.json")).unwrap_or_default();
+    assert!(recents.contains("com.example.tower.app"), "the game is in Recent games (Continue): {recents}");
 }
 
-/// The page in every language on the pad: its row in Games, the line that says how games get on the shelf while none is there,
+/// Players who don't use it see nothing new: no app Android files under games (an emulator it does is no game of the shelf),
+/// no Ports & apps on Home.
+#[test]
+fn without_a_game_app_there_is_no_ports_and_apps_shelf() {
+    let card = android_games_card();
+    let mut ui = Ui::start(&card, &ANDROID_ODIN, true, 1, &[(pocket_ui::android_games::APPS_ENV, ANDROID_APPS_NO_GAME)]);
+    std::thread::sleep(Duration::from_millis(1500));
+    assert!(home_system(&mut ui, "Ports & apps").is_none(), "no game app: no shelf:\n{}", ui.log());
+    assert!(!card.path().join("run-1/data").join(pocket_ui::android_games::FOLDER).join("com.retroarch.aarch64.app").exists(), "no emulator on it");
+    // Android's list was read (not just late): the page lists the emulator, which Android files under games, off the shelf.
+    ui.settled(&["start"]).unwrap();
+    open_category(&mut ui, "Games");
+    select_named(&mut ui, "Ports & apps");
+    let page = ui.settled(&["a"]).unwrap();
+    let mut page = page;
+    for _ in 0..20 {
+        if page.text().contains("RetroArch") { break; }
+        std::thread::sleep(Duration::from_millis(150));
+        page = ui.settled(&[]).unwrap();
+    }
+    assert!(page.text().contains("RetroArch") && !page.text().contains("On the shelf"), "the emulator is listed, not on the shelf:\n{}", page.text());
+    assert!(page.text().contains("Nothing on the shelf yet."), "{}", page.text());
+}
+
+/// The page in every language on the pad: its row in Games, the line that says how apps get on the shelf while none is there,
 /// every app reached with Down and round again, A on one says it is on the shelf, B back to the row. Without any app Android
 /// lists, the page says so and A offers nothing.
 #[test]
-fn the_android_games_page_by_the_pad_in_every_language_and_its_empty_states() {
+fn the_ports_and_apps_page_by_the_pad_in_every_language_and_its_empty_states() {
     let languages = [
-        ("en", "Android games", "No Android games on the shelf yet.", "On the shelf", "Android lists no other apps"),
-        ("de", "Android-Spiele", "Noch keine Android-Spiele im Regal.", "Im Regal", "Android zeigt keine anderen Apps"),
-        ("es", "Juegos de Android", "Aún no hay juegos de Android en el estante.", "En el estante", "Android no muestra otras apps"),
-        ("fr", "Jeux Android", "Aucun jeu Android sur l'étagère pour l'instant.", "Sur l'étagère", "Android ne montre aucune autre app"),
-        ("it", "Giochi Android", "Ancora nessun gioco Android sullo scaffale.", "Sullo scaffale", "Android non mostra altre app"),
-        ("pt", "Jogos Android", "Ainda não há jogos Android na estante.", "Na estante", "O Android não mostra outros apps"),
+        ("en", "Ports & apps", "Nothing on the shelf yet.", "On the shelf", "Android lists no other apps"),
+        ("de", "Ports & apps", "Noch nichts im Regal.", "Im Regal", "Android zeigt keine anderen Apps"),
+        ("es", "Ports & apps", "Aún no hay nada en el estante.", "En el estante", "Android no muestra otras apps"),
+        ("fr", "Ports & apps", "Rien sur l'étagère pour l'instant.", "Sur l'étagère", "Android ne montre aucune autre app"),
+        ("it", "Ports & apps", "Ancora niente sullo scaffale.", "Sullo scaffale", "Android non mostra altre app"),
+        ("pt", "Ports & apps", "Ainda não há nada na estante.", "Na estante", "O Android não mostra outros apps"),
     ];
     for (lang, row, empty, on, no_apps) in languages {
-        for apps in [ANDROID_APPS, "[]"] {
+        for apps in [ANDROID_APPS_NO_GAME, "[]"] {
             let card = android_games_card();
             let mut ui = Ui::start(&card, &ANDROID_ODIN, true, 1, &[("POCKETUI_LANG", lang), (pocket_ui::android_games::APPS_ENV, apps)]);
             ui.settled(&["start"]).unwrap();
@@ -2912,18 +3012,19 @@ const EXTRAS_PLAIN: &str = r#"{"sdk":34,"package":"xyz.pocketui.app","secure":fa
 #[test]
 fn the_android_extras_page_by_the_pad_in_every_language() {
     let languages = [
-        ("en", "Android extras", "Standard", "1. Get Shizuku", "Needs the grant", "Off"),
-        ("de", "Android-Extras", "Standard", "1. Shizuku holen", "Braucht die Freigabe", "Aus"),
-        ("es", "Extras de Android", "Estándar", "1. Obtén Shizuku", "Necesita el permiso", "Desactivado"),
-        ("fr", "Extras Android", "Standard", "1. Obtiens Shizuku", "Autorisation requise", "Désactivé"),
-        ("it", "Extra di Android", "Standard", "1. Scarica Shizuku", "Serve il permesso", "Spento"),
-        ("pt", "Extras do Android", "Padrão", "1. Baixe o Shizuku", "Precisa da permissão", "Desligado"),
+        ("en", "Advanced", "Android extras", "Standard", "1. Get Shizuku", "Needs the grant", "Off"),
+        ("de", "Erweitert", "Android-Extras", "Standard", "1. Shizuku holen", "Braucht die Freigabe", "Aus"),
+        ("es", "Avanzado", "Extras de Android", "Estándar", "1. Obtén Shizuku", "Necesita el permiso", "Desactivado"),
+        ("fr", "Avancé", "Extras Android", "Standard", "1. Obtiens Shizuku", "Autorisation requise", "Désactivé"),
+        ("it", "Avanzate", "Extra di Android", "Standard", "1. Scarica Shizuku", "Serve il permesso", "Spento"),
+        ("pt", "Avançado", "Extras do Android", "Padrão", "1. Baixe o Shizuku", "Precisa da permissão", "Desligado"),
     ];
-    for (lang, row, standard, step, needs, off) in languages {
+    for (lang, adv, row, standard, step, needs, off) in languages {
         let card = Card::new(&ANDROID_ODIN);
         let mut ui = Ui::start(&card, &ANDROID_ODIN, true, 1, &[("POCKETUI_LANG", lang), (pocket_ui::android_extras::STATUS_ENV, EXTRAS_PLAIN)]);
         ui.settled(&["start"]).unwrap();
         open_category(&mut ui, "System");
+        open_named(&mut ui, adv);
         let list = select_named(&mut ui, row);
         let page = ui.settled(&["a"]).unwrap();
         assert_eq!(page.at, "settings:Android extras", "{lang}: A on {row} opens the page");
@@ -2950,39 +3051,43 @@ fn the_android_extras_page_by_the_pad_in_every_language() {
     let mut ui = Ui::start(&card, &ANDROID_ODIN, true, 1, &[(pocket_ui::android_extras::STATUS_ENV, granted.as_str())]);
     ui.settled(&["start"]).unwrap();
     open_category(&mut ui, "System");
+    open_named(&mut ui, "Advanced");
     select_named(&mut ui, "Android extras");
     ui.settled(&["a"]).unwrap();
     let level = ui.settled(&[]).unwrap();
     assert!(level.text().contains("ADB grant"), "the level with the grant:\n{}", level.text());
     let row = select_named(&mut ui, "No pop-up notifications");
-    assert!(row.text().contains(languages[0].5) && row.names_hint("a"), "with the grant: Off and A:\n{}", row.text());
-    // Linux: no such row.
+    assert!(row.text().contains(languages[0].6) && row.names_hint("a"), "with the grant: Off and A:\n{}", row.text());
+    // Linux: no such row (neither in System nor in System › Advanced).
     let card = Card::new(&RG35XX_PLUS);
     let mut ui = Ui::start(&card, &RG35XX_PLUS, true, 1, &[]);
     ui.settled(&["start"]).unwrap();
     let system = open_category(&mut ui, "System");
     assert!(!walk_rows(&mut ui, &system).iter().any(|r| r == "Android extras"), "no Android extras on Linux");
+    let adv = open_named(&mut ui, "Advanced");
+    assert!(!walk_rows(&mut ui, &adv).iter().any(|r| r == "Android extras"), "no Android extras in Advanced on Linux");
 }
 
-/// Settings → Games → RomM on the pad in every language, at 640x480 (the smallest screen) and in Android's handheld view:
-/// its row in Games, what it says while nothing is paired, its three rows by Down and round again, A on Server opens the
+/// Settings → System → Advanced → RomM on the pad in every language, at 640x480 (the smallest screen) and in Android's handheld view:
+/// its row in System › Advanced, what it says while nothing is paired, its three rows by Down and round again, A on Server opens the
 /// keyboard with its heading, B leaves the keyboard, then the page, back on the RomM row.
 #[test]
 fn the_romm_page_by_the_pad_in_every_language() {
     let languages = [
-        ("en", "Not paired", "RomM server", "Pair with QR code"),
-        ("de", "Nicht gekoppelt", "RomM-Server", "Mit QR-Code koppeln"),
-        ("es", "Sin vincular", "Servidor de RomM", "Vincular con código QR"),
-        ("fr", "Non associé", "Serveur RomM", "Associer par QR code"),
-        ("it", "Non associato", "Server RomM", "Associa con QR code"),
-        ("pt", "Não pareado", "Servidor RomM", "Parear com QR code"),
+        ("en", "Advanced", "Not paired", "RomM server", "Pair with QR code"),
+        ("de", "Erweitert", "Nicht gekoppelt", "RomM-Server", "Mit QR-Code koppeln"),
+        ("es", "Avanzado", "Sin vincular", "Servidor de RomM", "Vincular con código QR"),
+        ("fr", "Avancé", "Non associé", "Serveur RomM", "Associer par QR code"),
+        ("it", "Avanzate", "Non associato", "Server RomM", "Associa con QR code"),
+        ("pt", "Avançado", "Não pareado", "Servidor RomM", "Parear com QR code"),
     ];
     for (profile, langs) in [(&RG35XX_PLUS, &languages[..]), (&ANDROID_ODIN, &languages[..1])] {
-        for (lang, unpaired, heading, qr) in langs {
+        for (lang, adv, unpaired, heading, qr) in langs {
             let card = Card::new(profile);
             let mut ui = Ui::start(&card, profile, true, 1, &[("POCKETUI_LANG", lang)]);
             ui.settled(&["start"]).unwrap();
-            open_category(&mut ui, "Games");
+            open_category(&mut ui, "System");
+            open_named(&mut ui, adv);
             let list = select_named(&mut ui, "RomM");
             let page = ui.settled(&["a"]).unwrap();
             assert_eq!(page.at, "settings:Romm", "{lang}: A on RomM opens the page");

@@ -238,7 +238,7 @@ fn a_never_played_game_stands_in_its_film_everywhere_and_a_played_one_never_does
     }
 }
 
-/// Air emulator, Android handheld view, 14.11.: the Curator and Just Play boxes on the home shelf stood in film. Their made-up
+/// Android emulator, Android handheld view, 14.11.: the Curator and Just Play boxes on the home shelf stood in film. Their made-up
 /// "ROM" (it only tells their pictures apart) has no play history, so it counted as a game never played. Only games are sealed.
 #[test]
 fn curator_s_and_just_play_s_boxes_are_never_sealed() {

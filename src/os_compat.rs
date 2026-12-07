@@ -517,7 +517,7 @@ fn is_h700_system(sys: &dyn System) -> bool {
             let compatible = resolve(sys, "sys/firmware/devicetree/base/compatible").and_then(|p| sys.read(&p)).unwrap_or_default();
             matches!(crate::device::identify(&String::from_utf8_lossy(&model), &compatible).model, Some(crate::device::Model::RgDsPlus | crate::device::Model::Rk3566(_)))
         },
-        // The R36S on the RK3326 card (ROCKNIX builds its Steam package only for the Snapdragon images).
+        // The RK3326 cards' handhelds (ROCKNIX builds its Steam package only for the Snapdragon images).
         Some("RK3326") => {
             let model = resolve(sys, "sys/firmware/devicetree/base/model").and_then(|p| sys.read(&p)).unwrap_or_default();
             let compatible = resolve(sys, "sys/firmware/devicetree/base/compatible").and_then(|p| sys.read(&p)).unwrap_or_default();
@@ -1163,6 +1163,11 @@ pub(crate) mod tests {
         r.file("etc/os-release", b"OS_NAME=\"ROCKNIX\"\nHW_DEVICE=\"RK3326\"\nHW_ARCH=\"aarch64\"\n");
         r.file("sys/firmware/devicetree/base/model", b"Game Console R36S\0");
         r.file("sys/firmware/devicetree/base/compatible", b"gameconsole,r35s\0gameconsole,r36s\0rockchip,rk3326\0");
+        let rep = check(&sd, &needs("GLIBC_2.38", &[]));
+        assert!(rep.warnings().is_empty() && rep.blocking().is_empty(), "{}", rep.text());
+        // The image b cards (the EE clone's, for one): ROCKNIX's EE clone tree.
+        r.file("sys/firmware/devicetree/base/model", b"Generic EE clone\0");
+        r.file("sys/firmware/devicetree/base/compatible", b"gameconsole,eeclone\0rockchip,rk3326\0");
         let rep = check(&sd, &needs("GLIBC_2.38", &[]));
         assert!(rep.warnings().is_empty() && rep.blocking().is_empty(), "{}", rep.text());
         r.file("sys/firmware/devicetree/base/model", b"Game Console R33S\0");

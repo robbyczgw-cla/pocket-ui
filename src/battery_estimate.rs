@@ -216,7 +216,7 @@ pub fn estimate_full(samples: &[Sample], now: u64, curve: Option<&crate::battery
         .map(f64::from)
         .filter(plausible)
         .map(|reported| {
-            // A learned size far from the reported one is a flat stretch of the gauge, not the battery (review 01.12.2026:
+            // A learned size far from the reported one is a flat stretch of the gauge, not the battery (seen:
             // 18 % to 8 % at 423 mA and 3 points an hour taught 14,100 mAh for a 5,000 mAh battery, 8 h instead of 2.8 h).
             let near = reported * LEARN_FACTOR.start()..=reported * LEARN_FACTOR.end();
             mah_per_point(samples).map(|p| p * 100.0).filter(|l| near.contains(l)).unwrap_or(reported)
@@ -557,7 +557,7 @@ mod tests {
         }
     }
 
-    /// Alex, 30.11.2026: the RG556 at 28 % in a PS2 game said "over 5 h" left; PS2 draws 800 to 900 mA from its
+    /// The RG556 at 28 % in a PS2 game said "over 5 h" left; PS2 draws 800 to 900 mA from its
     /// 5000 mAh, about an hour and a half. Two hours in the menus and asleep at a few points an hour, then ten minutes of
     /// PS2: the slope of the percentage still saw the slow hours (the old code said 5 h 40 min). The draw of the last
     /// minutes against the charge left says about 1 h 30 min; without the battery's size the slope is not shown at all
@@ -623,7 +623,7 @@ mod tests {
         assert!(matches!(estimate_full(&charging, NOW, None, g(5000)), Some(Estimate::Charging { .. })));
     }
 
-    /// review 01.12.2026: the Pocket 5 and Flip 2 report a 3,850 mAh design for a 5,000 mAh cell. Once the samples
+    /// The Pocket 5 and Flip 2 report a 3,850 mAh design for a 5,000 mAh cell. Once the samples
     /// fell ten points with a current, the size comes from them (the gauge's own scale), not from the design.
     #[test]
     fn the_size_a_point_stands_for_is_learned_from_the_samples() {
@@ -634,7 +634,7 @@ mod tests {
         let learned = hours(estimate_full(&v, NOW, None, g(3850)));
         let at = v.last().unwrap().capacity as f32;
         assert!((learned - (at - 2.0) * 50.0 / 850.0).abs() < 0.3, "{learned} h at {at} %: the learned size, not the design's");
-        // A flat stretch of the gauge (review 01.12.2026: 10 points at 423 mA in over three hours, 141 mAh a point) teaches
+        // A flat stretch of the gauge (10 points at 423 mA in over three hours, 141 mAh a point) teaches
         // nothing: the reported size stands.
         let flat = draining(NOW, &[(200, 18.0, 3.0, -423)]);
         assert!(mah_per_point(&flat).unwrap() > 130.0);
@@ -646,7 +646,7 @@ mod tests {
         assert_eq!(mah_per_point(&draining(NOW, &[(20, 60.0, 17.0, 850)])), None);
     }
 
-    /// review 01.12.2026: a quarter of an hour of light sleep at 60 mA, then one sample awake at 850 mA, said
+    /// A quarter of an hour of light sleep at 60 mA, then one sample awake at 850 mA, said
     /// "about 8 h" from a 285 mA average. The draw starts after the sleep: three minutes awake first.
     #[test]
     fn the_draw_now_leaves_out_the_sleep_before_it() {
@@ -668,7 +668,7 @@ mod tests {
         assert_eq!(ma, 850);
     }
 
-    /// review 01.12.2026: one garbage reading doesn't make the average, and a gauge that stopped reporting a current
+    /// One garbage reading doesn't make the average, and a gauge that stopped reporting a current
     /// isn't stood in for by its older readings.
     #[test]
     fn a_garbage_or_old_reading_is_no_draw_now() {

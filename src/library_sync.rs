@@ -947,6 +947,8 @@ pub fn extra(merged: &History, own: &Log, local: &Local, find: &dyn Fn(&str) -> 
             emulator: s.em.clone(),
             parts: s.p.iter().map(|&(at, secs)| play_log::Part { at, secs }).collect(),
             id: 0,
+            // Not in `history.json` (yet): another device's sessions read as fresh starts.
+            continued: false,
         });
     }
     for c in merged.statuses.iter().filter(|c| !mine_status.contains(&(c.g.clone(), c.at))) {

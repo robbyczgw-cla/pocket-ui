@@ -615,7 +615,7 @@ impl SignIn {
             text.set_translate(true);
         }
         // The hotel's bell and hourglass in the room under the rows, as on the page before (`portal_page`), when the
-        // rows leave it (a review A18: two lines of text in the top third and nothing else).
+        // rows leave it (two lines of text in the top third and nothing else).
         let rows_end = top + f.rows.len().min(visible) as i32 * row;
         let k = crate::ui_art::empty_scale(c.h);
         let (aw, ah) = crate::ui_art::size(crate::ui_art::Art::Hotel, k);

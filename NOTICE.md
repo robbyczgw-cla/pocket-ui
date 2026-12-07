@@ -172,6 +172,9 @@ sill (`assets/media/props/`) were generated with PixelLab from text alone; how e
 [assets/media/props/pixellab-assets.json](assets/media/props/pixellab-assets.json). No photograph, logo or lettering is
 in them.
 
+The season pieces (garland, bow, wreaths, advent wreath, sparklers, snow globe, pine-cone candle,
+`assets/media/seasons/`) were generated with PixelLab from text alone too: [assets/media/seasons/SOURCES.md](assets/media/seasons/SOURCES.md).
+
 ## Consoles at a game's start
 
 The consoles with their lids and trays that take a game in Cozy's launch (`assets/media/rig/`) are PixelLab conversions of
@@ -239,8 +242,9 @@ above, credited here); their pictures are the public-domain photos, changed.
 
 ### Optional Game Boy Advance SP pictures
 
-These five derived assets are dedicated under **[CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/)**,
-an exception to the general system-picture licence below. Each was **modified via PixelLab**.
+Four of these derived assets are dedicated under **[CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/)**,
+an exception to the general system-picture licence below; `assets/media/rig/gba-sp/top.png` is licensed under
+**[CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/)** (its source photo's licence). Each was **modified via PixelLab**.
 
 | Derived asset | Photo author | Source | Original licence | Changes |
 |---|---|---|---|---|
@@ -248,7 +252,7 @@ an exception to the general system-picture licence below. Each was **modified vi
 | `assets/media/rig/gba-sp/base.png` | Evan-Amos; photo retouch SerhioMagpie | [Gameboy-Advance-SP-Mk2.jpg](https://commons.wikimedia.org/wiki/File:Gameboy-Advance-SP-Mk2.jpg) | Public domain (PD-self) | modified via PixelLab; inserted cartridge removed by masked inpainting, lower shell separated |
 | `assets/media/rig/gba-sp/over.png` | Evan-Amos; photo retouch SerhioMagpie | [Gameboy-Advance-SP-Mk2.jpg](https://commons.wikimedia.org/wiki/File:Gameboy-Advance-SP-Mk2.jpg) | Public domain (PD-self) | modified via PixelLab; empty-port edit, photographed shell and slot rim separated as occlusion layer |
 | `assets/media/rig/gba-sp/under.png` | Evan-Amos; photo retouch SerhioMagpie | [Gameboy-Advance-SP-Mk2.jpg](https://commons.wikimedia.org/wiki/File:Gameboy-Advance-SP-Mk2.jpg) | Public domain (PD-self) | modified via PixelLab; photographed screen panel registered to hinge |
-| `assets/media/rig/gba-sp/top.png` | Benoît Prieur | [Game Boy Advance SP Tribal Edition - 1.JPG](https://commons.wikimedia.org/wiki/File:Game_Boy_Advance_SP_Tribal_Edition_-_1.JPG) | CC0 1.0 | modified via PixelLab; photographed outer lid straightened, tribal decoration removed, recoloured Pearl Blue, registered to hinge |
+| `assets/media/rig/gba-sp/top.png` | PiaCarrot | [Game Boy Advance SP Close.jpg](https://commons.wikimedia.org/wiki/File:Game_Boy_Advance_SP_Close.jpg) | [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/) (the derived picture too) | modified via PixelLab; the closed lid's face warped onto the lid's shape, Nintendo plate left out, recoloured Pearl Blue |
 
 The SP reuses the GBA cartridge faces, including the **CC BY-SA 4.0** rear asset credited above;
 the console picture's CC0 dedication does not change that cartridge licence.
@@ -348,7 +352,10 @@ that means shipping `assets/fonts/OFL.txt` with it.
   `tv-static.wav` from "TV static" by MieckevanHoek ([Freesound 765159](https://freesound.org/s/765159/));
   `tv-off.wav` from "CRT TV turn on and off" by Sanderboah ([Freesound 838726](https://freesound.org/s/838726/));
   `switch-on.wav` from "Toggle switch On Off" by cookies+policy ([Freesound 556636](https://freesound.org/s/556636/));
-  `switch-off.wav` from "Toggle switch On Off" by cookies+policy ([Freesound 556636](https://freesound.org/s/556636/)). Each file with its cut in `assets/ui-sounds/SOURCES.md`.
+  `switch-off.wav` from "Toggle switch On Off" by cookies+policy ([Freesound 556636](https://freesound.org/s/556636/));
+  `floppy-in.wav` from "Floppy Disk Insert" by JoBot__ ([Freesound 795758](https://freesound.org/s/795758/));
+  `floppy525-in.wav` from "Inserting floppy disk and closing drive latch" by micropolis ([Freesound 636260](https://freesound.org/s/636260/));
+  `tape-in.wav` from "cassette tape action 2.wav" by cognito perceptu ([Freesound 98329](https://freesound.org/s/98329/)). Each file with its cut in `assets/ui-sounds/SOURCES.md`.
 - **NES, motorized tray and plastic disc case recordings** (`assets/ui-sounds/`). `nes-door-shut.wav` is adapted
   from "NES door slam.mp3" by florn ([Freesound 454468](https://freesound.org/s/454468/), [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/)).
   It was trimmed, mixed to mono, filtered, faded and levelled. The other clips are CC0 1.0. XenosNS recorded the NES

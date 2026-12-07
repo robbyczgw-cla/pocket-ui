@@ -154,7 +154,7 @@ key's console, file name, title and core namespace, each file's time of writing 
   once. The host reads `savesStatus` at its 150 ms look only while something is on its way (`SavesRun::waiting`).
 - **Never half.** An export that fails or is cancelled deletes its document. A zip that lacks any file its manifest
   lists (an export killed between two entries still reads as a zip) is refused whole with `INCOMPLETE_BACKUP`, before
-  anything is asked (review 03.12.2026 #1). An import unpacks everything into
+  anything is asked. An import unpacks everything into
   `files/import.part` first (`SaveBackup.apply` answers `unpacked`; nothing of the phone's is touched). Then
   `save_transfer::commit_import` writes the journal `files/import.commit`, moves each replaced folder of the phone into
   `files/import.old` and the backup's folder in, and removes `import.old` only when all are in. A failed step moves
@@ -376,19 +376,30 @@ Back and the Games tab close it. The selection on the Games page is kept (`posit
   the app (no insert scene); the time until the launcher is back counts as played. Before Android's first answer the
   shelf comes from the saved names, so the selection survives a restart; an uninstalled app leaves the shelf and keeps its
   mark for a reinstall. Without any chosen folder, marked apps alone make the Games page.
-- **Handheld view (18.11.2026).** The same marks (`pocket_ui::android_games`, shared with the drawer: `parse`, `shelf`,
-  `follow_names`) on Settings › Games › **Android games** (`app_android_games.rs`, Android only: `device::hides_in`
-  "android_games"): every app by name, "Looks like a game" as a hint, A on or off the shelf (`launcher.json` written with
-  everything else kept). The games are the system `android` (es_systems.cfg entry `android_games::with_es_entry`, written by
+- **Handheld view (18.11.2026; Ports & apps 06.12.2026).** The shelf "Ports & apps" (`android_games::SHELF_NAME`, the
+  es_systems fullname). An app Android files under games (`CATEGORY_GAME` or `FLAG_IS_GAME`) stands there by itself
+  (`Picks::on_shelf`, `game_by_itself`) unless it plays other games (`plays_other_games`: every emulator app of the
+  manifest's `<queries>`, a test keeps that true, known frontends, streaming apps and engines by vendor, "emulator" in the name, pocket-ui itself); the player's
+  choices are `launcher.json`'s `android_games` (marks, shared with the drawer: `parse`, `follow_names`) and
+  `android_games_off` (taken off, this view only). Settings › Games › **Ports & apps** (`app_android_games.rs`, Android only:
+  `device::hides_in` "android_games"): every app by name, A on or off the shelf (`Picks::toggle`), the note on a
+  game taken off ("Taken off"). Before Android's first answer the folder stays as the last run left it. Visibility: the manifest's
+  MAIN/LAUNCHER `<queries>` intent, no QUERY_ALL_PACKAGES (a home screen needs exactly the apps with a start icon). The games are the system `android` (es_systems.cfg entry `android_games::with_es_entry`, written by
   `app_android.rs`): a folder `files/handheld/android-games/` of `<package>.app` files (holding the package) and a
-  gamelist.xml with the app's name and cover (`AppDrawer.cover`: its banner, else its icon at 256 px, PNG, again only after
-  an update). The library reads it as any system, so the shelf, Recent games, play time, favourites and search take them as
-  games. Android's list is read on a thread at the start, on every return to the front and when the page opens. A on one:
-  the route is `android-app` (`App::resolve_runner`), no insert scene, `spawn_android_game` calls `launchApp(pkg)`; the way
-  back is `android_resumed` (play time counted, no eject scene); an app that went says "… didn't start. Android couldn't open
-  the app …" and leaves the shelf. No moments or slots: Continue starts the app again. Tests:
-  `tests/nav_explorer.rs` `an_android_game_marked_on_the_pad_stands_on_the_shelf_and_starts_its_app` (the journey) and
-  `the_android_games_page_by_the_pad_in_every_language_and_its_empty_states`; `android_games::tests`.
+  gamelist.xml with the app's name and case front: `AppDrawer.cover` draws its banner, else its icon at 256 px, to
+  `covers/<package>.art.png` (again only after an update), and `android_games::case_front` makes the front from it (the art on
+  a ground of its main colour, darker to the bottom and softly lit behind the art, a soft shadow, a banner with rounded corners; again only after a new drawing), on the
+  list's reading thread. No box art is fetched for apps (no account anywhere). The library reads it as any system, so the shelf, Recent games, play time, favourites and search take them as
+  games. Android's list is read on a thread at the start, on every return to the front, after a change on the page and when
+  it opens. A on one: the route is `android-app` (`App::resolve_runner`); the start's scene plays as for any game (the case
+  into the crate that stands in for a console, `insert_scene::STAND_IN`), `spawn_android_game` holds the start
+  (`holdAppLaunch`, no warm-up of our player) and calls `launchGameApp(pkg)`, which opens the app when the scene lets it and the window has the focus (Home pressed meanwhile cancels it)
+  (`releaseLaunch`; Android refusing it then is `appStartFailed`, seen by `watch_app_start`); the way back is
+  `android_resumed` or the focus coming back (`back_from_app`), play time counted, with the eject scene; an app that went
+  says "… didn't start. Android couldn't open the app …" and leaves the shelf. No moments or slots: Continue starts the app
+  again. Tests: `tests/nav_explorer.rs` `an_android_game_stands_on_ports_and_apps_starts_its_app_after_the_scene_and_comes_back`
+  (the journey), `tests/user_journeys.rs` `a_ports_and_apps_game_starts_after_the_insert_scene` (the scene's hold), `without_a_game_app_there_is_no_ports_and_apps_shelf` and
+  `the_ports_and_apps_page_by_the_pad_in_every_language_and_its_empty_states`; `android_games::tests`.
 - **Android extras (26.11.2026).** Settings › System › **Android extras** (handheld view only, `device::hides_in`
   "android_extras"): the ADB grant, Shizuku, root and the pause menu over other emulator apps, all opt-in. Levels, the
   Java side (`Extras`, `ShizukuLink`, `ExtrasProvider`, `PadWatch` in the `:extras` process) and what depends on the
@@ -481,12 +492,14 @@ or game loaded. Default variant order is explicit; editable user profiles and co
 | AzaharPlus | `io.github.azaharplus.android/org.citra.citra_emu.activities.EmulationActivity` | VIEW; data, like Azahar (clean task for 3ds) | ES-DE 3.5, not yet seen on a device here |
 | ARMSX2 (first for PS2) | `com.armsx2/.Main` (GitHub), then `come.nanodata.armsx2/com.armsx2.Main` (Google Play, 2.9.7: the same Main, VIEW with content and file data; RG556, 26.11.2026) | VIEW; document URI as data. 2.9.3 boots it at once (`handleExternalLaunchIntent`), Close returns to pocket-ui (`ui.exitToLauncherExternal`, on by default) | Odin 2 Mini, 10.11.2026, ARMSX2 2.9.3 (GitHub release): straight into the game (a PS2 disc's intro), its menu's Close returned to pocket-ui |
 | NetherSX2 / AetherSX2 | `xyz.aethersx2.android/.EmulationActivity` | MAIN; `bootPath=<document URI>` | Last for PS2. RG556 26.11.2026 (NetherSX2 v1.4-2953, a CHD over RomProvider's content URI): "no disc"; not shown to work, so both ARMSX2 builds come first |
+| NetherSX2 (own package), ARMSX2 3.0 | `xyz.nethersx2.android/xyz.aethersx2.android.EmulationActivity`; `com.armsx2` and `come.nanodata.armsx2` also with `com.armsx2.MainActivity` | as NetherSX2 / ARMSX2 above | Research 05.12.2026 (ARMSX2 3.0 names its activity MainActivity); not yet seen on a device here. Runs on names the patched app "NetherSX2 / AetherSX2" (its label is AetherSX2). |
 | Dolphin official | `org.dolphinemu.dolphinemu/.ui.main.MainActivity` | MAIN; the ClipData's URI (the read grant), `AutoStartFile=<document URI>` for old builds. 2603a's `StartupHandler` boots ClipData before data before extras | Odin 2 Mini, 10.11.2026, Dolphin 2603a (F-Droid): straight into the game, Exit Emulation returned to pocket-ui |
 | PPSSPP / Gold | `org.ppsspp.ppsspp` or `org.ppsspp.ppssppgold` / `org.ppsspp.ppsspp.PpssppActivity` | VIEW; document URI as data, octet-stream | Recipe only |
 | DuckStation | `com.github.stenzek.duckstation/.EmulationActivity` | MAIN; `bootPath=<document URI>` (Handheld view: the real path for a `.cue`/`.m3u` game, 03.12.2026) | Recipe only; legacy path-only builds excluded |
 | Azahar | `org.azahar_emu.azahar/org.citra.citra_emu.activities.EmulationActivity` | VIEW; document URI as data, octet-stream (its intent filter) | Odin 2 Mini, 10.11.2026, Azahar 2126.2 vanilla (GitHub release): a `.3dsx` homebrew straight into the game; the way back through its menu not yet checked |
 | Lime3DS / migrated Azahar | `io.github.lime3ds.android` / `org.citra.citra_emu.activities.EmulationActivity` or `io.github.lime3ds.android.activities.EmulationActivity` | VIEW; document URI as data | Recipe only, probes both components |
 | hakuX (Xbox) | `com.rfandango.haku_x/.LauncherActivity` | VIEW; document URI as data. 1.3.0 starts the core at once when a games folder is chosen in hakuX, else shows its setup; the game alone in its task, so closing it is back here | Odin 2 Mini, 10.11.2026, hakuX 1.3.0 (GitHub release): straight into the game, its menu's Exit returned to pocket-ui |
+| Cemu (Wii U) | `info.cemu.cemu/info.cemu.cemu.emulation.EmulationActivity`, also `info.cemu.Cemu` | VIEW; document URI as data, as ES-DE starts it (`%DATA%=%ROMSAF%`). One-file games only (`.wua`, `.wud`, `.wux`, `.wuhb`); a `.rpx` game is a folder. The Android build is a port of its own (github.com/SSimco/Cemu) | Not yet seen on a device here (05.12.2026, a tester's Odin 2 Portal) |
 
 Recipes were inspected against the launcher's published
 [PS2](https://github.com/TapiocaFox/Daijishou/blob/main/platforms/SonyPlayStation2.json),
@@ -621,7 +634,7 @@ SAF/import qualification. These are short scene checks, not playthroughs or a ge
 The internal APK bundles fourteen cores in about 19 MB. New-core verification is one launch plus our
 pause menu per system through `scripts/android/core-smoke.py`; source bundles and full audio evidence
 are reserved for public-release preparation (`ANDROID_RELEASE_SOURCES=1`). PSP 2048, DS Wolveslayer
-and N64 Hello World reached a visible frame and our pause menu in the Air emulator. N64's fixture is
+and N64 Hello World reached a visible frame and our pause menu in the Android emulator. N64's fixture is
 a diagnostic, not a 3D game compatibility claim. Heavy downloads, Flycast, a public release audit and
 real-device audio/performance validation remain open. No real device was accessed.
 
@@ -708,7 +721,9 @@ pictures without a core frame, 244 with two or more and 38 late ones (p99 53 ms)
 player logs `player pacing:` (repeated and doubled pictures, the core's ms per frame p50/p99, gaps between calls, the thread's CPU);
 `android-test-kit/pacing.py` reads it and an atrace of the player thread on a device. Tests: `core_pacing::tests` (every console
 rate on 60, 59.94 and 60.10 Hz with a millisecond of jitter, the old loop beside it, PAL's even 5:6 pattern),
-`audio::tests::a_core_paced_by_the_display_feeds_its_sound_at_the_display_rate`.
+`audio::tests::a_core_paced_by_the_display_feeds_its_sound_at_the_display_rate`. Since 01.12.2026 a panel of 80 Hz or more
+also locks a core every second to fourth refresh (60 fps on 120 Hz), and on API 30+ such a panel gets the core's rate as a
+frame-rate vote and its rate is read every tenth of a second for 3 s after a vote, then every second. Details: [docs/dev/android.md](dev/android.md#120-hz-panels-01122026).
 
 N64 runs GLideN64's threaded renderer on Android as on Linux (`core_options::android_curation`, `mupen64plus-ThreadedRenderer`
 True; ROCKNIX's RetroArch options set it for every device). With the core's own default (off) the N64 emulation and every GL call
@@ -1385,7 +1400,7 @@ lifecycle); the menu's state stays in the player, its pixels are Linux's.
   (`NOT_ON_ANDROID`: Custom look, Screen orientation, run-ahead, Performance, Fan) and Controls' Controller setup (it opens Linux's Settings → Controllers; Android's controllers are
   set in Android). Picture has the Handheld view's rows in its words and order and, for N64, PSP,
   Dreamcast and PlayStation, Linux's **Resolution** (`render_scale`, the class from `ro.soc.model` / `ro.board.platform`).
-- **Picture's preview** (17.11.2026): "Whole screen" and "Actual size" under the rows, as on Linux. Linux's pocket-core draws
+- **Picture's preview** (17.11.2026; 05.12.2026 the whole screen large with a 1:1 loupe on its corner): under the rows, as on Linux. Linux's pocket-core draws
   its last frame offscreen with the Picture choices as they are and reads it back (`preview::from_screen`); the player does the
   same with its GLES picture (`Graphics::render_preview`: the frame, the game with its look, at the window's size, into a
   framebuffer, read back), then `preview::from_screen` and `preview::Live`. Again whenever a choice changes; a frame still

@@ -52,6 +52,9 @@ games, saves and settings stay safe just like an online update:
 
 Want to check manually later? Open Settings → System → Updates → **Look on the card**. Non-Wi-Fi handhelds remind you:
 "No Wi-Fi on this handheld: put the update file from pocketui.xyz/install on the card, then choose Look on the card."
+With Wi-Fi turned off, a check looks on the card by itself; with nothing there it says "Not connected to Wi-Fi, and no
+update file on the card. Connect in Settings › Connections › Wi-Fi, or put the update file from pocketui.xyz/install on
+the card."
 
 Offline zips go through the exact same signature, checksum and rollback safety checks
 ([What makes it safe](#what-makes-it-safe)). If something isn't right, nothing installs and you get a clear message:
@@ -116,7 +119,7 @@ After downloading, the bar tracks each step cleanly: "Step 1 of 4: Downloading",
 Installing" and "Step 4 of 4: Restarting…" (**A** cancels up until Installing begins; unpacking and installing can take
 ~30 seconds on slower SD cards).
 
-Development builds display "Development build: install a release package to use app updates." and don't offer OTA
+Development builds display "Development build: install a release package to use app updates." and don't offer Wi-Fi
 updates (About marks them with `-dev` and commit hash, keeping the TrimUI model in its Device row; bug reports log both).
 Install a release package to return to release updates; games and settings stay intact.
 

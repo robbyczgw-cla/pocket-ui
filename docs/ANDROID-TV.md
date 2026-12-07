@@ -34,7 +34,7 @@ TV lays it out (the safe area's 1728x972); `--snapshot tv-sheet` shows the sheet
 
 ## Testing in the emulator
 
-The v1 run used the Android TV 14 image (`system-images;android-34;android-tv;arm64-v8a`, removed from the Air after the run to keep its disk free: fetch it again from Google's `sys-img/android-tv/arm64-v8a-34_r03.zip` into `~/Library/Android/sdk/system-images/android-34/android-tv/arm64-v8a`; its
+The v1 run used the Android TV 14 image (`system-images;android-34;android-tv;arm64-v8a`, removed from the build machine after the run to keep its disk free: fetch it again from Google's `sys-img/android-tv/arm64-v8a-34_r03.zip` into `~/Library/Android/sdk/system-images/android-34/android-tv/arm64-v8a`; its
 `system.img` unpacks to 8 GB of mostly zeros: rewritten sparse it takes 1.3 GB) and an AVD `PocketTV1080` made by hand (1920x1080,
 320 dpi, D-pad, no touch). Start it headless on its own port (`emulator -avd PocketTV1080 -port 5596 -no-window -no-audio
 -no-snapshot`), install a QA copy beside nothing else, and press the remote with `adb shell input keyevent 19 20 21 22 23 4`
@@ -53,7 +53,7 @@ In order of what a player notices most:
    "L2 Aa"; Up then Left/Right already switches categories), and show held OK's Quick settings row without the HOME key
    cap, which a remote user may take for the remote's own Home key.
 4. **A setting for the safe area** (Off, 3 %, 5 %) if TVs that show their whole picture ask for it.
-5. **Looks from three metres (design review, 03.12.):** a lighter dark sheet surface (#1A1816) with a clearer edge, a deeper
+5. **Looks from three metres:** a lighter dark sheet surface (#1A1816) with a clearer edge, a deeper
    scrim behind the player's pause menu, the faint grey subtitles about 15 % brighter, 16 px more between the game box
    and the hint bar on the game's details.
 6. Android TV's home screen rows (Continue, recent games) and voice search.

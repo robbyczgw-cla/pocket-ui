@@ -926,7 +926,7 @@ fn made_up_picture(w: u32, h: u32, seed: u32) -> Vec<u8> {
     screenshot::encode_rgb(w, h, &rgb).unwrap_or_default()
 }
 
-/// What an empty gallery says: how a screenshot is made here. Android's player has no HOME + A (Alex 29.11.: HOME
+/// What an empty gallery says: how a screenshot is made here. Android's player has no HOME + A (HOME
 /// shortcuts wait); its Screenshot is in the pause menu's Options.
 pub(crate) fn empty_line(android: bool) -> &'static str {
     if android {

@@ -9,7 +9,7 @@
 //! case lifted out of the Shelf look's row, a case on its way between a shelf and the showcase, a case in the hand
 //! that puts its game into the console.
 //!
-//! What hangs on a wall (`Rests::Hung`: the window, `room_window`) hangs inside a wall the painter recorded (`wall`),
+//! What hangs on a wall (`Rests::Hung`) hangs inside a wall the painter recorded (`wall`),
 //! whole, and nothing standing is in front of it unless that wall says things pass in front of it (the Cabinet's wall
 //! over the top board, where the cases come out into the showcase); two things hung never overlap.
 
@@ -217,7 +217,7 @@ fn overlap(a0: i32, a1: i32, b0: i32, b1: i32) -> i32 {
 /// What is wrong in a model: every settled object that rests on nothing (its baseline on no surface and on no other
 /// object under at least half of it), and every two solid objects inside each other. Empty: all is well.
 /// A case back in its row on the shelf, which stands behind the stage, painted over the console in front of it (ritual
-/// 19.11.: Alex saw a GBA's case go back into its row through the GBA, the SNES's through the SNES). Overlapping
+/// 19.11.: a GBA's case was seen to go back into its row through the GBA, the SNES's through the SNES). Overlapping
 /// boxes: the case must be under the console there.
 pub fn case_over_console(objs: &[Obj]) -> Option<String> {
     let case = objs.iter().find(|o| o.what == "the case back in its row")?;

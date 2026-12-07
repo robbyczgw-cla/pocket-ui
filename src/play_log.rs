@@ -22,7 +22,7 @@
 //! * **Sleep is no play.** Light sleep and a suspend while a game runs end a stretch of the session ([`KIND_PAUSE`])
 //!   and waking begins the next one ([`KIND_RESUME`]): the session's time leaves the sleep out and each stretch is
 //!   counted on the days it was really played ([`Session::parts`]).
-//! * **Bounded.** 66 bytes a session (start and end); past [`MAX_BYTES`] (some 20 years of eight sessions a day) the
+//! * **Bounded.** 67 bytes a session (start and end); past [`MAX_BYTES`] (some 20 years of eight sessions a day) the
 //!   file is rewritten atomically (`fsutil::write_atomic`) with the oldest sessions left out, down to [`COMPACT_TO`].
 //! * **Migration.** The first time it runs, the totals pocket-ui already kept (`library.json`'s seconds and sessions,
 //!   the recent games' last played and time) become "carried" records ([`Seed`]): counted in all-time totals and
@@ -31,12 +31,12 @@
 //!   start: a game carried already is not carried again.
 //!
 //! Frame kinds and payloads (little endian; strings are ids into the name table, [`KIND_NAME`] frames; fields
-//! marked "since 2026-10-24" are at the end of their payload and absent from older files):
+//! marked "since 2026-10-24" or "since 2026-12-05" are at the end of their payload and absent from older files):
 //!
 //! | Kind | Payload |
 //! |---|---|
 //! | 1 name | u32 id, UTF-8 text |
-//! | 2 start | u32 unix start, i16 UTC offset (minutes), u32 path, u32 name, u32 system, u32 emulator, u32 session number (since 2026-10-24) |
+//! | 2 start | u32 unix start, i16 UTC offset (minutes), u32 path, u32 name, u32 system, u32 emulator, u32 session number (since 2026-10-24), u8 continued: 1 when the start went back to the game's saved moment (since 2026-12-05; absent: 0) |
 //! | 3 end | u32 unix start, i16 UTC offset, u32 seconds, u32 path, u32 name, u32 system, u32 session number (since 2026-10-24) |
 //! | 4 status | u32 unix time, i16 UTC offset, u32 path, u32 name, u32 system, u8 status |
 //! | 5 carried | u32 path, u32 name, u32 system, u32 seconds, u32 sessions, u32 last played (0: unknown) |
@@ -69,7 +69,7 @@ pub const MAX_BYTES: u64 = 4 << 20;
 /// ... down to about this.
 pub const COMPACT_TO: u64 = 3 << 20;
 /// Bytes of a session of a known game: its start and its end frame.
-const SESSION_BYTES: usize = 66;
+const SESSION_BYTES: usize = 67;
 /// Before this the device clock was not set (no battery-backed clock): such sessions count in totals, never on a day.
 pub const CLOCK_SET: u64 = 1_700_000_000;
 /// How long the writer leaves the card to a game that is starting before it writes the start.
@@ -121,6 +121,10 @@ pub struct Session {
     /// clock that was reset) stay two. 0: a session of a file written before 2026-10-24, paired by start and game.
     #[serde(skip)]
     pub id: u32,
+    /// The start went back to the game's saved moment (Continue, an open case, the resume after power off) instead of
+    /// starting it fresh. It is the attempt: a moment the core then refused (it started fresh after all) still counts.
+    /// False for sessions recorded before 2026-12-05 and for other devices' sessions (`library_sync`).
+    pub continued: bool,
 }
 
 /// A stretch of a session between two sleeps.
@@ -388,6 +392,8 @@ fn parse(bytes: &[u8]) -> Result<Parsed, String> {
             KIND_START => {
                 let (Some(start), Some(tz), Some(p), Some(n), Some(s), Some(e)) = (f.u32(), f.i16(), f.u32(), f.u32(), f.u32(), f.u32()) else { continue };
                 let id = f.u32().unwrap_or(0);
+                // Since 2026-12-05; an older file's start has no such byte: a fresh start.
+                let continued = f.u8().is_some_and(|b| b != 0);
                 let path = name(&names, p);
                 if path.is_empty() {
                     continue;
@@ -398,9 +404,10 @@ fn parse(bytes: &[u8]) -> Result<Parsed, String> {
                 // The same start again: written twice (a write tried again), not a new session.
                 if let Some(o) = open.get(&key) {
                     log.sessions[o.i].emulator = name(&names, e);
+                    log.sessions[o.i].continued = continued;
                     continue;
                 }
-                log.sessions.push(Session { game, start: start as u64, tz: tz as i32 * 60, emulator: name(&names, e), id, ..Default::default() });
+                log.sessions.push(Session { game, start: start as u64, tz: tz as i32 * 60, emulator: name(&names, e), id, continued, ..Default::default() });
                 open.insert(key, Open { i: log.sessions.len() - 1, running: Some(start as u64) });
             }
             KIND_END => {
@@ -458,8 +465,8 @@ fn parse(bytes: &[u8]) -> Result<Parsed, String> {
                     continue;
                 }
                 let game = log.game(&path, &name(&names, n), &name(&names, s));
-                // One a game: a second one is a migration that ran again or a write tried again (review
-                // review #3), never more time from before.
+                // Each game's carried total counts once, even when the migration ran again or a write was tried again: never more
+                // time from before.
                 if carried.insert(game) {
                     log.carried.push(Carried { game, secs: secs as u64, sessions, last_played: (last > 0).then_some(last as u64) });
                 }
@@ -490,7 +497,8 @@ pub fn read(data_dir: &Path) -> Log {
 /// (it stands still in a suspend, as the game's own time does).
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
-    Started { at: u64, path: String, name: String, system: String, emulator: String, mono: Duration },
+    /// `continued`: the start goes back to the game's saved moment ([`Session::continued`]).
+    Started { at: u64, path: String, name: String, system: String, emulator: String, continued: bool, mono: Duration },
     /// The game ended after `secs` seconds open (the recent games' figure: light sleep included, suspends not).
     Ended { at: u64, path: String, name: String, system: String, secs: u64, mono: Duration },
     Status { at: u64, path: String, name: String, system: String, status: Status },
@@ -705,12 +713,12 @@ impl Writer {
         self.follow_file();
         let mut out = Vec::new();
         match e {
-            Event::Started { at, path, name, system, emulator, mono } => {
+            Event::Started { at, path, name, system, emulator, continued, mono } => {
                 let tz = self.tz_minutes(at);
                 let id = self.new_session();
                 let log = Arc::make_mut(&mut self.log);
                 let game = log.game(cut(&path), &name, &system);
-                log.sessions.push(Session { game, start: at, tz: tz as i32 * 60, emulator: emulator.clone(), id, ..Default::default() });
+                log.sessions.push(Session { game, start: at, tz: tz as i32 * 60, emulator: emulator.clone(), id, continued, ..Default::default() });
                 if log.sessions.len() > 1 && log.sessions[log.sessions.len() - 2].start > at {
                     log.sort();
                 }
@@ -720,6 +728,7 @@ impl Writer {
                 for v in [p, n, s, em, id] {
                     b.extend(v.to_le_bytes());
                 }
+                b.push(continued as u8);
                 out.extend(frame(KIND_START, &b));
                 self.running = Some(Run { id, start: at, path: cut(&path).to_string(), parts: 0, since: mono, since_at: at, asleep: None, slept: Duration::ZERO });
             }
@@ -940,7 +949,7 @@ impl Writer {
     /// Rewrites the file without its oldest sessions, atomically, down to about [`COMPACT_TO`].
     fn compact(&mut self) {
         let mut log = (*self.log).clone();
-        // 66 bytes a session (start and end); names and the rest are small next to it.
+        // 67 bytes a session (start and end); names and the rest are small next to it.
         let keep = (COMPACT_TO as usize / SESSION_BYTES).min(log.sessions.len());
         let dropped = log.sessions.len() - keep;
         log.sessions.drain(..dropped);
@@ -1013,6 +1022,7 @@ pub fn encode(log: &Log) -> Vec<u8> {
         for v in [p, nm, sy, id(&s.emulator, &mut names), n] {
             b.extend(v.to_le_bytes());
         }
+        b.push(s.continued as u8);
         body.extend(frame(KIND_START, &b));
         // Every stretch ends in a pause, so the end adds none: the stretches read back as they were.
         for (k, part) in s.parts.iter().enumerate() {
@@ -1159,8 +1169,7 @@ fn serve(mut w: Writer, rx: Receiver<Cmd>, publish: impl Fn(Arc<Log>)) {
         match cmd {
             Cmd::Event(e) => w.apply(e),
             Cmd::Seed(make) => w.seed(&make()),
-            // Not acknowledged before what a full card held back was tried again and synced (review
-            // review #5).
+            // Not acknowledged before what a full card held back was tried again and synced.
             Cmd::Flush(done) => {
                 let _ = done.send(w.flush(FLUSH_FOR));
                 continue;
@@ -1205,10 +1214,12 @@ fn s(p: &Path) -> String {
     p.to_string_lossy().into_owned()
 }
 
-/// A game started (`emulator`: "pocket-core", "retroarch", a standalone's name; `core` may be empty).
-pub fn started(system: &str, name: &str, path: &Path, emulator: &str, core: &str) {
+/// A game started (`emulator`: "pocket-core", "retroarch", a standalone's name; `core` may be empty). `continued`: the
+/// start goes back to the game's saved moment (Continue, an open case, the resume after power off), not a fresh start;
+/// decided before the spawn, so a moment the core then refuses still counts as continued ([`Session::continued`]).
+pub fn started(system: &str, name: &str, path: &Path, emulator: &str, core: &str, continued: bool) {
     let emulator = if core.is_empty() || core == emulator { emulator.to_string() } else { format!("{emulator}/{}", core.trim_end_matches("_libretro")) };
-    send(Cmd::Event(Event::Started { at: crate::recents::now_secs(), path: s(path), name: name.into(), system: system.into(), emulator, mono: mono() }));
+    send(Cmd::Event(Event::Started { at: crate::recents::now_secs(), path: s(path), name: name.into(), system: system.into(), emulator, continued, mono: mono() }));
 }
 
 /// The game ended after `secs` seconds (as the recent games count them).
@@ -1437,7 +1448,7 @@ mod tests {
     const T0: u64 = 1_790_000_000; // 21 September 2026, 14:13 UTC
 
     fn start(w: &mut Writer, at: u64, path: &str) {
-        w.apply(Event::Started { at, path: path.into(), name: "Tetris".into(), system: "gb".into(), emulator: "pocket-core/gambatte".into(), mono: Duration::from_secs(at) });
+        w.apply(Event::Started { at, path: path.into(), name: "Tetris".into(), system: "gb".into(), emulator: "pocket-core/gambatte".into(), continued: false, mono: Duration::from_secs(at) });
     }
 
     fn end(w: &mut Writer, at: u64, path: &str, secs: u64) {
@@ -1469,7 +1480,7 @@ mod tests {
         let mut w = Writer::open(&d, vienna);
         start(&mut w, T0 + 2000, "/roms/gb/Tetris.gb");
         let grown = fs::metadata(d.join(FILE)).unwrap().len() - before;
-        assert_eq!(grown, 33, "a start of a known game is one 33-byte frame");
+        assert_eq!(grown, 34, "a start of a known game is one 34-byte frame");
         end(&mut w, T0 + 2100, "/roms/gb/Tetris.gb", 100);
         assert_eq!(fs::metadata(d.join(FILE)).unwrap().len() - before, SESSION_BYTES as u64, "and its end one more");
     }
@@ -1560,7 +1571,7 @@ mod tests {
         assert_eq!(read(&d).carried.len(), 2);
     }
 
-    /// Review #3: a power cut after some carried records but before the "migrated" frame. The
+    /// A power cut after some carried records but before the "migrated" frame. The
     /// migration runs again on the next start and finishes it, without carrying any game twice.
     #[test]
     fn an_interrupted_migration_is_finished_without_counting_twice() {
@@ -1615,7 +1626,7 @@ mod tests {
         assert_eq!(crate::play_history::all_time(&read(&d)).secs, 600 + 3000 + 36_000, "a replayed record counts once");
     }
 
-    /// Review #13: the clock was reset and the same game starts again at a time an earlier session
+    /// The clock was reset and the same game starts again at a time an earlier session
     /// already started at. Both stay sessions after a restart.
     #[test]
     fn two_sessions_with_the_same_start_time_stay_two() {
@@ -1630,7 +1641,7 @@ mod tests {
         assert_eq!(*w.log(), log);
     }
 
-    /// Review #4: a log replaced by another one of exactly the same length (other names behind the
+    /// A log replaced by another one of exactly the same length (other names behind the
     /// same ids) is still noticed and read again, so a new session is written under its own name.
     #[test]
     fn a_file_replaced_by_one_of_the_same_length_is_read_again() {
@@ -1638,7 +1649,7 @@ mod tests {
         let one = |d: &Path, name: &str| {
             let mut w = Writer::open(d, vienna);
             let path = format!("/roms/gb/{name}.gb");
-            w.apply(Event::Started { at: T0, path: path.clone(), name: name.into(), system: "gb".into(), emulator: "pocket-core/gambatte".into(), mono: Duration::from_secs(T0) });
+            w.apply(Event::Started { at: T0, path: path.clone(), name: name.into(), system: "gb".into(), emulator: "pocket-core/gambatte".into(), continued: false, mono: Duration::from_secs(T0) });
             w.apply(Event::Ended { at: T0 + 700, path, name: name.into(), system: "gb".into(), secs: 600, mono: Duration::from_secs(T0 + 600) });
             w
         };
@@ -1666,7 +1677,7 @@ mod tests {
         }
     }
 
-    /// Review #3, the other way to count twice: a write that fails half way (the card) and is tried
+    /// The other way to count twice: a write that fails half way (the card) and is tried
     /// again. What reached the card of the failed try is cut back off, so every record is there once.
     #[test]
     fn a_write_that_failed_half_way_is_not_there_twice() {
@@ -1691,7 +1702,7 @@ mod tests {
         assert_eq!(read(&d).sessions.len(), 2);
     }
 
-    /// Review #5: the flush at exit writes what a full card held back before it says it is done.
+    /// The flush at exit writes what a full card held back before it says it is done.
     #[test]
     #[ignore = "timing tier: scripts/test-timing.sh (serial)"]
     fn timing_the_flush_at_exit_writes_what_was_held_back() {
@@ -1700,7 +1711,7 @@ mod tests {
         w.fail = (1, false);
         let (tx, rx) = channel();
         let writer = std::thread::spawn(move || serve(w, rx, |_| {}));
-        tx.send(Cmd::Event(Event::Started { at: T0, path: "/roms/gb/Tetris.gb".into(), name: "Tetris".into(), system: "gb".into(), emulator: String::new(), mono: Duration::ZERO })).unwrap();
+        tx.send(Cmd::Event(Event::Started { at: T0, path: "/roms/gb/Tetris.gb".into(), name: "Tetris".into(), system: "gb".into(), emulator: String::new(), continued: false, mono: Duration::ZERO })).unwrap();
         let (done, wait) = channel();
         tx.send(Cmd::Flush(done)).unwrap();
         // The start could not be written (the card was full) and nothing came after it: the flush writes it.
@@ -1728,7 +1739,7 @@ mod tests {
         writer.join().unwrap();
     }
 
-    /// Review #8: light sleep is no play, and a session a suspend went through counts each stretch
+    /// Light sleep is no play, and a session a suspend went through counts each stretch
     /// on the day it was played.
     #[test]
     fn sleep_is_left_out_and_each_stretch_counts_on_its_own_day() {
@@ -1737,7 +1748,7 @@ mod tests {
         // 31 December 2026, 23:30 in Vienna (UTC+2 here).
         let eve = (day_of(2026, 12, 31) * DAY + 23 * 3600 + 30 * 60 - 7200) as u64;
         let path = "/roms/gb/Tetris.gb";
-        let game = |at, mono| Event::Started { at, path: path.into(), name: "Tetris".into(), system: "gb".into(), emulator: String::new(), mono: Duration::from_secs(mono) };
+        let game = |at, mono| Event::Started { at, path: path.into(), name: "Tetris".into(), system: "gb".into(), emulator: String::new(), continued: false, mono: Duration::from_secs(mono) };
         let quit = |at, secs, mono| Event::Ended { at, path: path.into(), name: "Tetris".into(), system: "gb".into(), secs, mono: Duration::from_secs(mono) };
         let mut w = Writer::open(&d, vienna);
         // Ten minutes, then light sleep for 90 s, then a suspend until 9:00, then twenty minutes. The game's own
@@ -1795,7 +1806,7 @@ mod tests {
         let d = dir("clock-set");
         let path = "/roms/gb/Tetris.gb";
         let dead: u64 = 952_077_300; // 3 March 2000: a dead RTC
-        let game = |at, mono| Event::Started { at, path: path.into(), name: "Tetris".into(), system: "gb".into(), emulator: String::new(), mono: Duration::from_secs(mono) };
+        let game = |at, mono| Event::Started { at, path: path.into(), name: "Tetris".into(), system: "gb".into(), emulator: String::new(), continued: false, mono: Duration::from_secs(mono) };
         let quit = |at, secs, mono| Event::Ended { at, path: path.into(), name: "Tetris".into(), system: "gb".into(), secs, mono: Duration::from_secs(mono) };
         let mut w = Writer::open(&d, vienna);
         // Five minutes on the dead clock, a minute of light sleep in which the clock is set to T0, ten minutes more.
@@ -1917,7 +1928,7 @@ mod tests {
         bytes[emulator] ^= 0xff;
         fs::write(d.join(FILE), &bytes).unwrap();
         let mut w = Writer::open(&d, vienna);
-        w.apply(Event::Started { at: T0 + 500, path: "/roms/gba/Zelda.gba".into(), name: "Zelda".into(), system: "gba".into(), emulator: "retroarch/mgba".into(), mono: Duration::from_secs(T0 + 500) });
+        w.apply(Event::Started { at: T0 + 500, path: "/roms/gba/Zelda.gba".into(), name: "Zelda".into(), system: "gba".into(), emulator: "retroarch/mgba".into(), continued: false, mono: Duration::from_secs(T0 + 500) });
         let log = read(&d);
         assert_eq!(log.sessions.len(), 2);
         assert_eq!(log.sessions[0].emulator, "", "the lost name stays lost");
@@ -1952,5 +1963,58 @@ mod tests {
         let log = build(games, sessions, statuses, carried);
         let back = parse(&encode(&log)).unwrap().log;
         assert_eq!(back, log);
+    }
+
+    /// Whether a session went back to the game's saved moment (Continue, an open case) is kept, through the writer, a
+    /// restart and a rewrite (compaction).
+    #[test]
+    fn a_start_from_the_saved_moment_is_kept() {
+        let d = dir("continued");
+        let mut w = Writer::open(&d, vienna);
+        let game = |at: u64, continued| Event::Started { at, path: "/roms/gb/Tetris.gb".into(), name: "Tetris".into(), system: "gb".into(), emulator: "pocket-core/gambatte".into(), continued, mono: Duration::from_secs(at) };
+        w.apply(game(T0, true));
+        end(&mut w, T0 + 700, "/roms/gb/Tetris.gb", 600);
+        w.apply(game(T0 + 1000, false));
+        end(&mut w, T0 + 1700, "/roms/gb/Tetris.gb", 600);
+        w.apply(game(T0 + 2000, true));
+        let back = read(&d);
+        assert_eq!(back.sessions.iter().map(|s| (s.continued, s.ended)).collect::<Vec<_>>(), [(true, true), (false, true), (true, false)]);
+        assert_eq!(*w.log(), back, "the writer's copy says the same");
+        assert_eq!(*Writer::open(&d, vienna).log(), back, "and after a restart");
+        assert_eq!(parse(&encode(&back)).unwrap().log, back, "and in a rewritten file");
+    }
+
+    /// A file written before 2026-12-05 has starts without the byte (session number last): every session read from it
+    /// was a fresh start, and the rest of the frame reads as before. A reader from before it reads the new frames by
+    /// position and leaves the byte alone.
+    #[test]
+    fn a_start_without_the_continued_byte_is_a_fresh_start() {
+        let mut b = header().to_vec();
+        let name = |id: u32, s: &str| frame(KIND_NAME, &[id.to_le_bytes().as_slice(), s.as_bytes()].concat());
+        for (i, s) in ["/roms/gb/Tetris.gb", "Tetris", "gb", "pocket-core"].iter().enumerate() {
+            b.extend(name(i as u32, s));
+        }
+        let start = |t: u32, id: u32| [t.to_le_bytes().as_slice(), &60i16.to_le_bytes(), &0u32.to_le_bytes(), &1u32.to_le_bytes(), &2u32.to_le_bytes(), &3u32.to_le_bytes(), &id.to_le_bytes()].concat();
+        b.extend(frame(KIND_START, &start(T0 as u32, 1)));
+        b.extend(frame(KIND_START, &[start(T0 as u32 + 1000, 2), vec![1]].concat()));
+        let log = parse(&b).unwrap().log;
+        assert_eq!(log.sessions.iter().map(|s| (s.start, s.id, s.continued, s.emulator.as_str())).collect::<Vec<_>>(), [(T0, 1, false, "pocket-core"), (T0 + 1000, 2, true, "pocket-core")]);
+        assert_eq!(log.damaged, 0);
+        // The new frame as a reader that knows only the session number takes it: the same fields, one byte left over.
+        let new = encode(&log);
+        let mut at = HEADER;
+        let payload = loop {
+            let (kind, payload, next) = frame_at(&new, at).unwrap();
+            if kind == KIND_START {
+                break payload;
+            }
+            at = next;
+        };
+        assert_eq!(payload.len(), 4 + 2 + 5 * 4 + 1);
+        let mut f = Fields(payload);
+        let fields = (f.u32(), f.i16(), f.u32(), f.u32(), f.u32(), f.u32(), f.u32());
+        assert_eq!(fields.0, Some(T0 as u32));
+        assert_eq!(fields.6, Some(1), "the session number where it always was");
+        assert_eq!(f.0, [0], "the byte after it");
     }
 }

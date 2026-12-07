@@ -235,7 +235,7 @@ fn the_games_page_names_the_phones_ways_on_its_runs_on_row() {
     assert!(!words.contains("pocket-core, RetroArch or another"), "{words}");
 }
 
-/// A game in our own player starts as on Linux (Lead, 13.11.2026: the ritual first), and since the 0.5 hand test
+/// A game in our own player starts as on Linux (the ritual first), and since the 0.5 hand test
 /// (15.11.2026) without the controls card at a console's first start: the one A goes on to the game. A game in another
 /// app (ARMSX2) starts at once too.
 #[test]
@@ -417,21 +417,29 @@ fn every_emulator_setup_card_fits_in_every_language() {
     }
 }
 
-/// armGBA on Android (01.12.2026): where the APK has it, a Game Boy console's Runs on names both cores of our player, the
-/// usual one stays the default, and a choice of armGBA the phone layout made (`own:armgba`) is the choice here.
+/// armGBA on Android (01.12.2026): where the APK has it, a Game Boy console's Runs on names both cores of our player, and a
+/// choice the phone layout made (`own:armgba`, `own:mgba`) is the choice here. 05.12.2026: armGBA is
+/// the Game Boy Advance default, mGBA a choice by name; Settings › Games › Emulators says so.
 #[test]
-fn armgba_is_named_beside_the_usual_core_and_a_mobile_choice_of_it_holds_here() {
+fn armgba_is_the_gba_default_mgba_a_choice_and_a_mobile_choice_holds_here() {
     let card = Card::new();
     let phone = ODIN.replace("\"mgba\",", "\"mgba\", \"armgba\",");
     let words = card.words(&format!("emu:gba:{GBA_GAME}"), "en", &phone);
+    assert!(words.contains("Runs on ‹ Default (pocket-ui · armGBA) ›") && !words.contains("Download"), "{words}");
+    let words = card.words("emulators", "en", &phone);
+    assert!(words.contains("Default · armGBA in pocket-ui"), "{words}");
+    card.mobile_chose(r#"{"theme": "Big", "plays_with": {"gba": "own:mgba"}}"#);
+    let words = card.words("emu:gba", "en", &phone);
+    assert!(words.contains("Runs on ‹ pocket-ui · mGBA ›") && !words.contains("Download"), "{words}");
+    let words = card.words(&format!("emu:gba:{GBA_GAME}"), "en", &phone);
     assert!(words.contains("Runs on ‹ Default (pocket-ui · mGBA) ›"), "{words}");
+    // armGBA chosen by name for the console: the page names it as the default it equals (the page shows a choice equal to
+    // the default as the default); the choice itself still wins over a game's mGBA moments (`play_route` tests).
     card.mobile_chose(r#"{"theme": "Big", "plays_with": {"gba": "own:armgba"}}"#);
     let words = card.words("emu:gba", "en", &phone);
-    assert!(words.contains("Runs on ‹ pocket-ui · armGBA ›") && !words.contains("Download"), "{words}");
-    let words = card.words(&format!("emu:gba:{GBA_GAME}"), "en", &phone);
-    assert!(words.contains("Runs on ‹ Default (pocket-ui · armGBA) ›"), "{words}");
-    // A phone without armGBA (an older APK's cores) names our player as before.
+    assert!(words.contains("Runs on ‹ Default (pocket-ui · armGBA) ›") && !words.contains("Download"), "{words}");
+    // A phone without armGBA (an older APK's cores) names our player as before, and asks for no download.
     card.mobile_chose(r#"{"theme": "Big"}"#);
     let words = card.words(&format!("emu:gba:{GBA_GAME}"), "en", ODIN);
-    assert!(words.contains("Runs on ‹ Default (pocket-ui player) ›"), "{words}");
+    assert!(words.contains("Runs on ‹ Default (pocket-ui player) ›") && !words.contains("Download"), "{words}");
 }

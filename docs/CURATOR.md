@@ -17,7 +17,7 @@ Settings → Games → Curator.
 | **Versions** | One page per game across systems (SNES, PS1, DS), with the differences, your saves and a preferred version. | Album versions |
 | **Pixel Path** | The live chain a frame and its sound go through, from core to screen and speaker, graded in colour. | Signal Path |
 
-## Ground rules (from the owner, 2026-10-23)
+## Ground rules
 
 - **Fully offline.** Every feature works without internet. The data ships in the binary, as
   `assets/gamedb.bin` does today.
@@ -108,7 +108,7 @@ per game.
   vocabulary, and answers in strict JSON. It may answer "unknown".
 - Only games with sitelinks ≥ 3 get tags. Obscure games stay on layer A, so nothing is invented
   for them.
-- The developer's own library comes first.
+- A real library comes first.
 - Wikipedia text is never stored; only our tags are.
 
 **How the tags are checked.**
@@ -359,7 +359,7 @@ Files: `src/pixel_live.rs` (the strip: its items, alerts, placement, painting; p
 
 ### Pixel Path for PS2, GameCube, Wii and 3DS (`feat/pixel-path-standalone`, 2026-10-24)
 
-The owner, on Burnout 3 in ARMSX2: seven rows "Managed by ARMSX2" said nothing. ARMSX2, Dolphin and Azahar tell pocket-ui
+On Burnout 3 in ARMSX2, seven rows "Managed by ARMSX2" said nothing. ARMSX2, Dolphin and Azahar tell pocket-ui
 nothing while they run, but their settings files say how they draw, so the page now shows those values.
 
 Files: `src/pixel_standalone.rs` (reading, the last reading per game, the stages; pure apart from the file reads,
@@ -407,7 +407,7 @@ item, the page), `UserEvent::PixelSetup` in `src/main.rs`.
   file is left out (logged) and the base file used. RetroArch and the other emulators: `pixel path: not listed for
   RetroArch: pocket-ui doesn't read its settings` at each menu open.
 - **Readability.** The game behind the Pixel Path page is darkened a little more than behind the rest of the menu
-  (`app_pixel_path::PAGE_FADE` 236 against 225: 7 % of the picture's light left instead of 12 %). The owner found the
+  (`app_pixel_path::PAGE_FADE` 236 against 225: 7 % of the picture's light left instead of 12 %). A hand test found the
   small text over bright frames "kaum störend"; this is a small step, not a black page. `MenuShot` keeps both
   darkened copies, so going in and out of the page costs one blit the first time and copies after.
 - **Snapshots.** `pixel-path:<armsx2|dolphin|azahar>[:<stage>[:about]]` and `menu:ps2[:<row>]:pixel=<armsx2|missing>`

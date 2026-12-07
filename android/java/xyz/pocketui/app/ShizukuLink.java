@@ -72,9 +72,10 @@ final class ShizukuLink {
     /** "missing", "stopped", "ask" (running, pocket-ui not allowed yet) or "ready". */
     static String state(Context c) {
         if (running()) {
-            if (!granted) {
-                try { granted = service.checkSelfPermission(); } catch (Exception e) { android.util.Log.w(TAG, "shizuku: permission check", e); }
-            }
+            // Asked every time, not only until the first yes: access taken back in Shizuku (the server still up) left the
+            // menu offering Save and Load that did nothing.
+            IShizukuService s = service;
+            try { granted = s != null && s.checkSelfPermission(); } catch (Exception e) { granted = false; android.util.Log.w(TAG, "shizuku: permission check", e); }
             return granted ? "ready" : "ask";
         }
         return installed(c) ? "stopped" : "missing";
@@ -92,8 +93,7 @@ final class ShizukuLink {
      * Shizuku is not there or not allowed.
      */
     /**
-     * Each press's process under its own token file (`TargetKey`): a late one never displaces another's (a recheck of
-     * 5a47a70b7), and each removes only its own entry.
+     * Each press's process under its own token file (`TargetKey`): a late one never displaces another's, and each removes only its own entry.
      */
     private static final java.util.concurrent.ConcurrentHashMap<java.io.File, IRemoteProcess> presses = new java.util.concurrent.ConcurrentHashMap<>();
 
@@ -130,11 +130,18 @@ final class ShizukuLink {
             errors.join(1000);
             int code = ended ? p.exitValue() : -1;
             synchronized (out) { return out + "exit=" + code; }
+        } catch (SecurityException e) {
+            // Access taken back meanwhile: not allowed any more. Refused before a process started, the caller may try root
+            // instead (`Extras.privileged` goes on only after a null); never once one ran (no press twice).
+            granted = false;
+            android.util.Log.w(TAG, "shizuku: " + cmd[0] + " no longer allowed", e);
+            if (p == null) return null;
+            return "exit=-1 " + e;
         } catch (Exception e) {
             android.util.Log.w(TAG, "shizuku: " + cmd[0] + " failed", e);
             return "exit=-1 " + e;
         } finally {
-            // Every way out ends the process it started (a review of 82c82f0ba: an error after newProcess left it behind).
+            // Every way out ends the process it started (an error after newProcess left it behind).
             if (mine != null) presses.remove(token, mine);
             if (p != null) try { p.destroy(); } catch (Exception ignored) { }
         }

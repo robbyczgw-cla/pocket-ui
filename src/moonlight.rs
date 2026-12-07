@@ -197,7 +197,7 @@ pub fn game_file_name(title: &str) -> Option<String> {
 /// quoted for the shell.
 pub fn game_script(title: &str, host: &str, file: &str) -> String {
     format!(
-        "#!/bin/sh\n# Written by pocket-ui (Settings → Connections → PC streaming), as ROCKNIX's Moonlight menu does.\n/usr/bin/controller-layout moonlight {} /storage/.config/moonlight/gamecontrollerdb.txt\nmoonlight stream -app {} -platform sdl {}\n",
+        "#!/bin/sh\n# Written by pocket-ui (Settings → System → Advanced → PC streaming), as ROCKNIX's Moonlight menu does.\n/usr/bin/controller-layout moonlight {} /storage/.config/moonlight/gamecontrollerdb.txt\nmoonlight stream -app {} -platform sdl {}\n",
         shell_quote(file),
         shell_quote(title),
         shell_quote(host)

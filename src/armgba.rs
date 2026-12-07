@@ -1,7 +1,9 @@
-//! armGBA: an optional core of pocket-ui's own player for Game Boy Advance, Game Boy and Game Boy Color (Alex
-//! 01.12.2026; measured in a bench run: as fast as gpSP, higher peaks, about 1 s more to load a
-//! 32 MB game). gpSP (H700) or mGBA stay the Game Boy Advance default and Gambatte the Game Boy one: a player picks
-//! armGBA under Runs on, for a console or for one game.
+//! armGBA: a core of pocket-ui's own player for Game Boy Advance, Game Boy and Game Boy Color (measured
+//! in a bench run: as fast as gpSP, higher peaks, about 1 s more to load a 32 MB game). Since 05.12.2026 ("armGBA
+//! ok") it is the Game Boy Advance default on Android and the Brick, where it replaces mGBA and gpSP: the same picture and
+//! saves as mGBA in 40 games, about half its core time. A game whose moment gpSP or mGBA made keeps that core
+//! ([`shared_folder_owns`], `h700_gba::default_core`). The H700 class keeps gpSP until an RK3326 handheld is measured;
+//! Gambatte (or mGBA) stays the Game Boy one. A player picks any of them under Runs on, for a console or for one game.
 //!
 //! Its saved moments are its own (`.cores/armgba/` beside the console's states, as DSperate's are): the moments of the
 //! other cores stay where they are, byte for byte, and a start that has none of its own says where the others are
@@ -47,7 +49,7 @@ pub fn is_blank(head: &[u8], tail: &[u8]) -> bool {
 
 /// [`BUNDLED`] beside the running program (`POCKETUI_ARMGBA_CORE` for tests and the virtual device). The override must keep
 /// the file name: pocket-core takes the core's id from it, and only "armgba" keeps its moments apart (a `custom.so` would
-/// write armGBA's moments over the other cores', review P0 01.12.2026).
+/// write armGBA's moments over the other cores').
 pub fn bundled_path() -> PathBuf {
     std::env::var_os("POCKETUI_ARMGBA_CORE").map(PathBuf::from)
         .filter(|p| p.file_name().is_some_and(|n| n == "armgba_libretro.so")).unwrap_or_else(|| {
@@ -128,6 +130,81 @@ pub fn has_moments(base: &Path) -> bool {
     crate::slots::auto_candidates(&crate::slots::auto_path(base), true).iter().any(|p| p.is_file())
         || (0..crate::slots::SLOTS).any(|s| crate::slots::state_path(base, s).is_file())
         || !crate::timeline::entries(base).is_empty()
+}
+
+/// The files of a base's Continue in the order a start tries them (`slots::auto_candidates` without the retired retry):
+/// the last quit (compressed and the older uncompressed name), then the one set aside after a crash. Only regular files,
+/// each with its time.
+fn continue_stages(base: &Path) -> [Vec<(PathBuf, std::time::SystemTime)>; 2] {
+    let auto = crate::slots::auto_path(base);
+    let mut groups = vec![auto.clone()];
+    groups.extend(crate::state_file::legacy_path(&auto));
+    let there = |paths: Vec<PathBuf>| -> Vec<(PathBuf, std::time::SystemTime)> {
+        paths.into_iter().filter_map(|p| {
+            let m = std::fs::metadata(&p).ok().filter(|m| m.is_file())?;
+            Some((p, m.modified().ok()?))
+        }).collect()
+    };
+    [there(groups.clone()), there(groups.iter().map(|p| crate::slots::taken_auto_path(p)).collect())]
+}
+
+/// The least a raw (uncompressed) Game Boy Advance moment can be: gpSP's are 416 KiB, mGBA's 389 KiB, armGBA's 770 KiB
+/// (device runs of 05.12.2026). A shorter raw file is a cut-off one that no core loads.
+pub const MIN_RAW_STATE: u64 = 64 * 1024;
+
+/// A Continue file a start can load: compressed ones must read back whole (`state_file::read`, as `Core::resume` does),
+/// raw ones must be a regular file of a moment's size ([`MIN_RAW_STATE`]).
+pub fn loads(path: &Path) -> bool {
+    // Compressed or raw as the reader decides it (`state_file::legacy_path`), not by a name a game's own name may contain.
+    if crate::state_file::legacy_path(path).is_some() {
+        std::fs::metadata(path).is_ok_and(|m| m.is_file()) && crate::state_file::read(path).is_ok()
+    } else {
+        std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() >= MIN_RAW_STATE)
+    }
+}
+
+/// Where armGBA is the default: whether a game the player made no choice for stays with the core of
+/// the shared folder (`legacy`: gpSP's and mGBA's moments) because the moment a start would go on with is there. As a
+/// start tries them: the last quit before the one set aside after a crash, the newest first across both folders; where
+/// both folders have one, only a file that loads counts (a damaged newest moment must not take the game away from the
+/// core whose moment loads). Without any Continue, the newest slot. No core loads another core's moment, so starting
+/// such a game on armGBA would start it fresh and leave its Continue behind (device runs of 05.12.: 25 games on the
+/// Brick). A game without moments, or whose moment armGBA made: armGBA. Only stats unless both folders have a Continue.
+/// One folder with a Continue that doesn't load: that folder's core all the same (its start begins fresh either way,
+/// as before this rule).
+pub fn shared_folder_owns(legacy: &Path) -> bool {
+    // A game never played has no folder of its own on Android (`states/<key>/`): one look, nothing more on the shelf's
+    // pass over every game.
+    if !legacy.parent().is_some_and(Path::is_dir) {
+        return false;
+    }
+    let own = state_base(legacy, CORE);
+    let (shared, mine) = (continue_stages(legacy), continue_stages(&own));
+    let (any_shared, any_mine) = (shared.iter().any(|v| !v.is_empty()), mine.iter().any(|v| !v.is_empty()));
+    if any_shared != any_mine {
+        // One folder has a Continue: its core is the only one that can go on (only stats).
+        return any_shared;
+    }
+    if any_shared {
+        // Both: in the order a start tries them (stage by stage, newest first; on a tie armGBA's, the default), the first
+        // that loads decides; a damaged one gives way, also to the other folder's moment set aside after a crash.
+        for stage in 0..2 {
+            let mut both: Vec<(&PathBuf, std::time::SystemTime, bool)> = shared[stage].iter().map(|(p, t)| (p, *t, true))
+                .chain(mine[stage].iter().map(|(p, t)| (p, *t, false))).collect();
+            both.sort_by_key(|(_, t, from_shared)| std::cmp::Reverse((*t, !*from_shared)));
+            if let Some((_, _, from_shared)) = both.into_iter().find(|(p, _, _)| loads(p)) {
+                return from_shared;
+            }
+        }
+    }
+    // No Continue that loads: the newest slot.
+    let slot = |b: &Path| (0..crate::slots::SLOTS).filter_map(|s| std::fs::metadata(crate::slots::state_path(b, s)).ok()
+        .filter(|m| m.is_file())?.modified().ok()).max();
+    match (slot(legacy), slot(&own)) {
+        (Some(shared), Some(own)) => shared > own,
+        (Some(_), None) => true,
+        _ => false,
+    }
 }
 
 /// The line a start shows when it has no moment of its own to continue but the other namespace has some: the player
@@ -292,6 +369,67 @@ mod tests {
         assert_eq!(note_for(&snes, "snes9x"), None);
     }
 
+    /// ArmGBA the default: a game whose Continue (else slot) is in the shared folder stays with its
+    /// core; one with nothing, or whose moment armGBA made, starts on armGBA. As a start tries them: the last quit before
+    /// the one set aside after a crash, a damaged newest one gives way, the retired retry never counts.
+    #[test]
+    fn the_continue_a_start_would_load_then_the_newest_slot_says_whose_game_it_is() {
+        let d = crate::testutil::TestDir::new("armgba-owner");
+        let legacy = d.join("states/00c0ffee/Game");
+        let own = state_base(&legacy, CORE);
+        std::fs::create_dir_all(own.parent().unwrap()).unwrap();
+        let at = |p: &Path, secs: u64| {
+            std::fs::File::options().write(true).open(p).unwrap().set_modified(std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(secs)).unwrap();
+        };
+        let (mgba_auto, own_auto) = (crate::slots::auto_path(&legacy), crate::slots::auto_path(&own));
+        let (mgba_taken, own_taken) = (crate::slots::taken_auto_path(&mgba_auto), crate::slots::taken_auto_path(&own_auto));
+        assert!(!shared_folder_owns(&legacy), "nothing saved: armGBA");
+        // Slots only: the newest.
+        std::fs::write(crate::slots::state_path(&legacy, 3), b"mgba slot").unwrap();
+        assert!(shared_folder_owns(&legacy), "mGBA's slot");
+        std::fs::write(crate::slots::state_path(&own, 0), b"armgba slot").unwrap();
+        at(&crate::slots::state_path(&legacy, 3), 1_700_000_000);
+        at(&crate::slots::state_path(&own, 0), 1_700_000_100);
+        assert!(!shared_folder_owns(&legacy), "armGBA's slot is newer");
+        // A Continue comes before any slot, also one set aside after a crash.
+        crate::state_file::write(&mgba_taken, b"mgba moment").unwrap();
+        at(&mgba_taken, 1_600_000_000);
+        assert!(shared_folder_owns(&legacy), "mGBA's Continue, though older than armGBA's slot");
+        // The last quit comes before the one set aside after a crash, whatever their times.
+        crate::state_file::write(&own_auto, b"armgba moment").unwrap();
+        at(&own_auto, 1_500_000_000);
+        assert!(!shared_folder_owns(&legacy), "armGBA's last quit before mGBA's crash moment");
+        // Both quit: the newest one that loads.
+        crate::state_file::write(&mgba_auto, b"mgba moment").unwrap();
+        at(&mgba_auto, 1_600_000_200);
+        assert!(shared_folder_owns(&legacy), "mGBA's is newer");
+        at(&own_auto, 1_600_000_300);
+        assert!(!shared_folder_owns(&legacy), "armGBA's is newer");
+        let mut damaged = std::fs::read(&own_auto).unwrap();
+        damaged[24] ^= 1;
+        std::fs::write(&own_auto, &damaged).unwrap();
+        at(&own_auto, 1_600_000_300);
+        assert!(shared_folder_owns(&legacy), "armGBA's newer moment doesn't load: mGBA's does");
+        // A damaged last quit gives way to the other folder's moment set aside after a crash.
+        std::fs::remove_file(&mgba_auto).unwrap();
+        crate::state_file::write(&mgba_taken, b"mgba moment").unwrap();
+        assert!(shared_folder_owns(&legacy), "armGBA's last quit doesn't load, mGBA's crash moment does");
+        crate::state_file::write(&mgba_auto, b"mgba moment").unwrap();
+        // The retired retry is never tried by a start, so it never decides.
+        std::fs::remove_file(&mgba_auto).unwrap();
+        std::fs::remove_file(&mgba_taken).unwrap();
+        crate::state_file::write(&own_taken, b"armgba moment").unwrap();
+        std::fs::remove_file(&own_auto).unwrap();
+        crate::state_file::write(&crate::slots::retry_auto_path(&mgba_auto), b"mgba retry").unwrap();
+        assert!(!shared_folder_owns(&legacy), "armGBA's crash moment, not mGBA's retired retry");
+        // A folder with a moment's name is no moment.
+        std::fs::remove_file(&own_taken).unwrap();
+        std::fs::remove_file(crate::slots::state_path(&own, 0)).unwrap();
+        std::fs::remove_file(crate::slots::state_path(&legacy, 3)).unwrap();
+        std::fs::create_dir_all(&mgba_auto).unwrap();
+        assert!(!shared_folder_owns(&legacy), "a folder named like a Continue");
+    }
+
     /// Android keeps a game's files under its key (`frozen_phone::base`: `states/<key>/<stem>`), not under the console's
     /// folder: the player's namespace and its start line work there too, and mGBA's files and the shared save stay as they
     /// were (01.12.2026, armGBA on Android).
@@ -366,7 +504,7 @@ mod tests {
         let gpsp2 = crate::frozen::Mark::new("pocket-core", "gpsp", &rom, None).unwrap();
         crate::frozen_phone::write_mark(&gpsp_base, &gpsp2);
         assert!(frozen(&game(CORE, &gpsp2)), "armGBA continues its own moment after gpSP");
-        // A detour through RetroArch on the same game: each pocket-core namespace still knows its own moment (review P1).
+        // A detour through RetroArch on the same game: each pocket-core namespace still knows its own moment.
         let retroarch = crate::frozen::Mark::new("retroarch", "mgba", &rom, None).unwrap();
         assert!(frozen(&game(CORE, &retroarch)), "armGBA after RetroArch");
         assert!(frozen(&game("gpsp", &retroarch)), "gpSP after RetroArch");
@@ -388,7 +526,7 @@ mod tests {
     /// carry, so it is ignored:
     ///   POCKETUI_TEST_ARMGBA_CORE=<armgba_libretro.so> POCKETUI_TEST_GBA_ROM=<game.gba> [POCKETUI_TEST_GB_ROM=<game.gb>]
     ///   cargo test --profile gate --lib armgba::tests::real_core -- --ignored --nocapture --test-threads=1
-    /// Run on 01.12.2026 (feat/armgba-optional-core): armGBA 2.1.1 aarch64 on the Air, Golden Sun and a Game Boy probe.
+    /// Run on 01.12.2026 (feat/armgba-optional-core): armGBA 2.1.1 aarch64 on the aarch64 build machine, Golden Sun and a Game Boy probe.
     #[test]
     #[ignore = "needs the armGBA core and a game: POCKETUI_TEST_ARMGBA_CORE, POCKETUI_TEST_GBA_ROM"]
     fn real_core_gives_the_pause_menu_everything_it_needs() {

@@ -21,19 +21,6 @@ use crate::update_channel::newer as version_newer;
 
 pub use crate::signed_data::{PUBLIC_KEY, verify_signed, sha256_hex, sha256_file};
 
-/// The built-in catalog address. Empty: there is no public catalog yet, so without a `store_url` in settings.json
-/// the Store is not offered at all (`catalog_url`). Its place is decided (`https://pocketui.xyz/updates/store/catalog.json`,
-/// docs/UPDATE-CHANNEL.md); put it here in the release that ships with the first catalog, and the Settings row (and
-/// everything that opens the Store) comes back by itself.
-pub const DEFAULT_URL: &str = "";
-
-/// The catalog this device uses: settings.json `store_url` when it is set (and not blank), otherwise the built-in
-/// `DEFAULT_URL`; `None` when neither exists, which is when the Store is hidden.
-pub fn catalog_url(setting: Option<&str>) -> Option<String> {
-    let url = setting.map(str::trim).filter(|u| !u.is_empty()).unwrap_or(DEFAULT_URL);
-    (!url.is_empty()).then(|| url.to_string())
-}
-
 /// Where libretro cores from the store go. ROCKNIX mounts it as the upper layer of the overlay
 /// `/tmp/cores` (lower: `/usr/lib/libretro`), which is where RetroArch loads cores from.
 pub const CORES_DIR: &str = "/storage/cores";
@@ -218,34 +205,6 @@ impl Store {
         crate::fsutil::write_atomic(&path, &json).map_err(|e| e.to_string())
     }
 
-    /// Installed and up to date / installed but older / not installed.
-    pub fn status(&self, p: &Package) -> Status {
-        match self.installed.get(&p.id) {
-            // Only a later version is an update: an older catalog must not offer a downgrade (B5).
-            Some(i) if version_newer(&p.version, &i.version) => Status::UpdateAvailable,
-            Some(_) => Status::Installed,
-            None => Status::NotInstalled,
-        }
-    }
-
-    /// Downloads with curl, checks the hash, then installs.
-    #[cfg(not(all(target_os = "android", not(feature = "handheld"))))]
-    pub fn install(&mut self, p: &Package) -> Result<(), String> {
-        self.install_from(p, "", &|_| {})
-    }
-
-    /// Like `install`, with `p.url` relative to `catalog_url`; `progress` gets the bytes downloaded
-    /// so far while the download runs.
-    #[cfg(not(all(target_os = "android", not(feature = "handheld"))))]
-    pub fn install_from(&mut self, p: &Package, catalog_url: &str, progress: &dyn Fn(u64)) -> Result<(), String> {
-        self.usable()?;
-        std::fs::create_dir_all(&self.dir).map_err(|e| e.to_string())?;
-        let tmp = self.dir.join(format!(".download-{}", p.id));
-        let data = download_to(&resolve(catalog_url, &p.url), &tmp, Some(p.size), progress).and_then(|_| std::fs::read(&tmp).map_err(|e| e.to_string()));
-        let _ = std::fs::remove_file(&tmp);
-        self.install_bytes(p, &data?)
-    }
-
     /// Installs or updates `p` from its downloaded bytes. Everything is unpacked and checked in a
     /// private folder first; the installed version (if any) is only touched once all is well.
     pub fn install_bytes(&mut self, p: &Package, data: &[u8]) -> Result<(), String> {
@@ -344,68 +303,6 @@ impl Store {
         self.save()
     }
 
-    /// Moves the files of tools that an older pocket-ui installed into ROCKNIX's Tools folder (`ROCKNIX_MODULES`,
-    /// emptied at every boot) into `tools_dir`, and records the new places. A tool whose files ROCKNIX has deleted
-    /// already is taken off the list, so the Store offers Install again instead of claiming it is there. Does nothing
-    /// (no file is read or written) when no package lists a file there. Returns one line per package it changed.
-    pub fn migrate_tools(&mut self) -> Result<Vec<String>, String> {
-        self.migrate_tools_from(Path::new(ROCKNIX_MODULES))
-    }
-
-    /// `migrate_tools` with ROCKNIX's folder at `modules` (tests).
-    pub fn migrate_tools_from(&mut self, modules: &Path) -> Result<Vec<String>, String> {
-        let affected: Vec<String> = self.installed.iter().filter(|(_, i)| i.files.iter().chain(&i.dirs).any(|f| f.starts_with(modules))).map(|(id, _)| id.clone()).collect();
-        if affected.is_empty() {
-            return Ok(Vec::new());
-        }
-        let _changing = Changing::start();
-        self.usable()?;
-        let tools = tools_dir(&self.data);
-        let mut said = Vec::new();
-        for id in affected {
-            let Some(old) = self.installed.get(&id).cloned() else { continue };
-            let (mut files, mut lost) = (Vec::new(), 0usize);
-            for f in &old.files {
-                let Ok(rel) = f.strip_prefix(modules) else {
-                    files.push(f.clone());
-                    continue;
-                };
-                let target = tools.join(rel);
-                if std::fs::symlink_metadata(f).is_ok_and(|m| m.is_file()) {
-                    if let Some(parent) = target.parent() {
-                        std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
-                    }
-                    move_file(f, &target).map_err(|e| format!("{}: {e}", f.display()))?;
-                    files.push(target);
-                } else if std::fs::symlink_metadata(&target).is_ok_and(|m| m.is_file()) {
-                    // Moved by an earlier run that stopped before the list was saved.
-                    files.push(target);
-                } else {
-                    lost += 1;
-                }
-            }
-            // Folders of the old place are removed once empty; the new place's are the package's from now on.
-            for d in old.dirs.iter().rev().filter(|d| d.starts_with(modules)) {
-                let _ = std::fs::remove_dir(d);
-            }
-            let dirs: Vec<PathBuf> = old
-                .dirs
-                .iter()
-                .map(|d| d.strip_prefix(modules).map_or_else(|_| d.clone(), |rel| tools.join(rel)))
-                .filter(|d| !d.starts_with(&tools) || d.is_dir())
-                .collect();
-            if files.is_empty() {
-                said.push(format!("{id}: its files were gone (ROCKNIX empties its Tools folder at boot); no longer listed as installed"));
-                self.installed.remove(&id);
-            } else {
-                said.push(format!("{id}: moved to {}{}", tools.display(), if lost > 0 { format!(" ({lost} file(s) were gone already)") } else { String::new() }));
-                self.installed.insert(id, Installed { files, dirs, ..old });
-            }
-        }
-        self.save()?;
-        Ok(said)
-    }
-
     /// Refuses `targets` if another package installed any of them: it would lose its file now and
     /// delete ours when it goes.
     fn check_owner(&self, id: &str, targets: &[PathBuf]) -> Result<(), String> {
@@ -433,17 +330,6 @@ impl Store {
             }
         }
         self.save()
-    }
-}
-
-/// `Store::migrate_tools` for `data_dir`, logged; on a thread at start and before Settings → Tools lists the tools.
-/// One at a time, so the start's run and the Tools page's never move the same file twice.
-pub fn migrate_tools_in(data_dir: &Path) {
-    static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
-    match Store::open(data_dir).migrate_tools() {
-        Ok(lines) => lines.iter().for_each(|l| println!("store: {l}")),
-        Err(e) => eprintln!("store: tools could not be moved out of ROCKNIX's Tools folder: {e}"),
     }
 }
 
@@ -496,13 +382,6 @@ fn folders_for(dest: &Path, list: &[crate::untar::Entry]) -> Vec<PathBuf> {
 
 use crate::fsutil::move_file;
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Status {
-    NotInstalled,
-    Installed,
-    UpdateAvailable,
-}
-
 /// `url` as given when absolute, otherwise next to `catalog_url`.
 pub fn resolve(catalog_url: &str, url: &str) -> String {
     if url.contains("://") || catalog_url.is_empty() {
@@ -513,22 +392,11 @@ pub fn resolve(catalog_url: &str, url: &str) -> String {
     }
 }
 
-#[cfg(not(all(target_os = "android", not(feature = "handheld"))))]
-fn download(url: &str) -> Result<Vec<u8>, String> {
-    // A network that drops the packets gives up after 15 s, not the whole minute (`platform::http::CONNECT_TIMEOUT`).
-    let out = Command::new("curl").args(["-fsSL", "--connect-timeout", "15", "--max-time", "60", url]).output().map_err(|e| e.to_string())?;
-    if out.status.success() {
-        Ok(out.stdout)
-    } else {
-        Err(crate::net_check::refine("Couldn't reach the store. Check Wi-Fi."))
-    }
-}
-
 /// The longest a package download may take in all, whatever its speed (a safety net; curl's own limits come first).
 const DOWNLOAD_AT_MOST: Duration = Duration::from_secs(30 * 60);
 
 /// curl's arguments for a package download: given up when it moves less than 10 kB/s for 30 s (a server that keeps the
-/// connection open without sending, review N5) or grows past `max` bytes, the size the signed catalog announced.
+/// connection open without sending) or grows past `max` bytes, the size the signed catalog announced.
 pub(crate) fn download_args(url: &str, dest: &Path, max: Option<u64>) -> Vec<std::ffi::OsString> {
     let mut args: Vec<std::ffi::OsString> = ["-fsSL", "--retry", "2", "--connect-timeout", "15", "--speed-limit", "10240", "--speed-time", "30"]
         .iter()
@@ -557,19 +425,9 @@ pub(crate) fn unreachable_code(code: Option<i32>) -> bool {
     matches!(code, Some(6 | 7))
 }
 
-/// Downloads `url` into `dest` with curl, reporting the bytes so far every quarter of a second. `max`: the size the
-/// catalog gives for it.
-#[cfg(not(all(target_os = "android", not(feature = "handheld"))))]
-fn download_to(url: &str, dest: &Path, max: Option<u64>, progress: &dyn Fn(u64)) -> Result<(), String> {
-    download_with_cause(url, dest, max, progress).map_err(|f| match f {
-        DownloadFailure::Unreachable => crate::net_check::refine("Download didn't finish. Check Wi-Fi and try again."),
-        DownloadFailure::Broke(m) if m == "Download didn't finish. Check Wi-Fi and try again." => crate::net_check::refine(&m),
-        DownloadFailure::Broke(m) => m,
-    })
-}
-
-/// `download_to` with the cause of a failure told apart (`DownloadFailure`); the starter pack uses it, so a missing
-/// network is not reported as a broken download. Same curl, same limits.
+/// Downloads `url` into `dest` with curl, reporting the bytes so far every quarter of a second, with the cause of a
+/// failure told apart (`DownloadFailure`); the starter pack uses it, so a missing network is not reported as a broken
+/// download. `max`: the size the catalog gives for it.
 #[cfg(not(all(target_os = "android", not(feature = "handheld"))))]
 pub fn download_with_cause(url: &str, dest: &Path, max: Option<u64>, progress: &dyn Fn(u64)) -> Result<(), DownloadFailure> {
     #[cfg(feature = "brick")]
@@ -617,8 +475,8 @@ fn download_network(url: &str, dest: &Path, max: Option<u64>, progress: &dyn Fn(
 /// Packages whose files, or the list of installed ones, are being changed right now (`install_bytes`, `uninstall`).
 static CHANGING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
-/// Whether a package is being installed, updated or removed this moment: a power-off waits for it (`sleep::Sleep`,
-/// review N5), so the files moved and `installed.json` don't part ways. A download is not counted: it is a
+/// Whether a package is being installed, updated or removed this moment: a power-off waits for it (`sleep::Sleep`),
+/// so the files moved and `installed.json` don't part ways. A download is not counted: it is a
 /// temporary file, dropped by the next try.
 pub fn changing() -> bool {
     CHANGING.load(std::sync::atomic::Ordering::SeqCst) > 0
@@ -638,26 +496,6 @@ impl Drop for Changing {
     fn drop(&mut self) {
         CHANGING.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
     }
-}
-
-/// Fetches and verifies the catalog from `url` (with `url.sig` next to it), and checks that it is
-/// neither expired nor older than one already seen (`check_fresh`).
-#[cfg(not(all(target_os = "android", not(feature = "handheld"))))]
-pub fn fetch_catalog(url: &str, data_dir: &Path) -> Result<Catalog, String> {
-    if url.trim().is_empty() {
-        return Err("There is no store yet.".into());
-    }
-    let json = download(url)?;
-    let sig = download(&format!("{url}.sig"))?;
-    let cat = verify_catalog(&json, &String::from_utf8_lossy(&sig), &PUBLIC_KEY).map_err(|e| {
-        if e.starts_with("catalog signature") {
-            "Store catalogue failed signature check, so it was skipped. Nothing changed.".to_string()
-        } else {
-            format!("The store list can't be read ({e}).")
-        }
-    })?;
-    check_fresh(&cat, url, data_dir, unix_now())?;
-    Ok(cat)
 }
 
 /// Refuses a catalog past its `expires`, or with a lower `serial` than the newest one seen from
@@ -687,31 +525,19 @@ pub fn check_fresh(cat: &Catalog, url: &str, data_dir: &Path, now: u64) -> Resul
     Ok(())
 }
 
+#[cfg(test)]
 fn unix_now() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn without_a_store_url_there_is_no_catalog() {
-        // Nothing is hosted yet: the built-in address is empty, so the Store stays hidden unless settings.json has one.
-        assert_eq!(DEFAULT_URL, "", "the placeholder is gone: no address, no Store row");
-        assert_eq!(catalog_url(None), None);
-        assert_eq!(catalog_url(Some("")), None);
-        assert_eq!(catalog_url(Some("  ")), None);
-        assert_eq!(catalog_url(Some(" file:///s/catalog.json ")).as_deref(), Some("file:///s/catalog.json"));
-        // Asked anyway (a snapshot, an old link): a plain sentence, no network.
-        let dir = TestDir::new("store-nostore");
-        assert_eq!(fetch_catalog("", &dir).unwrap_err(), "There is no store yet.");
-    }
-
     use super::*;
     use crate::testutil::TestDir;
 
     #[test]
     fn a_download_that_stalls_or_grows_past_its_size_is_given_up() {
-        // Review N5: the store's curl had no transfer limit, and the loop around it none either: a server that kept the
+        // The store's curl had no transfer limit, and the loop around it none either: a server that kept the
         // connection open without sending left "Downloading" up until pocket-ui ended.
         let args: Vec<String> = download_args("https://x/p.tar.gz", Path::new("/tmp/d"), Some(5000)).iter().map(|a| a.to_string_lossy().into_owned()).collect();
         let pair = |k: &str, v: &str| args.windows(2).any(|w| w[0] == k && w[1] == v);
@@ -781,13 +607,11 @@ mod tests {
         p.sha256 = sha256_hex(data);
         store.install_bytes(&p, data).unwrap();
         assert_eq!(std::fs::read(dest.join("test_libretro.so")).unwrap(), data);
-        assert_eq!(Store::open(&root).status(&p), Status::Installed);
-        p.version = "1.1".into();
-        assert_eq!(Store::open(&root).status(&p), Status::UpdateAvailable);
+        assert_eq!(Store::open(&root).installed.get(&p.id).map(|i| i.version.as_str()), Some("1.0"));
 
         store.uninstall("test-core").unwrap();
         assert!(!dest.join("test_libretro.so").exists());
-        assert_eq!(Store::open(&root).status(&p), Status::NotInstalled);
+        assert!(!Store::open(&root).installed.contains_key(&p.id));
     }
 
     fn tool(data: &[u8], dest: &str) -> Package {
@@ -824,36 +648,6 @@ mod tests {
         assert!(!root.join("tools/Storage report.sh").exists());
     }
 
-    /// A tool an older pocket-ui put into ROCKNIX's folder: moved over while it is still there, forgotten once ROCKNIX
-    /// has deleted it, so the Store offers Install instead of claiming it is installed.
-    #[test]
-    fn tools_in_rocknixs_folder_are_moved_or_forgotten() {
-        let root = TestDir::new("store-migrate");
-        let modules = root.join("modules");
-        std::fs::create_dir_all(modules.join("sub")).unwrap();
-        std::fs::write(modules.join("a.sh"), b"a").unwrap();
-        std::fs::write(modules.join("sub/b.sh"), b"b").unwrap();
-        std::fs::write(modules.join("rocknix.sh"), b"ROCKNIX's own").unwrap();
-        let old = |files: Vec<PathBuf>, dirs: Vec<PathBuf>| Installed { version: "1.0".into(), files, dirs, name: None, run: None };
-        let mut store = Store::open(&root);
-        store.installed.insert("tool-a".into(), old(vec![modules.join("a.sh"), modules.join("sub/b.sh")], vec![modules.join("sub")]));
-        store.installed.insert("tool-gone".into(), old(vec![modules.join("gone.sh")], vec![]));
-        store.installed.insert("core".into(), old(vec![root.join("cores/x.so")], vec![]));
-        store.save().unwrap();
-
-        let said = Store::open(&root).migrate_tools_from(&modules).unwrap();
-        assert_eq!(said.len(), 2, "{said:?}");
-        let after = Store::open(&root);
-        assert_eq!(after.installed["tool-a"].files, [root.join("tools/a.sh"), root.join("tools/sub/b.sh")]);
-        assert_eq!(after.installed["tool-a"].dirs, [root.join("tools/sub")]);
-        assert_eq!(std::fs::read(root.join("tools/sub/b.sh")).unwrap(), b"b");
-        assert!(!modules.join("a.sh").exists() && !modules.join("sub").exists());
-        assert!(modules.join("rocknix.sh").exists(), "ROCKNIX's own files stay");
-        assert!(!after.installed.contains_key("tool-gone"), "deleted by ROCKNIX: not installed any more");
-        assert_eq!(after.installed["core"].files, [root.join("cores/x.so")], "other packages untouched");
-        assert!(Store::open(&root).migrate_tools_from(&modules).unwrap().is_empty(), "nothing to do the second time");
-    }
-
     #[test]
     fn relative_urls_sit_next_to_the_catalog() {
         assert_eq!(resolve("file:///storage/cat/catalog.json", "packages/a.tar.gz"), "file:///storage/cat/packages/a.tar.gz");
@@ -882,16 +676,17 @@ mod tests {
 
         let mut store = Store::open(&root.join("data"));
         let seen = std::cell::Cell::new(0);
-        store.install_from(&p, &catalog, &|n| seen.set(n)).unwrap();
+        let dl = root.join("night.dl");
+        download_with_cause(&resolve(&catalog, &p.url), &dl, Some(p.size), &|n| seen.set(n)).unwrap();
         assert_eq!(seen.get(), data.len() as u64, "progress ends at the full size");
+        store.install_bytes(&p, &std::fs::read(&dl).unwrap()).unwrap();
         assert!(dest.join("night-pack/pack.json").is_file());
         store.uninstall(&p.id).unwrap();
         assert!(!dest.join("night-pack").exists(), "the pack's folder goes with it");
         assert!(dest.is_dir(), "the frames folder stays");
 
-        p.url = "missing.tar.gz".into();
-        let err = store.install_from(&p, &catalog, &|_| {}).unwrap_err();
-        assert!(err.contains("Check Wi-Fi"), "{err}");
+        let err = download_with_cause(&resolve(&catalog, "missing.tar.gz"), &dl, Some(p.size), &|_| {}).unwrap_err();
+        assert!(matches!(err, DownloadFailure::Broke(ref m) if m.contains("Check Wi-Fi")), "{err:?}");
     }
 
     /// R2.3: a package may not overwrite, nor later delete, a file another package installed.
@@ -1054,12 +849,10 @@ mod tests {
         store.install_bytes(&p, b"v2").unwrap();
         let mut old = package(b"v1", &dest);
         old.version = "1.0".into();
-        assert_eq!(store.status(&old), Status::Installed, "1.0 is no update for 2.0");
-        assert!(store.install_bytes(&old, b"v1").is_err(), "and isn't installed over it");
+        assert!(store.install_bytes(&old, b"v1").is_err(), "1.0 isn't installed over 2.0");
         assert_eq!(std::fs::read(dest.join("test_libretro.so")).unwrap(), b"v2");
         let mut new = package(b"v10", &dest);
         new.version = "10.0".into();
-        assert_eq!(store.status(&new), Status::UpdateAvailable, "versions compare by number");
         store.install_bytes(&new, b"v10").unwrap();
     }
 

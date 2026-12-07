@@ -123,7 +123,7 @@ struct Tools<'a> {
     no_progress: Duration,
     source_timeout: Duration,
     /// Android: a file comes through the Activity's HTTPS (`platform::http::download_file`), never curl, which Android
-    /// doesn't have (review 19.11. #1: the starter pack failed with "No such file or directory"). None: curl.
+    /// doesn't have (the starter pack failed with "No such file or directory"). None: curl.
     bridge: Option<Bridge>,
 }
 
@@ -669,15 +669,104 @@ fn link_files(root: &Path) -> Result<(), String> {
 
 /// Downloads, checks and switches to `rel`. The caller restarts pocket-ui afterwards.
 pub fn install_app(rel: &Release, manifest_url: &str, root: &Path, cancel: &Cancel, progress: &dyn Fn(u64)) -> Result<(), String> {
+    install_app_with_hakux(rel, None, manifest_url, root, cancel, progress)
+}
+
+/// Like [`install_app`], also installing the optional signed `hakux` Xbox core package on devices
+/// where [`crate::hakux::supported`] is true and the installed core is missing, damaged or older.
+/// Non-Xbox devices never download or unpack `hakux`.
+pub fn install_app_with_hakux(
+    rel: &Release,
+    hakux: Option<&Release>,
+    manifest_url: &str,
+    root: &Path,
+    cancel: &Cancel,
+    progress: &dyn Fn(u64),
+) -> Result<(), String> {
+    install_app_with_hakux_for(rel, hakux, manifest_url, root, crate::device::current(), cancel, progress)
+}
+
+#[cfg(target_os = "linux")]
+fn unpack_and_verify_hakux(
+    tarball: &Path,
+    staging: &Path,
+    cancel: &Cancel,
+) -> Result<(), String> {
+    let _ = std::fs::remove_dir_all(staging);
+    let unpacked = std::fs::read(tarball).map_err(|e| e.to_string()).and_then(|data| {
+        crate::untar::unpack_reporting(&data, staging, &|done, total| {
+            if done == 0 { cancel.work_begin(total); } else { cancel.work_at(done); }
+        })
+    });
+    let _ = std::fs::remove_file(tarball);
+    let names = unpacked?;
+    let source = staging.join("hakux");
+    for required in ["hakux/hakux_libretro.so", "hakux/hakux_libretro.info", "hakux/SHA256SUMS"] {
+        if !names.iter().any(|n| n.path == required && !n.dir) {
+            let _ = std::fs::remove_dir_all(staging);
+            return Err(format!("The update is missing {required}. Nothing was installed."));
+        }
+    }
+    if let Err(e) = crate::hakux::verify_bundle(&source) {
+        let _ = std::fs::remove_dir_all(staging);
+        return Err(format!("Couldn't write the update to the SD card ({e}). Nothing was changed."));
+    }
+    Ok(())
+}
+
+fn install_app_with_hakux_for(
+    rel: &Release,
+    hakux: Option<&Release>,
+    manifest_url: &str,
+    root: &Path,
+    device: &crate::device::Device,
+    cancel: &Cancel,
+    progress: &dyn Fn(u64),
+) -> Result<(), String> {
     cancel.boundary(CancelBoundary::Download);
     cancel.set_phase(WorkerPhase::Layout);
+
+    // Decide hakuX need up front (before downloading or modifying anything):
+    // - Non-Xbox devices never download or unpack it.
+    // - Xbox-capable devices fail closed if the signed manifest omits `hakux` while no verified live core exists.
+    #[cfg(target_os = "linux")]
+    let want_hakux = if crate::hakux::supported(device) {
+        match hakux {
+            Some(h) if crate::hakux::needs_update(root, &h.version) => Some(h),
+            Some(_) => None,
+            None if crate::hakux::needs_update(root, "") => {
+                return Err("The update is missing hakux/hakux_libretro.so. Nothing was installed.".into());
+            }
+            None => None,
+        }
+    } else {
+        None
+    };
+    #[cfg(not(target_os = "linux"))]
+    let want_hakux: Option<&Release> = {
+        let _ = (hakux, device);
+        None
+    };
+
     ensure_layout(root)?;
     let releases = root.join("releases");
     clear_leftovers(&releases, &rel.version);
     let tarball = releases.join(format!(".download-{}.tar.gz", rel.version));
-    let have = std::fs::metadata(&tarball).map_or(0, |m| m.len()).min(rel.size);
-    room_for_app(rel.size, have, crate::starter::free_bytes(&releases))?;
+    let have_app = std::fs::metadata(&tarball).map_or(0, |m| m.len()).min(rel.size);
+    let hakux_tarball = want_hakux.map(|h| releases.join(format!(".download-hakux-{}.tar.gz", h.version)));
+    let have_hakux = want_hakux.zip(hakux_tarball.as_ref()).map_or(0, |(h, p)| std::fs::metadata(p).map_or(0, |m| m.len()).min(h.size));
+    let total_download = rel.size.saturating_add(want_hakux.map_or(0, |h| h.size));
+    room_for_app(total_download, have_app.saturating_add(have_hakux), crate::starter::free_bytes(&releases))?;
+
+    // Plan the full download (app + optional hakuX companion) up front so the progress bar moves smoothly
+    // to 100 % and both downloads complete inside the single cancellable download phase.
+    if want_hakux.is_some() {
+        cancel.files_known(total_download);
+    }
     download_checked(&TOOLS, rel, manifest_url, &tarball, cancel, progress)?;
+    if let (Some(h), Some(ht)) = (want_hakux, hakux_tarball.as_ref()) {
+        download_checked(&TOOLS, h, manifest_url, ht, cancel, progress)?;
+    }
     crash_point("downloaded");
     cancel.set_phase(WorkerPhase::Unpacking);
 
@@ -691,10 +780,16 @@ pub fn install_app(rel: &Release, manifest_url: &str, root: &Path, cancel: &Canc
     crash_point("unpacked");
     let _ = std::fs::remove_file(&tarball);
     let names = unpacked?;
+    let hakux_staging = want_hakux.map(|h| releases.join(format!(".staging-hakux-{}", h.version)));
+    let cleanup_all = |app_s: &Path, hk_s: Option<&PathBuf>, hk_t: Option<&PathBuf>| {
+        let _ = std::fs::remove_dir_all(app_s);
+        if let Some(p) = hk_s { let _ = std::fs::remove_dir_all(p); }
+        if let Some(p) = hk_t { let _ = std::fs::remove_file(p); }
+    };
     cancel.set_phase(WorkerPhase::Validating);
     for required in ["pocket-ui", "pocket-core"] {
         if !names.iter().any(|n| n.path == required && !n.dir) {
-            let _ = std::fs::remove_dir_all(&staging);
+            cleanup_all(&staging, hakux_staging.as_ref(), hakux_tarball.as_ref());
             return Err(format!("The update is missing {required}. Nothing was installed."));
         }
     }
@@ -703,29 +798,63 @@ pub fn install_app(rel: &Release, manifest_url: &str, root: &Path, cancel: &Canc
         let out = Command::new(staging.join(bin)).arg("--version").output();
         let ok = out.as_ref().is_ok_and(|o| o.status.success() && reports_version(&String::from_utf8_lossy(&o.stdout), bin, &rel.version));
         if !ok {
-            let _ = std::fs::remove_dir_all(&staging);
+            cleanup_all(&staging, hakux_staging.as_ref(), hakux_tarball.as_ref());
             return Err(format!("The new {bin} doesn't start on this device. Nothing was changed."));
+        }
+    }
+    #[cfg(target_os = "linux")]
+    if let (Some(ht), Some(hs)) = (hakux_tarball.as_ref(), hakux_staging.as_ref()) {
+        if let Err(e) = unpack_and_verify_hakux(ht, hs, cancel) {
+            cleanup_all(&staging, Some(hs), Some(ht));
+            return Err(e);
         }
     }
 
     cancel.set_phase(WorkerPhase::Flushing);
     // Step 3 on the page: the files made durable.
-    cancel.work_begin(crate::fsutil::count_files(&staging));
+    let mut flush_files = crate::fsutil::count_files(&staging);
+    if let Some(hs) = hakux_staging.as_ref() {
+        flush_files = flush_files.saturating_add(crate::fsutil::count_files(hs));
+    }
+    cancel.work_begin(flush_files);
     // The programs on the card before anything points at them: a power cut right after the switch must find them whole.
     if let Err(e) = crate::fsutil::sync_tree_with(&staging, &mut || cancel.work_add(1)) {
-        let _ = std::fs::remove_dir_all(&staging);
+        cleanup_all(&staging, hakux_staging.as_ref(), None);
         return Err(format!("Couldn't write the update to the SD card ({e}). Nothing was changed."));
+    }
+    if let Some(hs) = hakux_staging.as_ref() {
+        if let Err(e) = crate::fsutil::sync_tree_with(hs, &mut || cancel.work_add(1)) {
+            cleanup_all(&staging, Some(hs), None);
+            return Err(format!("Couldn't write the update to the SD card ({e}). Nothing was changed."));
+        }
     }
     crash_point("synced");
     cancel.set_phase(WorkerPhase::Activating);
     let dir = unused_release(root, &rel.version);
-    std::fs::rename(&staging, root.join(&dir)).map_err(|e| e.to_string())?;
+    std::fs::rename(&staging, root.join(&dir)).map_err(|e| {
+        if let Some(hs) = hakux_staging.as_ref() { let _ = std::fs::remove_dir_all(hs); }
+        e.to_string()
+    })?;
     crate::fsutil::sync_dir(&releases);
     crash_point("renamed");
     if let Some(old) = link_target(&root.join("current")).filter(|old| *old != dir) {
-        link(&old, &root.join("previous")).map_err(|e| e.to_string())?;
+        link(&old, &root.join("previous")).map_err(|e| {
+            if let Some(hs) = hakux_staging.as_ref() { let _ = std::fs::remove_dir_all(hs); }
+            e.to_string()
+        })?;
     }
     crash_point("previous");
+    // Atomically exchange the verified shared hakuX core before writing `update-pending` and moving
+    // `current`: a seeding error leaves neither `update-pending` nor `current` changed. Because the
+    // shared core lives beside releases, a later `current` link failure or rollback keeps the verified
+    // core (backward-compatible across app versions).
+    #[cfg(target_os = "linux")]
+    if let Some(hs) = hakux_staging.as_ref() {
+        let res = crate::hakux::seed_bundle_checked(&hs.join("hakux"), root, true)
+            .map_err(|e| format!("Couldn't write the update to the SD card ({e}). Nothing was changed."));
+        let _ = std::fs::remove_dir_all(hs);
+        res?;
+    }
     // Synced with its folder, so `previous` is on the card too before `current` moves.
     crate::fsutil::write_atomic(&root.join("update-pending"), rel.version.as_bytes()).map_err(|e| e.to_string())?;
     crash_point("pending");
@@ -1510,8 +1639,8 @@ mod tests {
         assert_eq!(std::fs::read_to_string(root.join("update-pending")).unwrap(), "9.8.7");
     }
 
-    /// The page's bar moves while the app is unpacked and written to the card, not only while it downloads (Alex, 15.11.:
-    /// "ewig zeigen preparing update ohne progressbar").
+    /// The page's bar moves while the app is unpacked and written to the card, not only while it downloads
+    /// ("ewig zeigen preparing update ohne progressbar").
     #[test]
     fn an_app_install_reports_real_progress_while_it_unpacks_and_writes_to_the_card() {
         let dir = TestDir::new("update-progress");
@@ -1525,6 +1654,127 @@ mod tests {
         let seen = seen.lock().unwrap();
         runtime::assert_step_progress(&seen, Step::Unpacking, WorkerPhase::Unpacking);
         runtime::assert_step_progress(&seen, Step::Installing, WorkerPhase::Flushing);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn hakux_ota_installs_only_on_xbox_capable_devices_and_repairs_or_skips_when_current() {
+        let dir = TestDir::new("update-hakux-gate");
+        let make_hakux_tar = |ver: &str, core: &[u8]| -> Release {
+            let stage = dir.join(format!("hakux-src-{ver}"));
+            let h = stage.join("hakux");
+            std::fs::create_dir_all(h.join("licenses")).unwrap();
+            let info = format!("display_version = \"{ver}\"\nsavestate = \"false\"\n");
+            std::fs::write(h.join("hakux_libretro.so"), core).unwrap();
+            std::fs::write(h.join("hakux_libretro.info"), &info).unwrap();
+            std::fs::write(h.join("licenses/COPYING"), b"gpl3").unwrap();
+            let sums = format!(
+                "{}  ./hakux_libretro.so\n{}  ./hakux_libretro.info\n{}  ./licenses/COPYING\n",
+                store::sha256_hex(core),
+                store::sha256_hex(info.as_bytes()),
+                store::sha256_hex(b"gpl3"),
+            );
+            std::fs::write(h.join("SHA256SUMS"), sums).unwrap();
+            let tar = dir.join(format!("pocket-ui-hakux-{ver}-aarch64.tar.gz"));
+            assert!(Command::new("tar")
+                .arg("-czf")
+                .arg(&tar)
+                .arg("-C")
+                .arg(&stage)
+                .arg("hakux")
+                .status()
+                .unwrap()
+                .success());
+            let data = std::fs::read(&tar).unwrap();
+            Release {
+                version: ver.into(),
+                url: format!("pocket-ui-hakux-{ver}-aarch64.tar.gz"),
+                mirrors: Vec::new(),
+                preferred_sources: Vec::new(),
+                sha256: store::sha256_hex(&data),
+                size: data.len() as u64,
+                notes: String::new(),
+            }
+        };
+
+        let (app_rel, url) = fake_release(&dir, "9.2.0", true);
+        let hakux_rel = make_hakux_tar("0.38.0", b"\x7fELF hakux-038");
+
+        // 1. Non-Xbox devices NEVER download or install hakuX, even when manifest.hakux points to a missing file.
+        let mut missing_hakux = hakux_rel.clone();
+        missing_hakux.url = "does-not-exist-hakux.tar.gz".into();
+        for weak in ["rg35xx-plus", "r36s", "rg353m", "rg-ds-plus", "rp-classic"] {
+            let root = dir.join(format!("weak-{weak}"));
+            let dev = crate::device::from_override(weak);
+            assert!(!crate::hakux::supported(&dev), "{weak}");
+            install_app_with_hakux_for(&app_rel, Some(&missing_hakux), &url, &root, &dev, &Cancel::new(), &|_| {})
+                .unwrap_or_else(|e| panic!("{weak} must ignore hakux: {e}"));
+            assert!(!root.join("hakux").exists(), "{weak} must not create /storage/pocket-ui/hakux");
+            assert_eq!(link_target(&root.join("current")).as_deref(), Some("releases/9.2.0"));
+        }
+
+        // 2. Xbox-capable devices fail closed (leaving pre-existing `current` untouched) if `hakux` is missing
+        //    from the manifest or its companion archive cannot be downloaded while no verified core exists.
+        let fail_root = dir.join("capable-missing-asset");
+        let miniv2 = crate::device::from_override("miniv2");
+        assert!(crate::hakux::supported(&miniv2));
+        let (prev_rel, prev_url) = fake_release(&dir, "9.1.0", true);
+        install_app_with_hakux_for(&prev_rel, Some(&hakux_rel), &prev_url, &fail_root, &miniv2, &Cancel::new(), &|_| {}).unwrap();
+        assert_eq!(link_target(&fail_root.join("current")).as_deref(), Some("releases/9.1.0"));
+        std::fs::remove_dir_all(fail_root.join("hakux")).unwrap();
+        assert!(install_app_with_hakux_for(&app_rel, None, &url, &fail_root, &miniv2, &Cancel::new(), &|_| {}).is_err());
+        assert_eq!(link_target(&fail_root.join("current")).as_deref(), Some("releases/9.1.0"), "missing manifest.hakux must not switch current");
+        assert!(install_app_with_hakux_for(&app_rel, Some(&missing_hakux), &url, &fail_root, &miniv2, &Cancel::new(), &|_| {}).is_err());
+        assert_eq!(link_target(&fail_root.join("current")).as_deref(), Some("releases/9.1.0"), "failed hakux fetch must not switch current");
+
+        // 3. Xbox-capable devices install hakux cleanly when missing, skip downloading when already current,
+        //    and repair/upgrade when damaged, missing SHA256SUMS (legacy truncated core), or older.
+        for capable in ["miniv2", "rp6", "rg556"] {
+            let root = dir.join(format!("cap-{capable}"));
+            let dev = crate::device::from_override(capable);
+            assert!(crate::hakux::supported(&dev), "{capable}");
+            install_app_with_hakux_for(&app_rel, Some(&hakux_rel), &url, &root, &dev, &Cancel::new(), &|_| {}).unwrap();
+            assert_eq!(std::fs::read(root.join("hakux/hakux_libretro.so")).unwrap(), b"\x7fELF hakux-038");
+            assert!(!root.join("releases/9.2.0/hakux").exists(), "hakux lives once at root/hakux, not duplicated per release");
+
+            // Already current + valid sums: skips downloading hakux even if its URL is unreachable.
+            let (app_rel2, url2) = fake_release(&dir, "9.2.1", true);
+            install_app_with_hakux_for(&app_rel2, Some(&missing_hakux), &url2, &root, &dev, &Cancel::new(), &|_| {}).unwrap();
+            assert_eq!(link_target(&root.join("current")).as_deref(), Some("releases/9.2.1"));
+
+            // Legacy core without SHA256SUMS whose binary is truncated (still starts with \x7fELF): must repair!
+            std::fs::remove_file(root.join("hakux/SHA256SUMS")).unwrap();
+            std::fs::write(root.join("hakux/hakux_libretro.so"), b"\x7fELF truncated-legacy").unwrap();
+            assert!(crate::hakux::needs_update(&root, "0.38.0"));
+            let (app_rel_leg, url_leg) = fake_release(&dir, "9.2.2", true);
+            install_app_with_hakux_for(&app_rel_leg, Some(&hakux_rel), &url_leg, &root, &dev, &Cancel::new(), &|_| {}).unwrap();
+            assert_eq!(std::fs::read(root.join("hakux/hakux_libretro.so")).unwrap(), b"\x7fELF hakux-038");
+            assert!(root.join("hakux/SHA256SUMS").is_file());
+
+            // Unversioned legacy core (info lacks display_version, no SHA256SUMS): needs_update and seeder agree & repair!
+            std::fs::remove_file(root.join("hakux/SHA256SUMS")).unwrap();
+            std::fs::write(root.join("hakux/hakux_libretro.info"), b"savestate = \"false\"\n").unwrap();
+            std::fs::write(root.join("hakux/hakux_libretro.so"), b"\x7fELF unversioned-legacy").unwrap();
+            assert!(crate::hakux::needs_update(&root, "0.38.0"));
+            let (app_rel_unv, url_unv) = fake_release(&dir, "9.2.2.1", true);
+            install_app_with_hakux_for(&app_rel_unv, Some(&hakux_rel), &url_unv, &root, &dev, &Cancel::new(), &|_| {}).unwrap();
+            assert_eq!(std::fs::read(root.join("hakux/hakux_libretro.so")).unwrap(), b"\x7fELF hakux-038");
+            assert!(root.join("hakux/SHA256SUMS").is_file());
+            assert!(!crate::hakux::needs_update(&root, "0.38.0"));
+
+            // Damaged core with SHA256SUMS: repaired on next update.
+            std::fs::write(root.join("hakux/hakux_libretro.so"), b"\x7fELF corrupted").unwrap();
+            assert!(crate::hakux::needs_update(&root, "0.38.0"));
+            let (app_rel3, url3) = fake_release(&dir, "9.2.3", true);
+            install_app_with_hakux_for(&app_rel3, Some(&hakux_rel), &url3, &root, &dev, &Cancel::new(), &|_| {}).unwrap();
+            assert_eq!(std::fs::read(root.join("hakux/hakux_libretro.so")).unwrap(), b"\x7fELF hakux-038");
+
+            // Newer hakux version offered: upgrades atomically.
+            let hakux_next = make_hakux_tar("0.39.0", b"\x7fELF hakux-039");
+            let (app_rel4, url4) = fake_release(&dir, "9.2.4", true);
+            install_app_with_hakux_for(&app_rel4, Some(&hakux_next), &url4, &root, &dev, &Cancel::new(), &|_| {}).unwrap();
+            assert_eq!(std::fs::read(root.join("hakux/hakux_libretro.so")).unwrap(), b"\x7fELF hakux-039");
+        }
     }
 
     #[test]
@@ -2093,7 +2343,7 @@ mod tests {
         assert!(!dest.exists() || std::fs::metadata(&dest).unwrap().len() == 0, "nothing of the file was fetched");
     }
 
-    /// Android's way: no curl on the device (review 19.11. #1, the starter pack died with "No such file or directory").
+    /// Android's way: no curl on the device (the starter pack died with "No such file or directory").
     /// A stand-in for the Activity's HTTPS: `file://` copies in two halves; "slow" waits for the stop file.
     fn fake_bridge(url: &str, dest: &Path, size: u64, stop: &Path) -> Result<(), String> {
         if url.ends_with("/slow") {

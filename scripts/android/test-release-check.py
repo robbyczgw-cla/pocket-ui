@@ -44,7 +44,8 @@ def make_apk(path, *, align=16384, skew=0, extra=None, source=True, core_hash_ok
         for name in ["classes.dex", "AndroidManifest.xml", "assets/licences/LICENSE", "assets/licences/NOTICE.md", "assets/licences/ANDROID-CORES.md",
                      "assets/licences/RUST-LICENSES.txt", "assets/licences/PLAYER-RUST-LICENSES.txt", "assets/licences/SOURCE-OFFER.txt",
                      "assets/core-channel.url", "assets/fonts/FusionPixel12-zh_hans-CJK.otf", "assets/fonts/NotoSansSC-Regular-CJK.otf",
-                     "assets/fonts/FusionPixel12-ja-CJK.otf", "assets/fonts/NotoSansJP-Regular-CJK.otf"]:
+                     "assets/fonts/FusionPixel12-ja-CJK.otf", "assets/fonts/NotoSansJP-Regular-CJK.otf",
+                     "assets/fonts/Galmuri11-KSX1001.ttf", "assets/fonts/NotoSansKR-Regular-KSX1001.otf"]:
             z.writestr(name, b"x")
         if licences:
             z.writestr("assets/licences/CORES.tsv", cid + "\tgba\tMPL-2.0\thttps://x\t" + "a" * 40 + "\tapk\t\n")
@@ -205,6 +206,21 @@ def main():
         make_apk(d / "stray.apk", extra={"lib/arm64-v8a/libextra_libretro.so": elf(16384)})
         rc, out = audit(d / "stray.apk")
         expect("a core library that cores.json does not list is refused", rc == 1 and "does not list" in out)
+        make_apk(d / "orphan.apk", extra={"lib/arm64-v8a/libsevenz_rust2-c81096977621ba81.so": elf(16384)})
+        rc, out = audit(d / "orphan.apk")
+        expect("an orphaned dependency library outside the app and cores is refused", rc == 1 and "libsevenz_rust2" in out)
+        make_apk(d / "nested-app.apk", extra={"lib/arm64-v8a/nested/libpocket_android.so": elf(16384)})
+        rc, out = audit(d / "nested-app.apk")
+        expect("a nested app library path is refused even with an approved basename", rc == 1 and "nested/libpocket_android.so" in out)
+        make_apk(d / "nested-core.apk", extra={"lib/arm64-v8a/nested/libmgba_libretro.so": elf(16384)})
+        rc, out = audit(d / "nested-core.apk")
+        expect("a nested core library path is refused even with an approved basename", rc == 1 and "nested/libmgba_libretro.so" in out)
+        with zipfile.ZipFile(d / "good.apk") as zin, zipfile.ZipFile(d / "dup-lib.apk", "w", zipfile.ZIP_DEFLATED) as zout:
+            for item in zin.infolist():
+                zout.writestr(item, zin.read(item.filename))
+            zout.writestr("lib/arm64-v8a/libmgba_libretro.so", elf(16384))
+        rc, out = audit(d / "dup-lib.apk")
+        expect("duplicate native library ZIP entries at an allowed path are refused", rc == 1 and "duplicate native library" in out)
         make_apk(d / "nolist.apk", licences=False)
         rc, out = audit(d / "nolist.apk")
         expect("an APK without the licence list of its cores is refused", rc == 1 and "CORES.tsv" in out and "licence texts missing" in out)

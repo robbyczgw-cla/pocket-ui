@@ -1,0 +1,13 @@
+{
+ "screen": [
+  9,
+  8,
+  60,
+  43
+ ],
+ "size": [
+  79,
+  73
+ ],
+ "notes": "screen = bounding rect of the #FF00FF pixels (the curved glass, rounded corners). Late 1990s matte black living-room CRT, small buttons under the screen; no logo."
+}

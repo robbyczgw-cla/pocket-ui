@@ -47,8 +47,8 @@ pub(crate) enum Event {
     Page(PageEvent),
     /// A measurement, and which hidden games are no longer on the card.
     Measured(Box<Usage>, Vec<PathBuf>),
-    /// The free space was looked at (`storage::check`).
-    Free(Check, Option<u64>),
+    /// The free space was looked at (`storage::check`), and whether the card turned read-only (`card_health::read_only_now`).
+    Free(Check, Option<u64>, bool),
     /// What deleting the game would take.
     Planned(PathBuf, Result<Plan, String>),
     /// The game was deleted (bytes freed) or not.
@@ -68,6 +68,10 @@ pub(crate) struct StorageUi {
     pub free: Option<u64>,
     /// What the card check found last (`card_health`), shown at once on the next visit while it is read again.
     health: Option<Health>,
+    /// The card turned read-only and the shelf said so this run (`storage_read_only_checked`).
+    told_read_only: bool,
+    /// The last look found it read-only and the shelf hasn't said so yet (`storage_read_only_say`).
+    read_only_due: bool,
     /// What deleting the open card's game takes.
     plan: Option<(PathBuf, Plan)>,
 }
@@ -76,6 +80,16 @@ impl StorageUi {
     /// The card changed (a game wrote states, something was deleted): the page measures again when it opens.
     pub fn changed(&mut self) {
         self.stale = true;
+    }
+}
+
+/// The line under "Hide from the shelf": Android has no card of its own, the game stays in its folder there (RG Rotate on
+/// Android 05.12.2026 said "Stays on the card").
+fn hide_line(android: bool) -> &'static str {
+    if android {
+        "Stays in its folder. Storage brings it back"
+    } else {
+        "Stays on the card. Storage brings it back"
     }
 }
 
@@ -227,8 +241,9 @@ impl App {
                 }
                 self.storage.usage = Some((*u, Instant::now()));
             }
-            Event::Free(check, free) => {
+            Event::Free(check, free, read_only) => {
                 self.storage.free = free;
+                self.storage_read_only_checked(read_only);
                 self.storage_free_checked(check);
             }
             Event::Planned(path, plan) => self.card_delete_planned(path, plan),
@@ -269,7 +284,21 @@ impl App {
             if check != Check::Fine {
                 println!("storage: {check:?} ({why})");
             }
-            let _ = proxy.send_event(UserEvent::Storage(Event::Free(check, free)));
+            // The folders saves go to, on a card that turned read-only: one read of /proc/mounts (POCKETUI_CARD_READ_ONLY=1
+            // under POCKETUI_MOCK). Not on Android (its storage is Android's) nor on dArkOS (its games are a read-only view).
+            let read_only = if std::env::var_os("POCKETUI_MOCK").is_some() {
+                std::env::var_os("POCKETUI_CARD_READ_ONLY").is_some()
+            } else if pocket_ui::device::android_profile() || pocket_ui::device::darkos_port() {
+                false
+            } else {
+                let roms = Roots::device(&data).roms;
+                let paths: Vec<&Path> = std::iter::once(data.as_path()).chain(Some(roms.as_path()).filter(|r| r.exists())).collect();
+                std::fs::read_to_string("/proc/mounts").is_ok_and(|m| pocket_ui::card_health::read_only_now(&m, &paths))
+            };
+            if read_only {
+                println!("storage: the card is read-only ({why})");
+            }
+            let _ = proxy.send_event(UserEvent::Storage(Event::Free(check, free, read_only)));
         });
     }
 
@@ -281,6 +310,25 @@ impl App {
         self.shelf_alone()
     }
 
+    /// A card that turned read-only, said once a run on the shelf, with the way to copy the saves off first (0.9 #9). A
+    /// game in the way: the next look (after it) says it.
+    fn storage_read_only_checked(&mut self, read_only: bool) {
+        // The newest look decides: a card writable again is not said any more.
+        self.storage.read_only_due = read_only && !self.storage.told_read_only;
+        self.storage_read_only_say();
+    }
+
+    /// The read-only card's notice, as soon as the shelf is free for it (after each event, `games_card_say`'s turn): a
+    /// look that came while a page or another notice was up is not lost.
+    pub(crate) fn storage_read_only_say(&mut self) {
+        if self.storage.read_only_due && self.shelf_notice_free() {
+            self.storage.read_only_due = false;
+            self.storage.told_read_only = true;
+            self.notice = Some(Notice::new(pocket_ui::card_health::READ_ONLY_NOTICE).go(pocket_ui::notice::Go::Web).more(pocket_ui::notice::more::CARD_CHECK));
+            self.request_redraw();
+        }
+    }
+
     /// Nearly full and not said yet: a notice on the shelf, once (remembered only when it was shown: a game that had
     /// started in between hears it after the game). Room again: the next time it runs low it is said again.
     fn storage_free_checked(&mut self, check: Check) {
@@ -289,7 +337,7 @@ impl App {
             Check::Fine => {}
             Check::Warn(free) => {
                 if self.shelf_notice_free() {
-                    self.notice = Some(Notice::new(storage::low_notice(free, pocket_ui::device::android_profile())));
+                    self.notice = Some(storage::low_notice_leading(free, pocket_ui::device::android_profile()));
                     pocket_ui::fsutil::write_json_soon(&file, &Warned { low_space: true });
                     self.request_redraw();
                 }
@@ -307,7 +355,7 @@ impl App {
         if game_files::can_delete(path) {
             rows.push(CuratorRow { kind: RowKind::Delete, title: "Delete from the card".into(), line: "Frees its space. Asks twice, saves stay".into() });
         }
-        rows.push(CuratorRow { kind: RowKind::Hide, title: "Hide from the shelf".into(), line: "Stays on the card. Storage brings it back".into() });
+        rows.push(CuratorRow { kind: RowKind::Hide, title: "Hide from the shelf".into(), line: hide_line(pocket_ui::device::android_profile()).into() });
         rows
     }
 
@@ -727,7 +775,7 @@ impl App {
     /// `storage-notice` (Home with the low-space notice).
     pub(crate) fn storage_shelf_snapshot(&mut self, state: &str) -> bool {
         if state == "storage-notice" {
-            self.notice = Some(Notice::new(storage::low_notice(812_000_000, pocket_ui::device::android_profile())));
+            self.notice = Some(storage::low_notice_leading(812_000_000, pocket_ui::device::android_profile()));
             return true;
         }
         let Some(rest) = state.strip_prefix("card-manage:") else { return false };
@@ -746,7 +794,7 @@ impl App {
         let Some(open) = self.card.as_mut() else { return true };
         let info = || DeleteInfo { game_bytes: 2_310_000_000, files: 3, names: vec!["Racer.cue".into(), "Racer (Track 1).bin".into()], kept_files: 4, kept_bytes: 41_200_000 };
         if matches!(mode, "delete" | "delete-one" | "armed" | "saves" | "working" | "error") {
-            open.card.mode = Mode::Delete(pocket_ui::game_card::DeleteSheet { info: None, with_saves: false, sel: 1, armed: false, synced: false, busy: false, a_ready_at: None });
+            open.card.mode = Mode::Delete(pocket_ui::game_card::DeleteSheet { info: None, with_saves: false, sel: 1, armed: false, synced: false, busy: false, a_ready_at: None, from_more: None });
             match mode {
                 "working" => {}
                 "error" => open.card.delete_info(Err("The game's file is no longer on the SD card.".into()), false),
@@ -832,4 +880,14 @@ fn demo_usage(roots: &Roots, low: bool, unreadable: bool) -> Usage {
     u.free = Some((if low { 812_000_000 } else { 41_200_000_000 }, 63_900_000_000));
     u.unreadable = usize::from(unreadable) * 2;
     u
+}
+
+#[cfg(test)]
+mod hide_line_tests {
+    /// Android has no card of its own: its Hide row names the game's folder (RG Rotate on Android, 05.12.2026).
+    #[test]
+    fn android_hide_names_no_card() {
+        assert!(!super::hide_line(true).contains("card"));
+        assert!(super::hide_line(false).contains("card"));
+    }
 }

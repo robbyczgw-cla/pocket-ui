@@ -4,7 +4,7 @@
 #      for up to BRICK_QUIT_WAIT seconds (10), then SIGKILL (a hung game must not keep the Brick on). While pocket-core says it is
 #      still writing its exit save (its mark, `fast_switch::saving`: "<pid> <start>" in /tmp/pocket-core.saving, naming that very
 #      game), the wait goes on up to BRICK_SAVE_LIMIT seconds (120, pocket-ui's own `quit::SAVE_LIMIT`): a big moment on the card,
-#      which is mounted `sync`, can take longer than 10 s, and a SIGKILL then lost it (save-safety review 2026-11-06).
+#      which is mounted `sync`, can take longer than 10 s, and a SIGKILL then lost it.
 #   2. sync (the card is mounted `sync`, this is belt and braces)
 #   3. the stand-in `systemctl poweroff`
 # Nothing is asked of pocket-ui: it may be the thing that hangs. The resume note pocket-ui leaves for its own power menu is not written

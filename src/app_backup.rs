@@ -156,7 +156,7 @@ impl App {
                 made("2026-10-12_2131", 1_791_833_460, Reason::Manual, 9),
             ]
         };
-        let item = |path: &str, bytes: u64| saves::Item { path: path.into(), stored: format!("files/{path}"), bytes, modified: 1_792_000_000 };
+        let item = |path: &str, bytes: u64| saves::Item { path: path.into(), stored: format!("files/{path}"), bytes, modified: 1_792_000_000, sha256: None };
         let saves_made = |name: &str, created: u64, reason: Reason| SavesBackup {
             dir: Path::new(saves::ROOT).join(name),
             manifest: saves::Manifest { version: 1, created, reason, app: "0.9.0".into(), items: vec![item("roms/gba/Game.srm", 3_550_000); 412], unreadable: Vec::new() },
@@ -387,10 +387,13 @@ impl App {
                 y += pocket_ui::type_scale::line(NU_SMALL, 12);
             }
         }
-        if page.restarting {
-            self.nu_hints(c, &[]);
+        let hints = page.hints();
+        if hints.is_empty() {
+            // Restarting or stopping: no bar at all (an empty pill would still paint), and a TV remote's sheet offers
+            // nothing of the page before.
+            pocket_ui::tv_mode::note_no_bar();
         } else {
-            self.nu_hints(c, &[("B", "Back"), ("A", page.a_hint())]);
+            self.nu_hints(c, &hints);
         }
     }
 }

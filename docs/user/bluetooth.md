@@ -36,18 +36,16 @@ forget it, then X again to confirm (B cancels). Forgetting clears its player slo
 an 8BitDo controller between modes (D, S, X), since each mode pairs as its own controller.
 
 **Per-controller button mapping.** Every Bluetooth pad keeps its own custom layout (even two identical models are tracked
-separately) and recalls it whenever it connects: configure it in Settings → Controls →
-[Controller setup](controls-settings.md#controller-setup). Xbox, PlayStation, Switch Pro and 8BitDo controllers are
-recognised automatically along with their sticks and triggers. Want to check raw inputs? Settings → Controls →
-[Test buttons](settings-sound.md#test-buttons) lights up every button, trigger and stick live.
+separately) and recalls it whenever it connects: configure it in Settings → System → Advanced → [Controller setup](controls-settings.md#controller-setup). Xbox, PlayStation, Switch Pro and 8BitDo controllers are
+recognised automatically along with their sticks and triggers. Want to check raw inputs? Settings → System → Advanced → [Test buttons](settings-sound.md#test-buttons) lights up every button, trigger and stick live.
 
 **Headphones and speakers** pair the exact same way. Their row is labelled Audio, and once connected all menu and game
 sound routes through them. Expect a slight audio delay over Bluetooth, which can make timing-heavy games feel a hair
 less snappy than the built-in speaker. Power them off or press A to disconnect and audio switches back to the handheld's
 speaker immediately, even mid-game.
 
-> **Note:** an early build distorted game audio over Bluetooth headphones (2026-10-27). The fix passed bench testing,
-> though it hasn't been ear-tested on real headphones yet. If you hear crackling, let us know via Report a problem.
+> **Note:** an early build distorted game audio over Bluetooth headphones. The fix is in, but it still needs a listening
+> check with real headphones. If you hear crackling, let us know via Report a problem.
 
 Controllers always appear at the top of the scan list, followed by audio and other devices. Unnamed nearby Bluetooth
 beacons (phones, watches, TVs) are filtered out automatically, with a count shown at the bottom.

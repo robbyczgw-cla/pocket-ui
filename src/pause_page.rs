@@ -49,8 +49,8 @@ pub fn retro_list_w(w: i32, need: i32) -> i32 {
 /// landscape arrangement (the rows at the left, a window half the screen wide in the middle of the height) left the
 /// square's lower third empty and the paused game small (a hand test on the RG Rotate, 01.12.2026: the room was badly
 /// used). The picture is the whole screen, square there: the rows stay at the top left, the window beside them is a
-/// square, its top on the first row's, the line under it (the owner's choice of two, 01.12.2026). The split between
-/// them is `square_split`'s (the owner's choice B, 02.12.2026). Every other canvas keeps the landscape arrangement.
+/// square, its top on the first row's, the line under it. The split between
+/// them is `square_split`'s. Every other canvas keeps the landscape arrangement.
 pub fn square_main(w: i32, h: i32) -> bool {
     type_scale::square_panel(w, h)
 }
@@ -80,15 +80,15 @@ const SQUARE_RESHAPE: f32 = 0.2;
 const SQUARE_PICTURE: i32 = 53;
 /// The rows' type on the square, in hundredths of the design's size: at most the 1280x720 pause menu's for the same
 /// lines of screen (its 46 px of 720 lines; the square's 1440 lines are 720 of the panel: twice the design), at least
-/// `SQUARE_LEAST_TYPE` (the room's 1.3 was too small: the owner on the 0.8.2 video, 02.12.2026).
+/// `SQUARE_LEAST_TYPE` (the room's 1.3 was too small on the 0.8.2 video).
 const SQUARE_MOST_TYPE: i32 = 200;
 const SQUARE_LEAST_TYPE: i32 = 165;
 /// The least the square's picture gives up for the rows' type (`square_split`): 40 % of the width. Past that the type
 /// steps down again, to the room's 1.3 at the least (a name still wider is fitted, as before).
 const SQUARE_LEAST_PICTURE: i32 = 40;
 
-/// The split of the square (`square_main`) between the rows and the window (the owner on the 0.8.2 video, 02.12.2026:
-/// the picture huge beside rows in three tenths of the screen, their type almost too small; his choice B of five): the
+/// The split of the square (`square_main`) between the rows and the window (on the 0.8.2 video:
+/// the picture huge beside rows in three tenths of the screen, their type almost too small; layout B of five): the
 /// window's picture `SQUARE_PICTURE` of the width, the rows the largest type from `SQUARE_MOST_TYPE` down that leaves
 /// every name whole beside it. Where even `SQUARE_LEAST_TYPE` is too wide (German, Spanish), the window gives up width,
 /// down to `SQUARE_LEAST_PICTURE`, before the type steps down further. Their values don't count (a long one is fitted, as beside every window): Disc's "2 of 3" or a stop of
@@ -184,7 +184,7 @@ pub fn menu_note(c: &mut Canvas, text: &mut Text, note: &str, room: i32) {
 /// The paused game's line (`paused_here`) stays on one line: its part after " · " ("Played 42 min today": the menu
 /// says it is paused; every language keeps the " · "), then a size or two smaller (Retro's pixel letters step down by
 /// whole pixels, about a third at a time, so that comes last). Every other line (a save's name and age, Quit's words)
-/// keeps all its words and its size, on up to three lines (review: "La vez anterior" went missing, and a German save's
+/// keeps all its words and its size, on up to three lines ("La vez anterior" went missing, and a German save's
 /// date lost its time on two): the square's window is at most 53 % wide, so its foot stands far above the hints.
 /// Never broken between a number and the word after it (`glue_numbers`).
 fn note_lines(text: &mut Text, note: &str, room: i32) -> (u32, Vec<String>) {
@@ -268,7 +268,7 @@ fn on_window() -> u32 {
 // ---- The main page ----
 
 /// Continue, Options and Save & quit show the paused game in the window at the right, as Save and Load show their
-/// save there: the right two thirds of the page stood empty (dark) on them (review polish 21.11.2026, choice A).
+/// save there: the right two thirds of the page stood empty (dark) on them (choice A).
 /// The window stands where Save's does, so nothing moves between the rows. Only where there is a picture of the game.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RowKind {
@@ -487,7 +487,7 @@ pub fn paint_main(c: &mut Canvas, text: &mut Text, v: &MainPage) -> MainOut {
     // The square's window (`square_main`): beside the rows, its top on the first row's (Retro: on the rows' window's),
     // in the game's shape (`MainPage::shape`), as large as the room at their right and above the line allows. The rows
     // and the window are one block in the middle of the height between the title and the hints: at the top they left
-    // the square's lower ~45 % empty, and a GBA game stood between black bars in a square window (the owner's choice
+    // the square's lower ~45 % empty, and a GBA game stood between black bars in a square window (layout
     // M1 of four, 02.12.2026). The block is as tall on every row (the shape is the game's, not the picture's), so
     // nothing moves while stepping. Its place holds the line beside the rows and Quit's words while no window shows.
     // Between 1:2 and 3:1 (a narrower window would leave the slots' row no room; a picture of another shape fits inside).
@@ -505,7 +505,7 @@ pub fn paint_main(c: &mut Canvas, text: &mut Text, v: &MainPage) -> MainOut {
             let block_h = rows_h.max(ih + 2 * r + tail);
             let dy = ((hint_top - 24 - block_top - block_h) / 2).max(0);
             // A window taller than the rows (a DS game's) has them in the middle of its height, and a window narrower
-            // than its room stands in the middle of it (review: the short rows at the top beside a DS window left a void
+            // than its room stands in the middle of it (the short rows at the top beside a DS window left a void
             // under them, and a wide gap between them).
             let rows_dy = ((ih + 2 * r - rows_h) / 2).max(0);
             let x = left + (c.w - pad - left - iw - 2 * r) / 2;
@@ -543,17 +543,42 @@ pub fn paint_main(c: &mut Canvas, text: &mut Text, v: &MainPage) -> MainOut {
             } else {
                 i32::MAX / 2
             };
-            let full = if arrows { format!("‹ {name} ›") } else { name.clone() };
-            // Whole when it fits; else the name alone (the arrows are in the hint bar's "Estado"), a size or two smaller
-            // before it is ever cut short (0.8 check video on the Brick: "Load From the…").
-            if text.width(Face::Body, FONT, &full) <= room {
-                (FONT, full)
+            let marks_w = |text: &mut Text, px: u32| text.width(Face::Body, px, "‹ ") + text.width(Face::Body, px, " ›");
+            if arrows {
+                // Selected, it keeps its arrows, the row's only sign that Left/Right step through it, and its value
+                // whole: smaller where the row is short of room, down to the page's small notes (on
+                // the square and the Brick the arrows went and the value read "Earlier just n…", "Load Before l…"; the
+                // line under the picture says it at the page's size). Measured in the same three pieces
+                // `kit::row_value_in` paints; arrows give way only if even the pair itself won't fit inside `room`.
+                const STEPPED: [u32; 6] = [FONT, FONT * 5 / 6, FONT * 2 / 3, SMALL * 5 / 6, SMALL * 2 / 3, SMALL * 3 / 5];
+                match STEPPED.into_iter().find(|&px| marks_w(text, px) + text.width(Face::Body, px, name) <= room) {
+                    Some(px) => (px, format!("‹ {name} ›"), marks_w(text, px) + text.width(Face::Body, px, name)),
+                    None => {
+                        let px = STEPPED[STEPPED.len() - 1];
+                        let marks = marks_w(text, px);
+                        if room > marks {
+                            let fit = text.fit(Face::Body, px, name, room - marks);
+                            let w = marks + text.width(Face::Body, px, &fit);
+                            (px, format!("‹ {fit} ›"), w)
+                        } else {
+                            let fit = text.fit(Face::Body, px, name, room.max(0));
+                            let w = text.width(Face::Body, px, &fit);
+                            (px, fit, w)
+                        }
+                    }
+                }
+            } else if text.width(Face::Body, FONT, name) <= room {
+                (FONT, name.clone(), text.width(Face::Body, FONT, name))
             } else {
-                text.fit_sizes(Face::Body, &[FONT, FONT * 5 / 6, FONT * 2 / 3, SMALL * 5 / 6], name, room.max(0))
+                // At rest: the name a size or two smaller before it is ever cut short (0.8 check video on the Brick:
+                // "Load From the…").
+                let (px, fit) = text.fit_sizes(Face::Body, &[FONT, FONT * 5 / 6, FONT * 2 / 3, SMALL * 5 / 6], name, room.max(0));
+                let w = text.width(Face::Body, px, &fit);
+                (px, fit, w)
             }
         });
-        let (chip_px, chip) = chip.map_or((FONT, None), |(px, t)| (px, Some(t)));
-        let chip_w = chip.as_ref().map_or(0, |t| SMALL as i32 / 2 + text.width(Face::Body, chip_px, t));
+        let (chip_px, chip, chip_text_w) = chip.map_or((FONT, None, 0), |(px, t, w)| (px, Some(t), w));
+        let chip_w = if chip.is_some() { SMALL as i32 / 2 + chip_text_w } else { 0 };
         // A row that opens a page ends in the drawn angle on every row: Retro's at the window's right edge, as a
         // Settings list's; the plain look's after the name, inside the selected pill.
         let angle_w = if row.opens { SMALL as i32 / 2 + text.width(Face::Body, FONT, ">") } else { 0 };
@@ -584,9 +609,9 @@ pub fn paint_main(c: &mut Canvas, text: &mut Text, v: &MainPage) -> MainOut {
             kit::row_value_in(c, text, FONT, right, baseline, ">", (fg, fg));
         }
         if let Some(chip) = chip {
-            // Its arrows drawn, as every list's (`kit::row_value`).
+            // Its arrows drawn, as every list's (`kit::row_value`), from the same piece widths that sized it.
             let (x, color) = (text_x + label_w + SMALL as i32 / 2, if i == sel { pal().label_dust } else if retro { pal().dust } else { pal().pick(0x9a9a9a, pal().dust) });
-            let right = x + text.width(Face::Body, chip_px, &chip);
+            let right = x + chip_text_w;
             kit::row_value_in(c, text, chip_px, right, baseline, &chip, (color, color));
         }
     }
@@ -707,15 +732,17 @@ pub fn finish_main(c: &mut Canvas, text: &mut Text, hits: &mut HitMap, v: &MainP
     kit::pill_hints(c, text, hits, v.hints);
 }
 
-/// The main page's hints: what Left/Right step on the selected row (`step`: "Slot", "State", "Disc"), else START's way to
-/// the quick settings (`quick`); SELECT's to the recent games (`switcher`); B; A, which says Open on a row that opens a
-/// page. Where the four don't fit whole, SELECT's goes first and START's stays: it is the way to the quick settings.
+/// The main page's hints: what Left/Right step on the selected row (`step`: "Slot", "State", "Disc"), START's way to the
+/// quick settings (`quick`); SELECT's to the recent games (`switcher`); B; A, which says Open on a row that opens a page.
+/// Where they don't fit whole, SELECT's goes first and START's stays: it is the way to the quick settings, on every row
+/// (before 0.9: on Save, Load, Earlier and Disc the step took its place, and START seemed to do nothing there).
 pub fn main_hints(step: Option<&'static str>, opens: bool, switcher: bool, quick: bool) -> Vec<(&'static str, &'static str)> {
     let mut hints = Vec::new();
-    match step {
-        Some(what) => hints.push(("< >", what)),
-        None if quick => hints.push(("START", "Quick settings")),
-        None => (),
+    if let Some(what) = step {
+        hints.push(("< >", what));
+    }
+    if quick {
+        hints.push(("START", "Quick settings"));
     }
     if switcher {
         hints.push(("SELECT", "Recent games"));
@@ -780,17 +807,32 @@ pub struct OptionsOut {
     pub desc: Vec<String>,
 }
 
-/// The Picture page on a `w`×`h` screen: how many of its `max_rows` rows the list shows, and where the preview goes,
-/// between the rows and the longest of the group's explanations (`descs`), so the images keep their size while the
-/// selection moves.
-pub fn picture_page(text: &mut Text, w: i32, h: i32, max_rows: usize, descs: &[&str]) -> (usize, preview::Layout) {
-    // The explanation stands beside the hint pill, in the column left of it, its last line on the pill's
-    // (`kit::footer`); the longest of the group sets the room.
-    let pill_x = w - PAD - kit::pill_width(text, (w, h), VALUE_HINTS);
-    let most = if preview::small_screen(h) { preview::SMALL_SCREEN_LINES } else { 5 };
-    let lines = descs.iter().map(|d| kit::footer_lines(text, d, w, pill_x, most).len()).max().unwrap_or(1);
+/// The Picture page on a `w`×`h` screen: how many rows its list shows and where the preview goes, between the rows and
+/// the room the longest value's line takes (`option_table::picture_help_all`, at most `preview::HELP_LINES` lines). The
+/// same for every console, so the preview has one size and place whatever rows a console has (the list scrolls).
+pub fn picture_page(text: &mut Text, w: i32, h: i32) -> (usize, preview::Layout) {
+    let lines = picture_help_lines(text, w, h);
     let foot = h - kit::footer_baseline(h) + SMALL as i32 - type_scale::line(SMALL, 10);
-    preview::picture_page_over((w, h), PAD, foot, kit::header_bottom(h) + 12, max_rows, lines, SMALL)
+    preview::picture_page_over((w, h), PAD, foot, kit::header_bottom(h) + 12, lines, SMALL)
+}
+
+/// How many lines the Picture page keeps for a value's line on a `w`×`h` screen: the most any takes beside the hint pill
+/// (`kit::footer`) in the language and text size in use, at most `preview::HELP_LINES`.
+pub fn picture_help_lines(text: &mut Text, w: i32, h: i32) -> usize {
+    // The explanation stands beside the hint pill, in the column left of it, its last line on the pill's.
+    let pill_x = w - PAD - kit::pill_width(text, (w, h), VALUE_HINTS);
+    // Kept while nothing that changes the wrapping does (the page repaints on every press): the screen, the pill, the
+    // language, and the letters' size and face as one measured sample.
+    let key = (w, h, pill_x, type_scale::px(SMALL), crate::i18n::current(), text.width_plain(Face::Body, SMALL, "Wm0 é"), type_scale::line(SMALL, 10));
+    thread_local! {
+        static LAST: std::cell::RefCell<Option<((i32, i32, i32, u32, crate::i18n::Lang, i32, i32), usize)>> = const { std::cell::RefCell::new(None) };
+    }
+    if let Some(n) = LAST.with(|l| l.borrow().as_ref().filter(|(k, _)| *k == key).map(|(_, n)| *n)) {
+        return n;
+    }
+    let n = crate::option_table::picture_help_all().iter().map(|d| kit::footer_lines(text, d, w, pill_x, preview::HELP_LINES).len()).max().unwrap_or(1);
+    LAST.with(|l| *l.borrow_mut() = Some((key, n)));
+    n
 }
 
 /// Options screens in NextUI's layout: a list of rows with the value at the right; the selected row is one sheet of
@@ -834,7 +876,7 @@ pub fn paint_options(c: &mut Canvas, text: &mut Text, hits: &mut HitMap, v: &Opt
     // third of the Brick's screen empty under Options (hand test, 17.11.2026). The Picture page with Large text shows
     // fewer rows, so its preview keeps a useful size (`picture_page`).
     let (bottom, need) = if v.picture.is_some() {
-        (c.h - (c.h - kit::footer_baseline(c.h) + 5 * type_scale::line(SMALL, 10)), 5)
+        (c.h - (c.h - kit::footer_baseline(c.h) + preview::HELP_LINES as i32 * type_scale::line(SMALL, 10)), preview::HELP_LINES)
     } else {
         list_bottom(text, c.w, c.h, rows, (&desc, hints), v.description_above_hints.then_some(last_line))
     };
@@ -884,7 +926,7 @@ pub fn paint_options(c: &mut Canvas, text: &mut Text, hits: &mut HitMap, v: &Opt
     let step = type_scale::line(SMALL, 10);
     let spare = (last_line - (top + visible as i32 * row) - SMALL as i32 - 12) / step + 1;
     let desc_lines = if v.picture.is_some() {
-        if preview::small_screen(c.h) { preview::SMALL_SCREEN_LINES } else { 5 }
+        preview::HELP_LINES
     } else {
         let spare = spare.max(1) as usize;
         if squeezed { spare.min(MOST_DESC_LINES) } else { spare.max(5).max(need).min(MOST_DESC_LINES) }
@@ -940,6 +982,9 @@ fn list_bottom(text: &mut Text, w: i32, h: i32, rows: &[OptRow], shown: (&str, &
 pub fn hints_for(row: Option<&OptRow>, explanation: bool) -> &'static [(&'static str, &'static str)] {
     match row.map(|r| r.value.as_str()) {
         _ if explanation => &[("B", "Back")],
+        // A row Left/Right don't change (an achievement, a cheat's line that only explains) promises no "< > Change"
+        // and no "A Choose" (audit 04.12.2026: the Achievements page offered both on read-only rows).
+        Some(v) if row.is_some_and(|r| r.fixed) && !v.ends_with('>') => &[("B", "Back")],
         Some(v) if v.ends_with('>') => &[("B", "Back"), ("A", "Open")],
         Some("") | None => &[("B", "Back"), ("A", "Choose")],
         Some(_) => VALUE_HINTS,
@@ -1020,6 +1065,61 @@ pub const ZOOM_HINTS: &[(&str, &str)] = &[("D-pad", "Move"), ("A", "2x / 3x"), (
 mod tests {
     use super::*;
 
+    /// Android's player paints these bars in its list menu (`main_hints` without START and SELECT, `hints_for` on the
+    /// Options pages) and takes a tap on a pill as that pill's key (`pad::android::key`). Every pill must press its key:
+    /// "< > Slot" on Save and Load, "< > Change" on a value row (04.12.2026: only B and A took a tap, the arrows did
+    /// nothing). Both halves of a pair pill count, on the Mini V2 and on a 1920 px screen.
+    #[test]
+    fn every_pill_of_the_android_pause_menu_takes_a_tap() {
+        let value = OptRow::new("Speed", "Normal", "");
+        let page = OptRow::new("Emulator", ">", "");
+        let action = OptRow::new("Restore", "", "");
+        let mut bars: Vec<Vec<(&str, &str)>> = Vec::new();
+        for step in [None, Some("Slot"), Some("State"), Some("Disc")] {
+            for opens in [false, true] {
+                bars.push(main_hints(step, opens, false, false));
+            }
+        }
+        for row in [Some(&value), Some(&page), Some(&action), None] {
+            bars.push(hints_for(row, false).to_vec());
+        }
+        bars.push(hints_for(Some(&value), true).to_vec());
+        for (w, h) in [(1240, 1080), (1920, 1080)] {
+            let mut pixels = vec![0u32; (w * h) as usize];
+            let mut c = Canvas::new(&mut pixels, w, h);
+            let mut text = Text::builtin();
+            text.set_translate(false);
+            for bar in &bars {
+                let pills = kit::page_hints(&mut c, &mut text, bar);
+                assert!(!pills.is_empty(), "{w}x{h} {bar:?}");
+                for (_, b) in &pills {
+                    let key = crate::pad::android::key(*b);
+                    assert!(key.is_some(), "{w}x{h}: a tap on {b:?} of {bar:?} presses nothing");
+                    assert_eq!(key.and_then(crate::pad::android::button), Some(*b), "{w}x{h}: {b:?} of {bar:?}");
+                }
+                if bar.iter().any(|(k, _)| *k == "< >") {
+                    for b in [crate::pad::Button::Left, crate::pad::Button::Right] {
+                        assert!(pills.iter().any(|(_, p)| *p == b), "{w}x{h}: {bar:?} has no {b:?} half");
+                    }
+                }
+            }
+        }
+    }
+
+    /// An achievement's row only shows: the bar says B Back, never "< > Change" or "A Choose" (both did nothing there),
+    /// while a value row Left/Right change keeps "< > Change" and a row that opens a page "A Open".
+    #[test]
+    fn a_read_only_row_promises_no_change() {
+        let achievement = OptRow { fixed: true, ..OptRow::new("Thunder Clap", "Unlocked", "Defeat the boss") };
+        assert_eq!(hints_for(Some(&achievement), false), [("B", "Back")]);
+        let nothing_yet = OptRow { fixed: true, ..OptRow::new("No achievements yet", "", "") };
+        assert_eq!(hints_for(Some(&nothing_yet), false), [("B", "Back")]);
+        let hardcore = OptRow::new("Hardcore", "Off", "");
+        assert_eq!(hints_for(Some(&hardcore), false), VALUE_HINTS);
+        let page = OptRow { fixed: true, ..OptRow::new("Emulator", ">", "") };
+        assert_eq!(hints_for(Some(&page), false), [("B", "Back"), ("A", "Open")]);
+    }
+
     #[test]
     fn r36s_test7_the_gpsp_bios_explanation_stays_above_the_hints() {
         let (w, h) = crate::scaled_layout::logical_size((640, 480));
@@ -1043,7 +1143,7 @@ mod tests {
             "the BIOS explanation entered the hint band");
     }
 
-    /// review polish 21.11.2026 (choice A): the rows that show the paused game, and the line under it.
+    /// The rows that show the paused game, and the line under it.
     #[test]
     fn continue_options_and_quit_show_the_game_with_how_long_it_was_played() {
         for row in [RowKind::Continue, RowKind::Options, RowKind::Quit] {
@@ -1076,6 +1176,8 @@ mod tests {
         // The Picture page's preview where Linux has it.
         assert!(player.contains("let picture = self.nav.page == Some(pause_options::Entry::Picture);"));
         assert!(player.contains("fn refresh_live("), "the player makes the preview");
+        // And paints no paused game behind it, as Linux (tests/picture_preview.rs renders Linux's page).
+        assert!(block.contains(".zip(game_area).filter(|_| picture_page.is_none())"), "the player's Picture page has the game behind its preview");
         let linux = include_str!("main.rs");
         for call in ["pocket_ui::pause_page::paint_main(", "pocket_ui::pause_page::finish_main(", "pocket_ui::pause_page::paint_options(", "pocket_ui::pause_page::picture_page("] {
             assert!(linux.contains(call), "Linux's menu doesn't call {call}");
@@ -1223,7 +1325,12 @@ mod tests {
     fn the_main_page_s_hints_are_linux_s() {
         use super::main_hints;
         assert_eq!(main_hints(None, true, true, true), [("START", "Quick settings"), ("SELECT", "Recent games"), ("B", "Back"), ("A", "Open")]);
-        assert_eq!(main_hints(Some("Slot"), false, true, true), [("< >", "Slot"), ("SELECT", "Recent games"), ("B", "Back"), ("A", "OK")]);
+        assert_eq!(main_hints(Some("Slot"), false, true, true), [("< >", "Slot"), ("START", "Quick settings"), ("SELECT", "Recent games"), ("B", "Back"), ("A", "OK")]);
+        // Found in the 0.9 hint-bar check: START keeps its place on the stepping rows (Save, Load, Earlier, Disc); SELECT gives way.
+        for step in ["Slot", "State", "Disc"] {
+            let four = crate::kit::top_hints(&main_hints(Some(step), false, true, true), crate::kit::MAX_HINTS);
+            assert_eq!(four, [("< >", step), ("START", "Quick settings"), ("B", "Back"), ("A", "OK")]);
+        }
         assert_eq!(main_hints(Some("Disc"), false, false, false), [("< >", "Disc"), ("B", "Back"), ("A", "OK")]);
     }
 
@@ -1263,7 +1370,7 @@ mod tests {
         assert!(bad.is_empty(), "{}", bad.join("\n"));
     }
 
-    /// A save's line under the square's window keeps every word (review: "La vez anterior · …" lost the save's name when
+    /// A save's line under the square's window keeps every word ("La vez anterior · …" lost the save's name when
     /// it was shortened like the paused game's line), on two or three lines where one is too narrow.
     #[test]
     fn the_square_s_other_lines_under_the_picture_keep_every_word() {
@@ -1273,7 +1380,7 @@ mod tests {
         let (px, lines) = note_lines(&mut text, note, 500);
         assert_eq!(px, SMALL, "{lines:?}");
         assert!(lines.len() == 2 && lines[0].starts_with("Previous quit"), "{lines:?}");
-        // Three lines where two don't hold it, the time included (review: German Retro Large lost "14:02").
+        // Three lines where two don't hold it, the time included (German Retro Large lost "14:02").
         let note = "Slot 1 · replaces the save from 23 October 2026, 14:02, played for 3 hours";
         let (_, lines) = note_lines(&mut text, note, 360);
         assert!(lines.len() == 3 && lines.iter().any(|l| l.contains("14:02")) && !lines.concat().contains('…'), "{lines:?}");

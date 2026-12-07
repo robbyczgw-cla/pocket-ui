@@ -384,7 +384,6 @@ struct Piece {
     text: String,
     wrap_width: u32,
     size: (i32, i32),
-    anchor: Anchor,
 }
 
 pub struct Overlay {
@@ -458,7 +457,7 @@ impl Overlay {
                 gl.detach_shader(program, sh);
                 gl.delete_shader(sh);
             }
-            let piece = |anchor| -> Result<Piece, String> {
+            let piece = || -> Result<Piece, String> {
                 let texture = gl.create_texture()?;
                 gl.bind_texture(glow::TEXTURE_2D, Some(texture));
                 for (p, v) in [
@@ -469,12 +468,12 @@ impl Overlay {
                 ] {
                     gl.tex_parameter_i32(glow::TEXTURE_2D, p, v as i32);
                 }
-                Ok(Piece { texture, text: String::new(), wrap_width: 0, size: (0, 0), anchor })
+                Ok(Piece { texture, text: String::new(), wrap_width: 0, size: (0, 0) })
             };
-            let tint_tex = piece(Anchor::TopLeft)?.texture;
-            let pieces = [piece(Anchor::TopLeft)?, piece(Anchor::TopRight)?, piece(Anchor::BottomCenter)?, piece(Anchor::TopCenter)?];
-            let unlock = piece(Anchor::TopCenter)?;
-            let strip = piece(Anchor::TopLeft)?;
+            let tint_tex = piece()?.texture;
+            let pieces = [piece()?, piece()?, piece()?, piece()?];
+            let unlock = piece()?;
+            let strip = piece()?;
             Ok(Overlay {
                 view_w: 1240,
                 rect: gl.get_uniform_location(program, "rect"),

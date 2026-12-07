@@ -17,13 +17,17 @@ pub const ACCENT: u32 = 0xffffff;
 pub const ACTIVE: u32 = 0x3ddc84;
 
 /// Linear mix of two 0RGB colors; `t` is 0–255 (0 = `a`, 255 = `b`).
-#[inline]
+/// Uses exact `/ 255` via `(v + 1 + (v >> 8)) >> 8` (valid for all `v <= 255 * 255 = 65025`) in packed R+B lanes.
+#[inline(always)]
 pub fn mix(a: u32, b: u32, t: u32) -> u32 {
-    let ch = |shift: u32| {
-        let (x, y) = ((a >> shift) & 0xff, (b >> shift) & 0xff);
-        ((x * (255 - t) + y * t) / 255) << shift
-    };
-    ch(16) | ch(8) | ch(0)
+    debug_assert!(t <= 255, "mix amount {t}");
+    let t = t.min(255);
+    let s = 255 - t;
+    let rb = (a & 0x00ff_00ff) * s + (b & 0x00ff_00ff) * t;
+    let rb = ((rb + 0x0001_0001 + ((rb >> 8) & 0x00ff_00ff)) >> 8) & 0x00ff_00ff;
+    let g = ((a >> 8) & 0xff) * s + ((b >> 8) & 0xff) * t;
+    let g = (g + 1 + (g >> 8)) & 0xff00;
+    rb | g
 }
 
 /// [`mix`] of every pixel of `px` towards `b` by the same `t`, bit for bit the same pixels. Without a branch or a
@@ -35,25 +39,296 @@ pub fn mix(a: u32, b: u32, t: u32) -> u32 {
 pub fn mix_run(px: &mut [u32], b: u32, t: u32) {
     debug_assert!(t <= 255, "mix amount {t}");
     let t = t.min(255);
+    if t == 0 {
+        for p in px {
+            *p &= 0x00ff_ffff;
+        }
+        return;
+    }
+    if t == 255 {
+        px.fill(b & 0x00ff_ffff);
+        return;
+    }
+    #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
+    {
+        // SAFETY: NEON is architectural on little-endian aarch64; processes 4 u32 pixels per iteration, remainder scalar.
+        unsafe { mix_run_neon(px, b, t) };
+        return;
+    }
+    #[cfg(not(all(target_arch = "aarch64", target_endian = "little")))]
+    mix_run_scalar(px, b, t);
+}
+
+#[inline]
+fn mix_run_scalar(px: &mut [u32], b: u32, t: u32) {
     let s = 255 - t;
-    let (br, bg, bb) = (((b >> 16) & 0xff) * t, ((b >> 8) & 0xff) * t, (b & 0xff) * t);
-    let div = |v: u32| (v + 1 + (v >> 8)) >> 8;
+    let brb = (b & 0x00ff_00ff) * t;
+    let bg = ((b >> 8) & 0xff) * t;
     for p in px {
         let a = *p;
-        *p = div(((a >> 16) & 0xff) * s + br) << 16 | div(((a >> 8) & 0xff) * s + bg) << 8 | div((a & 0xff) * s + bb);
+        let rb = (a & 0x00ff_00ff) * s + brb;
+        let rb = ((rb + 0x0001_0001 + ((rb >> 8) & 0x00ff_00ff)) >> 8) & 0x00ff_00ff;
+        let g = ((a >> 8) & 0xff) * s + bg;
+        let g = (g + 1 + (g >> 8)) & 0xff00;
+        *p = rb | g;
     }
+}
+
+#[cfg(all(target_arch = "aarch64", target_endian = "little"))]
+#[inline]
+unsafe fn mix_run_neon(px: &mut [u32], b: u32, t: u32) {
+    use std::arch::aarch64::*;
+    let s = (255 - t) as u8;
+    let bb = ((b & 0xff) * t) as u16;
+    let bg = (((b >> 8) & 0xff) * t) as u16;
+    let br = (((b >> 16) & 0xff) * t) as u16;
+    let bt_arr: [u16; 8] = [bb, bg, br, 0, bb, bg, br, 0];
+    let bt = vld1q_u16(bt_arr.as_ptr());
+    let sv = vdup_n_u8(s);
+    let ones = vdupq_n_u16(1);
+    let mask = vreinterpretq_u8_u32(vdupq_n_u32(0x00ff_ffff));
+    let mut chunks = px.chunks_exact_mut(4);
+    for chunk in &mut chunks {
+        let ptr = chunk.as_mut_ptr().cast::<u8>();
+        let v = vld1q_u8(ptr);
+        let lo = vaddq_u16(vmull_u8(vget_low_u8(v), sv), bt);
+        let hi = vaddq_u16(vmull_u8(vget_high_u8(v), sv), bt);
+        let lo = vshrn_n_u16::<8>(vaddq_u16(vaddq_u16(lo, ones), vshrq_n_u16::<8>(lo)));
+        let hi = vshrn_n_u16::<8>(vaddq_u16(vaddq_u16(hi, ones), vshrq_n_u16::<8>(hi)));
+        let out = vandq_u8(vcombine_u8(lo, hi), mask);
+        vst1q_u8(ptr, out);
+    }
+    mix_run_scalar(chunks.into_remainder(), b, t);
 }
 
 /// [`mix`] of each pixel of `px` towards `b` by its own amount in `ts`, bit for bit the same pixels; several at a time
 /// as [`mix_run`].
 #[inline]
 pub fn mix_each(px: &mut [u32], b: u32, ts: &[u8]) {
-    let (br, bg, bb) = ((b >> 16) & 0xff, (b >> 8) & 0xff, b & 0xff);
-    let div = |v: u32| (v + 1 + (v >> 8)) >> 8;
+    #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
+    {
+        // SAFETY: NEON is architectural on little-endian aarch64; processes 4 u32 pixels per iteration, remainder scalar.
+        unsafe { mix_each_neon(px, b, ts) };
+        return;
+    }
+    #[cfg(not(all(target_arch = "aarch64", target_endian = "little")))]
+    mix_each_scalar(px, b, ts);
+}
+
+#[inline]
+fn mix_each_scalar(px: &mut [u32], b: u32, ts: &[u8]) {
+    let (brb, bg) = (b & 0x00ff_00ff, (b >> 8) & 0xff);
     for (p, &t) in px.iter_mut().zip(ts) {
         let (a, t) = (*p, t as u32);
         let s = 255 - t;
-        *p = div(((a >> 16) & 0xff) * s + br * t) << 16 | div(((a >> 8) & 0xff) * s + bg * t) << 8 | div((a & 0xff) * s + bb * t);
+        let rb = (a & 0x00ff_00ff) * s + brb * t;
+        let rb = ((rb + 0x0001_0001 + ((rb >> 8) & 0x00ff_00ff)) >> 8) & 0x00ff_00ff;
+        let g = ((a >> 8) & 0xff) * s + bg * t;
+        let g = (g + 1 + (g >> 8)) & 0xff00;
+        *p = rb | g;
+    }
+}
+
+#[cfg(all(target_arch = "aarch64", target_endian = "little"))]
+#[inline]
+unsafe fn mix_each_neon(px: &mut [u32], b: u32, ts: &[u8]) {
+    use std::arch::aarch64::*;
+    let len = px.len().min(ts.len());
+    let n4 = len & !3;
+    let bv = vget_low_u8(vreinterpretq_u8_u32(vdupq_n_u32(b & 0x00ff_ffff)));
+    let max255 = vdupq_n_u8(255);
+    let ones = vdupq_n_u16(1);
+    let mask = vreinterpretq_u8_u32(vdupq_n_u32(0x00ff_ffff));
+    // Replicate [t0, t1, t2, t3] -> [t0,t0,t0,0, t1,t1,t1,0, t2,t2,t2,0, t3,t3,t3,0] (index 15 -> 0).
+    let idx_arr: [u8; 16] = [0, 0, 0, 15, 1, 1, 1, 15, 2, 2, 2, 15, 3, 3, 3, 15];
+    let idx = vld1q_u8(idx_arr.as_ptr());
+    let mut i = 0;
+    while i < n4 {
+        let t4 = u32::from_ne_bytes([ts[i], ts[i + 1], ts[i + 2], ts[i + 3]]);
+        let t_src = vreinterpretq_u8_u32(vsetq_lane_u32::<0>(t4, vdupq_n_u32(0)));
+        let tv = vqtbl1q_u8(t_src, idx);
+        let sv = vsubq_u8(max255, tv);
+        let ptr = px.as_mut_ptr().add(i).cast::<u8>();
+        let v = vld1q_u8(ptr);
+        let lo = vmlal_u8(vmull_u8(vget_low_u8(v), vget_low_u8(sv)), bv, vget_low_u8(tv));
+        let hi = vmlal_u8(vmull_u8(vget_high_u8(v), vget_high_u8(sv)), bv, vget_high_u8(tv));
+        let lo = vshrn_n_u16::<8>(vaddq_u16(vaddq_u16(lo, ones), vshrq_n_u16::<8>(lo)));
+        let hi = vshrn_n_u16::<8>(vaddq_u16(vaddq_u16(hi, ones), vshrq_n_u16::<8>(hi)));
+        let out = vandq_u8(vcombine_u8(lo, hi), mask);
+        vst1q_u8(ptr, out);
+        i += 4;
+    }
+    mix_each_scalar(&mut px[n4..len], b, &ts[n4..len]);
+}
+
+/// Like [`mix_each`], but leaves `px[i]` untouched (preserving its top byte) where `ts[i] == 0`.
+#[inline]
+fn mix_each_nonzero(px: &mut [u32], b: u32, ts: &[u8]) {
+    #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
+    {
+        // SAFETY: NEON is architectural on little-endian aarch64; processes 4 u32 pixels per iteration, remainder scalar.
+        unsafe { mix_each_nonzero_neon(px, b, ts) };
+        return;
+    }
+    #[cfg(not(all(target_arch = "aarch64", target_endian = "little")))]
+    mix_each_nonzero_scalar(px, b, ts);
+}
+
+#[inline]
+fn mix_each_nonzero_scalar(px: &mut [u32], b: u32, ts: &[u8]) {
+    let (brb, bg) = (b & 0x00ff_00ff, (b >> 8) & 0xff);
+    for (p, &t) in px.iter_mut().zip(ts) {
+        if t == 0 {
+            continue;
+        }
+        let (a, t) = (*p, t as u32);
+        let s = 255 - t;
+        let rb = (a & 0x00ff_00ff) * s + brb * t;
+        let rb = ((rb + 0x0001_0001 + ((rb >> 8) & 0x00ff_00ff)) >> 8) & 0x00ff_00ff;
+        let g = ((a >> 8) & 0xff) * s + bg * t;
+        let g = (g + 1 + (g >> 8)) & 0xff00;
+        *p = rb | g;
+    }
+}
+
+#[cfg(all(target_arch = "aarch64", target_endian = "little"))]
+#[inline]
+unsafe fn mix_each_nonzero_neon(px: &mut [u32], b: u32, ts: &[u8]) {
+    use std::arch::aarch64::*;
+    let len = px.len().min(ts.len());
+    let n4 = len & !3;
+    let bv = vget_low_u8(vreinterpretq_u8_u32(vdupq_n_u32(b & 0x00ff_ffff)));
+    let max255 = vdupq_n_u8(255);
+    let ones = vdupq_n_u16(1);
+    let zeros = vdupq_n_u32(0);
+    let mask = vreinterpretq_u8_u32(vdupq_n_u32(0x00ff_ffff));
+    let idx_arr: [u8; 16] = [0, 0, 0, 15, 1, 1, 1, 15, 2, 2, 2, 15, 3, 3, 3, 15];
+    let idx = vld1q_u8(idx_arr.as_ptr());
+    let mut i = 0;
+    while i < n4 {
+        let t4 = u32::from_ne_bytes([ts[i], ts[i + 1], ts[i + 2], ts[i + 3]]);
+        let t_src = vreinterpretq_u8_u32(vsetq_lane_u32::<0>(t4, zeros));
+        let tv = vqtbl1q_u8(t_src, idx);
+        let sv = vsubq_u8(max255, tv);
+        let ptr = px.as_mut_ptr().add(i).cast::<u8>();
+        let v = vld1q_u8(ptr);
+        let lo = vmlal_u8(vmull_u8(vget_low_u8(v), vget_low_u8(sv)), bv, vget_low_u8(tv));
+        let hi = vmlal_u8(vmull_u8(vget_high_u8(v), vget_high_u8(sv)), bv, vget_high_u8(tv));
+        let lo = vshrn_n_u16::<8>(vaddq_u16(vaddq_u16(lo, ones), vshrq_n_u16::<8>(lo)));
+        let hi = vshrn_n_u16::<8>(vaddq_u16(vaddq_u16(hi, ones), vshrq_n_u16::<8>(hi)));
+        let blended = vandq_u8(vcombine_u8(lo, hi), mask);
+        let zero_lanes = vreinterpretq_u8_u32(vceqq_u32(vreinterpretq_u32_u8(tv), zeros));
+        vst1q_u8(ptr, vbslq_u8(zero_lanes, v, blended));
+        i += 4;
+    }
+    mix_each_nonzero_scalar(&mut px[n4..len], b, &ts[n4..len]);
+}
+
+/// Multiplies the three channels of every pixel in `px` by `shade`/256 (`shade` 0..=256), clearing the top byte.
+/// Bit-exact with `((p & 0xff00ff) * shade >> 8 & 0xff00ff) | ((p & 0x00ff00) * shade >> 8 & 0x00ff00)`.
+#[inline]
+pub fn shade_u32_run(px: &mut [u32], shade: u32) {
+    if shade >= 256 {
+        for p in px {
+            *p &= 0x00ff_ffff;
+        }
+        return;
+    }
+    if shade == 0 {
+        px.fill(0);
+        return;
+    }
+    #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
+    {
+        // SAFETY: NEON is architectural on little-endian aarch64.
+        unsafe { shade_u32_run_neon(px, shade) };
+        return;
+    }
+    #[cfg(not(all(target_arch = "aarch64", target_endian = "little")))]
+    shade_u32_run_scalar(px, shade);
+}
+
+#[inline]
+fn shade_u32_run_scalar(px: &mut [u32], shade: u32) {
+    for p in px {
+        let s = *p;
+        *p = ((s & 0x00ff_00ff) * shade >> 8 & 0x00ff_00ff) | ((s & 0x0000_ff00) * shade >> 8 & 0x0000_ff00);
+    }
+}
+
+#[cfg(all(target_arch = "aarch64", target_endian = "little"))]
+#[inline]
+unsafe fn shade_u32_run_neon(px: &mut [u32], shade: u32) {
+    use std::arch::aarch64::*;
+    let sv = vdup_n_u8(shade as u8);
+    let mask = vreinterpretq_u8_u32(vdupq_n_u32(0x00ff_ffff));
+    let mut chunks = px.chunks_exact_mut(4);
+    for chunk in &mut chunks {
+        let ptr = chunk.as_mut_ptr().cast::<u8>();
+        let v = vld1q_u8(ptr);
+        let lo = vshrn_n_u16::<8>(vmull_u8(vget_low_u8(v), sv));
+        let hi = vshrn_n_u16::<8>(vmull_u8(vget_high_u8(v), sv));
+        vst1q_u8(ptr, vandq_u8(vcombine_u8(lo, hi), mask));
+    }
+    shade_u32_run_scalar(chunks.into_remainder(), shade);
+}
+
+/// Copies `src` into `dst`, multiplying the three channels by `shade`/256 (`shade` 0..=256) and clearing the top byte.
+#[inline]
+pub fn copy_shaded_run(dst: &mut [u32], src: &[u32], shade: u32) {
+    let len = dst.len().min(src.len());
+    let (dst, src) = (&mut dst[..len], &src[..len]);
+    if shade >= 256 {
+        #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
+        unsafe {
+            use std::arch::aarch64::*;
+            let mask = vreinterpretq_u8_u32(vdupq_n_u32(0x00ff_ffff));
+            let n4 = len & !3;
+            let mut i = 0;
+            while i < n4 {
+                let v = vld1q_u8(src.as_ptr().add(i).cast::<u8>());
+                vst1q_u8(dst.as_mut_ptr().add(i).cast::<u8>(), vandq_u8(v, mask));
+                i += 4;
+            }
+            for (d, &s) in dst[n4..].iter_mut().zip(&src[n4..]) {
+                *d = s & 0x00ff_ffff;
+            }
+            return;
+        }
+        #[cfg(not(all(target_arch = "aarch64", target_endian = "little")))]
+        {
+            for (d, &s) in dst.iter_mut().zip(src) {
+                *d = s & 0x00ff_ffff;
+            }
+            return;
+        }
+    }
+    if shade == 0 {
+        dst.fill(0);
+        return;
+    }
+    #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
+    unsafe {
+        use std::arch::aarch64::*;
+        let sv = vdup_n_u8(shade as u8);
+        let mask = vreinterpretq_u8_u32(vdupq_n_u32(0x00ff_ffff));
+        let n4 = len & !3;
+        let mut i = 0;
+        while i < n4 {
+            let v = vld1q_u8(src.as_ptr().add(i).cast::<u8>());
+            let lo = vshrn_n_u16::<8>(vmull_u8(vget_low_u8(v), sv));
+            let hi = vshrn_n_u16::<8>(vmull_u8(vget_high_u8(v), sv));
+            vst1q_u8(dst.as_mut_ptr().add(i).cast::<u8>(), vandq_u8(vcombine_u8(lo, hi), mask));
+            i += 4;
+        }
+        for (d, &s) in dst[n4..].iter_mut().zip(&src[n4..]) {
+            *d = ((s & 0x00ff_00ff) * shade >> 8 & 0x00ff_00ff) | ((s & 0x0000_ff00) * shade >> 8 & 0x0000_ff00);
+        }
+        return;
+    }
+    #[cfg(not(all(target_arch = "aarch64", target_endian = "little")))]
+    for (d, &s) in dst.iter_mut().zip(src) {
+        *d = ((s & 0x00ff_00ff) * shade >> 8 & 0x00ff_00ff) | ((s & 0x0000_ff00) * shade >> 8 & 0x0000_ff00);
     }
 }
 
@@ -416,15 +691,44 @@ impl<'a> Canvas<'a> {
         self.buf[i] = mix(self.buf[i], color, alpha as u32);
     }
 
+    /// Equivalent to `for x in x0..x1 { self.blend(x, y, color, alpha); }`, mixing the screen row in one SIMD run.
+    pub fn blend_span(&mut self, x0: i32, x1: i32, y: i32, color: u32, alpha: u8) {
+        if y < 0 || y >= self.h {
+            return;
+        }
+        let (a, b) = (x0.max(0), x1.min(self.w));
+        if a >= b {
+            return;
+        }
+        if self.n != 1 {
+            let ay = self.oy + y;
+            if ay.rem_euclid(self.n) != 0 {
+                return;
+            }
+            let sy = ay.div_euclid(self.n) - self.sy0;
+            let rows = (self.buf.len() / self.stride) as i32;
+            if sy < 0 || sy >= rows {
+                return;
+            }
+            let sx0 = (a + self.n - 1) / self.n;
+            let sx1 = ((b + self.n - 1) / self.n).min(self.stride as i32);
+            if sx0 < sx1 {
+                let row = sy as usize * self.stride;
+                mix_run(&mut self.buf[row + sx0 as usize..row + sx1 as usize], color, alpha as u32);
+            }
+            return;
+        }
+        let row = (y * self.w) as usize;
+        mix_run(&mut self.buf[row + a as usize..row + b as usize], color, alpha as u32);
+    }
+
     /// Darkens the whole canvas towards black; `amount` 0 = unchanged, 255 = black.
     pub fn fade(&mut self, amount: u8) {
         // Nothing to fade (the launch's frames before its fade starts): not a pass over the whole screen.
         if amount == 0 {
             return;
         }
-        for px in self.buf.iter_mut() {
-            *px = mix(*px, 0, amount as u32);
-        }
+        mix_run(self.buf, 0, amount as u32);
     }
 
     /// Darkens one rectangle towards black; `amount` 0 = unchanged, 255 = black.
@@ -1075,6 +1379,39 @@ impl<'a> Canvas<'a> {
     /// An alpha mask of screen pixels (`mw` x `mh`, from `half_mask`) at screen pixel (sx, sy) in `color`, cut to the
     /// canvas.
     #[allow(clippy::too_many_arguments)]
+/// Blends `color` over `dst` using per-pixel coverage `cover` (0–255), skipping empty 8-px runs and using SIMD `mix_run` / `mix_each`.
+#[inline]
+fn mask_row(dst: &mut [u32], cover: &[u8], color: u32) {
+    let plain = color & 0x00ff_ffff;
+    let mut d8 = dst.chunks_exact_mut(8);
+    let mut c8 = cover.chunks_exact(8);
+    for (d, c) in (&mut d8).zip(&mut c8) {
+        let word = u64::from_ne_bytes(c.try_into().unwrap());
+        if word == 0 {
+            continue;
+        }
+        if word == u64::MAX {
+            d.fill(plain);
+            continue;
+        }
+        let b0 = c[0];
+        if word == (b0 as u64).wrapping_mul(0x0101_0101_0101_0101) {
+            mix_run(d, color, b0 as u32);
+        } else if (word.wrapping_sub(0x0101_0101_0101_0101) & !word & 0x8080_8080_8080_8080) == 0 {
+            mix_each(d, color, c);
+        } else {
+            mix_each_nonzero(d, color, c);
+        }
+    }
+    for (px, &a) in d8.into_remainder().iter_mut().zip(c8.remainder()) {
+        match a {
+            0 => {}
+            255 => *px = plain,
+            a => *px = mix(*px, color, a as u32),
+        }
+    }
+}
+
     pub fn mask_screen(&mut self, sx: i32, sy: i32, mw: usize, mh: usize, alpha: &[u8], color: u32) {
         let rows = (self.buf.len() / self.stride.max(1)) as i32;
         let (c0, c1) = (sx.max(0), (sx + mw as i32).min(self.stride as i32));
@@ -1082,17 +1419,10 @@ impl<'a> Canvas<'a> {
         if c0 >= c1 || r0 >= r1 {
             return;
         }
-        let plain = color & 0xff_ffff;
         for r in r0..r1 {
             let cover = &alpha[(r - sy) as usize * mw + (c0 - sx) as usize..][..(c1 - c0) as usize];
             let at = r as usize * self.stride + c0 as usize;
-            for (px, &a) in self.buf[at..at + cover.len()].iter_mut().zip(cover) {
-                match a {
-                    0 => {}
-                    255 => *px = plain,
-                    a => *px = mix(*px, color, a as u32),
-                }
-            }
+            Self::mask_row(&mut self.buf[at..at + cover.len()], cover, color);
         }
     }
 
@@ -1101,13 +1431,16 @@ impl<'a> Canvas<'a> {
     #[allow(clippy::too_many_arguments)]
     pub fn mask(&mut self, x: i32, y: i32, mw: usize, mh: usize, alpha: &[u8], color: u32) {
         if self.n == 1 {
-            for row in 0..mh {
-                for col in 0..mw {
-                    let a = alpha[row * mw + col];
-                    if a > 0 {
-                        self.blend(x + col as i32, y + row as i32, color, a);
-                    }
-                }
+            let (c0, c1) = (x.max(0), (x + mw as i32).min(self.w));
+            let (r0, r1) = (y.max(0), (y + mh as i32).min(self.h));
+            if c0 >= c1 || r0 >= r1 {
+                return;
+            }
+            let cw = self.w as usize;
+            for r in r0..r1 {
+                let cover = &alpha[(r - y) as usize * mw + (c0 - x) as usize..][..(c1 - c0) as usize];
+                let at = r as usize * cw + c0 as usize;
+                Self::mask_row(&mut self.buf[at..at + cover.len()], cover, color);
             }
             return;
         }
@@ -1702,4 +2035,85 @@ pub(crate) mod tests {
         }
     }
 
+    #[test]
+    fn fast_mix_and_shade_runs_match_reference_bit_for_bit() {
+        let ref_mix = |a: u32, b: u32, t: u32| -> u32 {
+            let ch = |s: u32| ((((a >> s) & 0xff) * (255 - t) + ((b >> s) & 0xff) * t) / 255) << s;
+            ch(16) | ch(8) | ch(0)
+        };
+        let ref_shade = |s: u32, shade: u32| -> u32 {
+            if shade >= 256 {
+                s & 0x00ff_ffff
+            } else {
+                ((s & 0x00ff_00ff) * shade >> 8 & 0x00ff_00ff) | ((s & 0x0000_ff00) * shade >> 8 & 0x0000_ff00)
+            }
+        };
+        for a in [0u32, 1, 127, 128, 254, 255] {
+            for b in [0u32, 1, 127, 128, 254, 255] {
+                for t in 0..=255u32 {
+                    let ca = (a << 16) | ((255 - a) << 8) | a;
+                    let cb = (b << 16) | ((b ^ 0x5a) << 8) | (255 - b);
+                    assert_eq!(mix(ca, cb, t), ref_mix(ca, cb, t));
+                }
+            }
+        }
+        for len in 0..=19usize {
+            let src: Vec<u32> = (0..len as u32).map(|i| 0xff00_0000 | (i.wrapping_mul(0x1f3551) & 0x00ff_ffff)).collect();
+            for t in [0u32, 1, 64, 127, 128, 254, 255] {
+                let mut got = src.clone();
+                mix_run(&mut got, 0x12_34_56, t);
+                let exp: Vec<u32> = src.iter().map(|&p| ref_mix(p, 0x12_34_56, t)).collect();
+                assert_eq!(got, exp, "mix_run len={len} t={t}");
+            }
+            let ts: Vec<u8> = (0..len).map(|i| ((i * 37 + 13) & 0xff) as u8).collect();
+            let mut got = src.clone();
+            mix_each(&mut got, 0xab_cd_ef, &ts);
+            let exp: Vec<u32> = src.iter().zip(&ts).map(|(&p, &t)| ref_mix(p, 0xab_cd_ef, t as u32)).collect();
+            assert_eq!(got, exp, "mix_each len={len}");
+            for shade in [0u32, 1, 77, 128, 255, 256] {
+                let mut got = src.clone();
+                shade_u32_run(&mut got, shade);
+                let exp: Vec<u32> = src.iter().map(|&p| ref_shade(p, shade)).collect();
+                assert_eq!(got, exp, "shade_u32_run len={len} shade={shade}");
+                let mut dst = vec![0xdead_beef; len];
+                copy_shaded_run(&mut dst, &src, shade);
+                assert_eq!(dst, exp, "copy_shaded_run len={len} shade={shade}");
+            }
+        }
+    }
+
+    #[test]
+    fn blend_span_matches_pixel_by_pixel_blend() {
+        for n in [1i32, 2] {
+            let (sw, sh) = (20, 14);
+            let mut a = vec![0x334455u32; (sw * sh) as usize];
+            let mut b = a.clone();
+            {
+                let mut ca = if n == 1 { Canvas::new(&mut a, sw, sh) } else { Canvas::screen(&mut a, (sw, sh), 2) };
+                let mut cb = if n == 1 { Canvas::new(&mut b, sw, sh) } else { Canvas::screen(&mut b, (sw, sh), 2) };
+                for (x0, x1, y, col, alpha) in [(-5, 11, 0, 0xffaa00, 90), (1, 18, 1, 0x112233, 200), (2, 45, 4, 0xffffff, 128), (3, 3, 6, 0x00ff00, 255), (0, 25, 10, 0x4488cc, 17)] {
+                    for x in x0..x1 {
+                        ca.blend(x, y, col, alpha);
+                    }
+                    cb.blend_span(x0, x1, y, col, alpha);
+                }
+            }
+            assert_eq!(a, b, "n={n}");
+        }
+    }
+
+    #[test]
+    fn mask_screen_preserves_top_byte_at_zero_coverage() {
+        let mut buf = vec![0xff12_3456u32; 16];
+        let mut c = Canvas::new(&mut buf, 16, 1);
+        let alpha = [0, 1, 0, 0, 0, 0, 0, 0, 0, 255, 128, 0, 17, 0, 255, 0];
+        c.mask_screen(0, 0, 16, 1, &alpha, 0x00ab_cdef);
+        for (i, &a) in alpha.iter().enumerate() {
+            if a == 0 {
+                assert_eq!(c.pixels()[i], 0xff12_3456, "zero coverage at col {i}");
+            } else {
+                assert_eq!(c.pixels()[i], mix(0xff12_3456, 0x00ab_cdef, a as u32), "nonzero coverage at col {i}");
+            }
+        }
+    }
 }

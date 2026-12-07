@@ -2,11 +2,11 @@
 """Single source of truth for per-model / Android (SoC class + RAM) anonymous usage count files.
 
 Since 0.8.2 every version's files live on ONE separate, permanent counter release (tag COUNTER_TAG, a prerelease that is
-never Latest), named `update-check-<version>-<slug>.json` (73 files per version, ~80 bytes each). GitHub's per-asset
+never Latest), named `update-check-<version>-<slug>.json` (77 files per version since the RK3326 image b rows, 73 before; ~80 bytes each). GitHub's per-asset
 `download_count` gives anonymous daily checks per model (chip + RAM follow from the model) and version with zero server.
 0.8.1 builds keep fetching `v0.8.1/update-check-<slug>.json` (that release keeps its old assets).
 
-GitHub allows MAX_ASSETS files per release: one counter release holds MAX_ASSETS // 73 = 13 versions. When the next
+GitHub allows MAX_ASSETS files per release: one counter release holds about MAX_ASSETS // 77 = 12 versions. When the next
 version does not fit, `--plan` fails: bump COUNTER_TAG here and USAGE_COUNTER_TAG in src/update_hint.rs (`usage-2`, ...)
 in the release tree; older builds keep counting on the older tag, nothing is ever deleted or overwritten.
 
@@ -72,10 +72,19 @@ TARGETS = [
     ("rgb30", "rk3566", "RK3566", "1 GB"),
     ("rgb20sx", "rk3566", "RK3566", "1 GB"),
     ("rk2023", "rk3566", "RK3566", "1 GB"),
+    ("rg-arc-d", "rk3566", "RK3566", "2 GB"),
+    ("rg-arc-s", "rk3566", "RK3566", "1 GB"),
+    ("rgb10max3", "rk3566", "RK3566", "1 GB"),
+    ("rgb20-pro", "rk3566", "RK3566", "1 GB"),
     ("miniloong", "rk3566", "RK3566", "2 GB"),
+    ("x55", "rk3566", "RK3566", "2 GB"),
     ("rgdsplus", "rk3566", "RK3568", "1 GB"),
     # Rockchip RK3326 (ROCKNIX)
     ("r36s", "rk3326", "RK3326", "1 GB"),
+    ("g350", "rk3326", "RK3326", "1 GB"),
+    ("eeclone", "rk3326", "RK3326", "1 GB"),
+    ("rgb20s", "rk3326", "RK3326", "1 GB"),
+    ("rgb10x", "rk3326", "RK3326", "1 GB"),
     # Unisoc (pocket-ui OS / Linux)
     ("rg556", "rg556", "T820", "8 GB"),
     ("rgrotate", "rgrotate", "T618", "3 GB"),

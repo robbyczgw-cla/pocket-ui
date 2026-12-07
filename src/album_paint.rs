@@ -308,7 +308,7 @@ pub fn date_in(at: i64, tz: i32) -> String {
 mod tests {
     use super::*;
 
-    /// Lead 18.11.2026: the prototype's notes said "18 Nov 2025" (its made-up photos were a year old). The day
+    /// The prototype's notes said "18 Nov 2025" (its made-up photos were a year old). The day
     /// itself: the right year, and the device's zone decides the day at a year's end.
     #[test]
     fn a_photos_day_is_the_local_day_with_its_year() {

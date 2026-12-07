@@ -4,77 +4,80 @@
 
 ## Starting a game
 
-Pick a game and press **A**. The game slides into its console and starts.
+Highlight a game and press **A**. The cartridge or disc loads into its console and the game starts.
 
-If a game cannot start, you are back on the shelf at once and a note says why; **A** or **B** closes it. That includes a
-game for another emulator app that Android couldn't open.
+If a game can't start (including one set to open in an external emulator app that Android couldn't launch), pocket-ui returns
+to the shelf right away with a notice explaining why. Press **A** or **B** to dismiss it.
 
-**3DS games in Azahar:** open Azahar once and finish its first-start setup before you start a 3DS game from pocket-ui.
-Before that setup Azahar closes right away; when a game comes back that soon, the note says so.
+**3DS games in Azahar:** open Azahar once and complete its initial setup before launching a 3DS game from pocket-ui.
+Until you do, Azahar closes immediately, and pocket-ui shows a reminder when that happens.
 
-**Setup cards for emulator apps:** Dolphin, NetherSX2, DuckStation and Azahar don't take their settings from pocket-ui.
-The first time you start a game in one of them, a card names the few steps in that app's own menus: map your pad, hide the touch
-buttons, turn the picture to landscape and get back to the shelf. **Start the game** starts it, **Cancel** goes back. The
-game's card keeps it as **Setting up Dolphin** (or NetherSX2, DuckStation, Azahar).
+**Setup cards for emulator apps:** Dolphin, NetherSX2, DuckStation and Azahar don't inherit settings from pocket-ui.
+The first time you launch a game in one of them, a short setup card walks through that app's own menus: mapping your pad,
+hiding touch controls, locking landscape orientation and returning to the shelf. Choose **Start the game** to continue or
+**Cancel** to go back. You can reopen this guide anytime from the game card under **Setting up Dolphin** (or NetherSX2,
+DuckStation, Azahar).
 
 ## The pause menu
 
-Press **HOME** in a game, or Android's **Back**. The menu looks and works as on the handhelds: the rows under each
-other at the left, the save's picture at the right.
+Press **HOME** or Android's **Back** while playing. The pause menu works just like on dedicated handhelds, with menu options
+stacked on the left and a preview of your save on the right:
 
-- **Continue**: back to the game (**B** or **Back** too).
-- **Save** and **Load**: eight save slots for each game. Left and Right choose the slot; the picture shows what is in it.
-- **Earlier**: goes back if something went wrong. A moment is kept when the game starts and every 5 minutes of play,
-  with its picture when the emulator has supplied one. Left and Right choose how far back, and the row says how long ago it was.
-- **Options**: **Zoom** (the picture larger, to read small text), **Screenshot**, then the picture (scaling, look,
-  screen frame), sound and the emulator's own settings. Your screenshots are in Settings › Screen & sound › **Screenshots** and on
-  the game's card.
-- **Achievements**: when you are signed in to RetroAchievements.
-- **Save & quit**: keeps the moment and goes back to the shelf.
+- **Continue:** return to the game (**B** or **Back** also work).
+- **Save** and **Load:** eight save slots per game. Press Left/Right to pick a slot and preview its screenshot.
+- **Earlier:** step back if something went wrong. pocket-ui saves an automatic checkpoint when a game starts and every 5
+  minutes of play (with a screenshot when supported). Use Left/Right to pick how far back to go.
+- **Options:** access **Zoom** (magnify small text), **Screenshot**, picture settings (scaling, filters and screen frames),
+  audio and core-specific options. Saved screenshots appear in Settings › Games › **Screenshots** and on the game's card.
+- **Achievements:** visible when you're signed in to RetroAchievements.
+- **Save & quit:** saves your current spot and returns to the shelf.
 
 ## Volume and brightness
 
-The volume buttons change the volume in a game, with pocket-ui's own bar over the picture. Hold **START** or **HOME** and
-press a volume button to change the brightness instead; the shelf keeps the level you set.
+The volume buttons adjust game volume using pocket-ui's own level bar at the top of the screen. Hold **START** or **HOME**
+and press a volume button to adjust brightness instead; the shelf remembers your brightness setting.
 
 ## Low battery
 
-At 5% on battery a line over the game says so. At 2% the game is saved and you are back on the shelf: charge the
-handheld, and **A** on the game goes on from that moment. On the charger nothing happens, however low.
+At 5% battery (while unplugged), a brief warning appears over your game. At 2%, pocket-ui saves your spot and returns to the
+shelf so you can plug in; press **A** on the game afterwards to continue right where you left off. While plugged into a
+charger, games keep running no matter how low the battery is.
 
 ## Continue
 
-Your last game stands first on the shelf. **A** on it goes straight back to the moment you left. Save & quit keeps that
-moment, and so does leaving the game any other way: Android's launcher, another app, or the power button. Come back
-through the app and the game waits in its pause menu.
+Your most recently played game sits first on the shelf. Press **A** to jump straight back to where you left off. **Save & quit**
+saves your spot automatically, and so does leaving the game any other way (Android's launcher, switching apps or pressing
+power). When you return to pocket-ui, the game waits paused in its pause menu.
 
 ### On your Android launcher
 
-- **The Continue widget:** long-press an empty spot on your launcher, choose **Widgets**, find **pocket-ui** and drag
-  **Continue** out. It shows your last game in its case; a tap starts it the way Continue on the shelf does. Before your
-  first game it says **Nothing to continue yet**.
-- **Shortcuts on the icon:** long-press the pocket-ui icon for up to four of your last games; tap one to start it.
-- **The Continue tile:** add **Continue** to Android's quick settings panel. A tap starts your last game; while the
-  device is locked it asks you to unlock first.
+- **Continue widget:** long-press an empty spot on your launcher, open **Widgets**, find **pocket-ui** and drag out
+  **Continue**. It shows your last game in its box; tap it to resume immediately. Before you play your first game, it reads
+  **Nothing to continue yet**.
+- **App icon shortcuts:** long-press the pocket-ui app icon to jump straight into any of your last four games.
+- **Quick Settings tile:** add **Continue** to Android's Quick Settings panel. One tap resumes your last game (if your
+  device is locked, Android asks you to unlock first).
 
 ## Sleep
 
-Press the power button in a game: the screen goes off and pocket-ui keeps the moment. Press it again and the game goes
-on where you were, as on pocket-ui OS; a pause menu you had open stays open. Without a PIN, pattern or password on your
-lock screen, the game comes back straight away; with one, Android asks for it first.
+Press the power button while playing to turn off the screen and save your spot. Press it again to resume right where you
+left off (any open pause menu stays open). Without a lock screen PIN, pattern or password, your game returns immediately;
+otherwise Android prompts you to unlock first.
 
 ## Which systems play where
 
-- **In pocket-ui's own player:** Game Boy, Game Boy Color, Game Boy Advance, NES, SNES, Master System, Game Gear, Mega Drive,
-  PC Engine, WonderSwan, Atari 2600, Atari Lynx, Neo Geo Pocket, PlayStation, Nintendo DS, Nintendo 64, PSP, Saturn and
-  Dreamcast, all in the app, nothing to download. Saturn needs a BIOS from your own console in `ROMs/bios`. An emulator app
-  you have installed that plays a system can be chosen instead, on that console's or game's **Runs on** page. For a whole
-  console: Settings › Games › [Emulators](settings.md#emulators), then **A** on the console, or on the shelf X on the
-  console (its console page), then **START**. For one game: X on the game (its card), **START** (**This game**), then
-  **Runs on**. The pause menu in a game has no Runs on: choose before you start the game.
-- **Still being tested:** Nintendo 64, PSP, Saturn and Dreamcast in pocket-ui's own player. Not every game runs at full
-  speed yet, and the sound can stutter in places; keep an extra save in the game itself for these four.
-- **PlayStation 2, GameCube, Wii, 3DS and Xbox** play in an emulator app you have installed. pocket-ui starts the game in it
-  and you come back to the shelf when you leave it.
+- **In pocket-ui's built-in player:** Game Boy, Game Boy Color, Game Boy Advance, NES, SNES, Master System, Game Gear,
+  Mega Drive, PC Engine, WonderSwan, Atari 2600, Atari Lynx, Neo Geo Pocket, PlayStation, Nintendo DS, Nintendo 64, PSP,
+  Saturn and Dreamcast are all built into the app with nothing extra to download. Saturn requires your own BIOS file in
+  `ROMs/bios`. If you prefer an installed emulator app, choose it on the **Runs on** page:
+  - **For an entire console:** open Settings › Games › [Emulators](settings.md#emulators) and press **A** on the console
+    (or press **X** on a console from the shelf, then **START**).
+  - **For a single game:** open the game card with **X**, press **START** for **This game**, then pick **Runs on**
+    (you can also press **X** for **More** on a game box and open **This game**).
+  Runs on is set before launching a game and does not appear in the pause menu.
+- **Experimental built-in cores:** Nintendo 64, PSP, Saturn and Dreamcast are still being refined in the built-in player.
+  Some games may drop frames or stutter; keep regular in-game saves for these four systems.
+- **PlayStation 2, GameCube, Wii, 3DS, Xbox and Wii U:** launch in separate emulator apps that you install yourself. When
+  you close the emulator, you return straight to your shelf.
 
-No games or BIOS files come with pocket-ui.
+No games or BIOS files are included with pocket-ui.

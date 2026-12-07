@@ -1,13 +1,11 @@
-<!-- Product name: "pocket-ui" is a working name. When the name is decided, replace it in every
-     file under docs/user/. It is used only as a plain name, so a search-and-replace is enough.
-     Keep labels that the UI itself shows (for example the "pocket-ui" row on the Updates page)
-     in step with the code. -->
-
 # pocket-ui
 
-pocket-ui OS is a cozy handheld operating system and game player. On most handhelds it is built on ROCKNIX; on the
-TrimUI Brick it runs from a card of its own. It replaces the usual menu with a shelf of your games in their real boxes. Everything works with buttons, and touch screens work on the shelf and in lists
+pocket-ui OS is a cozy handheld operating system and game player. On most handhelds it is built on ROCKNIX, while on the
+TrimUI Brick it runs from its own microSD card. It replaces the usual menu with a wooden shelf of your games in their real boxes. Everything works with buttons, and touch screens work on the shelf and in lists
 too.
+
+On Android handhelds and TV boxes it runs as an app: [pocket-ui for Android](device-android.md). This guide is also
+online at [pocketui.xyz/docs](https://pocketui.xyz/docs/), including dedicated pages for the TrimUI Brick and the Android app.
 
 You can read this guide right on your handheld under Settings → Help & tools → **Manual**. The manual is in English,
 while the menus support English, German, Spanish, Brazilian Portuguese, French, Italian, Korean, Simplified Chinese, Vietnamese and Japanese
@@ -73,38 +71,38 @@ pages cover what works today and clearly flag anything that is still experimenta
   supported Anbernic models, put your original card back in to return to stock. On Retroid and AYN, choose Android
   in the boot menu.
 - **pocket-ui never flashes your bootloader.** App updates only install pocket-ui. The system update checker rejects
-  bootloader changes, and our cards come without a bootloader flashing kit.
+  bootloader changes, and our SD card images do not include bootloader flashing tools.
 - The [dual-boot guide](../INSTALL-DUAL-BOOT.md) covers models that need a separate boot setup and the boot options
   that can expose internal storage to Linux.
 
 ## Pages
 
-1. [Quick manual](quick-manual.md): games, buttons, saving, box art and updates in two minutes; [Getting started](getting-started.md): installing, first start, Wi-Fi, adding games; [Other handhelds](other-handhelds.md): other Retroid devices, SM8550, Anbernic H700 and the R36S; [The GAMES drive](games-drive.md): games from a computer; [Second card](copy-games.md): games without Wi-Fi; [Game check](game-check.md): will your games start?; [games from your phone](phone-upload.md) over the same Wi-Fi; [games from your RomM server](romm.md), downloaded at their first start; [Kids mode](kids-mode.md): a big simple shelf for a child.
-2. [How to](how-to.md): update over Wi-Fi, a game that won't start, pair a controller, back up saves, sync with a second device.
-3. [Coming from ROCKNIX, dArkOS or Android](coming-from.md): what happens to your saves, states, favourites and settings.
-4. [Playing](playing.md): Home, finding a game, the looks, Recent games; [Console pages](console-pages.md): a console's facts and its Credits & links; [Easy](easy.md): the look with one big game at a time; [Big text, Zoom and Hold to toggle](big-text.md): larger text in one switch, a magnifier for the pause menu, buttons that stay down. [Continue](continue.md): an open case means your moment is waiting, and A goes straight back.
-5. [The pause menu](pause-menu.md): what each emulator offers, quitting, Pixel Path; [Saving in the pause menu](pause-menu-saves.md): save slots, Where I quit and Before load, Earlier, when a save fails.
-6. [Options](options.md): picture, screen frames, controls, shortcuts, extras and run-ahead in a game, [Screen frame and Screen orientation](options-screen.md), and [Cheats](options-cheats.md); [their shorter list](options-big.md) for PlayStation 2, GameCube, Wii and 3DS.
-7. [Controls](controls.md): every button, screen by screen; [in Settings, setup and on the touch screen](controls-settings.md), with the power and volume keys.
-8. [Settings](settings.md): the Settings categories and the entries of Look; [Playing and Games](settings-playing.md): the entries of those two categories; [Screen & sound, Controls](settings-sound.md): brightness, volume, the screen and sounds; the buttons and controllers; [Connections, System and Help & tools](settings-system.md): Wi-Fi, Bluetooth, Tailscale, SSH, Sync, PC streaming, the clock, sleep, backups, the Tour and this guide; [quick settings, sleep and power](quick-settings.md); [storage](storage.md): what takes up space on the SD card, clean-ups, hidden games; [Bluetooth](bluetooth.md): pairing controllers, headphones and speakers.
-9. [Language](language.md): English, German, Spanish, Brazilian Portuguese, French, Italian, Korean, Simplified Chinese, Vietnamese or Japanese menus, and what stays English.
-10. [Night light](night-light.md): warmer, less blue colours in the evening, on a schedule or all the time.
-11. [Colours and style](theme.md): the colour sets, fonts and the Retro style for every screen, switched in place.
-12. [Performance and fan](performance.md): what games start with, the fan in the menus, Smooth fan, the readout.
-13. [Features and the Tour](tour.md): every feature on a card, the first start's profiles, new in this version.
-14. [Your library](library.md): game cards, play status, ratings and notes; [your files, gamelists and discs](library-files.md); [Curator](curator.md): Lens, smart shelves, Echoes, Versions and play history.
-15. [Achievements](achievements.md): RetroAchievements, signing in, unlocks, offline play.
-16. [Systems](systems.md): which systems run on which emulator.
-17. [Arcade games](arcade.md): which core plays them, matching romsets, parents, BIOS and CHD files, when a game does not start.
-18. [Patches, translations and MSU-1](patches-msu1.md): patching a game on a computer or with RetroArch, and one MSU-1 recipe (not checked on the device).
-19. [Box art & downloads](extras.md): box art, PortMaster games, tools.
-20. [Sync](sync.md): saves and states on all your devices, with Pocket Sync or Syncthing.
-21. [Tailscale](remote.md): reach the Pocket from anywhere on your private network.
-22. [Web companion](web-companion.md): your library, uploads and play time in a browser, on your Wi-Fi or over Tailscale.
-23. [PC streaming](pc-streaming.md): Moonlight, pairing and leaving a stream.
-24. [Updates](updates.md): updating pocket-ui and the system safely.
-25. [Safe mode](safe-mode.md): what happens when pocket-ui won't start, and ROCKNIX's own menu.
-26. [Hotel and train Wi-Fi](hotel-wifi.md): networks that want a sign-in first, and the other ways online.
+1. **Setup & adding games:** [Quick manual](quick-manual.md) (games, buttons, saving, box art and updates in two minutes), [Getting started](getting-started.md) (installing, first start, Wi-Fi and adding games), [Other handhelds](other-handhelds.md) (other Retroid models, SM8550, Anbernic H700 and R36S), [The GAMES drive](games-drive.md) (copying games from a computer), [Second card](copy-games.md) (games without Wi-Fi), [Game check](game-check.md) (checking whether your games will start), [Games from your phone](phone-upload.md) (sending files over Wi-Fi), [RomM](romm.md) (downloading games from your RomM server on first launch) and [Kids mode](kids-mode.md) (a big, simple shelf for a child).
+2. [How to](how-to.md): quick guides to updating over Wi-Fi, fixing a game that won't start, pairing a controller, backing up saves and syncing with a second device.
+3. [Coming from ROCKNIX, dArkOS or Android](coming-from.md): what carries over for your saves, states, favourites and settings.
+4. **Playing:** [Playing](playing.md) (Home, searching for a game, shelf layouts and Recent games), [Console pages](console-pages.md) (console facts and credits), [Easy](easy.md) (one big game at a time), [Big text, Zoom and Hold to toggle](big-text.md) (larger text, pause-menu magnifier and toggleable buttons) and [Continue](continue.md) (how open cases let you pick up right where you left off).
+5. **Pause menu:** [The pause menu](pause-menu.md) (what each emulator offers, quitting and Pixel Path) and [Saving in the pause menu](pause-menu-saves.md) (save slots, Where I quit, Before load, Earlier and handling save errors).
+6. **In-game options:** [Options](options.md) (picture, screen frames, controls, shortcuts, extras and run-ahead), [Screen frame and Screen orientation](options-screen.md), [Cheats](options-cheats.md) and [Options for big consoles](options-big.md) (PlayStation 2, GameCube, Wii and 3DS).
+7. **Controls:** [Controls](controls.md) (every button, screen by screen) and [Settings, setup and touch controls](controls-settings.md) (including power and volume keys).
+8. **Settings:** [Settings](settings.md) (overview and Look), [Playing and Games](settings-playing.md), [Screen & sound and Controls](settings-sound.md), [Connections, System and Help & tools](settings-system.md), [Quick settings, sleep and power](quick-settings.md), [Storage](storage.md) (card space, clean-ups and hidden games) and [Bluetooth](bluetooth.md) (pairing controllers, headphones and speakers).
+9. [Language](language.md): menus in English, German, Spanish, Brazilian Portuguese, French, Italian, Korean, Simplified Chinese, Vietnamese or Japanese, and what stays in English.
+10. [Night light](night-light.md): warmer, lower-blue colours in the evening, on a schedule or all the time.
+11. [Colours and style](theme.md): colour palettes, fonts and the Retro pixel style across every screen.
+12. [Performance and fan](performance.md): default game performance, menu fan settings, Smooth fan and the performance readout.
+13. [Features and the Tour](tour.md): every feature explained on a card, first-start presets and what's new in this version.
+14. **Your library:** [Your library](library.md) (game cards, play status, ratings and notes), [Your files, gamelists and discs](library-files.md) and [Curator](curator.md) (Lens, smart shelves, Echoes, Versions and play history).
+15. [Achievements](achievements.md): RetroAchievements sign-in, unlocks and offline play.
+16. [Systems](systems.md): which emulator runs each console.
+17. [Arcade games](arcade.md): arcade cores, matching romsets, parent ROMs, BIOS and CHD files, and troubleshooting games that won't start.
+18. [Patches, translations and MSU-1](patches-msu1.md): patching a game on a computer or with RetroArch, plus an MSU-1 setup guide.
+19. [Box art & downloads](extras.md): box art, ScreenScraper, PortMaster games and tools.
+20. [Sync](sync.md): syncing saves and save states across your devices with Pocket Sync or Syncthing.
+21. [Tailscale](remote.md): reaching your handheld from anywhere on your private network.
+22. [Web companion](web-companion.md): browsing your library, uploading games and checking play time from a browser over Wi-Fi or Tailscale.
+23. [PC streaming](pc-streaming.md): pairing Moonlight and streaming PC games over Wi-Fi.
+24. [Updates](updates.md): updating pocket-ui and the system safely, online or from an SD card.
+25. [Safe mode](safe-mode.md): what happens if pocket-ui won't start, and how to open ROCKNIX's own menu.
+26. [Hotel and train Wi-Fi](hotel-wifi.md): connecting to networks with captive login pages.
 27. [Troubleshooting and FAQ](troubleshooting.md): known limits and common questions.
 
 For the install guide and the developer documentation, see the [documentation index](../README.md).

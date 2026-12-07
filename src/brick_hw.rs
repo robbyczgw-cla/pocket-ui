@@ -6,7 +6,7 @@
 //! |---|---|---|
 //! | rumble | `gpio227` (output, 1 = motor on) and `/sys/class/motor/voltage` | the pin is set up by the start script; the voltage file exists on the Brick. **Its range is not known yet** (`MOTOR_VOLTAGE`): until it is, strength is the length of a pulse, and sustained game rumble is on or off |
 //! | LEDs | `/sys/class/led_anim`: `max_scale` (0..60), `effect_enable`, and per zone `l r lr m f1 f2`: `effect_<z>` (0 off, 1 linear, 2 breath, 3 sniff, 4 static), `effect_rgb_hex_<z>` (`rrggbb`, each channel 0..60), `effect_cycles_<z>` (-1 = for ever) | the Brick's directory listing (03.11.), the values from Knulli's `knulli-rgb-led` for the same driver on the Smart Pro |
-//! | F1, F2, Menu | `TRIMUI Player1` keys 317, 318, 316 | the Brick with Alex (03.11.): `pad.rs` maps 317/318 to `Button::F1/F2` on this pad only |
+//! | F1, F2, Menu | `TRIMUI Player1` keys 317, 318, 316 | read on a Brick (03.11.): `pad.rs` maps 317/318 to `Button::F1/F2` on this pad only |
 //! | mute slider | `gpio243/value` | `brick-hw slider-watch` (C, `scripts/brick/brick-hw.c`): which value is "muted" is **not known yet** |
 
 use std::path::{Path, PathBuf};

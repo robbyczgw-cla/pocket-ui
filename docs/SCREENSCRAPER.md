@@ -141,7 +141,7 @@ The API makes quota handling the client's job.
   only raise the counts, never lower them (they move in steps of ten). Before every request: an account stops at its
   `maxrequestsperday` and `maxrequestskoperday`; a **guest** at half of its `maxrequestsperday` (`GUEST_SHARE`, 5000 of
   the live 10000; the guests' quota is shared) and after `GUEST_GAMES_PER_DAY` (1000) games asked for, the pictures of
-  games already known on top (the owner, 26.11.2026): when the games are used up, new look-ups wait for tomorrow
+  games already known on top: when the games are used up, new look-ups wait for tomorrow
   (`Run::held`, the shelf says "Spines: more tomorrow") and the known games' pictures go on. A guest's day and an account's
   are separate: signing in after the guest's day ended goes on, signing out after the account's did too.
   - **One owner of the day's file** (`DAY`, review round 3): every client in the program (the spines' run, a sign-in's
@@ -209,7 +209,7 @@ sign-in that succeeds after Off is not kept); the login is kept on the UI's side
 picture's 403 whose diagnosis (`ssuserInfos`) gives a definite answer (a refused login, the day's end, closed) ends the
 run with it; only an ambiguous one gets the neutral line.
 
-**Off** (the owner, 26.11.2026): no request at all, ever; the spines already downloaded stay on the shelf
+**Off**: no request at all, ever; the spines already downloaded stay on the shelf
 (`tests/screenscraper_shelf.rs`). Off or offline with nothing downloaded, the shelf is today's, pixel for pixel. On
 Android `wifi::ip` can't tell offline: a run there sends its first requests and ends after `GIVE_UP_AFTER` silent
 ones, showing nothing on the shelf (the line comes only once a spine did, and the run shows no dot).
@@ -226,7 +226,6 @@ ones, showing nothing on the shelf (the line comes only once a spine did, and th
 | `BoxTexture` | `box-texture` | `boxtextures/<system>/…` | not yet: several faces of the 3D case |
 | `Support` | `support-2D` | `supports/<system>/…` | a disc's face; a cartridge's label cut from it where no `support-texture` is (`real_label`) |
 | `SupportTexture` | `support-texture` | `supporttextures/<system>/…` | the cartridge's or card's real label (`real_label`, `media::game_pic_labelled`); a disc's where no `support-2D` is |
-| `Wheel` | `wheel` | `wheels/<system>/…` | not in 0.8 (`series_look::SERIES_LOGOS` off: not fetched, not shown; 0.8.1): a series' logo on its spine on the shelves by series ([SERIES-SHELF.md](SERIES-SHELF.md#its-cover-and-its-spine)); fetched for one game per series only |
 
 A picture already there (downloaded from libretro, or the player's own) is never replaced; `existing` is what the
 renderer will ask. The index, `<data>/screenscraper/<system>.tsv`, has a line per game file: `stem  CRC  size  state`, the
@@ -268,13 +267,11 @@ Settings → Games → **Box art & downloads** ([docs/user/extras.md](user/extra
   (`Step::ScreenScraperLogin`); `App::screenscraper_sign_in` checks them with `ssuserInfos` on a thread and keeps them only when ScreenScraper
   takes them (`save_login`); a refused or unanswered one shows its line and is not kept.
 - **On the shelf**, where the quiet dot by the clock is otherwise: "Getting spines 34 of 120" while the spines come
-  (the first pass), "Spines: more tomorrow" when the day ended (the owner, 26.11.2026). Off, Pictures Off, offline or idle: nothing,
+  (the first pass), "Spines: more tomorrow" when the day ended. Off, Pictures Off, offline or idle: nothing,
   the shelf is exactly as without ScreenScraper (`tests/screenscraper_shelf.rs`).
 - **The run** (`App::auto_screenscraper`): where the libretro covers' run ends or finds nothing missing
   (`auto_covers`), when it is switched on and after a sign-in; online, no game, not while another picture job holds
-  `covers::claim`. Five passes (`PASSES`): spines, then the series' logos (`wheel`; in 0.8 off, `series_look::SERIES_LOGOS`, the pass has no game and sends nothing; only while Home is by series: for each
-  series one game, `series_logo_games`: none when one of its games has a logo on the card, else the first of its ranked
-  games the index lists a logo for, else its first game while none is in the index yet; with Real spines), then `box-2D-back` + `support-texture` + `support-2D`, then box art
+  `covers::claim`. Four passes (`PASSES`): spines, then `box-2D-back` + `support-texture` + `support-2D`, then box art
   for the games still without (libretro's comes first), then missing `sstitle` + `ss` (for the box's back and the card).
   Existing front covers still get spines, backs and labels. Games recognised by the local No-Intro list come first,
   in library order within each group. `box-texture` is not fetched: nothing reads it yet. Starting a game pauses the run
@@ -291,11 +288,16 @@ Settings → Games → **Box art & downloads** ([docs/user/extras.md](user/extra
   standing (GBA 88x700, MD 96x680, DS 63x458). `upright_spine` turns a lying one a quarter clockwise (its left end on
   top, the letters' tops to the right, as the shelf's titles read) and keeps it at most `SPINE_PHOTO_EDGE` long. Done
   once per file on the cabinet's reader thread (`Kind::Spine`), never in a frame.
-- **Whole and in its own colours** (`spine_photo_fit`, the owner, 26.11.2026): never cut, never stretched, never
+- **Whole and in its own colours** (`spine_photo_fit`): never cut, never stretched, never
   tinted (the US N64 spines are green or blue in ScreenScraper's scans, and stay so); the case round it a neutral dark
   grey (`PHOTO_FRAME`), not the cover's colour. As large as fits with its shape kept,
-  centred; the rest of the spine in the colour of the photo's own edge (the mean of its outermost pixels). The GBA
-  photos are half as thick as pocket-ui's GBA box for their length, so they stand with an edge-coloured band each side.
+  centred; the rest of the spine carries on the photo's own edge, row by row (a light logo band over a dark body keeps
+  both tones out to the sides). Each row's tone comes from the two of the four pixels nearest the edge that agree best,
+  steadied by the middle of the rows around it (about a seventh of the spine's length, `edge_tones`), so a cut line or a
+  sliver of the front cover's art at the photo's edge (Animal Crossing's GameCube spine: two green columns beside a
+  black band), a logo running to the edge and the PS2's PlayStation box reaching close to it don't pull out as bars,
+  streaks or blocks. The GBA photos are half as thick as pocket-ui's GBA box for their length,
+  so they stand with a band in their edge's tones each side.
 - **Nothing over it:** the real spine carries its own printed title; ours over it read as text on text. The selected
   game's name stands large above the shelf. Games without a photo keep the painted spine with our title, unchanged.
 - **Where:** every spine the app makes goes through `App::spine_or_photo`: the Cabinet's cases (`spine_pic`), the
@@ -315,8 +317,8 @@ the ids and `commandRequested` cut out; `--max-requests <n>` is a hard budget (p
 picture).
 
 ```sh
-tools/air-build.sh -f gate/examples/screenscraper_live <wt> build --profile gate --example screenscraper_live
-<wt>/target/air/gate/examples/screenscraper_live /tmp/ss-data games.tsv --record /tmp/ss-rec --want side,back,support,supporttexture
+cargo build --profile gate --example screenscraper_live
+target/gate/examples/screenscraper_live /tmp/ss-data games.tsv --record /tmp/ss-rec --want side,back,support,supporttexture
 ```
 
 26.11.2026, as a guest, from a Linux build machine: 114 game files of the test library (No-Intro sets and some hacks, loose and one zip).
@@ -345,7 +347,7 @@ tools/air-build.sh -f gate/examples/screenscraper_live <wt> build --profile gate
   alone are 20-160 KB. Hence the spines' own first pass.
 - One spine per game and region: ScreenScraper lists one `box-2D-side` for each region, never a second side of the same
   box. All 15 N64 spines came as `us`; most US N64 scans are green, GoldenEye's is blue-grey: that is the one it has
-  (the owner asked whether a system could pick one look; with one side per region there is nothing to pick).
+  (a system can't pick one look: ScreenScraper supplies one spine per region, so there is nothing to pick).
 - No 429, 430 or 431 came; their handling is tested against the fake server (`screenscraper_tests.rs`). The API's debug
   switches were not used.
 

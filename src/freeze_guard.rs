@@ -75,7 +75,7 @@ impl Watch {
             self.pressed |= new;
         }
         // Once the picture has stood still that long, every new frame is looked at: a game that answers at last is
-        // never judged on a sample from before (review 01.12.2026).
+        // never judged on a sample from before.
         let due = self.since_sample >= SAMPLE_EVERY || self.hash.is_none() || self.still >= STILL_FOR;
         if let Some(data) = picture.filter(|d| !d.is_empty() && due) {
             self.since_sample = Duration::ZERO;
@@ -400,7 +400,7 @@ mod tests {
             let buttons = if i % 120 < 6 { [1, 8, 4][(i / 120) % 3] } else { 0 };
             w.play(Duration::from_micros(16_667), buttons, None, || true);
         }
-        assert!(w.stuck(), "a core that says 'same frame' for 40 s, never a new one (review 01.12.2026): {}", w.line());
+        assert!(w.stuck(), "a core that says 'same frame' for 40 s, never a new one: {}", w.line());
     }
 
     #[test]
@@ -453,7 +453,7 @@ mod tests {
 
     #[test]
     fn armsx2_a_load_after_the_hang_ends_it() {
-        // Alex 21:28: the hang, then Load (its pause stops ARMSX2: 36 fps), and the game ran again.
+        // The hang, then Load (its pause stops ARMSX2: 36 fps), and the game ran again.
         let log = format!("{RTL_HANG}[  101.6823] OSD [LoadStateFromSlot]: Loaded state from slot 99.\n[  122.7485] PerfLog: 36.1 fps | EE 26% GS 16% VU 0% GPU 5% | frame 5579\n");
         assert!(!armsx2_stuck(&log, Picture::Lit), "nothing from before the load counts");
         assert!(intervals_since_load(&log).is_empty(), "the interval the load fell in started before it");
@@ -467,7 +467,7 @@ mod tests {
         // A stuck game stays stuck across a pause interval.
         let log = format!("{RTL_HANG}[  124.0] PerfLog: 12.0 fps | EE 3% GS 1% VU 0% GPU 0% | frame 4650\n");
         assert!(armsx2_stuck(&log, Picture::Unknown));
-        // A paused interval that shows drawing: the game ran on after the still part (review 01.12.: a lit loading
+        // A paused interval that shows drawing: the game ran on after the still part (a lit loading
         // screen, then play, then the pause menu before the next full report).
         let log = format!("{RTL_HANG}[  124.0] PerfLog: 30.0 fps | EE 20% GS 12% VU 6% GPU 9% | frame 4650\n");
         assert!(!armsx2_stuck(&log, Picture::Lit));

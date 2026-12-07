@@ -175,7 +175,9 @@ impl Page {
         else if self.facts.available && !self.low_space() { self.start(Work::FromCard); }
     }
     /// X also allows removing an older installed database instead of taking its offered update.
-    pub fn confirm_remove(&mut self) { if self.installed() && !self.busy() { self.confirm = true; } }
+    pub fn confirm_remove(&mut self) { if self.can_remove() { self.confirm = true; } }
+    /// X would ask to remove the installed list now (the hint bar names it; before 0.9, Extras showed no X Remove here).
+    pub fn can_remove(&self) -> bool { self.installed() && !self.busy() && !self.confirm }
     pub fn can_activate(&self, online: bool) -> bool {
         !self.busy() && (self.confirm || (self.installed() && (!self.facts.update || !online))
             || (self.facts.available && !self.low_space()))

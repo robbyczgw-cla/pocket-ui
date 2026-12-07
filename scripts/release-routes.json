@@ -149,13 +149,26 @@
     },
     "ROCKNIX RK3566": {
       "base": "RK3566-20261101",
-      "devices": ["rg353m", "rgdsplus"],
+      "devices": ["rg353m"],
       "payloads": ["rocknix-install", "rocknix-card", "rocknix-ota", "rocknix-update"],
       "exe": "/storage/pocket-ui/pocket-ui",
       "config_mirror": true,
       "use": ["rocknix-2d", "rocknix-small-3d", "rocknix-more"],
       "routes": {
         "nds": ["pocket-core", "dsperate", "payload"],
+        "ps2": ["armsx2", "armsx2-sa", "base"]
+      },
+      "use_variants": ["saturn-bios", "pico8-official"]
+    },
+    "ROCKNIX RK3566 two screens": {
+      "base": "RK3566-20261101",
+      "devices": ["rgdsplus"],
+      "payloads": ["rocknix-install", "rocknix-card", "rocknix-ota", "rocknix-update"],
+      "exe": "/storage/pocket-ui/pocket-ui",
+      "config_mirror": true,
+      "use": ["rocknix-2d", "rocknix-small-3d", "rocknix-more"],
+      "routes": {
+        "nds": ["drastic", "drastic-sa", "base"],
         "ps2": ["armsx2", "armsx2-sa", "base"]
       },
       "use_variants": ["saturn-bios", "pico8-official"]
@@ -176,7 +189,7 @@
     },
     "ROCKNIX RK3326": {
       "base": "RK3326-20261101",
-      "devices": ["r36s"],
+      "devices": ["r36s", "rgb10x"],
       "payloads": ["rocknix-install", "rocknix-card", "rocknix-ota", "rocknix-update"],
       "exe": "/storage/pocket-ui/pocket-ui",
       "config_mirror": true,
@@ -230,7 +243,7 @@
       "routes": {
         "gb": ["pocket-core", "gambatte", "payload"],
         "gbc": ["pocket-core", "gambatte", "payload"],
-        "gba": ["pocket-core", "gpsp", "payload"],
+        "gba": ["pocket-core", "armgba", "payload"],
         "nes": ["pocket-core", "nestopia", "payload"],
         "snes": ["pocket-core", "snes9x", "payload"],
         "megadrive": ["pocket-core", "picodrive", "payload"],

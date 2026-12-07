@@ -84,7 +84,10 @@ pub fn row() -> i32 {
     type_scale::row(ROW, ROW_FONT)
 }
 
-/// At most this many hints in a bar, and in Easy (the looks for a first-time player) this many: a bar is read at a glance.
+/// A bar always gets room for this many hints (it shrinks its type before it drops one of them), and in Easy (the looks for
+/// a first-time player) shows no more than `EASY_HINTS`: a bar is read at a glance. A page's further hints join in their
+/// order of need while they fit beside these at the same type (`pill_layout`): before 0.9, the RG Rotate showed four hints
+/// on a 1440-px-wide bar and hid the one key that led back from the Details page.
 pub const MAX_HINTS: usize = 4;
 pub const EASY_HINTS: usize = 3;
 
@@ -98,10 +101,26 @@ fn hint_ranks(hints: &[(&str, &str)]) -> Vec<usize> {
 
 thread_local! {
     static START_YIELDS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static AT_MOST: std::cell::Cell<usize> = const { std::cell::Cell::new(usize::MAX) };
+}
+
+/// Until the guard is dropped, the bars painted show at most `n` hints (Easy's three), however many fit. The page still
+/// hands over all of its hints: a TV remote's sheet offers every one of them (`tv_mode::note_bar`; before 0.9, Easy cut
+/// X Details and Y Favourite before the sheet saw them, so a remote could never reach a game's card there).
+pub fn at_most(n: usize) -> AtMost {
+    AtMost(AT_MOST.with(|m| m.replace(n)))
+}
+
+pub struct AtMost(usize);
+
+impl Drop for AtMost {
+    fn drop(&mut self) {
+        AT_MOST.with(|m| m.set(self.0));
+    }
 }
 
 /// Until the guard is dropped, START ranks where the page lists it instead of next to A and B: for a view whose own keys
-/// matter more than what START opens there (review 19.11. #4: a sub-shelf's START Settings pushed Y Star / Unstar out
+/// matter more than what START opens there (a sub-shelf's START Settings pushed Y Star / Unstar out
 /// of every bar, the 3D case's START pushed out SELECT, the way to stickers and the rest). The bar keeps at most four.
 pub fn start_yields(on: bool) -> StartYields {
     StartYields(START_YIELDS.with(|y| y.replace(on)))
@@ -121,11 +140,51 @@ pub fn top_hints<'a>(hints: &[(&'a str, &'a str)], max: usize) -> Vec<(&'a str, 
     hints.iter().zip(keep).filter(|(_, k)| *k).map(|(h, _)| *h).collect()
 }
 
-/// The hints of `hints` that stay (whole, never a key without its word): at most `MAX_HINTS`, and only as many as
-/// fit in `room` pixels, given each one's width.
-fn hints_shown<'a>(hints: &[(&'a str, &'a str)], widths: &[i32], room: i32) -> Vec<(usize, (&'a str, &'a str))> {
-    let keep = type_scale::hints_that_fit(widths, &hint_ranks(hints), room, MAX_HINTS);
-    hints.iter().copied().enumerate().zip(keep).filter(|(_, k)| *k).map(|(h, _)| h).collect()
+/// A bar shows no more than this many hints, however wide it is: seven read as a sentence on the Rotate's 4-inch
+/// square, not at a glance (a look, 04.12.2026).
+pub const MAX_SHOWN: usize = 6;
+
+/// Which of `hints` stay (whole, never a key without its word), given each one's width: of the `MAX_HINTS` most needed
+/// as many as fit in `room` pixels (the least needed go first); then, only if all of those stayed, the page's other
+/// hints in their order of need, each that still fits, up to `MAX_SHOWN` (a long one that doesn't fit leaves its
+/// place to a shorter one after it: a bar on the Brick stood a third empty).
+fn hints_kept(hints: &[(&str, &str)], widths: &[i32], room: i32) -> Vec<bool> {
+    let ranks = hint_ranks(hints);
+    let core = core_hints(hints);
+    let core_widths: Vec<i32> = widths.iter().zip(&core).map(|(w, k)| if *k { *w } else { 0 }).collect();
+    let mut keep = type_scale::hints_that_fit(&core_widths, &ranks, room, MAX_HINTS);
+    keep.iter_mut().zip(&core).for_each(|(k, c)| *k &= *c);
+    if keep != core {
+        return keep;
+    }
+    let mut used: i32 = widths.iter().zip(&keep).filter(|(_, k)| **k).map(|(w, _)| w).sum();
+    let mut count = keep.iter().filter(|k| **k).count();
+    let mut rest: Vec<usize> = (0..hints.len()).filter(|i| !keep[*i]).collect();
+    rest.sort_by_key(|i| (ranks[*i], *i));
+    for i in rest {
+        if count >= MAX_SHOWN.min(AT_MOST.with(|m| m.get())) {
+            break;
+        }
+        if used + widths[i] > room {
+            continue;
+        }
+        count += 1;
+        used += widths[i];
+        keep[i] = true;
+    }
+    keep
+}
+
+/// The hints that choose the bar's type and always stay where they fit: the `MAX_HINTS` most needed (fewer under
+/// `at_most`).
+fn core_hints(hints: &[(&str, &str)]) -> Vec<bool> {
+    type_scale::hints_that_fit(&vec![0; hints.len()], &hint_ranks(hints), 0, MAX_HINTS.min(AT_MOST.with(|m| m.get())))
+}
+
+/// The hints the bar shows on a screen `screen` (w, h) big, in the order it paints them (B first, A last): every hint that fits
+/// (`pill_layout`). For tests and for pages that ask what a player sees.
+pub fn shown_hints<'a>(text: &mut Text, screen: (i32, i32), hints: &[(&'a str, &'a str)]) -> Vec<(&'a str, &'a str)> {
+    pill_layout(text, screen, hints).3.into_iter().map(|(h, _)| h).collect()
 }
 
 /// The top edge of the hint bar on a screen `h` px high: what a page paints above it stays above this.
@@ -174,7 +233,14 @@ pub fn page_hints(c: &mut Canvas, text: &mut Text, hints: &[(&str, &str)]) -> Ve
 /// Where `page_hints`' pill starts on a canvas `w` by `h`: nothing of it is left of this (a fade between two bars mixes
 /// only the part from the leftmost of them, `App::paint_hint_row`).
 pub fn page_hints_left(text: &mut Text, w: i32, h: i32, hints: &[(&str, &str)]) -> i32 {
-    w - PAD - pill_layout(text, (w, h), &concise(h, hints)).0
+    w - PAD - pill_layout(text, (w, h), &on_screen(&concise(h, hints))).0
+}
+
+/// The hints as `paint_bar` lays them out: on a TV with a remote in use, "Hold OK More" in HOME's place
+/// (`tv_mode::bar_for_remote`). A measure of the pill takes these, so it is the width painted (with
+/// more hints joining where they fit, a different word could let one more in).
+fn on_screen<'a>(hints: &[(&'a str, &'a str)]) -> Vec<(&'a str, &'a str)> {
+    if crate::tv_mode::on() { crate::tv_mode::bar_for_remote(hints) } else { hints.to_vec() }
 }
 
 /// The page's hints as the bar shows them: on the Brick's short screen "Recent games" is "Recent".
@@ -189,7 +255,7 @@ fn concise<'a>(h: i32, hints: &[(&'a str, &'a str)]) -> Vec<(&'a str, &'a str)> 
 }
 
 /// The one hint bar of every page (docs/DESIGN.md "Hint bar"): the keys in a pill at the bottom right, a chip per key,
-/// then its label, A last, next to the face buttons. At most four hints; when they don't fit, whole hints go, the least
+/// then its label, B first, A last, next to the face buttons. At most four hints; when they don't fit, whole hints go, the least
 /// needed first (A, B, HOME and START stay longest; `type_scale::hints_that_fit`). Registers each key with `hits`;
 /// returns where the pill starts (a description beside it ends 24 px short).
 pub fn pill_hints(c: &mut Canvas, text: &mut Text, hits: &mut HitMap, hints: &[(&str, &str)]) -> i32 {
@@ -263,6 +329,12 @@ fn paint_bar(c: &mut Canvas, text: &mut Text, hints: &[(&str, &str)]) -> (i32, V
         crate::nav_probe::hint(c, (start, y0, x - start - gap, hint_h(c.h)), key, label);
         if let Some(b) = hint_button(key) {
             areas.push((Area::new(start - gap, y0 - 8, x - start - gap, hint_h(c.h) + 16), b));
+        } else if let Some(pair) = pair_buttons(key) {
+            // "L1/R1 Pages", "L1 R1 Scroll": left of the key cap's middle is the first key, from there on (the second
+            // key's letters and the word) the second (halving the whole pill put R1's letters under L1).
+            let split = start + bw / 2;
+            areas.push((Area::new(start - gap, y0 - 8, split - (start - gap), hint_h(c.h) + 16), pair.0));
+            areas.push((Area::new(split, y0 - 8, x - gap - split, hint_h(c.h) + 16), pair.1));
         }
     }
     PAINTED_HINTS.with(|p| {
@@ -287,6 +359,29 @@ const MAX_KEPT_HINTS: usize = 32;
 /// From now on this thread keeps the hint pills it paints, until `take_painted_hints` (anything kept before goes).
 pub fn record_painted_hints() {
     PAINTED_HINTS.with(|p| *p.borrow_mut() = Some(Vec::new()));
+}
+
+/// The two buttons of a hint that names a pair ("L1/R1", "L1 R1", "< >"), each a button of its own.
+fn pair_buttons(key: &str) -> Option<(Button, Button)> {
+    // "< >", the D-pad's Left and Right (the one way the bar writes them since 0.9).
+    if key == "< >" {
+        return Some((Button::Left, Button::Right));
+    }
+    let parts: Vec<&str> = key.split([' ', '/']).filter(|p| !p.is_empty()).collect();
+    match parts[..] {
+        [a, b] => Some((hint_button(a)?, hint_button(b)?)),
+        _ => None,
+    }
+}
+
+/// A key painted outside the bar as a hint of its own (the first start's "L2 Aa"): kept with the pills while they are
+/// kept (`record_painted_hints`), so a tap on it is that button's press too.
+pub fn note_painted_hint(area: Area, button: Button) {
+    PAINTED_HINTS.with(|p| {
+        if let Some(kept) = p.borrow_mut().as_mut().filter(|k| k.len() < MAX_KEPT_HINTS) {
+            kept.push((area, button));
+        }
+    });
 }
 
 /// The hint pills painted since `record_painted_hints` (a tap on one is that button's press); the keeping ends.
@@ -314,7 +409,7 @@ pub const CAP_CONTRAST: f64 = 4.5;
 
 /// What a cap turned round (`cap_colours`: a light cap asked for, light letters given) aims for: WCAG AAA (7:1). The letters
 /// are thin, and a 640x480 panel shows the 1280x960 layout halved, which mixes a stroke with the cap around it: at 4.56:1
-/// (Clean's cap #79756d, white letters) the R36S's hint bar showed pale caps with letters Alex could not read (hand test
+/// (Clean's cap #79756d, white letters) the R36S's hint bar showed pale caps with letters that were hard to read (hand test
 /// 20.11.2026 #15d). With 7:1 the halved letters keep 4.5:1 (`a_halved_key_cap_keeps_its_letters_readable`).
 pub const TURNED_CAP_CONTRAST: f64 = 7.0;
 
@@ -352,7 +447,7 @@ pub fn cap_colours(bg: u32, fg: u32) -> (u32, u32) {
 
 /// How wide the hint pill of `hints` is on a screen `screen` (w, h) big (`pill_hints`).
 pub fn pill_width(text: &mut Text, screen: (i32, i32), hints: &[(&str, &str)]) -> i32 {
-    pill_layout(text, screen, hints).0
+    pill_layout(text, screen, &on_screen(hints)).0
 }
 
 /// The pill's width and the hints it shows with each key's and label's width (`pill_hints`).
@@ -360,18 +455,24 @@ pub fn pill_width(text: &mut Text, screen: (i32, i32), hints: &[(&str, &str)]) -
 fn pill_layout<'a>(text: &mut Text, (screen_w, screen_h): (i32, i32), hints: &[(&'a str, &'a str)]) -> (i32, u32, i32, Vec<((&'a str, &'a str), (i32, i32))>) {
     // Measured as `paint_bar` paints it: without a wide page's factor.
     let _one = type_scale::panel(1.0);
-    let hints = top_hints(hints, MAX_HINTS);
-    // A fitting bar keeps its exact old spacing and type. Before losing a whole hint (French/Italian Details on the
-    // Mini), close the gaps, then try slightly smaller letters. Only the last layout may drop a hint by priority.
+    // The `MAX_HINTS` most needed hints choose the type: a fitting bar keeps its exact old spacing and type. Before
+    // losing one of them (French/Italian Details on the Mini), close the gaps, then try slightly smaller letters. Only
+    // the last layout may drop one by priority. The page's further hints never shrink the type: they join at the size
+    // chosen while there is room (`hints_kept`).
+    let core = core_hints(hints);
     let layouts = [(SMALL, 15), (SMALL, 10), (SMALL, 6), (27, 6), (24, 6), (22, 6)];
     let key = hint_key(screen_h);
     for (index, &(px, gap)) in layouts.iter().enumerate() {
         let widths: Vec<(i32, i32)> = hints.iter().map(|(k, l)| (text.width(Face::Body, px, button_prompts::shown(k)).max(key - 16), text.width(Face::Body, px, l))).collect();
         let whole: Vec<i32> = widths.iter().map(|(kw, lw)| (kw + 16).max(key) + gap + lw + gap * 2).collect();
-        if whole.iter().sum::<i32>() + gap > screen_w - 2 * PAD && index + 1 < layouts.len() { continue; }
-        let mut shown: Vec<_> = hints_shown(&hints, &whole, screen_w - 2 * PAD - gap).into_iter().map(|(i, h)| (h, widths[i])).collect();
-        // A stands last, next to the face buttons, whichever order the page lists them in.
-        shown.sort_by_key(|((key, _), _)| *key == "A");
+        let core_sum: i32 = whole.iter().zip(&core).filter(|(_, k)| **k).map(|(w, _)| w).sum();
+        if core_sum + gap > screen_w - 2 * PAD && index + 1 < layouts.len() { continue; }
+        let keep = hints_kept(hints, &whole, screen_w - 2 * PAD - gap);
+        let mut shown: Vec<_> = hints.iter().copied().zip(widths).zip(keep).filter(|(_, k)| *k).map(|(h, _)| h).collect();
+        // One order on every bar (docs/DESIGN.md "Hint bar"): B first, A last next to the face buttons, the rest
+        // between in the page's order, whichever order the page lists them in (UX audit 05.12.2026: B stood beside A
+        // on some pages and at the far left on others).
+        shown.sort_by_key(|((key, _), _)| match *key { "B" => 0, "A" => 2, _ => 1 });
         let inner: i32 = shown.iter().map(|(_, (kw, lw))| (kw + 16).max(key) + gap + lw + gap * 2).sum();
         return (inner + gap, px, gap, shown);
     }
@@ -385,7 +486,13 @@ fn pill_layout<'a>(text: &mut Text, (screen_w, screen_h): (i32, i32), hints: &[(
 /// `desc` starts a new line. Returns the y of the explanation's top, so a list can stop above it.
 #[allow(clippy::too_many_arguments)]
 pub fn footer(c: &mut Canvas, text: &mut Text, hits: &mut HitMap, hints: &[(&str, &str)], desc: &str, lines: usize, color: u32) -> i32 {
-    let pill_x = if hints.is_empty() { c.w - PAD } else { pill_hints(c, text, hits, hints) };
+    let pill_x = if hints.is_empty() {
+        // No bar: a TV remote's sheet offers nothing of the page before (before 0.9: it kept the last page's keys).
+        crate::tv_mode::note_no_bar();
+        c.w - PAD
+    } else {
+        pill_hints(c, text, hits, hints)
+    };
     footer_text(c, text, desc, pill_x, lines, color)
 }
 
@@ -419,6 +526,7 @@ pub fn footer_top(text: &mut Text, desc: &str, w: i32, h: i32, pill_x: i32, line
 /// sides together; `split_whitespace` broke there and joined them again with a plain space, so ":" could start a line.
 /// A lone "&" holds the words on both sides of it ("Lights & buttons", a page's name): it never starts or ends a line
 /// (18.11.2026: "& buttons." stood alone under "Settings › Controls › Lights" beside the flatter hint bar).
+#[cfg(test)]
 fn words_of(line: &str) -> Vec<&str> {
     units_of(line).into_iter().map(|(_, w)| w).collect()
 }
@@ -607,7 +715,7 @@ pub fn footer_baseline(screen_h: i32) -> i32 {
 
 /// The selection of a list row at (x, y), `w` x `h` (docs/DESIGN.md "Lists"): one sheet of the pulled-out label's
 /// paper across the whole row, 4 px in from its top and bottom, lifted off a light page by the label's shadow. It was
-/// a paper pill round the name running into a grey band, which looked half loaded (the visual review 2026-11-04, 2).
+/// a paper pill round the name running into a grey band, which looked half loaded (2).
 /// Everything on it is `pal().ink`, quieter parts `pal().label_dust`.
 pub fn selection(c: &mut Canvas, x: i32, y: i32, w: i32, h: i32) {
     crate::nav_probe::focus(c, (x, y, w, h));
@@ -723,7 +831,7 @@ pub fn row_value_in(c: &mut Canvas, text: &mut Text, font: u32, right: i32, base
 
 /// A row of a shelf-family list (the first start's lists, Settings' pages there, the search's results): a spine-coloured
 /// bar, the selected one the pulled-out label's paper, lifted off a light page by the label's shadow (the selection in
-/// Light was paper on paper, the weakest in the app: a review A11). The caller paints ink on the selected one.
+/// Light was paper on paper, the weakest in the app). The caller paints ink on the selected one.
 pub fn shelf_row(c: &mut Canvas, x: i32, y: i32, w: i32, h: i32, selected: bool) {
     crate::nav_probe::row(c, (x, y, w, h));
     if selected {
@@ -843,7 +951,7 @@ pub fn empty_state(c: &mut Canvas, text: &mut Text, art: Option<Art>, (x, w): (i
 mod tests {
     use super::*;
 
-    /// review 26.11.: the pills Android's first start taps are kept only when asked for, and never pile up (every bar of
+    /// The pills Android's first start taps are kept only when asked for, and never pile up (every bar of
     /// every page paints through here, all the time).
     #[test]
     fn painted_hints_are_kept_only_when_asked_and_never_pile_up() {
@@ -886,6 +994,39 @@ mod tests {
         }
     }
 
+    /// One order on every bar (UX audit 05.12.2026): B stood right before A on the notices, the pause menu, Lens and
+    /// Echoes, at the far left on the game card and the box, in the middle on the empty Home. Now B first, A last, the
+    /// rest in the page's order, on every page whatever order it lists them in, on every panel and in the long languages.
+    #[test]
+    fn b_stands_first_and_a_last_on_every_bar() {
+        let mut text = Text::new();
+        let bars: &[&[(&str, &str)]] = &[
+            &[("A", "Check closely"), ("SELECT", "More about this"), ("B", "Close")],
+            &[("A", "Play"), ("B", "Back"), ("X", "More"), ("START", "This game"), ("L1 R1", "Scroll")],
+            &[("X", "Add games"), ("B", "Look around"), ("START", "Settings"), ("A", "Find games")],
+            &[("START", "Quick settings"), ("SELECT", "Recent games"), ("B", "Back"), ("A", "OK")],
+            &[("B", "Back"), ("A", "Games"), ("X", "Credits"), ("Y", "Sources"), ("START", "Runs on")],
+            &[("A", "Play"), ("X", "Details"), ("HOME", "Quick settings"), ("START", "Settings")],
+        ];
+        for lang in [crate::i18n::Lang::En, crate::i18n::Lang::De] {
+            let _l = crate::i18n::for_this_thread(lang);
+            for screen in [(640, 480), (720, 720), (1024, 768), (1240, 1080), (1280, 720)] {
+                for bar in bars {
+                    let shown: Vec<&str> = shown_hints(&mut text, screen, bar).iter().map(|(k, _)| *k).collect();
+                    if let Some(b) = shown.iter().position(|k| *k == "B") {
+                        assert_eq!(b, 0, "{lang:?} {screen:?}: B first: {shown:?}");
+                    }
+                    if let Some(a) = shown.iter().position(|k| *k == "A") {
+                        assert_eq!(a, shown.len() - 1, "{lang:?} {screen:?}: A last: {shown:?}");
+                    }
+                    let rest: Vec<&str> = bar.iter().map(|(k, _)| *k).filter(|k| *k != "A" && *k != "B" && shown.contains(k)).collect();
+                    let between: Vec<&str> = shown.iter().copied().filter(|k| *k != "A" && *k != "B").collect();
+                    assert_eq!(between, rest, "{lang:?} {screen:?}: the rest in the page's order");
+                }
+            }
+        }
+    }
+
     #[test]
     fn a_hint_bar_shows_at_most_four_whole_hints_and_the_needed_ones_stay() {
         let shelf = [("A", "Play"), ("HOME", "Quick settings"), ("X", "Details"), ("Y", "Star"), ("SELECT", "Recent games"), ("START", "Settings")];
@@ -898,6 +1039,93 @@ mod tests {
         assert_eq!(top_hints(&pause, 3), [("START", "Quick settings"), ("B", "Back"), ("A", "OK")]);
         let few = [("B", "Back"), ("A", "OK")];
         assert_eq!(top_hints(&few, MAX_HINTS), few, "nothing goes that fits");
+    }
+
+    #[test]
+    fn a_bar_shows_every_hint_that_fits_and_never_fewer_than_the_four_most_needed() {
+        // Before 0.9 (the RG Rotate): the bar cut every page to four hints before it measured, so a 1440-px-wide bar
+        // hid the fifth (Turn over on the 3D box, Review on Play History, Next on the user guide) on every screen.
+        let mut text = Text::new();
+        let lens = [("A", "Open"), ("START", "Show"), ("X", "Save"), ("Y", "Clear"), ("SELECT", "Order"), ("B", "Back")];
+        let four = top_hints(&lens, MAX_HINTS);
+        for screen in [(1280, 960), (1440, 1440), (1240, 1080), (1920, 1080)] {
+            let shown = shown_hints(&mut text, screen, &lens);
+            assert!(shown.len() > MAX_HINTS, "{screen:?}: room for more than four short hints: {shown:?}");
+            for h in &four {
+                assert!(shown.contains(h), "{screen:?}: {h:?} (one of the four most needed) stays: {shown:?}");
+            }
+            assert_eq!(shown.last(), Some(&("A", "Open")), "A stands last");
+        }
+        // Never worse than four: on a screen with room for the four alone, they keep their type and spacing.
+        let long = [("A", "Play"), ("B", "Back"), ("START", "This game"), ("X", "More"), ("< >", "Turn over"), ("SELECT", "Page")];
+        let core = top_hints(&long, MAX_HINTS);
+        for w in [700, 800, 958] {
+            let all = pill_layout(&mut text, (w, 768), &long);
+            let alone = pill_layout(&mut text, (w, 768), &core);
+            assert_eq!((all.1, all.2), (alone.1, alone.2), "{w}: the further hints never shrink the type");
+            let shown: Vec<_> = all.3.iter().map(|(h, _)| *h).collect();
+            let shown_alone: Vec<_> = alone.3.iter().map(|(h, _)| *h).collect();
+            for h in &shown_alone {
+                assert!(shown.contains(h), "{w}: {h:?} shown with four is shown with six: {shown:?}");
+            }
+            assert!(all.0 <= w - 2 * PAD, "{w}: the pill fits its screen ({})", all.0);
+        }
+        // Never more than six, however wide.
+        let many = [("A", "a"), ("B", "b"), ("X", "x"), ("Y", "y"), ("L1", "l"), ("R1", "r"), ("L2", "l"), ("R2", "r")];
+        assert_eq!(shown_hints(&mut text, (1920, 1080), &many).len(), MAX_SHOWN);
+    }
+
+    #[test]
+    fn further_hints_join_in_order_of_need_exactly_while_they_fit() {
+        // Six hints of 100 px each, A B START pinned, X then Y then SELECT in the page's order (exact
+        // boundaries, zero, one and two further hints).
+        let h = [("A", "a"), ("X", "x"), ("Y", "y"), ("SELECT", "s"), ("START", "t"), ("B", "b")];
+        let w = [100; 6];
+        let kept = |room| -> Vec<&str> { h.iter().zip(hints_kept(&h, &w, room)).filter(|(_, k)| *k).map(|(h, _)| h.0).collect() };
+        assert_eq!(kept(400), ["A", "X", "START", "B"], "the four most needed alone");
+        assert_eq!(kept(499), ["A", "X", "START", "B"]);
+        assert_eq!(kept(500), ["A", "X", "Y", "START", "B"], "one more where it fits");
+        assert_eq!(kept(600), ["A", "X", "Y", "SELECT", "START", "B"], "and the next");
+        assert_eq!(kept(350), ["A", "START", "B"], "short of four: the least needed of them goes, as before");
+        // A longer fifth that doesn't fit leaves its place to a shorter sixth that does.
+        let w = [100, 100, 300, 50, 100, 100];
+        assert_eq!(h.iter().zip(hints_kept(&h, &w, 480)).filter(|(_, k)| *k).map(|(h, _)| h.0).collect::<Vec<_>>(), ["A", "X", "SELECT", "START", "B"]);
+    }
+
+    #[test]
+    fn every_hint_writes_the_d_pad_s_pairs_one_way() {
+        // Before 0.9: the bars said "LEFT RIGHT" on the box, "Left/Right" in setup and "< >" on most pages; German
+        // "LINKS/RECHTS" pushed Turn over off the Brick's bar. One way now: "< >" for Left and Right, "Up/Down" for Up and
+        // Down (the most used in the code and in the manual's key chips).
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut found = Vec::new();
+        let mut stack = vec![dir];
+        while let Some(d) = stack.pop() {
+            for e in std::fs::read_dir(&d).unwrap().flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    stack.push(p);
+                } else if p.extension().is_some_and(|x| x == "rs") {
+                    let src = std::fs::read_to_string(&p).unwrap();
+                    for (n, line) in src.lines().enumerate() {
+                        for bad in ["(\"LEFT RIGHT\",", "(\"Left/Right\",", "(\"LEFT/RIGHT\",", "(\"UP/DOWN\",", "(\"UP DOWN\","] {
+                            if line.contains(bad) {
+                                found.push(format!("{}:{}: {}", p.display(), n + 1, line.trim()));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(found.is_empty(), "write \"< >\" and \"Up/Down\":\n{}", found.join("\n"));
+    }
+
+    #[test]
+    fn a_pill_naming_a_pair_of_keys_is_two_taps() {
+        assert_eq!(pair_buttons("L1/R1"), Some((Button::L1, Button::R1)));
+        assert_eq!(pair_buttons("L1 R1"), Some((Button::L1, Button::R1)));
+        assert_eq!(pair_buttons("< >"), Some((Button::Left, Button::Right)));
+        assert_eq!(pair_buttons("A"), None);
     }
 
     #[test]

@@ -94,317 +94,304 @@ supports Dark, Light or Automatic [Appearance](settings.md#appearance) and adjus
 
 Minimal and Cards were retired in 0.4; if you used either, pocket-ui switches you to Split once with a short notice.
 
-Cover art, when you have it, appears on the front of the case shown above the shelf (Shelf), in the detail panel (Split)
-and on the front of the case you pull out (Cabinet), whose spine also takes the
-cover's colour. See [Box art & downloads](extras.md#box-art). In Split the picture also changes
-by itself: after you stay on a game for a moment it fades from the box art to the game running and to the title
-screen, when you have them ([Pictures](extras.md#pictures)); with Motion Off it stays on the box art. In Split, Curator,
-Favourites and the pinned rows show their covers in the panel, as on the Shelf look (below).
+When box art is available, it appears on the front of the raised case in Shelf, in the right-hand panel in Split, and on
+the pulled-out case in Cabinet (where each spine also picks up its cover's colour). See [Box art & downloads](extras.md#box-art).
+In Split, pausing on a game gently cycles between its box art, gameplay screenshot and title screen when available
+([Pictures](extras.md#pictures)); with Motion set to Off, it stays on the box art. Split also displays covers for Curator,
+Favourites and pinned shelves.
 
-In the **Shelf** look, the one pocket-ui starts with, everything stands on one shelf, seen from the spine: each game
-in its system's real case (the same cases as in the Cabinet below), its spine in its cover's colour with its name
-on it; a long name gets a little smaller or a second line before anything is left off ("…" is the last resort). Your systems, Curator, Favourites and Search stand there as plain boxes in their
-colours, a system with its short name ("SNES"). Left and Right (or Up and Down) move along the shelf, L1 and R1 five at a
-time. The one you pick rises out of the row and is shown large above the shelf, turned to its front with the cover
-(at once with Motion Off); beside it are its name and what is known about it: when you last played it, a system's facts,
-the covers of Curator's pick or your Favourites. A game without a cover shows its home-made front.
-Where a shelf has room left, a bookend holds the games up and a plant or a lamp stands beside them, with what your
-play has earned (the growing plant, the trophy, the framed "100 %", the system's figurine), and the light follows the
-time of day, as in the Cabinet.
+**Shelf** is the default layout. Your games line up spine to spine on a single shelf in their real cases, with each spine
+tinted to match its cover. Long titles shrink slightly or wrap to a second line before getting trimmed with "…". Consoles,
+Curator, Favourites and Search appear as colour-coded boxes (each console with its short label, like "SNES"). Move along the
+shelf with Left/Right (or Up/Down), or jump five items at a time with L1/R1. The selected game rises out of the row to show
+its front cover above the shelf alongside its title, last-played info, console facts, or previews for Curator and Favourites.
+Games without box art get a handmade cover instead. When a shelf has spare room, a bookend holds the boxes upright beside
+a plant or lamp and the milestones you've earned (the growing plant, trophy, framed "100 %" and console figurine), with
+lighting that follows the time of day.
 
-In the Cabinet, **Up/Down** moves between shelves and **Left/Right** between games. Only the shelves that fit
-below the preview are shown. The position beside the game details (for example **2 / 6**) counts all shelves,
-including Continue, Favourites and Curator when present; arrows show when another shelf is above or below.
+In **Cabinet**, use **Up/Down** to switch shelves and **Left/Right** to browse games. Only full shelves that fit beneath
+the preview area are shown. The counter beside the game details (for example **2 / 6**) counts all shelves, including
+Continue, Favourites and Curator; small arrows indicate shelves above or below.
 
-In the Cabinet, every game stands in the case it came in, each system its own: the cardboard boxes of the Super
-Nintendo, Nintendo 64, NES, Game Boy and Game Boy Advance, the Mega Drive's clamshell case, the Master System's and Game
-Gear's case with the white grid, the thin PlayStation jewel case, the light Dreamcast and Saturn case, the tall black PS2
-case, the GameCube's, the white Wii case, the slim PSP case, the DS and 3DS cases, the Xbox and Vita cases; every other
-system has pocket-ui's own case with its name and colour at the top. The cartridge or disc is inside, and a disc is
-printed like the real one: the cover's art on its label and the game's name round its rim, in its system's look (the
-PlayStation's black disc, the GameCube's small disc, the Dreamcast's silver ring, the white Wii disc, the UMD in its
-shell). Each spine takes
-its colours from the game's cover and has its name on it (a long name gets smaller or a second line before anything is
-left off). A game with no box art at all looks home-made: masking tape with its name in marker on a plain box and a
-blank cartridge, or a hand-written CD-R and insert; once it gets box art, the art takes its place. Every case has its real size: a PS2 case stands tall, a Game
-Boy Advance box low, all on the shelf's board. Where a shelf has room, a bookend holds its games up
-and a plant, a lamp or a cactus stands beside them, never in front of one. The shelves grow with your play: the
-plant starts as a sprout and grows with the hours you play, a trophy appears after your first completed game, a
-framed "100 %" after your first 100 % sticker, and a system you have played for 10 hours gets a small figurine on its
-shelf. The room follows the clock too: cool and bright in the morning, warm in the evening with the lamp on, dim at
-night. Both can be switched off in Settings → Look → Cozy extras. The case you pick comes out of the shelf
-and stands on top of the cabinet, right over its shelf, turned to its cover; the whole cover shows, never cut. Under
-the picked shelf you see the next ones, as many as fit whole. The top shelf holds the recent games, the next one your Favourites, then
-come Curator's shelves, then one shelf per system. A starts the game: its cartridge or disc goes into the console.
+In Cabinet, every game sits in its authentic case, scaled to true proportions: cardboard boxes for SNES, N64, NES, Game Boy
+and GBA; clamshells for Mega Drive; white-grid cases for Master System and Game Gear; thin jewel cases for PlayStation;
+light cases for Dreamcast and Saturn; tall black cases for PS2; plus dedicated cases for GameCube, Wii, PSP, DS, 3DS, Xbox
+and Vita. Other systems use pocket-ui's own colour-coded case. Inside each box sits the cartridge or printed disc (complete
+with cover art, rim title and authentic styling like PlayStation's black disc, GameCube's mini-disc, Dreamcast's silver ring,
+Wii's white disc or a PSP UMD shell). Games with no box art look handmade, using masking tape and marker on a plain box or a
+hand-labelled CD-R until artwork arrives.
+
+Where space allows, bookends hold your cases upright alongside a lamp, cactus or plant. Your shelf grows as you play: the
+plant sprouts and grows with your total hours, a trophy appears after your first completed game, a framed "100 %" marks your
+first 100 % sticker, and playing any console for 10 hours earns its mini figurine. Room lighting shifts with the clock too
+(bright morning, warm evening lamp, dim night). Both decorations and time-of-day lighting can be toggled under Settings →
+Look → Cozy extras. The selected game slides out onto the top of the cabinet with its full cover visible, never cropped.
+Shelves run top to bottom: recent games, Favourites, Curator shelves, then one shelf per console. Press A to launch and
+watch the cartridge or disc load into its console.
 
 ![A game with no box art: masking tape with its name in marker on a plain box, and a blank cartridge beside it](pictures/tape-label.webp)
 
-Curator in the Cabinet ([Curator](curator.md#curator)): the **Curator** shelf holds a box for the Lens and one for
-each smart shelf and label (Y pins one to Home, X opens its options, as in the Curator list). A on a box opens
-its games as a shelf of their own, right under the Curator shelf, with the list's name on the plate; B goes back to
-the Curator shelf. A smart shelf or label pinned to Home is a shelf of its own all the time, under the Curator
-shelf; a label's shelf has the label itself on the board's edge. START in the Lens shows its games the same
-way. A list with no games stays closed and says so. Your Favourites are real cases on their own shelf, with their covers, as in every
-system's shelf.
+**Curator in Cabinet** ([Curator](curator.md#curator)): the **Curator** shelf holds a box for the Lens plus one for each
+smart shelf and label (press Y to pin one to Home, or X for its options). Pressing A on any box opens its games on a temporary
+shelf right below Curator; B closes it. Smart shelves and labels pinned to Home stay visible permanently below Curator.
+Pressing START inside the Lens displays matching games the same way. Empty lists stay closed with a short note. Your
+Favourites sit as real cases on their own shelf, just like any console.
 
 ### Cozy launch animations
 
-In Shelf and Cabinet, A starts the emulator while the case opens and its cartridge or disc goes into the console,
-with a quiet click and glow. **Quick** shows the game as soon as it is ready. Any button skips the animation.
-**Game start animation: Cozy** (Settings → Look → Game start animation; the default in these looks) takes about a second.
-pocket-core waits for it: the shelf fades to black, then the game opens from a bright TV line over a third of a
-second, including handhelds and Continue. With Remind me where I was switched on, its card keeps its saved picture while you read.
-With menu sounds on, you hear the case, insertion and TV's soft thunk. Other looks skip this animation.
+In Shelf and Cabinet, pressing A starts the emulator while your case opens and slides its cartridge or disc into the console
+with a soft click and glow. **Quick** jumps straight into the game as soon as it's ready, and pressing any button skips the
+animation. **Game start animation: Cozy** (Settings → Look → Game start animation; default in Shelf and Cabinet) takes about
+a second. pocket-core waits for the intro, fades the shelf out, and brings the game up from a bright CRT line in about a
+third of a second (including handhelds and Continue). If Remind me where I was is enabled, its card keeps your last frame
+visible while you read. With menu sounds on, you hear the case, loading click and soft TV hum. Other layouts skip this
+animation.
 
-With **Cozy** and **Playful cases** the big consoles really take their game: the PlayStation's, GameCube's, Dreamcast's
-and Saturn's lid opens, the disc's case opens too, the disc is lifted out and lowered flat, label up, onto the spindle and the lid shuts; the PS2's and Xbox's tray slides out and
-takes the disc in; a SNES, N64 or Mega Drive cartridge is pushed down behind the slot's lip and clicks; a Game Boy or GBA
-cartridge turns its label away and goes in behind the top edge (also on Game Boy Color); a DS card turns its label away before going behind the upper screen, and the Wii pulls its disc in through the slot. It takes about 1.6 seconds, and any button skips it at once.
+Classic computer games load their own media: DOS 3.5-inch floppies slide into a beige PC drive, Amiga disks load into the
+side of an Amiga 500, and C64 5.25-inch disks click into a 1541 drive beside the computer. Disks show their own label or box
+art, or a handwritten label when no art is found. ZX Spectrum tapes drop into the Spectrum +2 deck, while MSX and arcade
+games show their machine powering up.
 
-On the other systems each game still goes in its own way (Settings → Look → Cozy extras → Playful cases, on with Cozy): a
-cartridge is pushed into its slot and seats with a little squash as it clicks; a game card clicks all the way in; a disc
-console's tray slides out, the disc drops in and the tray shuts with the sound's clunk; the Mega-CD opens its lid instead.
-The PSP turns round and its UMD slides into the door at its back.
+With **Cozy** and **Playful cases** enabled, each console loads its game like the real hardware did:
 
-A case you pick springs out of the shelf and wiggles once, the disc beside an open box turns slowly for a few seconds,
-and holding Left or Right on the Shelf tips the spines a little until they swing back.
+- **PlayStation, GameCube, Dreamcast and Saturn:** the case and console lid open, the disc lowers flat onto the spindle, and the lid snaps shut.
+- **PS2 and Xbox:** the disc tray slides out, accepts the disc and glides back in.
+- **SNES, N64 and Mega Drive:** cartridges push down into the slot and click into place.
+- **Game Boy, Game Boy Color and GBA:** cartridges flip label-away and slide behind the top edge.
+- **Nintendo DS and Wii:** DS cards slide behind the top screen, while the Wii pulls discs into its front slot.
 
-For GBA you can choose **Game Boy Advance SP** in Settings → Look → [Cozy extras](settings.md#cozy-extras)
-→ **GBA console**. Its clamshell opens and stays open while the cartridge enters the bottom/front slot,
-contacts first and label facing the underside. Quick keeps that slot and orientation on its shorter timeline.
-The console pictures throughout the menus follow the choice; it starts with the original Game Boy Advance.
+The full sequence takes about 1.6 seconds, and any button press skips straight to the game.
+
+Other systems keep their own playful loading touches too (under Settings → Look → Cozy extras → Playful cases, on by default
+with Cozy): cartridges seat with a subtle squash and click, disc trays clunk shut, the Mega-CD pops its lid, and the PSP
+turns around so its UMD slides into the rear door.
+
+Selected cases spring forward with a slight wiggle, discs beside open boxes spin gently for a few seconds, and holding Left
+or Right on the Shelf tilts the spines slightly before they settle back.
+
+For GBA, you can switch to **Game Boy Advance SP** under Settings → Look → [Cozy extras](settings.md#cozy-extras) →
+**GBA console**. Its clamshell flips open while cartridges slide contacts-first into the front slot (label facing down).
+Quick mode keeps the same orientation on its shorter timeline, and console art across the menus updates to match. The
+original Game Boy Advance is the default.
 
 ### The TV on the cabinet
 
-In the Cabinet look a small old TV stands on the cabinet's top board, at the right, and shows the selected game: its
-screenshot when pocket-ui has downloaded one (Settings → Games → Box art & downloads → Box art), else the latest picture of your
-own play (the one Continue starts from), else its cover; a game with none of these shows its console. The picture
-changes with a short crossfade as you move (at once with Motion off). A handheld game (Game Boy, Game Boy Advance, Game
-Gear, Neo Geo Pocket, Lynx, WonderSwan, DS, PSP …) shows on its handheld instead, the game on its little display, in the
-TV's place. Beside the TV, on its left, stands the console the selected game is played on (a SNES, an N64, a
-PlayStation …), in the colour you chose on its [console page](console-pages.md); it changes as you move to the next shelf, like
-a real living-room shelf. A handheld game adds nothing (its handheld already stands there), nor does a computer or
-arcade game. The TV (or handheld), the console's place and the top board stay where they are from shelf to shelf; only
-the shelves move. On a small screen the TV is smaller; where it would be too small to see it is left out, and where the
-cases out of the shelf need the room, the console is.
-With Settings → Look → [Cozy extras](settings.md#cozy-extras) → **TV plays the game** on (it starts **off**), a game you
-have never played plays on the TV after a two-second rest (its own demo, silent, up to 25 seconds); press A and its
-picture grows to the whole screen and you play on from there (a game still in its plastic wrap, [Sealed new games](settings.md#cozy-extras), starts the usual way instead: the wrap tears off first). It runs the game in a second, hidden player, which
-costs processor time and battery while it plays, so it is your choice; with the switch off nothing extra runs and
-the TV keeps its still picture. New pictures appear when you return.
+In Cabinet, a small retro TV sits on the right side of the top shelf and previews the selected game. It shows a downloaded
+screenshot first (Settings → Games → Box art & downloads → Box art), falling back to your last played frame, then the box
+cover, or the console picture if none exist. Images crossfade smoothly as you browse (or snap immediately with Motion Off).
+Handheld games (Game Boy, GBA, Game Gear, Neo Geo Pocket, Lynx, WonderSwan, DS, PSP and more) appear directly on their own
+handheld display in place of the TV.
+
+To the left of the TV sits the matching home console in the colour you picked on its [console page](console-pages.md),
+swapping automatically as you move between shelves like a real living-room setup. Handheld, computer and arcade shelves leave
+that spot clear. The TV, console and top shelf stay anchored while the game shelves scroll underneath. On smaller screens,
+the TV scales down (or hides if there isn't enough room to see it clearly). When the highlighted game case needs the extra
+space, the console picture hides too.
+
+Turn on Settings → Look → [Cozy extras](settings.md#cozy-extras) → **TV plays the game** (off by default) to run silent
+live attract-mode demos (up to 25 seconds) on the cabinet TV after pausing 2 seconds on an unplayed game. Press A to expand
+the game to full screen and play right from there (shrink-wrapped games still tear open their plastic wrap first; see
+[Sealed new games](settings.md#cozy-extras)). Because this runs a background emulator, it uses extra CPU and battery; leave
+it off to keep crisp still previews.
 
 ### Easy
 
-One big game at a time, simple menus: see [Easy](easy.md).
+One big game at a time with simple menus: see [Easy](easy.md).
 
 ### Shelves by series
 
-Big fan of Zelda, Sonic or Final Fantasy? Set Settings → Look → Layout → **Order** to **By series** and Home gives every
-series you have two or more games of its own shelf, ahead of your consoles, in Shelf, Split and Cabinet:
+Big fan of Zelda, Sonic or Final Fantasy? Set Settings → Look → Layout → **Order** to **By series** to give every series
+with two or more games in your library its own shelf ahead of your consoles (in Shelf, Split and Cabinet):
 
-- **One shelf per series**, sorted by name: every game of the series from every console, in release order. Each game
-  keeps its own console's case, so a Zelda shelf mixes NES cartridges, GameCube discs and DS cards. The covers beside a
-  series name each game by what tells it apart ("Ocarina of Time", "II: Adventure of Link", "2" for Sonic the Hedgehog 2;
-  the first game by its year).
-- **Everything else stays on its console**: games that are not part of a series, and series with only one game on your
-  Pocket (just Crazy Taxi stays a Dreamcast game). A console's shelf holds the games that are on no series shelf; once a
-  second game of a series arrives, the series gets its own shelf.
-- **A series' cover and spine** (Shelf look): the big cover of a series shows up to four of its games' boxes, slightly
-  fanned like cases on a table, its best-known games first; with one box art it shows that game's box, with none the
-  series' name. The spine shows the series' name. Only box art already on your card is used, nothing extra downloads
-  for the cover.
-- Sub-series stand with their big series where fans expect them (Super Mario Land on the Super Mario shelf), while Mario
-  Kart, Mario Party, Yoshi and Wario keep shelves of their own.
-- **A** opens a series' games, **X** its **series card** in place of the console page (in Shelf and Split; in Cabinet
-  the series are shelves, so X on a game opens the game's card, as with consoles there): who made it, since when, how many
-  main games it has and how many of them you own, its key games (the ones on your Pocket are marked), your games of it
-  with year and console, and for 58 of the biggest series a short history. A series without its own history still
-  shows its years, your games and their consoles.
-- **Back to consoles:** in Shelf and Split, press **Y** on any series card (**X** on a series; its hint bar says
-  **By console**) and Home is sorted by console again at once. In Cabinet, Settings → Look → Layout → **Order** switches
-  it either way.
+- **One shelf per series** (sorted alphabetically): groups every game in the series across all consoles in release order.
+  Each game keeps its own console's case, so a Zelda shelf mixes NES cartridges, GameCube discs and DS cards. Short labels
+  tell entries apart ("Ocarina of Time", "II: Adventure of Link", "2" for Sonic the Hedgehog 2, or the release year for the
+  first game).
+- **Single games stay on their console:** standalone titles and series where you only own one game (such as Crazy Taxi)
+  remain on their console's shelf. As soon as you add a second game from that series, it gets its own shelf.
+- **Series covers and spines** (Shelf look): a series cover fans out up to four of its best-known boxes (or shows a single
+  box if you only have one cover, or the series name if you have none). Spines display the series name. This uses artwork
+  already on your card and downloads nothing extra.
+- Sub-series stay grouped where fans expect them (Super Mario Land sits on the Super Mario shelf), while Mario Kart, Mario
+  Party, Yoshi and Wario keep shelves of their own.
+- **Series cards:** press **A** to open a series' games, or **X** to open its **series card** (in Shelf and Split; in Cabinet,
+  series are shelves so X opens the highlighted game's card). The card shows the creator, start year, how many main games
+  exist and how many you own, key entries (with yours marked), your games by year and console, and a short history for 58
+  major series. Series without a custom history still list their years, your games and their consoles.
+- **Back to consoles:** in Shelf and Split, press **Y** on any series card (**X** on a series; the hint bar reads
+  **By console**) to switch Home straight back to console order. A brief note points to Settings → Look → Layout → **Order**
+  whenever you want series order back. In Cabinet, switch **Order** directly in Settings → Look → Layout.
 
-The series come from pocket-ui's offline game data (Wikidata) and from the titles themselves ("Burnout 2" and
-"Burnout 3" are one series), so it works fully offline. Where [ScreenScraper](extras.md) already brought box art, the
-series and numbering it knows help too; nothing extra is downloaded for them. Right after the start, while Curator reads your library, Home shows your consoles for a
-moment, then switches to series. Easy and Kids Mode always stay by console. Hidden systems and games in Shelf space's
-crate stay off the series shelves as well.
+Series grouping uses pocket-ui's built-in offline game database (Wikidata) plus title matching ("Burnout 2" and "Burnout 3"
+group automatically), so it works completely offline. If [ScreenScraper](extras.md) has already downloaded art, its series
+data helps too without making extra requests. Right after startup, while Curator scans your library, Home shows consoles
+briefly before switching to series. Easy and Kids Mode always stay ordered by console. Hidden systems and games stored in
+Shelf space's crate stay off series shelves as well.
 
 ## Console pages
 
-Most systems have a page about the console itself, with its facts and its Credits & links (X on the system): see [Console pages](console-pages.md).
+Most systems have a dedicated console page with hardware facts and credits (press X on any system): see
+[Console pages](console-pages.md).
 
 ## Starting a game
 
-Select a game and press A ("Play"). The rest of the shelf fades out and the game starts. A game you
-played before fades in from the picture of where you left it, the same picture Recent games shows,
-so you see your place while the emulator starts; then the screen frame around it fades in. With Settings → Playing → Remind me where I was switched on (it is off by default), after a break of more than
-two weeks a quiet card on that picture says when you played last and shows your note, for a few seconds or until a button ([Where was I?](continue.md#where-was-i)). When you
-quit, you come back to where you were; on Home the selection goes back to the top, so your last game
-is ready to continue. Settings → Playing → **On start** can open that game right when the Pocket starts
+Highlight a game and press A ("Play"). The shelf fades out and the game launches. If you've played it before, your last frame
+fades in while the emulator loads (the same preview Recent games uses), followed by any screen frame. With Settings → Playing
+→ **Remind me where I was** enabled (off by default), returning after more than two weeks shows a quiet card with the date
+you last played and your personal note for a few seconds, or until you press a button ([Where was I?](continue.md#where-was-i)).
+When you quit, you return to where you left off (on Home, the cursor jumps back to the top so your last game is ready under
+Continue). You can also set Settings → Playing → **On start** to boot straight back into your last game
 ([Settings](settings-playing.md#on-start)).
 
-pocket-ui counts the time from starting a game to quitting it and adds it to that game's play time.
+pocket-ui tracks play time from launch to quit and adds it to each game's total.
 
-If a game on pocket-ui's own host cannot start, a card at the top of the shelf says why for a few
-seconds, and in most cases the game starts again right away with RetroArch. See
+If a game fails to start in pocket-ui's built-in player, a notice at the top of the shelf explains why for a few seconds,
+and in most cases automatically retries with RetroArch. See
 [Systems](systems.md#when-a-game-does-not-start-on-the-own-host).
 
 ### After Quit
 
-With **Game start animation: Cozy** and **Motion: Full**, the way back mirrors putting the game in: the picture switches off,
-the cartridge or disc comes out, and its case closes and returns to the shelf. A home console's picture collapses to
-a line and a dot when **Old-TV switch-off** is enabled; a handheld's display simply goes dark. The case stays a little
-open when Continue is available. This also works in Easy and Kids Mode when Cozy is selected.
+With **Game start animation: Cozy** and **Motion: Full**, quitting mirrors launching: the picture switches off, the cartridge
+or disc slides out, and the case closes back onto the shelf. Home console games shrink to a bright line and dot when
+**Old-TV switch-off** is enabled, while handheld displays fade to dark. If Continue is available, the case stays slightly
+ajar. This also works in Easy and Kids Mode when Cozy is enabled.
 
-The shelf accepts input immediately. Any button or touch ends the effect and acts on the shelf in the same press.
-Quick, Reduced and Off return directly to the shelf. Case sounds follow the Menu sounds and Case sounds switches. With Playful on, the PSP door has its own click as it opens or closes.
+The shelf responds right away, so any button press or tap skips the animation and acts immediately. Quick, Reduced and Off
+return straight to the shelf. Case audio follows your Menu sounds and Case sounds toggles. With Playful cases on, the PSP
+adds a soft click as its UMD door opens or closes.
 
 ## Recent games
 
-**Press SELECT** on the shelf to see your recent games side by side, each as a screen showing where
-you left it: the picture saved when you last quit, or the newest save slot, or the cover art, or a
-card with the name in the system's colour. Below it are the name, the system and when you played it. Two versions
-of one game are told apart by name, as in the system list.
+**Press SELECT** on the shelf to view your recent games side by side. Each card shows where you left off (your last quit
+frame, newest save slot, cover art, or a colour-coded title card) along with the title, console and last-played time. Multiple
+versions of the same game display their region or filename just like in console lists.
 
-- **A** says **Continue** where a moment is waiting (the same games that stand open on the shelf) and goes back to it; for any other game it says **Play** and starts it.
-- **Y** stars it. A game hidden on its card is not shown.
+- **A** reads **Continue** when a saved session is waiting (the same games standing ajar on the shelf) and jumps straight
+  back in; otherwise it reads **Play** and starts the game normally.
+- **Y** stars or unstars the game. Hidden games do not appear here.
 - **B** closes the switcher.
 
-While playing, **hold HOME and press SELECT** (or press SELECT in the pause menu). The game pauses,
-and the switcher opens with the running game first, marked "Now playing". A on it goes back to the
-game; A on another game saves and quits the running one, exactly like Quit in the pause menu, and
-starts the other one where you left it. From a Game Boy, Game Boy Color, Game Boy Advance, NES, Super Nintendo or
-Mega Drive game to one on the [own host](systems.md#on-pocket-uis-own-host), the next game starts as soon as the
-first has saved, so the switch takes about as long as starting a game.
+While playing, **hold HOME and press SELECT** (or press SELECT inside the pause menu) to pause and open the switcher with
+your current game highlighted first as "Now playing". Press A on it to resume, or press A on another game to save and quit
+the current one and jump straight into the next. Switching from Game Boy, GBC, GBA, NES, SNES or Mega Drive to another game
+in pocket-ui's [built-in player](systems.md#on-pocket-uis-own-host) starts as soon as the first saves, taking barely longer
+than a normal launch.
 
-The [Easy](easy.md) look has no switcher: SELECT does nothing there.
+The [Easy](easy.md) layout has no switcher; SELECT does nothing there.
 
 ## Screenshots
 
-**Hold HOME and press A** while you play. The picture is saved as a PNG and "Screenshot saved" shows for a moment;
-with Settings → Screen & sound → [Menu sounds](#menu-sounds) on there is also a quiet camera click. The game does not pause
-and the pause menu does not open.
+**Hold HOME and press A** while playing to save a PNG screenshot. A brief "Screenshot saved" notice appears, along with a
+quiet shutter click when Settings → Screen & sound → [Menu sounds](#menu-sounds) is on. Your game never pauses.
 
-- **Where:** `roms/screenshots/<system>/<game> <date> <time>.png` on the SD card, for example
-  `roms/screenshots/gba/Tetris 2026-10-24 18-05-09.png`. The time in the name has dashes, not colons, because the SD card
-  does not allow colons. Two screenshots in the same second get a number after the time. A character the SD card does not
-  allow in a name (such as a slash) becomes an underscore in the file name. The folder is under `roms`, so the
-  [file share](getting-started.md#5-add-games) shows it next to your games.
-- **On pocket-ui's own host** the screenshot is the game's own picture at the size the game makes it (a Game Boy
-  picture is 160 x 144 pixels), without the screen frame, the overlays and the scaling. It is saved while the game
-  goes on. Options → Shortcuts → **Screenshot** switches it off.
-- **PlayStation 2, GameCube, Wii, 3DS and PortMaster ports:** pocket-ui takes a picture of the whole screen, as the
-  game shows it. Nothing can be drawn over these games, so there is no message: you hear the camera click (Menu sounds on),
-  or the low double sound if it did not work. This shortcut cannot be switched off there.
-- **RetroArch** games take the same shortcut. Switch it off under Options → Shortcuts → Screenshot.
-- **If it does not work,** the message says why: "Screenshot not saved: the SD card is full", "...: the folder can't be
-  written to" or "...: no picture yet" (the game has not shown a picture). A screenshot is either whole or not there;
-  a failed one leaves no file behind. Settings → System → [Storage](storage.md) shows what takes up space,
-  and pocket-ui says so on the shelf once less than 1 GB is left.
-- The [web companion](web-companion.md) shows a game's screenshots on its page.
+- **Location:** `roms/screenshots/<system>/<game> <date> <time>.png` on your SD card, for example
+  `roms/screenshots/gba/Tetris 2026-10-24 18-05-09.png`. Timestamps use hyphens instead of colons for SD card compatibility,
+  multiple captures in the same second get a suffix, and invalid filename characters become underscores. Because the folder
+  lives inside `roms`, [file sharing](getting-started.md#5-add-games) exposes it right beside your games.
+- **Built-in player:** captures the game's raw native image (for example 160 x 144 pixels on Game Boy) without frames,
+  overlays or scaling, while gameplay continues smoothly. You can disable the shortcut under Options → Shortcuts → **Screenshot**.
+- **PlayStation 2, GameCube, Wii, 3DS and PortMaster ports:** captures the full screen as displayed. Because overlays can't
+  draw over these games, you'll hear the shutter click (if Menu sounds is on) or a low double tone on failure. This shortcut
+  cannot be disabled there.
+- **RetroArch:** uses the same shortcut, toggleable under Options → Shortcuts → Screenshot.
+- **Errors:** if a capture fails, a message tells you why ("Screenshot not saved: the SD card is full", "...: the folder can't
+  be written to", or "...: no picture yet"). Screenshots are saved completely or not at all; a failed capture never leaves a
+  broken file behind. Settings → System → [Storage](storage.md) shows what's using space, and pocket-ui warns you on the
+  shelf when less than 1 GB remains.
+- The [web companion](web-companion.md) also displays each game's screenshots on its page.
 
 ### Looking at your screenshots
 
-You do not need a computer to see them. Settings → Screen & sound → **Screenshots** lists every screenshot, newest first, in
-groups by day ("Today", "Yesterday", then the date). Each has a small picture, the game, its console and the time; the
-value of the row in Settings is how many there are. A game's [card](library.md#what-the-card-shows) has a row
-**Screenshots (3)** as soon as the game has one, which opens the same page with only that game's screenshots; B
-comes back to the card.
+You don't need a computer to browse your screenshots. Settings → Games → **Screenshots** lists every capture newest first,
+grouped by day ("Today", "Yesterday", then dates), showing a thumbnail, game title, console and time. The Settings row also
+displays your total count. Any game with captures also gets a **Screenshots (3)** row on its [game card](library.md#what-the-card-shows)
+that filters the gallery to just that title (B returns to the card).
 
 | Button | In the list | Full screen |
 |---|---|---|
-| A | Open the picture full screen | Nothing |
-| B | Back (to Settings, or to the card) | Back to the list |
-| D-pad Up / Down | The one before or the next; L1 / R1 move five | The one before or the next, like Left and Right |
-| D-pad Left / Right | Nothing | The one before or the next, in the list's order (newest first) |
-| X | Delete: "Delete this screenshot?", then **A** deletes it for good and **B** keeps it | The same |
-| Y | **Shelf picture** (below) | The same |
+| A | Open full screen | Nothing |
+| B | Go back (to Settings or the game card) | Back to the list |
+| D-pad Up / Down | Previous or next capture; L1 / R1 jump five | Previous or next capture |
+| D-pad Left / Right | Nothing | Previous or next capture (newest first) |
+| X | Delete: "Delete this screenshot?" (A deletes permanently, B cancels) | Same |
+| Y | Set as **Shelf picture** (below) | Same |
 
-- **On the touch screen** a tap opens a screenshot, a swipe up or down moves along the list. Full screen, swipe left or
-  right, or tap the left or right third of the picture, to browse. The hint pills at the bottom work as the buttons.
-- **Full screen** shows the picture alone on black, the game and the time over it, and "3 of 12". A small picture,
-  such as a Game Boy's, is shown at a whole multiple of its size (so no pixel is wider than the next), a larger one
-  fitted to the screen.
-- **Shelf picture (Y):** the screenshot becomes the game's "In the game" picture, the one the shelf's Split look and
-  the game card show ([Box art & downloads](extras.md#pictures)). It replaces the one from the collection. Y only shows while
-  Game pictures shows screenshots.
-- **Nothing there yet:** the page says "No screenshots yet" and how to take one. While the SD card is still being read
-  it says "Looking for screenshots…".
-- **A file that cannot be read** (a damaged PNG, or one cut short) shows a "?" in the list, and "This screenshot can't
-  be opened" full screen. You can still delete it.
-- **Only files named the way the Pocket names them** (`<game> <date> <time>.png` in a folder of the console, see
-  above) are listed. A picture you copy into the folder under another name stays on the SD card, unlisted.
-- **Nothing slows down.** The folder is read in the background, after the start and after each game; the pictures are
-  made ready one at a time, never while you are moving through a list. A few pictures are kept in memory, the rest are
-  read again when you come back.
+- **Touch screen:** tap to open full screen, swipe up or down to scroll the list. In full screen, swipe left/right or tap
+  the left or right edge to step through images. Bottom hint pills are tappable too.
+- **Full screen:** displays the screenshot on a black background with the title, timestamp and counter ("3 of 12"). Small
+  images (like Game Boy) scale by whole integer multiples so pixels stay crisp and uniform; larger images fit the screen.
+- **Shelf picture (Y):** promotes a screenshot to become that game's "In the game" preview in Split and on its game card
+  ([Box art & downloads](extras.md#pictures)), replacing any downloaded one. Y only appears when Game pictures includes
+  screenshots.
+- **Empty or loading:** shows "No screenshots yet" with a reminder of the shortcut, or "Looking for screenshots…" while the
+  SD card is scanning.
+- **Unreadable files:** damaged or incomplete PNGs show a "?" in the list and "This screenshot can't be opened" full screen.
+  You can still delete them with X.
+- **Naming rule:** only files matching pocket-ui's naming pattern (`<game> <date> <time>.png` inside a console folder) appear
+  here. Other pictures copied into the folder stay untouched on the card.
+- **No slowdown:** pocket-ui scans screenshots in the background after boot and after closing a game, preparing thumbnails
+  one at a time so scrolling stays smooth. A few thumbnails stay cached in memory and the rest reload when you return.
 
 ## Playing on a TV
 
-This section is about pocket-ui OS with a cable. pocket-ui for Android runs on Android TV and Google TV boxes too:
-[On a TV](device-android.md#on-a-tv).
+This section covers connecting pocket-ui OS with a cable. pocket-ui for Android also runs on Android TV and Google TV boxes:
+see [On a TV](device-android.md#on-a-tv).
 
-> **Not tried yet.** This has not been tested on a Mini V2 with a TV. Save your game before you plug in or unplug.
+> **Not tested yet.** TV output has not yet been tested on a Retroid Pocket Mini V2. Save your game before plugging or unplugging a cable.
 
-The Pocket can show its picture on a TV or monitor through its USB-C port: with a USB-C to HDMI adapter, or a dock
-with an HDMI port. The adapter has to support video over USB-C ("DisplayPort Alt Mode"); a plain charging cable or
-hub without it shows nothing.
+You can output video to a TV or monitor through your handheld's USB-C port using a USB-C to HDMI adapter or dock that
+supports DisplayPort Alt Mode (plain charging cables and hubs without video support will show nothing).
 
-- **Plug it in.** The picture moves to the TV and the Pocket's screen goes dark. On Home, "Showing on the TV" appears
-  for a moment. A game keeps running.
-- **The picture** is 1920 x 1080 at 60 Hz, even on a 4K TV (the TV enlarges it). Games are scaled by whole numbers, a
-  Game Boy Advance game six times.
-- **Sound** plays on the TV, for now even when headphones are plugged into the Pocket.
-- **Controls:** the Pocket's buttons, a Bluetooth controller, or a USB controller on a dock. The touch screen does
-  nothing while the picture is on the TV.
-- **Unplug it** and everything is back on the Pocket's screen ("Back on the built-in screen"), a game too.
-- **Battery:** an adapter without its own power runs off the Pocket's battery. A dock with a charger keeps the
-  Pocket charging, more slowly than its own charger.
-- **Sleep** pauses the game, but the TV keeps showing the picture.
+- **Plug it in:** video switches to the TV and your handheld's screen goes dark. Home briefly displays "Showing on the TV",
+  and running games keep playing.
+- **Resolution:** outputs 1920 x 1080 at 60 Hz, even on a 4K TV (your TV upscales it). Games use crisp integer scaling
+  (6x on Game Boy Advance).
+- **Audio:** plays through the TV, even when headphones are plugged into the handheld.
+- **Controls:** use your handheld's buttons, a Bluetooth controller, or a USB controller plugged into a dock. The touch
+  screen is inactive while outputting to a TV.
+- **Unplugging:** returns video straight back to your handheld ("Back on the built-in screen"), including running games.
+- **Battery:** an unpowered adapter draws from your handheld's battery. A powered dock charges the handheld, though more
+  slowly than its wall charger.
+- **Sleep:** pauses your game while leaving the TV signal active.
 
 ## Continuing where you left off
 
-- **pocket-ui's own host** saves the moment you quit, every time, however you quit, except a pause-menu Quit with
-  Settings → Playing → [Continue where I quit](settings-playing.md#continue-where-i-quit) off. With it off, the next start is as if no
-  moment had been kept, and the older moment stays under Load.
-- **RetroArch** does the same, using ROCKNIX's standard setting, even with Continue where I quit off.
-- **PlayStation 2, GameCube, Wii and 3DS** save the moment when you choose Quit in the pause menu (not with
-  Continue where I quit off).
-  At the next start the game first boots for a moment, then jumps to that moment. On GameCube and
-  Wii this happens about three seconds after the game appears, and Dolphin shows a short message of
-  its own; on 3DS about three seconds after the game's title appears.
-- **Other emulators** start fresh. Use the game's own save feature.
+- **pocket-ui's built-in player:** saves your spot automatically every time you quit, unless you turn off Settings → Playing
+  → [Continue where I quit](settings-playing.md#continue-where-i-quit) and exit from the pause menu. With that setting off,
+  the game starts fresh next time while your older save state stays available under Load.
+- **RetroArch:** saves on quit using ROCKNIX's default setting, even if Continue where I quit is off.
+- **PlayStation 2, GameCube, Wii and 3DS:** save your spot when you choose Quit in the pause menu (unless Continue where I
+  quit is off). Next time you launch, the emulator boots briefly and then loads your state (about three seconds after video
+  appears on GameCube, Wii and 3DS; Dolphin briefly shows its own message).
+- **Other emulators:** start fresh each time. Use the game's built-in save feature.
 
-If a game in pocket-ui's own host stops answering Pause or Quit, it closes after a few seconds
-and keeps the previous saved moment. A game that is only busy saving or loading is not closed. If a PSP game
-freezes without responding, including during Continue or shutdown, pocket-ui closes it after 25 seconds; saving a
-PSP state on exit also has a 20-second safety limit. Progress after the last saved moment cannot be recovered,
-while a newer in-game save is still protected when continuing.
+If a game in pocket-ui's built-in player freezes and stops answering Pause or Quit, pocket-ui closes it after a few seconds
+and preserves your previous working save state (games that are merely busy saving or loading are not interrupted). Frozen PSP
+games close automatically after 25 seconds, and saving a PSP state on exit has a 20-second safety timeout. Progress made
+after your last saved state can't be recovered, though newer in-game saves are always protected when resuming.
 
-Messages about a fresh start or a saved moment stay inside the screen as the game opens.
+Notices about fresh starts or restored states stay cleanly inside the screen as the game opens.
 
-Your last five games with a saved moment also stand a little open on the shelf, and A goes straight back: [Continue](continue.md#continue).
+Your last five games with a saved session sit slightly ajar on the shelf so pressing A drops you right back in: see
+[Continue](continue.md#continue).
 
 ## Menu sounds
 
-pocket-ui's menus make quiet clicks: a soft tick as the selection moves, a short rising sound when you
-choose something with A, a falling one when you go back with B, and their own sounds when the pause
-menu, the quick settings or Recent games open. A low double sound means something can't be done,
-for example Load on an empty save slot. Vol+ and Vol- give a short tick. In the Shelf and Cabinet looks, X opens the
-game's case with the sound it makes: a plastic case snaps open, a cartridge's cardboard box opens with a soft flap.
+pocket-ui's menus play subtle clicks: a soft tick as you move, a short rising chime on A, a falling tone on B, and distinct
+cues when opening the pause menu, quick settings or Recent games. A low double tone signals an unavailable action, such as
+loading an empty save slot, and Vol+/Vol- play a short tick. In Shelf and Cabinet, pressing X plays the authentic sound of
+opening that box: a crisp plastic snap for jewel cases, or a soft cardboard flap for cartridge boxes.
 
-The sounds never play while you are playing a game, with one exception: the camera click of a
-[screenshot](#screenshots). In a game only the pause menu (and the game
-switcher opened from it) makes the other sounds, and starting a game or going back into it is silent. There are no
-sounds while the console is asleep or the volume is muted or at 0.
+Menu sounds never play during gameplay except for the [screenshot](#screenshots) shutter click. While a game is open, only
+the pause menu and game switcher make sounds; launching or resuming a game stays silent. Sounds never play when the device
+is asleep, muted or at 0 volume.
 
-Connecting or disconnecting Bluetooth headphones in the menus adjusts the sound output's buffering within two seconds.
-Muted menu audio also stops running in the background.
+Connecting or disconnecting Bluetooth headphones in the menus adjusts audio buffering automatically within two seconds. When
+muted, menu audio stops running in the background.
 
-Settings → Screen & sound → **Menu sounds** controls them:
+Configure them under Settings → Screen & sound → **Menu sounds**:
 
-- **A** switches the sounds on or off. They start on, and quiet.
-- **Left** and **Right** set how loud they are, in ten steps (30% by default). This is separate from
-  the console's volume, which games use; the clicks follow both, so with the volume at 50% and Menu sounds at
-  30% they are quieter still. Turning them up or down also switches them on, and each step plays a tick
-  so you can hear the new level.
+- **A** toggles menu sounds on or off (on and quiet by default).
+- **Left** and **Right** adjust volume in ten steps (30% by default). This works alongside system game volume, so with
+  system volume at 50% and Menu sounds at 30%, clicks stay extra soft. Adjusting the level also turns menu sounds on and
+  plays a sample tick at each step.

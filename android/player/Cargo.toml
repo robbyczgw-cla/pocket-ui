@@ -10,8 +10,8 @@ name = "pocket_core_android"
 crate-type = ["cdylib"]
 
 [dependencies]
-pocket-ui = { path = "../.." }
-jni = "0.21"
+pocket-ui = { path = "../..", features = ["player-sounds"] }
+jni = "0.22"
 glow = "0.14"
 png = "0.17"
 log = "0.4"
@@ -23,6 +23,8 @@ serde_json = "1"
 ra-replay = []
 
 [profile.release]
-lto = "thin"
+opt-level = 3
+lto = "fat"
+codegen-units = 1
 strip = true
 panic = "abort"

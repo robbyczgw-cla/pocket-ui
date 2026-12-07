@@ -28,6 +28,11 @@ impl Favorites {
         self.list.iter().any(|f| f.path == path)
     }
 
+    /// Borrowed ROM paths for O(1) membership checks across a shelf rebuild.
+    pub fn path_set(&self) -> std::collections::HashSet<&Path> {
+        self.list.iter().map(|f| f.path.as_path()).collect()
+    }
+
     /// Stars or unstars the game and saves; returns whether it is a favourite now.
     pub fn toggle(&mut self, system: &str, name: &str, path: &Path) -> bool {
         let now = match self.list.iter().position(|f| f.path == path) {
@@ -104,6 +109,8 @@ mod tests {
         assert_eq!(again.list, f.list);
         assert!(!f.toggle("snes", "Contra III", Path::new("/r/snes/c.smc")), "a second Y unstars");
         assert!(!f.contains(Path::new("/r/snes/c.smc")) && f.contains(Path::new("/r/gbc/u.gbc")));
+        let set = f.path_set();
+        assert!(!set.contains(Path::new("/r/snes/c.smc")) && set.contains(Path::new("/r/gbc/u.gbc")) && set.contains(Path::new("/r/nes/a.nes")));
         assert_eq!(Favorites::load(&dir).list.len(), 2);
     }
 

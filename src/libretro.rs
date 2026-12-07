@@ -848,7 +848,7 @@ pub struct Core {
     rtc_path: PathBuf,
     rtc_written: Vec<u8>,
     rtc_file: Vec<u8>,
-    /// The clock's file is there and couldn't be read: like `sram_unreadable`, nothing is written over it (review 03.12.).
+    /// The clock's file is there and couldn't be read: like `sram_unreadable`, nothing is written over it.
     rtc_unreadable: bool,
     /// Writes the 10 s flushes off the game thread, and keeps what became of every write (`save_trouble`).
     saver: crate::save_writer::SaveWriter,
@@ -1073,7 +1073,7 @@ impl Core {
             } else if info.need_fullpath || no_game {
                 (rom.to_path_buf(), Vec::new())
             } else {
-                // Bounded before reading (security review M5): a file far larger than any cartridge is not read whole.
+                // Bounded before reading: a file far larger than any cartridge is not read whole.
                 (rom.to_path_buf(), crate::archive::read_bounded(rom, crate::archive::MAX_IN_MEMORY)?)
             };
             if !game_data.is_empty() {
@@ -1213,7 +1213,7 @@ impl Core {
             }
             // The save is there and the card wouldn't hand it over (an input/output error: a failing card reads a worn sector
             // wrong and still writes a new one fine). The game runs without it, and nothing is written over it, or the next
-            // flush would replace the player's save with the game's empty one (save-safety review 2026-11-06).
+            // flush would replace the player's save with the game's empty one.
             Err(e) => {
                 eprintln!("battery save {}: {e}; not read, and nothing is written over it", self.sram_path.display());
                 self.sram_unreadable = true;
@@ -1352,7 +1352,7 @@ impl Core {
         let spool_root = job.history_root.clone();
         self.history_worker
             .get_or_insert_with(|| {
-                // On the card beside the older saves, not in /tmp: a power cut before pocket-ui's drain keeps them (review 03.12.).
+                // On the card beside the older saves, not in /tmp: a power cut before pocket-ui's drain keeps them.
                 #[cfg(all(target_os = "linux", not(test)))]
                 let spool = Some(crate::save_history::spool_dir(&spool_root));
                 #[cfg(not(all(target_os = "linux", not(test))))]
@@ -1447,6 +1447,38 @@ impl Core {
     /// Why the game's saves don't reach the card, if the newest write of one failed (the flushes so far, without
     /// waiting for one under way) or the battery save on the card couldn't be read at the start (nothing is written over
     /// it then): pocket-core's line over the game and pocket-ui's note (`save_trouble`).
+    /// After `write_sram`: the battery save and the clock as they were last written (or found at the start), read back
+    /// from the card (`fsutil::verify_on_card`), for the exit save's receipt (`exit_receipt`). A file that was never there
+    /// and has nothing to hold is fine; an unreadable save is no proof (`save_trouble` says so already). Its folder is
+    /// synced too, and an error there (EIO) is no proof either. One the card gave back cut short or lost is written again
+    /// at the next flush or quit, even when the game doesn't change it (they skip a memory equal to what was last
+    /// written); one of its full size with other bytes is left alone, as it may be a save put there meanwhile (the file
+    /// share), never written over by an older memory.
+    /// Err's flag: the file is of its full size with other bytes (put there meanwhile, not a write of ours that failed).
+    pub fn battery_on_card(&mut self) -> Result<(), (std::io::Error, bool)> {
+        let check = |path: &Path, file: &[u8]| {
+            crate::fsutil::verify_on_card(path, file).and_then(|()| path.parent().map_or(Ok(()), crate::fsutil::sync_dir_checked))
+        };
+        // Ours, cut short: gone, or the start of what was written and no more. Anything else (another size or other bytes)
+        // may be a save the file share put there, which an older memory must not write over.
+        let cut_short = |path: &Path, file: &[u8]| match std::fs::read(path) {
+            Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+            Ok(on_card) => on_card.len() < file.len() && file.starts_with(&on_card),
+        };
+        let sram = (!self.sram_unreadable && !self.sram_file.is_empty()).then(|| check(&self.sram_path, &self.sram_file));
+        let rtc = (!self.rtc_unreadable && !self.rtc_file.is_empty()).then(|| check(&self.rtc_path, &self.rtc_file));
+        let sram_short = matches!(sram, Some(Err(_))) && cut_short(&self.sram_path, &self.sram_file);
+        let rtc_short = matches!(rtc, Some(Err(_))) && cut_short(&self.rtc_path, &self.rtc_file);
+        if sram_short {
+            self.sram_written.clear();
+        }
+        if rtc_short {
+            self.rtc_written.clear();
+        }
+        let replaced = (matches!(sram, Some(Err(_))) && !sram_short) || (matches!(rtc, Some(Err(_))) && !rtc_short);
+        sram.unwrap_or(Ok(())).and(rtc.unwrap_or(Ok(()))).map_err(|e| (e, replaced))
+    }
+
     pub fn save_trouble(&self) -> Option<crate::save_trouble::Trouble> {
         self.saver.trouble().or((self.sram_unreadable || self.rtc_unreadable).then_some(crate::save_trouble::Trouble::Unreadable))
     }
@@ -1620,7 +1652,7 @@ impl Core {
     /// A state that can't be read (a compressed one whose length or checksum fails: a card that confirmed a write it
     /// never finished) never reaches the core; the next one in Continue's order is read instead, usually the one the
     /// session that wrote it had started from. Without that, the next quit would retire the intact moment with the
-    /// damaged one (save-safety review 2026-11-06).
+    /// damaged one.
     pub fn resume(&mut self, auto: &Path) -> Resume {
         let mut groups = vec![auto.to_path_buf()];
         if let Some(old) = crate::state_file::legacy_path(auto) { groups.push(old); }
@@ -2868,7 +2900,7 @@ with zipfile.ZipFile(sys.argv[1], 'w', zipfile.ZIP_DEFLATED) as z:
 
     #[test]
     fn a_longer_battery_save_differs_only_in_what_the_core_sees() {
-        // Review B1: rest asked for SaveIsNewer when a save differed only past the core's length, because the next write
+        // Rest asked for SaveIsNewer when a save differed only past the core's length, because the next write
         // cut that part off. Writes keep it now (`on_disk`), and the core never sees it: the state resumes, and the
         // data past the core's length is still on the card after the exit.
         let _l = globals();
@@ -3046,7 +3078,7 @@ with zipfile.ZipFile(sys.argv[1], 'w', zipfile.ZIP_DEFLATED) as z:
 
     /// The cartridge clock's file is there and the card won't hand it over at the start (EIO): the game runs, nothing is
     /// written over the clock on the card, and the player is told, as for the battery save. Before, the read error left the
-    /// comparison empty and the next flush replaced the player's clock with the core's fresh one (review 03.12., review #6);
+    /// comparison empty and the next flush replaced the player's clock with the core's fresh one;
     /// the unreadable-save test only covered the battery save.
     #[test]
     fn an_unreadable_cartridge_clock_is_never_written_over() {
@@ -3515,7 +3547,7 @@ with zipfile.ZipFile(sys.argv[1], 'w', zipfile.ZIP_DEFLATED) as z:
         }
     }
 
-    // Save-safety review 2026-11-06: each of these failed before its fix (see the review).
+    // Each of these failed before its fix (see the review).
 
     #[test]
     fn a_damaged_newer_moment_gives_way_to_the_intact_one_before_it() {

@@ -14,7 +14,7 @@ use pocket_ui::touch::Area;
 use super::{App, SettingsPage, CANCEL, CONFIRM, NU_BTN_PAD, NU_PAD, NU_SMALL};
 
 /// The page's title, and the name of its row in Settings > Controls on the Brick (`app_settings_groups::row_name`): row and page
-/// carry the same words (Alex, 06.11.: the row said "LEDs" and opened "Lights & buttons").
+/// carry the same words (the row said "LEDs" and opened "Lights & buttons").
 pub(crate) const TITLE: &str = "Lights & buttons";
 
 /// The short value of that row: "Lights off" while they are dark (the first start), else what the lights do (Battery, or the colour).
@@ -51,7 +51,7 @@ impl Row {
             Row::Mode => "Lights",
             Row::Colour => "Colour",
             Row::Brightness => "Brightness",
-            Row::Each => "Each light",
+            Row::Each => "Custom LEDs",
             Row::F1 => "F1 button",
             Row::F2 => "F2 button",
             Row::Slider => "Mute slider",
@@ -66,8 +66,9 @@ impl Row {
     }
 }
 
-/// Colour, brightness and the lights one by one only mean something for the colour mode. One level down, a light's hue and saturation
-/// show only with its own colour, its speed only with an effect that moves, and its colour rows not while it shows the battery.
+/// Colour and brightness only mean something for Colour and Custom; per-LED Custom LEDs shows only in Custom mode on
+/// boards with individual lights (`Board::each_light`). One level down, a light's hue and saturation show only with its
+/// own colour, its speed only with an effect that moves, and its colour rows not while it shows the battery.
 pub(crate) fn rows(mode: Mode, detail: bool, light: &pocket_ui::brick_hw::LightPref) -> Vec<Row> {
     if pocket_ui::brick_profile::board().is_some_and(|b| b.fkeys() && !b.leds()) { return vec![Row::F1, Row::F2]; }
     if detail {
@@ -85,12 +86,12 @@ pub(crate) fn rows(mode: Mode, detail: bool, light: &pocket_ui::brick_hw::LightP
         r.push(Row::LBrightness);
         return r;
     }
-    // The Brick Pro: the lights all in one colour (no Each light) and no mute slider (`brick_profile::Board`).
+    // The Brick Pro: the lights all in one colour (no Custom LEDs) and no mute slider (`brick_profile::Board`).
     let board = pocket_ui::brick_profile::board();
     let mut r = vec![Row::Mode];
-    if mode == Mode::Colour {
+    if matches!(mode, Mode::Colour | Mode::Custom) {
         r.extend([Row::Colour, Row::Brightness]);
-        if board.is_none_or(|b| b.each_light()) {
+        if mode == Mode::Custom && board.is_none_or(|b| b.each_light()) {
             r.push(Row::Each);
         }
     }
@@ -103,7 +104,7 @@ pub(crate) fn rows(mode: Mode, detail: bool, light: &pocket_ui::brick_hw::LightP
 
 impl App {
     pub(crate) fn brick_lights_input(&mut self, sel: usize, b: Button) -> Option<SettingsPage> {
-        let detail = self.brick.detail && self.leds.mode == Mode::Colour;
+        let detail = self.brick.detail && self.leds.mode == Mode::Custom;
         let rows = rows(self.leds.mode, detail, &self.brick.lights.zones[self.brick.light]);
         let sel = sel.min(rows.len() - 1);
         let step = match b {
@@ -122,7 +123,10 @@ impl App {
         let (before, lights_before) = (self.leds, self.brick.lights);
         let n = self.brick.light;
         match rows[sel] {
-            Row::Mode => self.leds.step_mode(step),
+            Row::Mode => {
+                let has_custom = pocket_ui::brick_profile::board().is_none_or(|b| b.each_light());
+                self.leds.step_brick_mode(step, has_custom);
+            }
             Row::Colour => self.leds.step_hue(step),
             Row::Brightness if b == CONFIRM && self.leds.level == LEVELS.len() - 1 => self.leds.level = 0,
             Row::Brightness => self.leds.step_level(step),
@@ -164,10 +168,11 @@ impl App {
                 Mode::Off => "Off".into(),
                 Mode::Colour => "Colour".into(),
                 Mode::Battery => "Battery & charging".into(),
+                Mode::Custom => "Custom".into(),
             },
             Row::Colour => cfg.hue.label().into(),
             Row::Brightness => cfg.brightness_label(),
-            Row::Each => if self.brick.lights == Default::default() { "Like the rest".into() } else { "Customised".into() },
+            Row::Each => if self.brick.lights == Default::default() { "Like the rest >".into() } else { "Customised >".into() },
             Row::F1 => self.brick.keys.f1.label().into(),
             Row::F2 => self.brick.keys.f2.label().into(),
             Row::Slider => self.brick.slider.label().into(),
@@ -203,8 +208,8 @@ impl App {
     pub(crate) fn paint_brick_lights(&mut self, c: &mut Canvas, sel: usize) {
         c.clear(pal().void);
         let (pad, row, font) = (NU_PAD, pocket_ui::type_scale::row(66, 36), 36u32);
-        let detail = self.brick.detail && self.leds.mode == Mode::Colour;
-        self.sheet_header(c, if detail { "Each light" } else { TITLE });
+        let detail = self.brick.detail && self.leds.mode == Mode::Custom;
+        self.sheet_header(c, if detail { "Custom LEDs" } else { TITLE });
         let (top, right) = (pocket_ui::kit::header_bottom(c.h) + 12, c.w - pad);
         let rows = rows(self.leds.mode, detail, &self.brick.lights.zones[self.brick.light]);
         let sel = sel.min(rows.len() - 1);
@@ -248,7 +253,27 @@ impl App {
     }
 }
 
-/// The row "Each light" has on the page it was opened from (colour mode: Lights, Colour, Brightness, Each light).
+/// The row "Custom LEDs" has on the page it was opened from (Custom mode: Lights, Colour, Brightness, Custom LEDs).
 fn rows_of_top_each() -> usize {
     3
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn colour_mode_hides_per_led_rows_and_custom_reveals_them() {
+        let light = pocket_ui::brick_hw::LightPref::default();
+        let off = rows(Mode::Off, false, &light);
+        assert_eq!(off, [Row::Mode, Row::F1, Row::F2, Row::Slider]);
+        let colour = rows(Mode::Colour, false, &light);
+        assert_eq!(colour, [Row::Mode, Row::Colour, Row::Brightness, Row::F1, Row::F2, Row::Slider]);
+        assert!(!colour.contains(&Row::Each), "Colour stays cozy without per-LED Custom LEDs");
+        let custom = rows(Mode::Custom, false, &light);
+        assert_eq!(custom, [Row::Mode, Row::Colour, Row::Brightness, Row::Each, Row::F1, Row::F2, Row::Slider]);
+        assert_eq!(custom[rows_of_top_each()], Row::Each);
+        let detail = rows(Mode::Custom, true, &light);
+        assert!(detail.contains(&Row::Light) && detail.contains(&Row::LGlow) && detail.contains(&Row::LBrightness));
+    }
 }

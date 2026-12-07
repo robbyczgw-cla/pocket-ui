@@ -90,10 +90,10 @@ pocket-ui closes and EmulationStation comes back. Your games, saves and settings
 The starter pack isn't available on dArkOS (pocket-ui only reads dArkOS's folders). Copy games into EASYROMS instead.	dArkOS의 pocket-ui에서는 스타터 팩을 쓸 수 없어요. dArkOS 게임 폴더는 읽기만 가능해요. 대신 dArkOS 폴더(EASYROMS 파티션)에 게임을 복사하세요.
 Set up Wi-Fi in dArkOS. pocket-ui uses the connection dArkOS makes.	dArkOS에서 Wi-Fi를 설정하세요. pocket-ui는 dArkOS의 연결을 그대로 써요.
 Set up in dArkOS. Shows whether it is connected.	dArkOS에서 설정해요. 연결 상태를 표시해요.
-The clock looks wrong. Play history and the dates on saves will be off until it is set. Set it in dArkOS.	시계가 맞지 않는 것 같아요. 맞추기 전까지 플레이 기록과 세이브 날짜가 어긋나요. dArkOS에서 설정하세요.
 The clock looks wrong, so the update server can't be checked. Set it in dArkOS, or wait for network time over Wi-Fi.	시계가 맞지 않아 업데이트 서버를 확인할 수 없어요. dArkOS에서 맞추거나 Wi-Fi 네트워크 시간을 기다리세요.
 It listens on your Wi-Fi. Set up Wi-Fi in dArkOS; Settings › Connections › Wi-Fi shows the connection.	Wi-Fi로 연결을 기다려요. dArkOS에서 Wi-Fi를 설정하면 설정 › 연결 › Wi-Fi에 표시돼요.
 Turn on to browse your library in any browser on your Wi-Fi. The URL appears here.	켜면 같은 Wi-Fi의 브라우저에서 라이브러리를 열 수 있어요. 접속 주소가 여기에 표시돼요.
 Pair one in dArkOS, or plug one into the USB-C port. This handheld's own buttons show up here too.	dArkOS에서 페어링하거나 USB-C 포트에 연결하세요. 이 기기의 버튼도 여기에 표시돼요.
 Copy games into dArkOS's EASYROMS folders (one per system), then restart pocket-ui.	dArkOS 폴더(EASYROMS 파티션, 기기별 폴더)에 게임을 복사한 뒤 pocket-ui를 다시 시작하세요.
 Sleep failed. Still on.	절전 모드로 전환하지 못했습니다. 전원이 켜져 있습니다.
+The clock looks wrong, so play history and save dates will be off. Set it in dArkOS.	시계가 틀린 것 같아서 플레이 기록과 세이브 날짜가 맞지 않아요. dArkOS에서 맞추세요.

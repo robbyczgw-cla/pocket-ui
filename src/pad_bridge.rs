@@ -195,6 +195,8 @@ pub fn run(program: &std::ffi::OsStr, args: &[std::ffi::OsString], data: &Path) 
             eprintln!("controller bridge: {e}; the game starts with its own controller setup");
             let mut cmd = Command::new(program);
             cmd.args(args);
+            crate::armsx2_launch::bind_before_exec(&mut cmd);
+            crate::dolphin_launch::bind_before_exec(&mut cmd);
             crate::control::die_with_parent(&mut cmd);
             Ok(cmd.status()?.code().unwrap_or(1))
         }
@@ -258,6 +260,10 @@ fn run_bridged(program: &std::ffi::OsStr, args: &[std::ffi::OsString], data: &Pa
         }
     });
     let mut cmd = Command::new(program);
+    // PS2: runemu.sh sees pocket-ui's copy of ROCKNIX's start script (`armsx2_launch`); a GameCube/Wii Continue its
+    // copy of Dolphin's (`dolphin_launch`).
+    crate::armsx2_launch::bind_before_exec(&mut cmd);
+    crate::dolphin_launch::bind_before_exec(&mut cmd);
     cmd.args(args)
         .env("SDL_JOYSTICK_HIDAPI", "0")
         .env("SDL_GAMECONTROLLERCONFIG", sdl_mappings(base))

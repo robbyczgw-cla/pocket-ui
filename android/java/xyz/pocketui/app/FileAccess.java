@@ -14,7 +14,7 @@ final class FileAccess {
      * `sdk`: the device's Android; `target`: the app's target SDK; `readGranted`: its storage permission; `allFiles`: its
      * All files access op (AppOpsManager mode, -1 before Android 11); `allFilesGranted`: its MANAGE_EXTERNAL_STORAGE
      * permission, which counts when the op is MODE_DEFAULT (as Environment.isExternalStorageManager reads it). Up to Android
-     * 10 (which still honours requestLegacyExternalStorage for any target, review 29.11.) and for apps that target 29 or older
+     * 10 (which still honours requestLegacyExternalStorage for any target) and for apps that target 29 or older
      * (29 may have asked for legacy storage, no public API tells) the storage permission reads paths; else only All files
      * access does. Leans to yes: a wrong no blocks a RetroArch that works.
      */
@@ -69,5 +69,15 @@ final class FileAccess {
      */
     static boolean wantsPath(String pkg, String path) {
         return isNetherSX2(pkg) || (DUCKSTATION.equals(pkg) && namesOtherFiles(path));
+    }
+
+    /**
+     * The app's name as Runs on shows it. NetherSX2 is a patched AetherSX2 and keeps its package and its label "AetherSX2", so
+     * players who installed NetherSX2 thought pocket-ui had found the old app instead (Android walk 03.12.2026). Plain Java
+     * for the JVM test.
+     */
+    static String shownName(String pkg, String label) {
+        if (FileAccess.isNetherSX2(pkg) && (label == null || label.isEmpty() || label.equals(pkg) || label.equals("AetherSX2"))) return "NetherSX2 / AetherSX2";
+        return label;
     }
 }

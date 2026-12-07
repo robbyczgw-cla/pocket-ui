@@ -188,6 +188,7 @@ Could not save: is this device full?	Không lưu được: thiết bị này có
 Curator	Curator
 Lens	Lens
 Echoes	Echoes
+More like this:	Game tương tự:
 Pixel Path	Pixel Path
 Deleted “{s}”	Đã xóa “{s}”
 Label deleted	Đã xóa nhãn
@@ -242,7 +243,7 @@ Games not on this device in Echoes	Game không có trên máy trong Echoes
 Echoes also names a few games you don't have, from the offline game list. Names only.	Echoes cũng nêu tên vài game bạn chưa có từ danh sách game ngoại tuyến. Chỉ hiện tên.
 Everything Curator knows comes with pocket-ui and stays on the Pocket: it works without a network.	Mọi thông tin Curator biết đều đi kèm pocket-ui và nằm ngay trên Pocket: hoạt động không cần mạng.
 Pixel Path in the pause menu	Pixel Path trong menu tạm dừng
-How a game's picture and sound reach you, stage by stage, graded in colour, in the pause menu of every game. The line beside the picture is under Settings › Playing › Over the game.	Cách hình ảnh và âm thanh của game đến với bạn qua từng bước, được chấm điểm theo màu, ngay trong menu tạm dừng của mọi game. Dòng cạnh khung hình nằm ở Cài đặt › Đang chơi › Hiển thị trên game.
+How a game's picture and sound reach you, stage by stage, graded in colour, in the pause menu of every game. The line beside the picture is under Settings › System › Advanced › Over the game.	Cách hình ảnh và âm thanh của game đến với bạn qua từng bước, được chấm điểm theo màu, ngay trong menu tạm dừng của mọi game. Dòng cạnh khung hình nằm ở Cài đặt › Hệ thống › Nâng cao › Hiển thị trên game.
 Switch	Chuyển
 Pixel Path over every game	Pixel Path trên mọi game
 Black	Đen
@@ -854,6 +855,7 @@ Timeline	Dòng thời gian
 Discontinued	Ngừng bán
 Sold	Đã bán
 On this Pocket	Trên Pocket này
+On this device	Trên máy này
 {t} · last: {s}	{t} · gần nhất: {s}
 Your games	Game của bạn
 {s}, last {t}	{s}, gần nhất {t}
@@ -953,6 +955,7 @@ People	Nhân sự
 Made by	Sản xuất
 Chips	Chip
 The same chips, in other consoles on this Pocket	Cùng loại chip trên các hệ máy khác trong Pocket này
+The same chips, in other consoles on this device	Các hệ máy khác trên thiết bị này dùng cùng loại chip
 Best-selling game	Game bán chạy nhất
 Best-selling games	Các game bán chạy nhất
 By the makers, in your library	Từ nhà làm game, trong thư viện của bạn
@@ -1262,8 +1265,8 @@ Cuts 1–2 frames of input lag by predicting ahead.	Giảm 1-2 khung hình độ
 Auto-disables if a game can't keep full speed.	Tự tắt nếu game không giữ được tốc độ tối đa.
 Which emulator plays this console's games.	Trình giả lập chạy game của hệ máy này.
 Which emulator plays each console's games. For one game: X on it, then START.	Trình giả lập chạy game của từng hệ máy. Một game riêng: X trên game, rồi START.
-Pick a console to choose what plays all its games. For one game: X on the game, then START.	Chọn một hệ máy để chọn thứ chạy mọi game của nó. Một game riêng: X trên game, rồi START.
-No games yet, so no emulators to choose. Put games on the card: Settings › Games › Add games.	Chưa có game nên chưa có trình giả lập để chọn. Chép game vào thẻ nhớ: Cài đặt › Trò chơi › Thêm game.
+Pick a console to choose what plays all its games. For one game: X on the game, then START.	Chọn một hệ máy để chọn trình chạy mọi game của nó. Một game riêng: X trên game, rồi START.
+No games yet, so no emulators to choose. Put games on the card: Settings › Games › Add games.	Chưa có game nên chưa có trình giả lập để chọn. Chép game vào thẻ SD: Cài đặt › Trò chơi › Thêm game.
 No emulator on this handheld plays this console yet.	Máy cầm tay này chưa có trình giả lập nào chạy được hệ máy này.
 No games yet, so no emulators to choose. Settings › Games › Add games shows where they go.	Chưa có game nên chưa có trình giả lập để chọn. Cài đặt › Trò chơi › Thêm game chỉ chỗ để game.
 All default	Tất cả mặc định
@@ -1273,7 +1276,7 @@ Leave unchanged	Giữ nguyên
 Your change goes: games start with what was saved before.	Thay đổi của bạn bị bỏ: game chạy với những gì đã lưu trước đó.
 Keep your change? · {s}	Giữ thay đổi? · {s}
 Pause menu in emulator apps	Menu tạm dừng trong app giả lập
-First row: pocket-ui's pause menu over the emulator apps too. Then pick a console to choose what plays all its games.	Dòng đầu: menu tạm dừng của pocket-ui cả trên các app giả lập. Sau đó chọn một hệ máy để chọn thứ chạy mọi game của nó.
+First row: pocket-ui's pause menu over the emulator apps too. Then pick a console to choose what plays all its games.	Dòng đầu: menu tạm dừng của pocket-ui cả trên các app giả lập. Sau đó chọn một hệ máy để chọn trình chạy mọi game của nó.
 On · no Save/Load	Bật · không Lưu/Tải
 {n} chosen	Đã chọn {n}
 No emulator yet	Chưa có trình giả lập
@@ -1302,7 +1305,7 @@ Multi-system games show once in mixed lists and launch your favourite version.	G
 Your own labels for games, such as Couch co-op. Pin one to see it on Home.	Tự gắn nhãn riêng cho game, như Chơi cùng trên máy. Ghim nhãn để thấy ngay trên Home.
 In the pause menu: how a game's picture and sound reach you, stage by stage, graded in colour.	Trong menu tạm dừng: cách hình ảnh và âm thanh đi qua từng bước, đánh giá bằng màu sắc.
 A clean live strip over the game: core, scale, FPS, latency and audio.	Thanh thông số gọn gàng trên game: lõi, tỷ lệ, FPS, độ trễ và âm thanh.
-Settings › Playing › Over the game	Cài đặt › Đang chơi › Hiển thị trên game
+Settings › System › Advanced › Over the game	Cài đặt › Hệ thống › Nâng cao › Hiển thị trên game
 Screen frames on every console	Khung màn hình cho mọi hệ máy
 Adds matching screen frames to home consoles too, not just handhelds.	Thêm khung màn hình phù hợp cho cả máy console tại gia, không chỉ máy cầm tay.
 Continue your last game	Tiếp tục game vừa chơi
@@ -1562,6 +1565,10 @@ When the screen turns off by itself, the Pocket stays awake until you press a bu
 Wait time after screen-off before deep sleep. Saves your game first; Power wakes it.	Thời gian chờ sau khi tắt màn hình trước khi ngủ sâu. Tự lưu game trước; nhấn Nguồn để đánh thức.
 Saves your game and sleeps the Pocket. Press Power to wake.	Lưu game và đưa Pocket vào chế độ ngủ. Nhấn Nguồn để đánh thức.
 Turns off only the screen; game and audio keep running. Press any button to wake.	Chỉ tắt màn hình; game và âm thanh vẫn chạy. Nhấn nút bất kỳ để bật lại.
+Swivel closed	Khi đóng màn hình
+Rotate picture	Xoay hình
+Turns the screen off and pauses your game when closed. Open it to wake.	Đóng màn hình xoay sẽ tắt màn hình và tạm dừng game. Mở ra để chơi tiếp.
+Only rotates the picture when closed; the screen stays on and your game keeps running.	Đóng màn hình xoay chỉ xoay hình; màn hình vẫn sáng và game vẫn chạy.
 Hold ~1 s for the power menu: Sleep, Restart, Power off, Restart pocket-ui.	Giữ khoảng 1 giây để mở menu nguồn: Ngủ, Khởi động lại, Tắt nguồn, Khởi động lại pocket-ui.
 Holding Power also sleeps the Pocket. The power menu stays in Quick settings › Power…	Giữ nút Nguồn cũng đưa Pocket vào chế độ ngủ. Menu nguồn vẫn ở Cài đặt nhanh › Nguồn…
 Saves your game and sleeps. Power button wakes it (~a few % battery/hr).	Lưu game rồi ngủ. Nhấn nút Nguồn để đánh thức (tốn vài % pin/giờ).
@@ -3107,7 +3114,7 @@ No PC paired	Chưa ghép đôi PC
 1 PC	1 PC
 {n} PCs	{n} PC
 Power…	Nguồn…
-Asked again in Settings › Help & tools › Tour. Changed any time in	Xem lại trong Cài đặt › Trợ giúp & công cụ › Giới thiệu. Đổi bất kỳ lúc nào trong
+Asked again in Settings › Help & tools › Tour. Changed any time in	Xem lại trong Cài đặt › Trợ giúp & công cụ › Hướng dẫn làm quen. Đổi bất kỳ lúc nào trong
 More in Settings › System › Time.	Xem thêm trong Cài đặt › Hệ thống › Thời gian.
 Hidden systems stay out of this list (Settings › Games › Systems on the shelf).	Các hệ máy bị ẩn không hiện trong danh sách này (Cài đặt › Trò chơi › Hệ máy trên kệ).
 {s} ended at once with an error. The log has the details (Settings › Help & tools › About shows where it is).	{s} đã dừng ngay lập tức do lỗi. Xem chi tiết trong nhật ký (Cài đặt › Trợ giúp & công cụ › Thông tin cho biết vị trí tệp).
@@ -3146,13 +3153,13 @@ Default for games: {t}. {t2} keeps {t3}	Mặc định cho game: {t}. {t2} vẫn 
 Sleep, Restart, Power off. Note: booted from a PC, so Restart returns to Android.	Ngủ, Khởi động lại, Tắt nguồn. Lưu ý: khởi động từ PC nên Khởi động lại sẽ quay về Android.
 Auto: the system decides how fast the CPU runs.	Tự động: hệ thống tự quyết định tốc độ CPU.
 Max keeps the CPU at full speed for demanding games.	Tối đa giữ CPU ở tốc độ cao nhất cho các game nặng.
-What games use unless you save one here: Quick settings, or Settings › Playing › Performance & fan.	Mức game sẽ dùng nếu bạn không lưu riêng ở đây: Cài đặt nhanh, hoặc Cài đặt › Đang chơi › Hiệu năng & quạt.
+What games use unless you save one here: Quick settings, or Settings › System › Advanced › Performance & fan.	Mức game sẽ dùng nếu bạn không lưu riêng ở đây: Cài đặt nhanh, hoặc Cài đặt › Hệ thống › Nâng cao › Hiệu năng & quạt.
 Auto: scales CPU speed up and down to match each game.	Tự động: tăng giảm tốc độ CPU linh hoạt tùy theo từng game.
 Max: locked to full speed for heavy games. Runs warmer, uses more battery.	Tối đa: luôn chạy hết công suất cho game nặng. Máy ấm hơn và tốn pin hơn.
 Fullscreen fills the display by stretching.	Toàn màn hình lấp đầy màn hình bằng cách kéo giãn.
 
 # --- A port's Performance & fan
-These apply to this port from its next start. What every port starts with is in Settings › Playing › Performance & fan.	Áp dụng cho port này từ lần mở sau. Mức mặc định cho mọi port nằm trong Cài đặt › Đang chơi › Hiệu năng & quạt.
+These apply to this port from its next start. What every port starts with is in Settings › System › Advanced › Performance & fan.	Áp dụng cho port này từ lần mở sau. Mức mặc định cho mọi port nằm trong Cài đặt › Hệ thống › Nâng cao › Hiệu năng & quạt.
 Loading…	Đang tải…
 Still reading the ports' settings…	Đang đọc cài đặt của các port…
 Use Battery for this port	Dùng Tiết kiệm pin cho port này
@@ -3162,7 +3169,7 @@ How fast the processor may run while this port plays. A change applies from the 
 Auto: the system decides; it speeds up and slows down as the port needs it.	Tự động: hệ thống tự quyết định; tăng hoặc giảm tốc độ tùy nhu cầu của port.
 Max: the big cores and the graphics run at full speed all the time. Uses more battery and gets warmer.	Tối đa: các nhân lớn và đồ họa luôn chạy hết công suất. Tốn pin và nóng máy hơn.
 How early the fan starts while this port plays.	Thời điểm quạt bắt đầu chạy khi chơi port này.
-Forget this port's own choice: Settings › Playing › Performance & fan applies again.	Bỏ thiết lập riêng của port này: áp dụng lại Cài đặt › Đang chơi › Hiệu năng & quạt.
+Forget this port's own choice: Settings › System › Advanced › Performance & fan applies again.	Bỏ thiết lập riêng của port này: áp dụng lại Cài đặt › Hệ thống › Nâng cao › Hiệu năng & quạt.
 Measured the last time it ran: one thread at {n}% of a core while the rest of the Pocket used {m} cores.	Đo ở lần chạy gần nhất: một luồng dùng {n}% một nhân, phần còn lại của Pocket dùng {m} nhân.
 
 # --- Battery per game (card and pause menu)
@@ -3536,11 +3543,11 @@ and more	và thêm nữa
 ≈{n} ms, {t} ahead	≈{n} ms, trước {t}
 Bilinear textures (forced, not sprites)	Kết cấu Bilinear (ép buộc, trừ sprite)
 Battery: the processor's top speeds are held at about half. Cooler, quieter, and the battery lasts longer; a demanding port may stutter.	Tiết kiệm pin: tốc độ tối đa của bộ xử lý giới hạn khoảng một nửa. Máy mát, êm và pin lâu hơn; port nặng có thể bị giật.
-Needs Smooth fan (Settings › Playing › Performance & fan). Without it, ports keep the system's own cooling.	Cần bật Quạt êm mượt (Cài đặt › Đang chơi › Hiệu năng & quạt). Nếu tắt, port sẽ giữ cơ chế làm mát mặc định của hệ thống.
+Needs Smooth fan (Settings › System › Advanced › Performance & fan). Without it, ports keep the system's own cooling.	Cần bật Quạt êm mượt (Cài đặt › Hệ thống › Nâng cao › Hiệu năng & quạt). Nếu tắt, port sẽ giữ cơ chế làm mát mặc định của hệ thống.
 There: Games: performance {t}, Games: fan {t2}.	Ở đó: Game: hiệu năng {t}, Game: quạt {t2}.
 Battery: ~half speed for longer battery life (plenty for GB and NES).	Tiết kiệm pin: ~một nửa tốc độ để pin lâu hơn (dư sức cho GB và NES).
 Max: locked to full speed. Runs warmer, uses more battery.	Tối đa: khóa ở tốc độ tối đa. Máy ấm hơn, tốn pin hơn.
-Revisit every feature any time in Settings › Help & tools › Tour.	Xem lại mọi tính năng bất cứ lúc nào trong Cài đặt › Trợ giúp & công cụ › Giới thiệu.
+Revisit every feature any time in Settings › Help & tools › Tour.	Xem lại mọi tính năng bất cứ lúc nào trong Cài đặt › Trợ giúp & công cụ › Hướng dẫn làm quen.
 Most played	Chơi nhiều nhất
 {s} · time not recorded	{s} · chưa ghi thời lượng
 {t}, time not recorded	{t}, chưa ghi thời lượng
@@ -3623,7 +3630,7 @@ A card-matching memory game.	Game lật thẻ rèn trí nhớ.
 You are the bell boy of a stressful office building and the elevator is broken. Keep the peace.	Bạn là nhân viên trực sảnh của một tòa văn phòng đầy áp lực mà thang máy lại hỏng. Hãy giữ mọi thứ yên ổn.
 Connect the pipe from the starting point to the end point.	Nối đường ống từ điểm đầu đến điểm cuối.
 A chain-reaction game: take the others' atoms by blowing up yours. Up to four players, computer opponents included.	Game phản ứng dây chuyền: chiếm nguyên tử của đối thủ bằng cách kích nổ nguyên tử của bạn. Tối đa bốn người chơi, có cả máy.
-Fly over a 3D landscape and destroy every enemy pod before they bring you down.	Bay qua địa hình 3D và tiêu diệt mọi tàu địch trước khi chúng bắn hạ bạn.
+Fly over a 3D landscape and destroy every enemy pod before they bring you down. No sound in this game.	Bay qua địa hình 3D và tiêu diệt mọi tàu địch trước khi chúng bắn hạ bạn. Game này không có âm thanh.
 Nothing to get here	Không có gì để tải ở đây
 No matching systems on this Pocket for the starter pack.	Pocket này không có hệ máy nào phù hợp với gói khởi đầu.
 A thin dark gap between the game's pixels, a fixed share of each pixel, so it grows with the scale: it looks like a handheld's screen. It adds to the picture rather than taking away.	Một khe tối mảnh giữa các điểm ảnh của game, chiếm tỉ lệ cố định trong mỗi điểm ảnh nên lớn dần theo độ phóng đại: trông như màn hình máy cầm tay. Hiệu ứng này thêm chất cho hình ảnh chứ không làm mất chi tiết.
@@ -3633,16 +3640,18 @@ A soft halo around the bright parts of the picture; the rest stays as clear as w
 Rounds one-pixel stair-steps on slanted edges; flat pixels and straight edges stay as sharp as they were. It changes the pixel art a little rather than only showing it bigger.	Làm tròn các bậc răng cưa một điểm ảnh ở cạnh chéo; điểm ảnh phẳng và cạnh thẳng vẫn sắc nét như cũ. Hiệu ứng này thay đổi nhẹ đồ họa pixel chứ không chỉ phóng to.
 LCD grid, GBA colours	Lưới LCD, màu GBA
 The colours are the Game Boy Advance screen's: darker and softer, as the games were made for.	Màu sắc đúng theo màn hình Game Boy Advance: trầm và dịu hơn, như cách game được thiết kế.
-{s} didn't start. The file may be damaged, or the system needs a BIOS file (Settings › Games › Add games).	{s} không khởi chạy được. Tệp có thể bị hỏng hoặc hệ máy cần tệp BIOS (Cài đặt › Trò chơi › Thêm game).
+{s} didn't start. The file may be damaged, or the system needs a BIOS file.	{s} không khởi chạy được. Tệp có thể bị hỏng hoặc hệ máy cần tệp BIOS.
 {s} didn't start. It may need files or libraries that aren't installed: reinstall it in Ports, or check log.txt in its folder.	{s} không khởi chạy được. Có thể thiếu tệp hoặc thư viện chưa cài: hãy cài lại trong Ports hoặc kiểm tra log.txt trong thư mục của game.
 {s} didn't start. {s2} needs a BIOS file in roms/bios: {s3} or {s4}. BIOS files come from your own console.	{s} không khởi chạy được. {s2} cần tệp BIOS trong roms/bios: {s3} hoặc {s4}. Tệp BIOS được trích xuất từ chính máy game của bạn.
 {s} didn't start. {s2} needs a BIOS file in roms/bios: {s3}. BIOS files come from your own console.	{s} không khởi chạy được. {s2} cần tệp BIOS trong roms/bios: {s3}. Tệp BIOS được trích xuất từ chính máy game của bạn.
 Couldn't save: the SD card is full. Free some space.	Không thể lưu: thẻ SD đã đầy. Hãy giải phóng bớt dung lượng.
-Couldn't save changes: SD card is full. Free some space or they'll be lost on restart.	Không thể lưu thay đổi: thẻ SD đã đầy. Hãy giải phóng dung lượng, nếu không chúng sẽ mất khi khởi động lại.
-Couldn't save changes: SD card can't be written to. They won't survive a restart.	Không thể lưu thay đổi: không ghi được vào thẻ SD. Thay đổi sẽ mất khi khởi động lại.
 Couldn't save to the SD card. Trying again.	Không thể lưu vào thẻ SD. Đang thử lại.
 SD card is full. Quitting now loses progress since your last good save (that save stays safe). Free some space first if you can.	Thẻ SD đã đầy. Thoát ngay sẽ mất tiến trình từ lần lưu thành công gần nhất (bản lưu đó vẫn an toàn). Hãy giải phóng dung lượng trước nếu có thể.
+SD card is full. Switching off now loses progress since your last good save (that save stays safe). Free some space first if you can.	Thẻ SD đã đầy. Tắt máy ngay sẽ mất tiến trình từ lần lưu thành công gần nhất (bản lưu đó vẫn an toàn). Hãy giải phóng dung lượng trước nếu có thể.
+SD card is full. Restarting now loses progress since your last good save (that save stays safe). Free some space first if you can.	Thẻ SD đã đầy. Khởi động lại ngay sẽ mất tiến trình từ lần lưu thành công gần nhất (bản lưu đó vẫn an toàn). Hãy giải phóng dung lượng trước nếu có thể.
 SD card can't be written to. Quitting now loses progress since your last good save (that save stays safe).	Không thể ghi vào thẻ SD. Thoát ngay sẽ mất tiến trình từ lần lưu thành công gần nhất (bản lưu đó vẫn an toàn).
+SD card can't be written to. Switching off now loses progress since your last good save (that save stays safe).	Không thể ghi vào thẻ SD. Tắt máy ngay sẽ mất tiến trình từ lần lưu thành công gần nhất (bản lưu đó vẫn an toàn).
+SD card can't be written to. Restarting now loses progress since your last good save (that save stays safe).	Không thể ghi vào thẻ SD. Khởi động lại ngay sẽ mất tiến trình từ lần lưu thành công gần nhất (bản lưu đó vẫn an toàn).
 Couldn't save latest progress: SD card is full. Your previous save is safe.	Không thể lưu tiến trình mới nhất: thẻ SD đã đầy. Bản lưu trước đó của bạn vẫn an toàn.
 Couldn't save latest progress: SD card can't be written to. Your previous save is safe.	Không thể lưu tiến trình mới nhất: không thể ghi vào thẻ SD. Bản lưu trước đó của bạn vẫn an toàn.
 Couldn't read this game's save. It stays as it was.	Không đọc được dữ liệu lưu của game này. Dữ liệu vẫn giữ nguyên như cũ.
@@ -3651,7 +3660,25 @@ Couldn't read your save from the SD card, so nothing overwrote it. It stays inta
 Couldn't save. Quit anyway?	Không thể lưu. Vẫn thoát?
 Keep playing	Chơi tiếp
 Quit anyway	Vẫn thoát
-Return to the game. It keeps retrying; this banner clears once a save succeeds.	Quay lại game. Máy vẫn tiếp tục thử lưu lại; thông báo này sẽ tắt ngay khi lưu thành công.
+Couldn't save. Switch off?	Không lưu được. Tắt máy?
+Couldn't save. Restart?	Không lưu được. Khởi động lại?
+Game didn't quit. Switch off?	Game chưa thoát. Tắt máy?
+Game didn't quit. Restart?	Game chưa thoát. Khởi động lại?
+Switch off anyway	Vẫn tắt máy
+Restart anyway	Vẫn khởi động lại
+Back to the game. Nothing is lost: save in the game, then try again.	Quay lại game. Không mất gì cả: hãy lưu trong game rồi thử lại.
+The save couldn't be confirmed on the SD card. Switching off now can lose progress since your last good save (that save stays safe).	Không xác nhận được bản lưu trên thẻ SD. Tắt máy bây giờ có thể mất tiến trình kể từ bản lưu tốt gần nhất (bản lưu đó vẫn an toàn).
+The save couldn't be confirmed on the SD card. Restarting now can lose progress since your last good save (that save stays safe).	Không xác nhận được bản lưu trên thẻ SD. Khởi động lại bây giờ có thể mất tiến trình kể từ bản lưu tốt gần nhất (bản lưu đó vẫn an toàn).
+The game doesn't answer. Switching off now ends it and can lose progress since your last good save.	Game không phản hồi. Tắt máy bây giờ sẽ đóng game và có thể mất tiến trình kể từ bản lưu tốt gần nhất.
+The game doesn't answer. Restarting now ends it and can lose progress since your last good save.	Game không phản hồi. Khởi động lại bây giờ sẽ đóng game và có thể mất tiến trình kể từ bản lưu tốt gần nhất.
+The game looked frozen, so this moment wasn't saved. Switching off now keeps your last good save.	Game có vẻ bị treo nên khoảnh khắc này chưa được lưu. Tắt máy bây giờ vẫn giữ bản lưu tốt gần nhất.
+The game looked frozen, so this moment wasn't saved. Restarting now keeps your last good save.	Game có vẻ bị treo nên khoảnh khắc này chưa được lưu. Khởi động lại bây giờ vẫn giữ bản lưu tốt gần nhất.
+Stayed on: the game closed without a confirmed save. Switch off again to go on.	Vẫn bật: game đã đóng mà chưa có bản lưu được xác nhận. Tắt máy lần nữa để tiếp tục.
+Didn't restart: the game closed without a confirmed save. Restart again to go on.	Chưa khởi động lại: game đã đóng mà chưa có bản lưu được xác nhận. Khởi động lại lần nữa để tiếp tục.
+The game closed before its save was confirmed. Your last good save is safe.	Game đã đóng trước khi bản lưu được xác nhận. Bản lưu tốt gần nhất của bạn vẫn an toàn.
+The SD card isn't answering. Nothing was changed.	Thẻ SD không phản hồi. Không có gì thay đổi.
+Return to the game. It keeps retrying; the warning clears once a save succeeds.	Quay lại game. Máy vẫn tiếp tục thử lưu lại; cảnh báo sẽ tắt ngay khi lưu thành công.
+Return to the game. Nothing is written over your save on the SD card this session.	Quay lại game. Bản lưu trên thẻ SD sẽ không bị ghi đè trong phiên chơi này.
 # Saves with two versions (src/sync_conflicts.rs, sync_conflict_page.rs, app_sync_conflicts.rs)
 Two versions	Hai phiên bản
 {n} versions	{n} phiên bản
@@ -3675,10 +3702,10 @@ Saves changed on two devices before syncing. Pick which version to keep.	Dữ li
 Save conflict between devices. Pick which to keep.	Xung đột dữ liệu lưu giữa các thiết bị. Hãy chọn bản muốn giữ.
 Keeping…	Đang giữ…
 Kept. The other version is in {s}.	Đã giữ. Phiên bản kia nằm trong {s}.
-Two save versions: {s} (+{n}). Pick in Settings › Connections › Sync	Hai phiên bản lưu: {s} (+{n}). Chọn trong Cài đặt › Kết nối › Đồng bộ
-Two memory card versions: {s} (+{n}). Pick in Settings › Connections › Sync	Hai phiên bản thẻ nhớ: {s} (+{n}). Chọn trong Cài đặt › Kết nối › Đồng bộ
-Two save versions: {s}. Pick in Settings › Connections › Sync	Hai phiên bản lưu: {s}. Chọn trong Cài đặt › Kết nối › Đồng bộ
-Two memory card versions: {s}. Pick in Settings › Connections › Sync	Hai phiên bản thẻ nhớ: {s}. Chọn trong Cài đặt › Kết nối › Đồng bộ
+Two save versions: {s} (+{n}). Pick in Settings › System › Advanced › Sync	Hai phiên bản lưu: {s} (+{n}). Chọn trong Cài đặt › Hệ thống › Nâng cao › Đồng bộ
+Two memory card versions: {s} (+{n}). Pick in Settings › System › Advanced › Sync	Hai phiên bản thẻ nhớ: {s} (+{n}). Chọn trong Cài đặt › Hệ thống › Nâng cao › Đồng bộ
+Two save versions: {s}. Pick in Settings › System › Advanced › Sync	Hai phiên bản lưu: {s}. Chọn trong Cài đặt › Hệ thống › Nâng cao › Đồng bộ
+Two memory card versions: {s}. Pick in Settings › System › Advanced › Sync	Hai phiên bản thẻ nhớ: {s}. Chọn trong Cài đặt › Hệ thống › Nâng cao › Đồng bộ
 Two save versions: {s}. Open the game's card to choose	Hai phiên bản lưu: {s}. Mở thẻ game để chọn
 Two memory card versions: {s}. Open the game's card to choose	Hai phiên bản thẻ nhớ: {s}. Mở thẻ game để chọn
 Nothing waiting	Không có gì chờ
@@ -3764,7 +3791,6 @@ Add games over file sharing: Settings › Games › Add games.	Thêm game qua ch
 Largest first. To delete a game, open its card (X on the game), then Delete from the card.	Lớn nhất lên đầu. Để xóa game, mở thẻ game (bấm X trên game), rồi chọn Xóa khỏi thẻ SD.
 Hidden games vanish from the shelf, lists, search, Curator and web companion.	Game đã ẩn sẽ biến mất khỏi kệ game, danh sách, tìm kiếm, Curator và web đồng hành.
 Press A to restore it to the shelf, lists, search, Curator and web companion.	Bấm A để hiện lại game trên kệ game, danh sách, tìm kiếm, Curator và web đồng hành.
-The SD card is nearly full: {s} left. Settings › System › Storage shows what takes up space.	Thẻ SD sắp đầy: còn {s}. Xem mục chiếm dung lượng tại Cài đặt › Hệ thống › Bộ nhớ.
 This device is nearly full: {s} left. Android's storage settings show what takes up space.	Thiết bị sắp đầy: còn {s}. Xem mục chiếm dung lượng trong cài đặt bộ nhớ của Android.
 {n} could not be deleted. Is the SD card read-only?	Không xóa được {n} mục. Thẻ SD có đang ở chế độ chỉ đọc không?
 Hide from the shelf	Ẩn khỏi kệ
@@ -3808,7 +3834,6 @@ Output unknown	Không rõ đầu ra
 The clock looks wrong. Play history, the night light and the dates on saves follow it. Set it under Date and time, or wait for network time to set it over Wi-Fi.	Đồng hồ có vẻ bị sai. Lịch sử chơi, ánh sáng đêm và ngày lưu game đều dùng giờ này. Hãy chỉnh trong Ngày và giờ, hoặc chờ giờ mạng tự cập nhật qua Wi-Fi.
 The clock looks wrong. Play history, the night light and the dates on saves follow it. Set it under Date and time, or turn Wi-Fi on.	Đồng hồ có vẻ bị sai. Lịch sử chơi, ánh sáng đêm và ngày lưu game đều dùng giờ này. Hãy chỉnh trong Ngày và giờ, hoặc bật Wi-Fi.
 Wi-Fi is off, and no time server has set the clock since it started, so it may be a little off. Set it under Date and time, or turn Wi-Fi on.	Wi-Fi đang tắt và chưa có máy chủ thời gian nào cập nhật đồng hồ từ lúc khởi động, nên giờ có thể hơi lệch. Hãy chỉnh trong Ngày và giờ, hoặc bật Wi-Fi.
-The clock looks wrong. Play history and the dates on saves will be off until it is set. Set it in Settings › System › Time, or turn Wi-Fi on.	Đồng hồ có vẻ bị sai. Lịch sử chơi và ngày lưu game sẽ bị lệch cho đến khi chỉnh lại. Hãy chỉnh trong Cài đặt › Hệ thống › Thời gian, hoặc bật Wi-Fi.
 # Settings › System › Time › Date and time (manual_time)
 Date and time	Ngày và giờ
 Day	Ngày
@@ -4185,6 +4210,16 @@ Cozy extras	Tiện ích ấm cúng
 The cabinet's TV, stickers, playful cases, old-TV switch-on and more: each on or off.	TV trên tủ game, nhãn dán, hộp game sinh động, hiệu ứng bật TV cũ và nhiều mục khác: bật tắt từng mục.
 Lived-in shelf	Kệ mang dấu ấn riêng
 Shelf layout: some cases lean, a few lie on a small stack, like a shelf at home.	Bố cục Kệ game: vài hộp game tựa nghiêng, vài hộp xếp chồng nhỏ như kệ game ở nhà.
+Seasons	Mùa
+Seasons in your room	Mùa trong căn phòng
+decorations for the time of year	trang trí theo mùa
+Warm lights, a wreath and candles in winter: your room follows the seasons.	Đèn ấm, vòng hoa và nến vào mùa đông: căn phòng đổi theo mùa.
+A wreath, candles and warm lights in winter. Lights only: just the string of lights.	Mùa đông có vòng hoa, nến và đèn ấm. Chỉ đèn: chỉ dây đèn.
+Lights only	Chỉ đèn
+Soft lamp light	Ánh đèn dịu
+A softer lamp light	Ánh đèn dịu hơn
+For the Cabinet look: Settings › Look › Cozy extras › Soft lamp light.	Cho giao diện Tủ game: Cài đặt › Giao diện › Tiện ích ấm cúng › Ánh đèn dịu.
+The cabinet's lamp lights its wall softly, in fine steps instead of rings.	Đèn trong Tủ game chiếu dịu lên vách sau theo từng nấc mịn thay vì thành vòng.
 Case sounds	Âm thanh hộp game
 Old-TV switch-on	Hiệu ứng bật TV cũ
 TV on the cabinet	TV trên tủ game
@@ -4224,7 +4259,7 @@ Cases spring and wiggle. Follows Animations: on with Cozy, off with Quick, until
 Shelf and Cabinet looks only.	Chỉ có ở kiểu Kệ game và Tủ game.
 Cabinet look only.	Chỉ có ở kiểu Tủ game.
 Silent now: Menu sounds is off (Screen & sound › Menu sounds).	Hiện đang tắt tiếng: Âm thanh menu đang tắt (Màn hình & âm thanh › Âm thanh menu).
-Not shown now: it needs Animations on Cozy (Playing) and Motion on Full (Look).	Hiện chưa hiển thị: cần Hiệu ứng ở mức Ấm cúng (Đang chơi) và Chuyển động ở mức Đầy đủ (Giao diện).
+Not shown now: it needs Game start animation on Cozy and Motion on Full (Look).	Hiện chưa hiển thị: cần Hiệu ứng vào game ở mức Ấm cúng và Chuyển động ở mức Đầy đủ (Giao diện).
 Not shown now: needs Motion on Full (Look).	Hiện chưa hiển thị: cần Chuyển động ở mức Đầy đủ (Giao diện).
 A slideshow of your games when the Deck sits idle.	Trình chiếu các game của bạn khi máy Deck đang rảnh.
 
@@ -4248,6 +4283,7 @@ Help & tools	Trợ giúp & công cụ
 Shelf, Cabinet, Minimal, Cards or Split, with a live preview.	Kệ game, Tủ game, Tối giản, Thẻ hoặc Chia đôi, có xem trước trực tiếp.
 Dark, Light, or Automatic by the time of day.	Tối, Sáng hoặc Tự động theo thời gian trong ngày.
 The colours of every page. Left/right: the next set.	Màu sắc của mọi trang. Trái/phải: đổi bộ màu.
+Retro's own colours: Cocoa and Pea. The 80s, 90s and 2000s rooms come with the Barlow style.	Màu riêng của Retro: Ca cao và Đậu Hà Lan. Phong cách Barlow có các phòng theo chủ đề thập niên 80, 90 và 2000.
 Which systems are on Home. Their games stay either way.	Chọn hệ máy hiện trên Home. Game của các hệ máy đó vẫn được giữ nguyên.
 Full: selections glide. Reduced: only fades. Off: nothing moves.	Đầy đủ: mục chọn trượt mượt. Giảm: chỉ mờ chuyển. Tắt: không chuyển động.
 Which button confirms, and how the buttons look in the hints.	Nút nào dùng để xác nhận và cách hiển thị nút trong phần gợi ý.
@@ -4605,7 +4641,7 @@ Grown-ups: hold SELECT and START.	Người lớn: giữ SELECT và START.
 {n} of the picked games aren't on the card any more.	{n} trong số các game đã chọn không còn trên thẻ SD nữa.
 1 game file can't be read. Settings › Games › Game check says why.	1 tệp game không đọc được. Xem lý do tại Cài đặt › Trò chơi › Kiểm tra game.
 Some game files can't be read. Settings › Games › Game check says why.	Một vài tệp game không đọc được. Xem lý do tại Cài đặt › Trò chơi › Kiểm tra game.
-Some ROM files couldn't be read. See Settings › Games › Game check.	Một vài tệp ROM không đọc được. Xem tại Cài đặt › Trò chơi › Kiểm tra game.
+Some game files couldn't be read. Press Y to see why in Game check.	Một vài tệp game không đọc được. Nhấn Y để xem lý do trong Kiểm tra game.
 Still saving…	Vẫn đang lưu…
 This one takes a while. Still saving, don't switch off.	Mục này cần chút thời gian. Vẫn đang lưu, đừng tắt nguồn.
 Closing the game…	Đang đóng game…
@@ -4659,6 +4695,9 @@ Where I quit	Chỗ vừa thoát
 # Pause menu: Quit that saves
 Save & quit	Lưu & thoát
 Next time, A continues from this moment.	Lần sau, nhấn A sẽ tiếp tục từ chỗ này.
+Saving fails right now. A asks before quitting.	Hiện không lưu được. Nhấn A sẽ hỏi trước khi thoát.
+Saving fails right now. A asks before powering off.	Hiện không lưu được. Nhấn A sẽ hỏi trước khi tắt máy.
+Saving fails right now. A tries again and stays here if it fails.	Hiện không lưu được. Nhấn A sẽ thử lại và giữ nguyên tại đây nếu không được.
 Speed, rumble, fan	Tốc độ, rung, quạt
 Speed & rumble	Tốc độ & rung
 Fast-forward, rewind, earlier states, the frame rate, rumble, performance and the fan.	Tua nhanh, tua lại, trạng thái lúc trước, tốc độ khung hình, rung, hiệu năng và quạt.
@@ -4804,11 +4843,8 @@ Darken solar sensor	Giảm nắng
 
 Brighten Solar Sensor	Tăng nắng
 Darken Solar Sensor	Giảm nắng
-Choose a game: its box shows here.	Chọn một game: hộp game sẽ hiện ở đây.
 # Settings → System → Second screen (two screens: the RG DS Plus, src/second_screen.rs)
-Second screen	Màn hình phụ
 Game info	Thông tin game
-The lower screen: the selected game's box and info, or off. Off in games; DS games use it.	Màn hình dưới: hiện hộp và thông tin game đang chọn, hoặc tắt. Tự tắt khi vào game; game DS sẽ dùng màn hình này.
 
 # Android 0.2
 Android gamepad / Touch controls: Console	Tay cầm Android / Điều khiển cảm ứng: Hệ máy
@@ -4915,7 +4951,7 @@ Pea	Đậu Hà Lan
 Pixel letters, chunky frames and little icons, like an old handheld's menu.	Chữ pixel, khung viền dày và biểu tượng nhỏ như menu máy cầm tay cổ điển.
 Retro	Retro
 
-Barlow, Pixel or Rounded type, or Retro: pixel letters, frames and icons everywhere.	Phông chữ Barlow, Pixel hoặc Tròn, hoặc Retro: chữ pixel, khung viền và biểu tượng ở mọi nơi.
+Barlow, or Retro: pixel letters, frames and icons everywhere.	Phông Barlow, hoặc Retro: chữ pixel, khung viền và biểu tượng ở mọi nơi.
 Cocoa: warm brown and cream, a tangerine selection.	Ca cao: nâu ấm và kem, điểm nhấn chọn màu quýt.
 Pea: the four greens of an old handheld's screen.	Đậu xanh: bốn sắc xanh lá của màn hình máy cầm tay cổ điển.
 
@@ -4981,7 +5017,7 @@ Couldn't save this setting for next launch.	Không thể lưu cài đặt này c
 The emulator couldn't start this game.	Trình giả lập không thể khởi chạy game này.
 Nothing earlier yet: a moment is kept every 5 min of play.	Chưa có trạng thái lúc trước: cứ mỗi 5 phút chơi máy sẽ tự giữ lại một trạng thái.
 Couldn't move a save state back to the SD card. It's safe and will restore on next launch.	Không thể chuyển trạng thái lưu về lại thẻ SD. Dữ liệu vẫn an toàn và sẽ khôi phục ở lần chạy sau.
-The game seemed stuck, so your last Continue was kept.	Trò chơi có vẻ bị treo nên điểm Tiếp tục gần nhất được giữ lại.
+The game seemed stuck, so your last Continue was kept.	Game có vẻ bị treo nên điểm Tiếp tục gần nhất được giữ lại.
 Load cancelled: couldn't back up current state. Game untouched.	Đã hủy tải: không thể sao lưu trạng thái hiện tại. Game không bị ảnh hưởng.
 RetroArch didn't confirm a new save. Check before quitting.	RetroArch chưa xác nhận bản lưu mới. Hãy kiểm tra trước khi thoát.
 Couldn't confirm that RetroArch received the load request and had a save to load.	Không thể xác nhận RetroArch đã nhận yêu cầu tải và có bản lưu để tải.
@@ -5023,10 +5059,10 @@ Not enough space on the SD card. Free some up.	Không đủ dung lượng trên 
 Invalid optional download description.	Mô tả tải về tùy chọn không hợp lệ.
 Invalid download destination.	Đích tải về không hợp lệ.
 There isn't enough free space on the SD card for PortMaster.	Không đủ dung lượng trống trên thẻ SD cho PortMaster.
-Forget this port's own choice: Settings › Playing › Performance applies again.	Xóa lựa chọn riêng của port này: Cài đặt › Đang chơi › Hiệu năng sẽ áp dụng lại.
+Forget this port's own choice: Settings › System › Advanced › Performance applies again.	Xóa lựa chọn riêng của port này: Cài đặt › Hệ thống › Nâng cao › Hiệu năng sẽ áp dụng lại.
 There: Games: performance {s}.	Ở đó: Game: hiệu năng {s}.
 Battery: the processor's top speeds are held at about half. Cooler, and the battery lasts longer; a demanding port may stutter.	Tiết kiệm pin: tốc độ tối đa của bộ xử lý được giữ ở khoảng một nửa. Máy mát hơn, pin lâu hơn; game port nặng có thể bị giật.
-These apply to this port from its next start. What every port starts with is in Settings › Playing › Performance.	Cài đặt này áp dụng cho port này từ lần mở tới. Thiết lập mặc định cho mọi port nằm ở Cài đặt › Đang chơi › Hiệu năng.
+These apply to this port from its next start. What every port starts with is in Settings › System › Advanced › Performance.	Cài đặt này áp dụng cho port này từ lần mở tới. Thiết lập mặc định cho mọi port nằm ở Cài đặt › Hệ thống › Nâng cao › Hiệu năng.
 
 # --- Short optional runtime row statuses
 Downloading…	Đang tải…
@@ -5148,7 +5184,7 @@ Show the pick	Xem game đã chọn
 Experimental	Thử nghiệm
 Experimental: compatibility, sound and saves are still being tested.	Thử nghiệm: khả năng tương thích, âm thanh và dữ liệu lưu vẫn đang được kiểm tra.
 The emulator's files could not be prepared.	Không thể chuẩn bị các tệp của trình giả lập.
-Your saves for this game are still coming back from your folder. Try again in a moment.	Dữ liệu lưu của trò chơi này vẫn đang được lấy lại từ thư mục của bạn. Hãy thử lại sau giây lát.
+Your saves for this game are still coming back from your folder. Try again in a moment.	Dữ liệu lưu của game này vẫn đang được lấy lại từ thư mục của bạn. Hãy thử lại sau giây lát.
 This game plays in RetroArch, which isn't installed. Get it from retroarch.com or Google Play, then start the game again.	Game này chạy bằng RetroArch nhưng chưa được cài. Tải từ retroarch.com hoặc Google Play, rồi mở lại game.
 PlayStation 2 games play in ARMSX2, which isn't installed. Get it from github.com/ARMSX2/ARMSX2 (Releases), add your console's BIOS in it once, then start the game again.	Game PlayStation 2 chạy bằng ARMSX2 nhưng chưa được cài. Tải từ github.com/ARMSX2/ARMSX2 (Releases), thêm BIOS hệ máy của bạn một lần trong đó, rồi mở lại game.
 GameCube and Wii games play in Dolphin, which isn't installed. Get it from F-Droid, Google Play or dolphin-emu.org, then start the game again.	Game GameCube và Wii chạy bằng Dolphin nhưng chưa được cài. Tải từ F-Droid, Google Play hoặc dolphin-emu.org, rồi mở lại game.
@@ -5271,7 +5307,7 @@ In a game press Back or your handheld's Menu button. Continue, Save, Load, Optio
 Save and keep playing	Lưu và chơi tiếp
 Save & quit keeps your place and the game's own saves. Next time the game is under Continue and starts where you stopped. Save and Load have eight slots.	Lưu & thoát giữ nguyên chỗ đang chơi và dữ liệu lưu trong game. Lần sau game nằm trong mục Tiếp tục và mở đúng chỗ bạn dừng. Lưu và Tải có tám ô.
 Copy of your saves	Bản sao dữ liệu lưu
-When a game ends, pocket-ui copies its saves into the folder pocket-ui saves in your games folder. It stays if the app is removed. Check: Settings › Save backup.	Khi kết thúc game, pocket-ui sao chép dữ liệu lưu vào thư mục pocket-ui saves trong thư mục game của bạn. Thư mục này vẫn còn nếu gỡ ứng dụng. Kiểm tra tại: Cài đặt › Sao lưu dữ liệu game.
+When a game ends, pocket-ui copies its saves into the folder pocket-ui saves in your games folder. It stays if the app is removed. Check: Settings › Save backup.	Khi kết thúc game, pocket-ui sao chép dữ liệu lưu vào thư mục pocket-ui saves trong thư mục game của bạn. Thư mục này vẫn còn nếu gỡ ứng dụng. Kiểm tra tại: Cài đặt › Sao lưu dữ liệu lưu.
 Settings › Plays with: for each system, A switches between pocket-ui's own player and an emulator app you installed (RetroArch, PPSSPP, DuckStation). Only installed apps appear.	Cài đặt › Chơi bằng: với từng hệ máy, nhấn A để chuyển giữa trình phát của pocket-ui và ứng dụng giả lập bạn đã cài (RetroArch, PPSSPP, DuckStation). Chỉ hiện các ứng dụng đã cài.
 Leave another emulator app	Thoát ứng dụng giả lập khác
 PS2, GameCube, Wii, 3DS and Xbox games open in their own app. Leave through its menu: ARMSX2 Close, Dolphin Exit Emulation, Azahar Close Game and OK, hakuX Exit.	Game PS2, GameCube, Wii, 3DS và Xbox mở bằng ứng dụng riêng. Thoát qua menu của ứng dụng: ARMSX2 chọn Close, Dolphin chọn Exit Emulation, Azahar chọn Close Game rồi OK, hakuX chọn Exit.
@@ -5403,7 +5439,7 @@ Step {n} of {m}: Restarting…	Bước {n}/{m}: Đang khởi động lại…
 Back to EmulationStation	Quay về EmulationStation
 Closes pocket-ui and returns to EmulationStation (or hold SELECT + START).	Đóng pocket-ui và quay về EmulationStation (hoặc giữ SELECT + START).
 Closes pocket-ui, EmulationStation comes back.	Đóng pocket-ui, quay về EmulationStation.
-To go back to EmulationStation: Settings › System › Back to EmulationStation, or hold SELECT + START.	Để quay về EmulationStation: Cài đặt › Hệ thống › Về EmulationStation, hoặc giữ SELECT + START.
+To go back to EmulationStation: Settings › System › Back to EmulationStation, or hold SELECT + START.	Để quay về EmulationStation: Cài đặt › Hệ thống › Quay về EmulationStation, hoặc giữ SELECT + START.
 Tailscale connects this Pocket, your phone and PC in one private network.	Tailscale kết nối Pocket này, điện thoại và PC của bạn trong một mạng riêng.
 Waiting for a network	Đang chờ kết nối mạng
 Other browsers need a code; your Tailscale devices skip it. Pauses while gaming.	Trình duyệt khác cần mã; thiết bị Tailscale của bạn không cần. Tạm dừng khi đang chơi game.
@@ -5417,7 +5453,6 @@ This handheld has no Wi-Fi, so file sharing can't copy them. Copy them to the fo
 Brightness, volume, performance and power in one overlay, on Home or in-game.	Độ sáng, âm lượng, hiệu năng và nguồn trong một bảng phủ, ở Home hoặc trong game.
 Drop games in each system's folder on the SD card. Add games lists the folders and BIOS files.	Chép game vào thư mục từng hệ máy trên thẻ SD. Thêm game liệt kê các thư mục và tệp BIOS.
 The clock looks wrong. Play history, the night light and the dates on saves follow it. Set it under Date and time.	Đồng hồ có vẻ bị sai. Lịch sử chơi, ánh sáng đêm và ngày lưu game đều dựa theo đồng hồ. Hãy chỉnh trong Ngày và giờ.
-The clock looks wrong. Play history and the dates on saves will be off until it is set. Set it in Settings › System › Time.	Đồng hồ có vẻ bị sai. Lịch sử chơi và ngày lưu game sẽ bị lệch cho đến khi chỉnh lại. Chỉnh trong Cài đặt › Hệ thống › Thời gian.
 Synced via network time. No manual setup needed.	Đã đồng bộ giờ qua mạng. Không cần chỉnh thủ công.
 Set date and time manually. Without Wi-Fi, your clock stays as set.	Chỉnh ngày và giờ thủ công. Không có Wi-Fi, đồng hồ sẽ giữ nguyên mức bạn đặt.
 Connect to this Pocket over SSH from a PC.	Kết nối với Pocket này qua SSH từ PC.
@@ -5458,6 +5493,10 @@ Reading your apps…	Đang đọc ứng dụng của bạn…
 Android lists no other apps with a start icon. Install a game from your app store, then open this page again.	Android không liệt kê ứng dụng nào khác có biểu tượng khởi chạy. Hãy cài một game từ cửa hàng ứng dụng, rồi mở lại trang này.
 No Android games on the shelf yet. Press A on a game to put it on the Android shelf.	Chưa có game Android nào trên kệ. Nhấn A ở một game để đưa lên Kệ Android.
 A puts a game on the Android shelf or takes it off. They stand there beside your consoles.	Nhấn A để đưa game lên hoặc gỡ khỏi Kệ Android. Chúng sẽ nằm cạnh các hệ máy khác.
+Your game apps and ports on a shelf of their own, beside your consoles.	Ứng dụng game và bản port của bạn trên một kệ riêng, cạnh các hệ máy khác.
+Taken off	Đã gỡ
+Nothing on the shelf yet. Press A on an app to put it on the shelf.	Kệ chưa có gì. Nhấn A ở một ứng dụng để đưa lên kệ.
+Installed games appear on the shelf by themselves. Press A to put an app on the shelf or take it off.	Game đã cài sẽ tự có mặt trên kệ. Nhấn A để đưa ứng dụng lên hoặc gỡ khỏi kệ.
 {s} didn't start. Android couldn't open the app. It may have been removed.	{s} chưa khởi chạy được. Android không thể mở ứng dụng. Có thể ứng dụng đã bị gỡ.
 Stylus mode	Chế độ bút cảm ứng
 D-pad mode	Chế độ D-pad
@@ -5564,9 +5603,9 @@ Unlinks this server. Games already downloaded stay on your SD card.	Hủy liên 
 The games on your own RomM server, on the shelf. Each downloads the first time you start it.	Game trên máy chủ RomM của bạn, đặt ngay trên kệ. Mỗi game sẽ tải ở lần mở đầu tiên.
 Can't reach your RomM server. Check Wi-Fi and that the server is on.	Không kết nối được máy chủ RomM. Kiểm tra Wi-Fi và xem máy chủ có đang bật không.
 That address answers, but not as a RomM server. Check the address.	Địa chỉ đó có phản hồi nhưng không phải máy chủ RomM. Hãy kiểm tra lại địa chỉ.
-RomM doesn't accept this Pocket any more. Pair it again in Settings › Games › RomM.	RomM không còn chấp nhận Pocket này. Hãy ghép đôi lại trong Cài đặt › Trò chơi › RomM.
+RomM doesn't accept this Pocket any more. Pair it again in Settings › System › Advanced › RomM.	RomM không còn chấp nhận Pocket này. Hãy ghép đôi lại trong Cài đặt › Hệ thống › Nâng cao › RomM.
 Your RomM account may not do this. Ask the server's owner for access.	Tài khoản RomM của bạn không có quyền này. Hãy xin quyền truy cập từ chủ máy chủ.
-RomM doesn't have this game any more. Refresh the list in Settings › Games › RomM.	RomM không còn game này nữa. Hãy làm mới danh sách trong Cài đặt › Trò chơi › RomM.
+RomM doesn't have this game any more. Refresh the list in Settings › System › Advanced › RomM.	RomM không còn game này nữa. Hãy làm mới danh sách trong Cài đặt › Hệ thống › Nâng cao › RomM.
 This RomM is older than 5.0 and can't pair by QR code. Choose Pair with a code.	Phiên bản RomM này cũ hơn 5.0 nên không ghép đôi được bằng mã QR. Hãy chọn Ghép đôi bằng mã.
 RomM didn't accept that code. Codes work once and for 5 minutes: make a new one.	RomM không chấp nhận mã đó. Mã chỉ dùng một lần trong 5 phút: hãy tạo mã mới.
 The pairing was declined in RomM.	Yêu cầu ghép đôi đã bị từ chối trong RomM.
@@ -5705,7 +5744,7 @@ Badge {n}	Huy hiệu {n}
 Agahnim beaten	Đã đánh bại Agahnim
 No photos yet. When your save shows a new badge, a boss beaten or a new level, a photo of that moment lands here.	Chưa có ảnh nào. Khi dữ liệu lưu ghi nhận huy hiệu mới, trùm đã đánh bại hoặc cấp độ mới, ảnh khoảnh khắc đó sẽ xuất hiện tại đây.
 No photos yet. pocket-ui takes them for games whose save it can read, and this one isn't among them yet.	Chưa có ảnh nào. pocket-ui chụp ảnh cho các game mà nó đọc được dữ liệu lưu, và game này chưa nằm trong số đó.
-No photos yet. Photos of big moments are off: Settings › Screen & sound.	Chưa có ảnh nào. Ảnh khoảnh khắc đang tắt: Cài đặt › Màn hình & âm thanh.
+No photos yet. Photos of big moments are off: Settings › Games.	Chưa có ảnh nào. Ảnh khoảnh khắc đang tắt: Cài đặt › Trò chơi.
 No photos yet. They come from your saves, and Progress from saves is off: Settings › Look › Cozy extras.	Chưa có ảnh nào. Ảnh lấy từ dữ liệu lưu, mà Tiến độ từ dữ liệu lưu đang tắt: Cài đặt › Giao diện › Tiện ích ấm cúng.
 New	Mới
 Also in play	Cả khi đang chơi
@@ -5818,7 +5857,7 @@ A game is running	Đang có game chạy
 The web companion waits until it ends, so the game has the Pocket to itself. This page carries on by itself.	Web đồng hành chờ đến khi game kết thúc để game dùng trọn tài nguyên Pocket. Trang này sẽ tự tiếp tục.
 Pairing…	Đang ghép đôi…
 Pair this browser	Ghép đôi trình duyệt này
-On the Pocket, open Settings › Connections › Web companion › Pair a browser, and type the six digits it shows.	Trên Pocket, mở Cài đặt › Kết nối › Web đồng hành › Ghép đôi trình duyệt, rồi nhập sáu chữ số hiển thị trên máy.
+On the Pocket, open Settings › System › Advanced › Web companion › Pair a browser, and type the six digits it shows.	Trên Pocket, mở Cài đặt › Hệ thống › Nâng cao › Web đồng hành › Ghép đôi trình duyệt, rồi nhập sáu chữ số hiển thị trên máy.
 Your own devices on Tailscale open the companion without a code, unless that is switched off on the Pocket.	Thiết bị của bạn trên Tailscale mở Web đồng hành không cần mã, trừ khi tính năng này đã tắt trên Pocket.
 Forget this browser? You will need a new code from the Pocket.	Quên trình duyệt này? Bạn sẽ cần mã mới từ Pocket.
 Search all games	Tìm tất cả game
@@ -5932,7 +5971,7 @@ Download game ZIP	Tải ZIP của game
 {n} album photos	{n} ảnh album
 Showing the newest {n} of {n2}.	Hiển thị {n} ảnh mới nhất trên tổng số {n2}.
 No album photos yet. Big moments from your saves land here automatically.	Chưa có ảnh album nào. Các khoảnh khắc đáng nhớ từ dữ liệu lưu sẽ tự động xuất hiện ở đây.
-No album photos yet. Photos of big moments is off on the Pocket (Settings › Screen & sound › Photos of big moments).	Chưa có ảnh album nào. Ảnh khoảnh khắc đang tắt trên Pocket (Cài đặt › Màn hình & âm thanh › Ảnh khoảnh khắc).
+No album photos yet. Photos of big moments is off on the Pocket (Settings › Games › Photos of big moments).	Chưa có ảnh album nào. Ảnh khoảnh khắc đang tắt trên Pocket (Cài đặt › Trò chơi › Ảnh cột mốc).
 No album photos for this game yet.	Chưa có ảnh album nào cho game này.
 No screenshots yet. Press HOME + A during a game to take one.	Chưa có ảnh chụp màn hình nào. Nhấn HOME + A trong game để chụp.
 No screenshots for this game yet. Press HOME + A during a game to take one.	Chưa có ảnh chụp màn hình nào cho game này. Nhấn HOME + A trong game để chụp.
@@ -5973,7 +6012,7 @@ Loads your last save state.	Tải trạng thái lưu gần nhất của bạn.
 Turns fast-forward on and off.	Bật và tắt tua nhanh.
 Hold HOME + L2	Giữ HOME + L2
 Rewinds gameplay while held.	Tua lại quá trình chơi khi đang giữ.
-A picture of the game, in Settings › Screen & sound › Screenshots.	Ảnh chụp của game, nằm trong Cài đặt › Màn hình & âm thanh › Ảnh chụp màn hình.
+A picture of the game, in Settings › Games › Screenshots.	Ảnh chụp của game, nằm trong Cài đặt › Trò chơi › Ảnh chụp màn hình.
 Shows RetroArch's frame rate in the corner, or hides it.	Hiện hoặc ẩn tốc độ khung hình của RetroArch ở góc màn hình.
 RetroArch's menu	Menu RetroArch
 RetroArch's own settings.	Cài đặt riêng của RetroArch.
@@ -6058,10 +6097,8 @@ Battery empty. Saving…	Hết pin. Đang lưu…
 Battery empty	Hết pin
 Battery empty. Connect the charger.	Hết pin. Hãy cắm sạc.
 Battery empty ({n}%). Connect the charger.	Hết pin ({n}%). Hãy cắm sạc.
-The game didn't quit. Save it, then switch off again.	Game chưa thoát. Hãy lưu rồi tắt máy lại.
 Read your games	Đọc game của bạn
 The Handheld view reads your games straight from the ROMs folder (for example ROMs/gba, ROMs/snes). For that, Android asks for access to all files. pocket-ui only reads games and pictures there.	Giao diện cầm tay đọc game thẳng từ thư mục ROMs (ví dụ ROMs/gba, ROMs/snes). Vì vậy Android cần quyền truy cập mọi tệp. pocket-ui chỉ đọc game và hình ảnh ở đó.
-Your saves live in the app's own folder; if the Mobile view has a games folder, a copy of them goes into its folder "pocket-ui saves" when a game ends.	Bản lưu nằm trong thư mục riêng của ứng dụng; nếu giao diện di động có thư mục game, một bản sao sẽ vào thư mục "pocket-ui saves" của nó khi game kết thúc.
 Without this access, use the Mobile view: there you pick a folder.	Không có quyền này, hãy dùng giao diện di động: ở đó bạn chọn một thư mục.
 Allow access	Cho phép truy cập
 Mobile view	Giao diện di động
@@ -6151,7 +6188,7 @@ Your handheld	Máy của bạn
 Make pocket-ui part of your handheld.	Biến pocket-ui thành một phần của máy cầm tay.
 Start on the shelf	Mở vào kệ game
 pocket-ui becomes your Home app: your handheld starts on the shelf, and Home in a game opens its pause menu. Android asks first.	pocket-ui thành ứng dụng màn hình chính: máy mở thẳng vào kệ game, và Home trong game mở menu tạm dừng. Android sẽ hỏi trước.
-More any time in Settings › System › Android extras: fewer pop-ups, and a pause menu in other emulator apps.	Thêm bất cứ lúc nào trong Cài đặt › Hệ thống › Tiện ích Android: ít thông báo bật lên hơn, và menu tạm dừng trong các ứng dụng giả lập khác.
+More any time in Settings › System › Advanced › Android extras: fewer pop-ups, and a pause menu in other emulator apps.	Thêm bất cứ lúc nào trong Cài đặt › Hệ thống › Nâng cao › Tiện ích Android: ít thông báo bật lên hơn, và menu tạm dừng trong các ứng dụng giả lập khác.
 Got a second Pocket? Settings › Connections › Pocket Sync keeps your saves the same on both.	Có thêm một máy Pocket? Cài đặt › Kết nối › Pocket Sync giữ dữ liệu lưu giống nhau trên cả hai.
 
 
@@ -6314,7 +6351,7 @@ Only while it is on, it sends each game's checksum, size and file name to screen
 Shelves by series	Kệ theo dòng game
 your games grouped by series	game được xếp theo dòng game
 Home groups your games by series, from every console, in release order.	Home nhóm game theo dòng game, từ mọi máy, theo thứ tự phát hành.
-Settings › Look › Layout › Order	Cài đặt › Hiển thị › Bố cục › Sắp xếp
+Settings › Look › Layout › Order	Cài đặt › Giao diện › Bố cục › Sắp xếp
 Example: {s}	Ví dụ: {s}
 Nothing is sent before START.	Không gửi gì trước khi bấm START.
 
@@ -6328,7 +6365,7 @@ Start Android	Khởi động Android
 Restarts into Android. pocket-ui starts again from a computer.	Khởi động lại vào Android. pocket-ui khởi động lại từ máy tính.
 {s} didn't start. This device has no graphics driver for it yet. The game itself is fine.	{s} không khởi động được. Máy này chưa có trình điều khiển đồ họa cho game này. Bản thân game vẫn ổn.
 {s} can't start yet: this device has no graphics driver for it. Your game is fine.	{s} chưa thể chạy: máy này chưa có trình điều khiển đồ họa cho game này. Game của bạn vẫn ổn.
-{s} didn't start: this RetroArch can't open games from your folders. Allow it All files access in Android's settings, or install RetroArch from retroarch.com.	{s} không khởi động được: RetroArch này không mở được trò chơi từ thư mục của bạn. Hãy cho phép nó truy cập tất cả tệp trong cài đặt Android, hoặc cài RetroArch từ retroarch.com.
+{s} didn't start: this RetroArch can't open games from your folders. Allow it All files access in Android's settings, or install RetroArch from retroarch.com.	{s} không khởi động được: RetroArch này không mở được game từ thư mục của bạn. Hãy cho phép nó truy cập tất cả tệp trong cài đặt Android, hoặc cài RetroArch từ retroarch.com.
 Next, hold: OK	Tiếp, giữ: OK
 Let go to confirm	Thả ra để xác nhận
 Older saves	Dữ liệu lưu cũ hơn
@@ -6338,9 +6375,9 @@ There are two synced versions of this save. Choose one in Two versions first.	C�
 Restoring…	Đang khôi phục…
 Press A again to restore this save. Your current save is backed up here first, and the next start loads from this save.	Nhấn A lần nữa để khôi phục dữ liệu lưu này. Dữ liệu lưu hiện tại sẽ được sao lưu tại đây trước, và lần mở sau sẽ tải từ bản này.
 Press A to restore the selected save. Your current save is kept here first.	Nhấn A để khôi phục dữ liệu lưu đã chọn. Dữ liệu lưu hiện tại được giữ lại ở đây trước.
-Checking saved versions for this game.	Đang kiểm tra các phiên bản đã lưu cho trò chơi này.
+Checking saved versions for this game.	Đang kiểm tra các phiên bản đã lưu cho game này.
 No older saves yet	Chưa có dữ liệu lưu cũ hơn
-Older in-game saves are kept here automatically when a game overwrites them.	Các bản dữ liệu lưu cũ hơn sẽ tự động được giữ lại ở đây khi trò chơi ghi đè chúng.
+Older in-game saves are kept here automatically when a game overwrites them.	Các bản dữ liệu lưu cũ hơn sẽ tự động được giữ lại ở đây khi game ghi đè chúng.
 Restored. Your previous save is kept at the top of this list.	Đã khôi phục. Dữ liệu lưu trước đó của bạn được giữ ở đầu danh sách này.
 Restored. The next start loads from this save.	Đã khôi phục. Lần khởi chạy tiếp theo sẽ tải từ dữ liệu lưu này.
 There are two versions of this save. Choose one in Two versions first.	Có hai phiên bản của dữ liệu lưu này. Hãy chọn một bản trong Hai phiên bản trước.
@@ -6350,13 +6387,13 @@ This older save could not be read. Nothing was changed.	Không thể đọc dữ
 Your current save could not be backed up first. Nothing was changed.	Không thể sao lưu dữ liệu lưu hiện tại trước. Không có gì thay đổi.
 Could not restore the save. Nothing was changed.	Không thể khôi phục dữ liệu lưu. Không có gì thay đổi.
 Automatic copies of older in-game saves: at most {s} in all, {n} per game. The oldest go first.	Bản sao tự động của dữ liệu lưu cũ hơn: tối đa {s} tổng cộng, {n} bản mỗi game. Bản cũ nhất bị xóa trước.
-None yet. Kept automatically when a game overwrites its save.	Chưa có bản nào. Tự động giữ lại khi trò chơi ghi đè dữ liệu lưu.
+None yet. Kept automatically when a game overwrites its save.	Chưa có bản nào. Tự động giữ lại khi game ghi đè dữ liệu lưu.
 Restore from a game's card: X on a game, then Older saves. Never deleted here.	Khôi phục từ thẻ game: nhấn X trên game rồi chọn Dữ liệu lưu cũ hơn. Không bao giờ bị xóa ở đây.
 Not while a save restore is waiting.	Không thể thực hiện khi đang chờ khôi phục dữ liệu lưu.
-Another game has this file name and shares its saves or states. Rename one before restoring.	Một trò chơi khác có cùng tên tệp và dùng chung dữ liệu lưu hoặc trạng thái. Hãy đổi tên một trò chơi trước khi khôi phục.
-Another game has this file name. Rename one before restoring.	Một trò chơi khác có cùng tên tệp. Hãy đổi tên một trò chơi trước khi khôi phục.
+Another game has this file name and shares its saves or states. Rename one before restoring.	Một game khác có cùng tên tệp và dùng chung dữ liệu lưu hoặc trạng thái. Hãy đổi tên một game trước khi khôi phục.
+Another game has this file name. Rename one before restoring.	Một game khác có cùng tên tệp. Hãy đổi tên một game trước khi khôi phục.
 {s} on its own, with its own saves and pocket-ui's Options. Save in the game before you quit: pocket-ui can't continue it.	Chạy riêng {s}, dùng dữ liệu lưu riêng và Tùy chọn của pocket-ui. Hãy lưu trong game trước khi thoát: pocket-ui không thể tiếp tục chỗ dừng.
-Internal resolution. 1x is the PSP's own 480x272; 2x and up look sharper but are harder to run and use more battery.	Độ phân giải trong. 1x là 480x272 gốc của PSP; từ 2x trở lên nét hơn nhưng nặng hơn và tốn pin hơn.
+Internal resolution. 1x is the PSP's own 480x272; 2x and up look sharper but are harder to run and use more battery.	Độ phân giải nội bộ. 1x là 480x272 gốc của PSP; từ 2x trở lên nét hơn nhưng nặng hơn và tốn pin hơn.
 When slow: skips up to two frames when the game lags, to keep its speed. Skip 1 and Skip 2 always skip that many frames.	Khi chậm: bỏ qua tối đa hai khung hình khi game bị chậm, để giữ tốc độ. Bỏ 1 và Bỏ 2 luôn bỏ qua đúng số khung hình đó.
 Aspect: as large as fits, in the PSP's wide shape.	Đúng tỷ lệ: phóng lớn nhất có thể theo khung hình rộng của PSP.
 Integer: sharp whole-number steps, smaller, with borders.	Tỷ lệ nguyên: các bước nguyên sắc nét, nhỏ hơn, có viền.
@@ -6365,7 +6402,7 @@ Skip 1	Bỏ 1
 Skip 2	Bỏ 2
 Shape of the picture. 16:9 only for games made for it.	Hình dạng khung hình. 16:9 chỉ dành cho game được làm cho tỷ lệ đó.
 Video plugin	Plugin video
-Internal resolution. 1x is the Dreamcast's own 480 lines; higher looks sharper but is harder to run.	Độ phân giải trong. 1x là 480 dòng gốc của Dreamcast; cao hơn thì nét hơn nhưng nặng hơn.
+Internal resolution. 1x is the Dreamcast's own 480 lines; higher looks sharper but is harder to run.	Độ phân giải nội bộ. 1x là 480 dòng gốc của Dreamcast; cao hơn thì nét hơn nhưng nặng hơn.
 Super wide	Siêu rộng
 Shape of the picture. Fullscreen fills the screen's width.	Hình dạng khung hình. Toàn màn hình lấp đầy chiều ngang màn hình.
 Frames per second on screen. With Rice some handhelds can't show it.	Số khung hình mỗi giây trên màn hình. Với Rice, một số máy cầm tay không hiển thị được.
@@ -6391,13 +6428,13 @@ Scales by whole numbers: sharp pixels, a smaller picture with borders.	Phóng th
 CRT filter	Bộ lọc CRT
 A CRT TV look with scanlines.	Kiểu TV CRT có đường quét.
 Runs the N64's CPU faster: smoother in some games that slow down, can break others.	Cho CPU của N64 chạy nhanh hơn: mượt hơn ở một số game tự chậm, có thể làm hỏng game khác.
-Internal resolution. 1x is the Xbox's own 480p; higher looks sharper but is harder to run.	Độ phân giải trong. 1x là 480p gốc của Xbox; cao hơn thì nét hơn nhưng nặng hơn.
+Internal resolution. 1x is the Xbox's own 480p; higher looks sharper but is harder to run.	Độ phân giải nội bộ. 1x là 480p gốc của Xbox; cao hơn thì nét hơn nhưng nặng hơn.
 Shape of the picture. Native follows the game.	Hình dạng khung hình. Gốc theo game.
 Native	Gốc
 Screen fit	Vừa màn hình
 Center	Giữa
 How the two DS screens are arranged. Hybrid: one large screen with both small screens beside it.	Cách sắp xếp hai màn hình DS. Lai: một màn hình lớn, hai màn nhỏ bên cạnh.
-Internal resolution. 1x: the N64's own. Higher: sharper, harder to run.	Độ phân giải trong. 1x: của N64 gốc. Cao hơn: nét hơn, nặng hơn.
+Internal resolution. 1x: the N64's own. Higher: sharper, harder to run.	Độ phân giải nội bộ. 1x: độ phân giải gốc của N64. Cao hơn: nét hơn, nặng hơn.
 On: stretches the picture to 16:9, for games with a 16:9 mode or widescreen patches.	Bật: kéo giãn hình về 16:9, cho game có chế độ 16:9 hoặc bản vá màn hình rộng.
 Integer: whole-number steps, sharp. Scale: fits the screen, keeps the shape. Stretch: fills the screen. Center: unscaled.	Tỷ lệ nguyên: bước nguyên, sắc nét. Tỷ lệ: vừa màn hình, giữ hình dạng. Kéo giãn: lấp đầy màn hình. Giữa: không phóng.
 N64 overclock	Ép xung N64
@@ -6427,11 +6464,11 @@ Your other saved moments of this game are for {s}: choose it in Runs on to load 
 Your other saved moments of this game are for another emulator: choose it in Runs on to load them. Your in-game save is shared.	Các khoảnh khắc đã lưu khác của game này dành cho một trình giả lập khác: chọn trình đó trong Chạy bằng để tải lại. Dữ liệu lưu trong game được dùng chung.
 pocket-ui's own host with armGBA: continues where you left off, eight save slots, Options and achievements. Saved moments stay with the emulator that made them; in-game saves are shared.	Trình chạy riêng của pocket-ui với armGBA: tiếp tục chỗ bạn dừng, tám ô lưu, Tùy chọn và thành tựu. Khoảnh khắc đã lưu gắn liền với trình giả lập đã tạo ra nó; dữ liệu lưu trong game được dùng chung.
 # --- armGBA on Android: Settings → Plays with (android/src/plays_with_page.rs)
-armGBA is an optional emulator for the Game Boys in pocket-ui's player. Saved moments stay with their emulator; in-game saves are shared.	armGBA là trình giả lập tùy chọn cho các máy Game Boy trong trình phát của pocket-ui. Khoảnh khắc đã lưu đi theo trình giả lập tương ứng; dữ liệu lưu trong game được dùng chung.
+armGBA plays Game Boy Advance in pocket-ui's player and is a choice for the Game Boys. Saved moments stay with their emulator; in-game saves are shared.	armGBA chạy Game Boy Advance trong trình phát của pocket-ui và có thể chọn cho các máy Game Boy. Khoảnh khắc đã lưu đi theo trình giả lập tương ứng; dữ liệu lưu trong game được dùng chung.
 # --- Android: the home screen's Continue asked for a game that can't start now (android/handheld/app_android.rs)
 {s} isn't on your shelf right now.	{s} hiện không có trên kệ của bạn.
-{s} didn't start: NetherSX2 can't open games from your folders. Allow it All files access in Android's settings, or choose ARMSX2 on the game's Runs on page.	{s} không khởi động được: NetherSX2 không mở được trò chơi từ thư mục của bạn. Hãy cho phép nó truy cập tất cả tệp trong cài đặt Android, hoặc chọn ARMSX2 ở trang Chạy bằng của trò chơi.
-{s} didn't start: DuckStation can't open games made of several files (.cue, .m3u) from your folders. Allow it All files access in Android's settings, or choose another emulator on the game's Runs on page.	{s} không khởi động được: DuckStation không mở được trò chơi gồm nhiều tệp (.cue, .m3u) từ thư mục của bạn. Hãy cho phép nó truy cập tất cả tệp trong cài đặt Android, hoặc chọn trình giả lập khác ở trang Chạy bằng của trò chơi.
+{s} didn't start: NetherSX2 can't open games from your folders. Allow it All files access in Android's settings, or choose ARMSX2 on the game's Runs on page.	{s} không khởi động được: NetherSX2 không mở được game từ thư mục của bạn. Hãy cho phép nó truy cập tất cả tệp trong cài đặt Android, hoặc chọn ARMSX2 ở trang Chạy bằng của game.
+{s} didn't start: DuckStation can't open games made of several files (.cue, .m3u) from your folders. Allow it All files access in Android's settings, or choose another emulator on the game's Runs on page.	{s} không khởi động được: DuckStation không mở được game gồm nhiều tệp (.cue, .m3u) từ thư mục của bạn. Hãy cho phép nó truy cập tất cả tệp trong cài đặt Android, hoặc chọn trình giả lập khác ở trang Chạy bằng của game.
 # TV mode (src/tv_mode.rs, src/app_tv.rs): the sheet behind a held OK on a TV remote.
 More actions	Thêm thao tác
 Hold OK	Giữ OK
@@ -6442,10 +6479,297 @@ Not enough room on this device for the backup's saves. Nothing was changed.	Khô
 Keep the saves here	Giữ dữ liệu máy này
 Back up your saves and save states to one file, or bring them back. Removing the app deletes them.	Sao lưu dữ liệu lưu và trạng thái lưu vào một tệp, hoặc lấy lại. Gỡ ứng dụng sẽ xóa chúng.
 Choose the backup file when Android asks.	Chọn tệp sao lưu khi Android hỏi.
-Putting the backup's saves in place.	Đang đặt dữ liệu lưu từ bản sao lưu vào chỗ.
+Putting the backup's saves in place.	Đang chép dữ liệu lưu từ bản sao lưu vào máy.
 No saves here yet. Play a game first, or import a backup.	Chưa có dữ liệu lưu nào ở đây. Hãy chơi một game trước, hoặc nhập bản sao lưu.
 {n} of the {m} games in this backup already have saves here.	{n} trong {m} game của bản sao lưu này đã có dữ liệu lưu ở đây.
 Keep those saves, or use the backup's? Games without saves here get the backup's either way.	Giữ các dữ liệu lưu đó hay dùng của bản sao lưu? Game chưa có dữ liệu lưu ở đây đều nhận dữ liệu từ bản sao lưu.
 1 game kept its existing saves.	1 game giữ nguyên dữ liệu lưu sẵn có.
 {n} games kept their existing saves.	{n} game giữ nguyên dữ liệu lưu sẵn có.
 Finish the save import first: Settings › System › Save backup.	Hãy hoàn tất việc nhập dữ liệu lưu trước: Cài đặt › Hệ thống › Sao lưu dữ liệu lưu.
+Sync saves	Đồng bộ dữ liệu lưu
+Your saves now sync with RomM · {s}	Dữ liệu lưu giờ đồng bộ với RomM · {s}
+Save from RomM · {s} ({s2})	Dữ liệu lưu từ RomM · {s} ({s2})
+Save from RomM · {s}	Dữ liệu lưu từ RomM · {s}
+Save sent to RomM · {s}	Đã gửi dữ liệu lưu lên RomM · {s}
+Saves synced just now	Vừa đồng bộ dữ liệu lưu
+Saves synced {n} min ago	Đã đồng bộ dữ liệu lưu {n} phút trước
+Saves synced {n} h ago	Đã đồng bộ dữ liệu lưu {n} giờ trước
+Saves synced {n} days ago	Đã đồng bộ dữ liệu lưu {n} ngày trước
+Pair again by QR code to sync saves (RomM 5.0 and newer).	Ghép đôi lại bằng mã QR để đồng bộ dữ liệu lưu (RomM 5.0 trở lên).
+Saves of RomM games sync with every Pocket paired with it.	Dữ liệu lưu của game RomM đồng bộ với mọi Pocket đã ghép đôi.
+Off: your saves stay on this Pocket.	Tắt: dữ liệu lưu chỉ ở trên Pocket này.
+Saves sync with RomM after you play. Switch it off above anytime.	Dữ liệu lưu sẽ đồng bộ với RomM sau khi bạn chơi. Có thể tắt ở trên bất cứ lúc nào.
+1 save will go to RomM with the next sync.	1 bản lưu sẽ được gửi lên RomM ở lần đồng bộ tới.
+{n} saves will go to RomM with the next sync.	{n} bản lưu sẽ được gửi lên RomM ở lần đồng bộ tới.
+Can't sync saves · Pair again in Settings › System › Advanced › RomM	Không đồng bộ được dữ liệu lưu · Ghép đôi lại trong Cài đặt › Hệ thống › Nâng cao › RomM
+Couldn't reach RomM · playing this Pocket's save	Không kết nối được RomM · đang chơi bằng dữ liệu lưu trên Pocket này
+Couldn't reach RomM · {s} goes up with the next sync	Không kết nối được RomM · {s} sẽ được gửi lên ở lần đồng bộ tới
+{s} couldn't sync · your save here stays as it is	{s} không đồng bộ được · dữ liệu lưu ở đây vẫn giữ nguyên
+RomM took too long · playing this Pocket's save	RomM phản hồi quá lâu · đang chơi bằng dữ liệu lưu trên Pocket này
+{s}: kept yours, RomM's is in Older saves	{s}: đã giữ bản của bạn, bản của RomM nằm trong Dữ liệu lưu cũ hơn
+{s}: kept yours, RomM's is in the backup folder	{s}: đã giữ bản của bạn, bản của RomM nằm trong thư mục sao lưu
+{s}: your Continue is newer, RomM's save is in Older saves	{s}: điểm Tiếp tục của bạn mới hơn, dữ liệu lưu của RomM nằm trong Dữ liệu lưu cũ hơn
+{s}: your Continue is newer, RomM's save is in the backup folder	{s}: điểm Tiếp tục của bạn mới hơn, dữ liệu lưu của RomM nằm trong thư mục sao lưu
+Couldn't get RomM's newer save · playing this Pocket's save	Không lấy được dữ liệu lưu mới hơn từ RomM · đang chơi bằng dữ liệu lưu trên Pocket này
+Couldn't get RomM's newer save of {s} · it comes next time	Không lấy được dữ liệu lưu mới hơn của {s} từ RomM · lần sau sẽ lấy
+{s}: took RomM's save, yours is in Older saves	{s}: đã dùng dữ liệu lưu của RomM, bản của bạn nằm trong Dữ liệu lưu cũ hơn
+{s}: took RomM's save, yours is in the backup folder	{s}: đã dùng dữ liệu lưu của RomM, bản của bạn nằm trong thư mục sao lưu
+Not synced: the name isn't unique	Chưa đồng bộ: tên bị trùng
+By console now. Back: Settings › Look › Layout	Giờ theo máy. Đổi lại: Cài đặt › Giao diện › Bố cục
+Save shelf	Lưu
+Press A to check it in Game check, SELECT for more, B to close.	Nhấn A để xem trong Kiểm tra game, SELECT để biết thêm, B để đóng.
+Press A to check it in Game check, B to close.	Nhấn A để xem trong Kiểm tra game, B để đóng.
+Press A to set the clock, SELECT for more, B to close.	Nhấn A để chỉnh đồng hồ, SELECT để biết thêm, B để đóng.
+Press A to set the clock, B to close.	Nhấn A để chỉnh đồng hồ, B để đóng.
+Press A to see what takes up space, SELECT for more, B to close.	Nhấn A để xem thứ gì chiếm chỗ, SELECT để biết thêm, B để đóng.
+Press A to see what takes up space, B to close.	Nhấn A để xem thứ gì chiếm chỗ, B để đóng.
+Press A to back up your saves, SELECT for more, B to close.	Nhấn A để sao lưu dữ liệu lưu, SELECT để biết thêm, B để đóng.
+Press A to back up your saves, B to close.	Nhấn A để sao lưu dữ liệu lưu, B để đóng.
+Press A to look for updates, SELECT for more, B to close.	Nhấn A để tìm bản cập nhật, SELECT để biết thêm, B để đóng.
+Press A to look for updates, B to close.	Nhấn A để tìm bản cập nhật, B để đóng.
+Press A to set the clock, B to play anyway, SELECT for more.	Nhấn A để chỉnh đồng hồ, B để vẫn chơi, SELECT để biết thêm.
+Press A to set the clock, B to play anyway.	Nhấn A để chỉnh đồng hồ, B để vẫn chơi.
+Loaded slot {n}. By mistake? Pause menu › Load › Before load takes you back.	Đã tải ô {n}. Lỡ tay? Menu tạm dừng › Tải › Trước khi tải đưa bạn quay lại.
+Battery low ({n}%). To save now, press HOME and choose Save.	Pin yếu ({n}%). Để lưu ngay, nhấn HOME rồi chọn Lưu.
+The battery ran out, so the Pocket switched off. {s} was saved first, right where you were.	Pin đã hết nên Pocket đã tắt. {s} đã được lưu trước đó, đúng chỗ bạn đang chơi.
+The battery ran out, so the Pocket switched off. Your saves are safe.	Pin đã hết nên Pocket đã tắt. Dữ liệu lưu của bạn vẫn an toàn.
+The battery ran out, so the Pocket switched off.	Pin đã hết nên Pocket đã tắt.
+Press SELECT for more, B to close.	Nhấn SELECT để biết thêm, B để đóng.
+Press A to copy saves to a computer, SELECT for more, B to close.	Nhấn A để chép dữ liệu lưu sang máy tính, SELECT để biết thêm, B để đóng.
+Press A to copy saves to a computer, B to close.	Nhấn A để chép dữ liệu lưu sang máy tính, B để đóng.
+The SD card can't save new progress right now. Your existing saves are still safe on it.	Thẻ SD hiện không lưu được tiến trình mới. Dữ liệu lưu cũ vẫn an toàn trên thẻ.
+Settings couldn't be saved because the SD card is full. Clear some space to keep new changes.	Không lưu được cài đặt vì thẻ SD đã đầy. Hãy dọn bớt chỗ để giữ các thay đổi mới.
+Settings couldn't be saved because the SD card can't be written to. Your game saves are still safe on it.	Không lưu được cài đặt vì không ghi được vào thẻ SD. Dữ liệu lưu game vẫn an toàn trên thẻ.
+The SD card is nearly full ({s} left). Saves need room too, so free a little space.	Thẻ SD gần đầy (còn {s}). Dữ liệu lưu cũng cần chỗ, nên hãy dọn bớt một chút.
+Your games card is back. Since it slipped out once, back up your saves just in case.	Thẻ SD chứa game đã được lắp lại. Vì thẻ từng bị tuột ra, hãy sao lưu dữ liệu lưu cho chắc.
+The clock isn't set yet. {s} uses it for day and night. Set it first?	Đồng hồ chưa được chỉnh. {s} dùng nó cho ngày và đêm. Chỉnh trước nhé?
+The clock looks wrong, so play history and save dates will be off. Connect to Wi-Fi or set it now.	Đồng hồ có vẻ sai nên lịch sử chơi và ngày lưu sẽ lệch. Hãy kết nối Wi-Fi hoặc chỉnh ngay.
+The clock looks wrong, so play history and save dates will be off. Set it now.	Đồng hồ có vẻ sai nên lịch sử chơi và ngày lưu sẽ lệch. Hãy chỉnh ngay.
+{s} didn't start because {s2} needs a BIOS file from your own console.	{s} chưa chạy được vì {s2} cần tệp BIOS từ máy console của chính bạn.
+Didn't start last time	Lần trước không chạy được
+It didn't start the last time you tried.	Lần thử trước game không chạy được.
+# A notice's own hint bar (src/notice.rs `Notice::keys`): A where it leads, SELECT the manual, B away.
+Check closely	Kiểm tra kỹ
+More about this	Biết thêm
+Set the clock	Chỉnh đồng hồ
+See what takes space	Xem thứ chiếm chỗ
+Look for updates	Tìm bản cập nhật
+Copy to a computer	Chép sang máy tính
+Play anyway	Vẫn chơi
+Not connected to Wi-Fi, and no update file on the card. Connect in Settings › Connections › Wi-Fi, or put the update file from pocketui.xyz/install on the card.	Chưa kết nối Wi-Fi và không có tệp cập nhật trên thẻ. Hãy kết nối trong Cài đặt › Kết nối › Wi-Fi, hoặc chép tệp cập nhật từ pocketui.xyz/install vào thẻ.
+The console's own resolution, as it drew its 3D. Takes effect the next time the game starts.	Độ phân giải gốc của máy khi vẽ 3D. Có hiệu lực ở lần mở game tiếp theo.
+Sharper 3D that works the GPU harder. Takes effect the next time the game starts.	3D sắc nét hơn nhưng tốn GPU hơn. Có hiệu lực ở lần mở game tiếp theo.
+Turning floors as the console drew them, played with Snes9x. Takes effect the next time the game starts.	Mặt sàn xoay như máy thật vẽ, chơi bằng Snes9x. Có hiệu lực ở lần mở game tiếp theo.
+Turning floors as the console drew them. Takes effect the next time the game starts.	Mặt sàn xoay như máy thật vẽ. Có hiệu lực ở lần mở game tiếp theo.
+Sharper turning floors, played with bsnes-hd. Takes effect the next time the game starts.	Mặt sàn xoay sắc nét hơn, chơi bằng bsnes-hd. Có hiệu lực ở lần mở game tiếp theo.
+Sharper turning floors. Takes effect the next time the game starts.	Mặt sàn xoay sắc nét hơn. Có hiệu lực ở lần mở game tiếp theo.
+Sharper floors that also fill a wide screen's sides. Takes effect the next time the game starts.	Mặt sàn sắc nét hơn và lấp cả hai bên màn hình rộng. Có hiệu lực ở lần mở game tiếp theo.
+The game's own 4:3 picture. Takes effect the next time the game starts.	Hình 4:3 gốc của game. Có hiệu lực ở lần mở game tiếp theo.
+16:9 with a fix made for this game, if it has one. Takes effect the next time the game starts.	16:9 với bản sửa làm riêng cho game này, nếu có. Có hiệu lực ở lần mở game tiếp theo.
+16:9 for every 3D game, but the sides can show gaps. Takes effect the next time the game starts.	16:9 cho mọi game 3D, nhưng hai bên có thể có chỗ trống. Có hiệu lực ở lần mở game tiếp theo.
+No frame: black around the game.	Không khung: quanh game là màu đen.
+The game's colours as it sends them, brighter than the real screen.	Màu đúng như game gửi ra, sáng hơn màn hình thật.
+# --- Your year on pocket-ui (the review's cards, posters, the Home row)
+Your {n} on pocket-ui	Năm {n} của bạn trên pocket-ui
+Your {n} on pocket-ui is ready: it's on Home	Năm {n} trên pocket-ui đã sẵn sàng: xem trên Home
+Saved to Screenshots › year: a phone poster and a square one	Đã lưu vào Screenshots › year: một poster điện thoại và một poster vuông
+Couldn't save the posters: is the card full?	Không lưu được poster: thẻ SD có bị đầy không?
+Save poster	Lưu poster
+My first season on pocket-ui	Mùa đầu của tôi trên pocket-ui
+My {n} on pocket-ui	Năm {n} của tôi trên pocket-ui
+My {t} on pocket-ui	{t} của tôi trên pocket-ui
+Main console: {s}	Hệ máy chính: {s}
+Your first season, since {t}	Mùa đầu của bạn, từ {t}
+Your {n} on the shelf	Năm {n} trên kệ
+Your {t} on the shelf	{t} trên kệ
+Just getting started: your shelf remembers every game from here on.	Mới bắt đầu thôi: từ giờ kệ sẽ nhớ mọi game bạn chơi.
+Brand new to you.	Mới tinh với bạn.
+{n} games were new to you.	{n} game mới toanh với bạn.
+First off the shelf	Lấy khỏi kệ đầu tiên
+Your top pick of {n}	Game nổi bật năm {n}
+Your top pick of {t}	Game nổi bật {t}
+Your top stack	Chồng game hàng đầu
+The {n} games you played most	{n} game bạn chơi nhiều nhất
+Your main console	Hệ máy chính của bạn
+Night owl	Cú đêm
+{n}% of your sessions began after 21:00	{n}% phiên chơi bắt đầu sau 21:00
+{n}% of your sessions began before 10:00	{n}% phiên chơi bắt đầu trước 10:00
+{n}% of your time was on weekends	{n}% thời gian chơi vào cuối tuần
+Most often around {n}:00	Hay chơi nhất tầm {n}:00
+Early bird	Người dậy sớm
+Weekend player	Game thủ cuối tuần
+Your hour	Giờ của bạn
+How you play	Cách bạn chơi
+Back in after sleep {n} times	Chơi tiếp sau khi ngủ {n} lần
+Welcome back	Mừng quay lại
+1 big moment saved	Đã lưu 1 khoảnh khắc lớn
+{n} big moments saved	Đã lưu {n} khoảnh khắc lớn
+Pinned from your album	Ghim từ album của bạn
+You finished {s}	Bạn đã hoàn thành {s}
+You finished {n} games	Đã hoàn thành {n} game
+Trophy shelf	Kệ chiến tích
+{n} achievements in {m} of your games	{n} thành tựu ở {m} game của bạn
+Just getting started	Mới bắt đầu thôi
+Your first season on the shelf	Mùa đầu trên kệ game
+That was your {n}	Đó là năm {n} của bạn
+That was your {t}	Đó là {t} của bạn
+{n} games are waiting on your shelf.	{n} game đang chờ trên kệ của bạn.
+Since {t}. Plenty of shelf space ahead.	Từ {t}. Kệ vẫn còn rộng chỗ lắm.
+See you on the shelf in {n}.	Hẹn gặp trên kệ năm {n}.
+The shelf is warm and ready	Kệ game đã sẵn sàng
+1 game is waiting for its first turn.	1 game đang chờ lượt chơi đầu tiên.
+{n} games are waiting for their first turn.	{n} game đang chờ lượt chơi đầu tiên.
+games	game
+game	game
+days	ngày
+day	ngày
+Your year poster	Poster: năm của bạn
+Delete this poster?	Xóa poster này?
+Poster deleted	Đã xóa poster
+1 game was new to you.	1 game là mới với bạn.
+This year on the shelf	Năm nay trên kệ
+This month on the shelf	Tháng này trên kệ
+Your shelf remembers every game from here on.	Từ giờ kệ của bạn nhớ mọi game.
+Your favourite hour	Giờ yêu thích của bạn
+away, back on {t} · {s}	vắng, quay lại ngày {t} · {s}
+
+# Settings → Screen & sound → Lower screen and the console deck (two screens: the RG DS Plus, src/app_console_deck.rs)
+Lower screen	Màn hình dưới
+Below the shelf: the game's console and cartridge, or off. DS games use both screens.	Dưới kệ: máy và băng của trò chơi, hoặc tắt. Trò chơi DS dùng cả hai màn hình.
+Choose a game: its console shows here.	Chọn một trò chơi: máy của nó hiện ở đây.
+{n} of {m} save slots	{n} trên {m} ô lưu
+Game buttons	Nút trong trò chơi
+Where A sits in games: Xbox at the bottom, Nintendo on the right. Change it when A and B are swapped.	Vị trí nút A trong trò chơi: Xbox ở dưới, Nintendo ở bên phải. Đổi khi A và B bị đảo.
+How the buttons look in the hints, and where A sits in games.	Cách các nút hiển thị trong gợi ý và vị trí nút A trong trò chơi.
+{s} didn't start: pocket-ui can't read the game's file any more. Check that the storage it is on is still there, then try again.	{s} không khởi động: pocket-ui không còn đọc được tệp của game. Hãy kiểm tra bộ nhớ chứa nó vẫn còn, rồi thử lại.
+{s} didn't start: the emulator app for it isn't on this device any more. Install it again, or choose another emulator on the game's Runs on page.	{s} không khởi động: ứng dụng trình giả lập cho trò chơi này không còn trên thiết bị. Hãy cài lại hoặc chọn trình giả lập khác ở trang Chạy bằng của game.
+Back from the emulator app after a few seconds. If the game didn't start there, open that app once and finish its setup (BIOS, games folder), or choose another emulator on the game's Runs on page.	Quay lại từ ứng dụng trình giả lập sau vài giây. Nếu trò chơi không khởi động ở đó, hãy mở ứng dụng đó một lần và hoàn tất thiết lập (BIOS, thư mục trò chơi), hoặc chọn trình giả lập khác ở trang Chạy bằng của game.
+{s} didn't start: another game is still on its way to its emulator app. Try again in a moment.	{s} không khởi động: một game khác vẫn đang được chuyển sang ứng dụng trình giả lập của nó. Hãy thử lại sau giây lát.
+The TV fits your console	TV hợp với máy của bạn
+In the Cabinet look, 80s, 90s and 2000s games each get a TV of their time.	Ở giao diện Tủ game, game thập niên 80, 90 và 2000 mỗi loại có một chiếc TV đúng thời của nó.
+Search from the top shelf	Tìm từ kệ trên cùng
+In the Cabinet look, press Up on the top shelf to search.	Ở giao diện Tủ game, nhấn Lên ở kệ trên cùng để tìm.
+Home: Up on the top shelf	Home: Lên ở kệ trên cùng
+Aa  Large	Aa  Lớn
+Bigger menus and game info, on every page.	Menu và thông tin game to hơn, trên mọi trang.
+Bigger menus and game info. L2 on every page.	Menu và thông tin game to hơn. L2 trên mọi trang.
+Change it later in {t}.	Đổi sau trong {t}.
+Preview: {t}	Xem trước: {t}
+Two more choices	Thêm hai lựa chọn
+One more choice	Thêm một lựa chọn
+Also new	Cũng mới
+Change any of it in Settings.	Bạn có thể đổi tất cả trong Cài đặt.
+Your room stays as it is.	Căn phòng của bạn giữ nguyên.
+Only the warm lights, no decorations.	Chỉ đèn ấm, không trang trí.
+Lights, a wreath and candles for the season.	Đèn, vòng hoa và nến theo mùa.
+The size the menus were made for.	Cỡ chữ mà menu được thiết kế.
+Bigger menus and game info, easier to read.	Menu và thông tin game to hơn, dễ đọc hơn.
+larger text	chữ lớn hơn
+Game Boy Advance runs lighter	Game Boy Advance chạy nhẹ hơn
+A lighter emulator with the same picture and saves. Switch back in Settings › Games › Emulators.	Trình giả lập nhẹ hơn, cùng hình ảnh và bản lưu. Đổi lại trong Cài đặt › Trò chơi › Trình giả lập.
+Settings › Look › Text size	Cài đặt › Giao diện › Cỡ chữ
+Settings › Look › Layout › Cabinet	Cài đặt › Giao diện › Bố cục › Tủ game
+Settings › Games › Emulators › Game Boy Advance	Cài đặt › Trò chơi › Trình giả lập › Game Boy Advance
+Old computer games start on disk	Game máy tính cũ mở bằng đĩa mềm
+DOS, Amiga and C64 floppies go into the drive, ZX Spectrum tapes into the deck.	Đĩa mềm DOS, Amiga, C64 trượt vào ổ đĩa, còn băng ZX Spectrum vào hộc băng.
+Settings › Look › Game start animation	Cài đặt › Giao diện › Hiệu ứng vào game
+Text now reads the same size on every handheld. Pick the size you like.	Giờ chữ có cùng cỡ trên mọi máy cầm tay. Chọn cỡ bạn thích.
+Your saves live in the app's own folder. Settings › System › Save backup puts them into one file you can keep.	Dữ liệu lưu nằm trong thư mục riêng của ứng dụng. Cài đặt › Hệ thống › Sao lưu dữ liệu lưu gom chúng vào một tệp bạn có thể giữ lại.
+Back to pocket-ui's default emulator and settings for this console and this game.	Trở về trình giả lập và cài đặt mặc định của pocket-ui cho máy này và trò chơi này.
+Copy them into the bios folder in your ROMs folder (ROMs/bios).	Hãy chép chúng vào thư mục bios trong thư mục ROMs của bạn (ROMs/bios).
+Could not save: is the storage full?	Không lưu được: bộ nhớ có đầy không?
+Stays in its folder. Storage brings it back	Vẫn giữ trong thư mục. Bộ nhớ có thể hiện lại
+# --- Settings 0.9: System › Advanced and Quick settings Night light
+Advanced	Nâng cao
+Network services, overlays, hardware tools and extra options.	Dịch vụ mạng, hiển thị trên game, công cụ phần cứng và tùy chọn thêm.
+Boot screens, shelf space, RomM, Android extras and background running.	Màn hình khởi động, khoảng trống kệ, RomM, Tiện ích Android và chạy nền.
+Off: normal screen colours. Press A or Left/Right for On or Scheduled.	Tắt: màu màn hình bình thường. Nhấn A hoặc Trái/Phải để Bật hoặc Theo lịch.
+On: warmer, low-blue tint in menus and games. Strength: Settings › Screen & sound › Night light.	Bật: tông màu ấm, giảm ánh sáng xanh trong menu và game. Độ mạnh: Cài đặt › Màn hình & âm thanh › Ánh sáng đêm.
+Scheduled: warmer colours each evening. Hours and strength: Settings › Screen & sound › Night light.	Theo lịch: tự chuyển màu ấm mỗi tối. Giờ và độ mạnh: Cài đặt › Màn hình & âm thanh › Ánh sáng đêm.
+Full​	Đầy đủ
+On: warmer, low-blue tint in menus and pocket-core games. Strength: Settings › Screen & sound › Night light.	Bật: tông màu ấm, giảm ánh sáng xanh trong menu và game pocket-core. Độ mạnh: Cài đặt › Màn hình & âm thanh › Ánh sáng đêm.
+Couldn't save Night light.	Không thể lưu Ánh sáng đêm.
+Boot screens, shelf space, RomM and Android extras.	Màn hình khởi động, khoảng trống kệ, RomM và Tiện ích Android.
+Screen colour, controllers, boot screens, shelf space and RomM.	Màu màn hình, tay cầm, màn hình khởi động, khoảng trống kệ và RomM.
+Sleep is off for testing.	Chế độ ngủ đang tắt để kiểm thử.
+Your year on pocket-ui	Năm của bạn trên pocket-ui
+Your year in review as cards on your own shelf, with posters to share. In Curator.	Nhìn lại năm qua bằng các thẻ trên kệ của bạn, kèm poster để chia sẻ. Trong Curator.
+pocket-ui's licence and each emulator's, with where its source is.	Giấy phép của pocket-ui và của từng trình giả lập, kèm nơi có mã nguồn.
+80s	Thập niên 80
+90s	Thập niên 90
+2000s	Thập niên 2000
+An 80s den: teak panels, a warm lamp, records.	Phòng khách thập niên 80: ốp gỗ tếch, đèn vàng ấm, đĩa than.
+A 90s late evening: slate walls, a desk lamp, a hi-fi.	Đêm muộn thập niên 90: tường xám đá, đèn bàn, dàn âm thanh.
+A 2000s studio: sky-pearl walls, brushed aluminium, a lava lamp.	Studio thập niên 2000: tường xanh ngọc trai, nhôm xước, đèn dung nham.
+The SD card is nearly full: {s} left. Settings › System › Storage shows what takes up space.	Thẻ SD gần đầy: còn {s}. Cài đặt › Hệ thống › Bộ nhớ cho thấy mục nào đang chiếm dung lượng.
+Your SD card is there, but no games folder was found on it. Put your games in a folder named ROMs on the card, one per system (ROMs/gba, ROMs/snes, ROMs/psx), then come back here.	Đã thấy thẻ SD của bạn, nhưng không tìm thấy thư mục game nào trên đó. Hãy đặt game vào thư mục tên ROMs trên thẻ, mỗi hệ máy một thư mục (ROMs/gba, ROMs/snes, ROMs/psx), rồi quay lại đây.
+Trophies	Cúp
+Your RetroAchievements stand as cups: bronze for the first achievement, silver for half, gold for all of a game's set.	Thành tựu RetroAchievements của bạn thành những chiếc cúp: đồng cho thành tựu đầu tiên, bạc cho một nửa, vàng khi mở khóa toàn bộ của một game.
+Bronze · first achievement	Đồng · thành tựu đầu tiên
+Silver · half of the achievements	Bạc · một nửa số thành tựu
+Gold · every achievement	Vàng · toàn bộ thành tựu
+Trophies on the shelf	Cúp trên kệ
+cups for your achievements	cúp cho thành tựu của bạn
+Your RetroAchievements stand as bronze, silver and gold cups next to your games.	Thành tựu RetroAchievements của bạn thành cúp đồng, bạc và vàng bên cạnh game của bạn.
+Settings › Look › Cozy extras › Trophies	Cài đặt › Giao diện › Tiện ích ấm cúng › Cúp
+No cups yet: they come with your first achievement in a game.	Chưa có cúp nào: cúp đến khi bạn mở khóa thành tựu đầu tiên trong một game.
+Shows once you sign in: Settings › Playing › RetroAchievements.	Hiện khi bạn đăng nhập: Cài đặt › Đang chơi › RetroAchievements.
+Wii U games play in Cemu's Android build, which isn't installed. Get it from github.com/SSimco/Cemu (Releases), open it once, then start the game again.	Game Wii U chạy trong bản Android của Cemu, nhưng bản này chưa được cài. Hãy tải từ github.com/SSimco/Cemu (Releases), mở một lần rồi chạy lại game.
+{s} (not installed)	{s} (chưa cài đặt)
+
+# This game groups, Brick custom LEDs, Tools filter, Core shortcuts
+Custom LEDs	Đèn LED tùy chỉnh
+Set each light's colour, effect and brightness on its own under Custom LEDs.	Chỉnh màu, hiệu ứng và độ sáng riêng cho từng đèn trong Đèn LED tùy chỉnh.
+The essential buttons at a glance, on one page.	Xem nhanh các nút thiết yếu trên một trang.
+Quick settings on the shelf; pause menu in a game.	Cài đặt nhanh trên kệ; menu tạm dừng trong game.
+Quick settings on the shelf; pause menu in a game (Back too).	Cài đặt nhanh trên kệ; menu tạm dừng trong game (hoặc nút Quay lại).
+Pause a game, or open quick settings on the shelf.	Tạm dừng game, hoặc mở cài đặt nhanh trên kệ.
+Pause a game, or open quick settings on the shelf. Back pauses too.	Tạm dừng game, hoặc mở cài đặt nhanh trên kệ. Nút Quay lại cũng tạm dừng được.
+Quick-save (R1) and quick-load (L1) in a game.	Lưu nhanh (R1) và tải nhanh (L1) trong game.
+Change brightness on the shelf and in a game.	Chỉnh độ sáng trên kệ và trong game.
+Recent games: hop straight between games.	Chơi gần đây: chuyển nhanh giữa các game.
+Star or unstar a game for Favourites.	Gắn hoặc bỏ dấu sao Yêu thích cho game.
+Game card and details, or a console's page on Home.	Thẻ thông tin và chi tiết game, hoặc trang hệ máy ở Màn hình chính.
+Jump by starting letter.	Nhảy nhanh theo chữ cái đầu.
+Picture · {s}	Hình ảnh · {s}
+Speed & shortcuts	Tốc độ & phím tắt
+Speed & shortcuts · {s}	Tốc độ & phím tắt · {s}
+Fast-forward, rewind, earlier states, rumble, performance, run-ahead and button shortcuts.	Tua nhanh, tua lại, mốc lưu trước, rung, hiệu năng, run-ahead và phím tắt.
+Fast-forward, rewind, earlier states, rumble, performance, fan, run-ahead and button shortcuts.	Tua nhanh, tua lại, mốc lưu trước, rung, hiệu năng, quạt, run-ahead và phím tắt.
+Show all system tools	Hiện tất cả công cụ hệ thống
+Shows tools for your consoles and everyday fixes. Turn on for every ROCKNIX script, emulator menu and custom script.	Chỉ hiện công cụ thường dùng và hệ máy bạn có. Bật để xem mọi script ROCKNIX, menu giả lập và script tùy chỉnh.
+Showing every tool on the handheld, including extra emulator menus, system scripts and unknown scripts.	Đang hiện mọi công cụ trên máy, gồm menu giả lập bổ sung, script hệ thống và script không rõ nguồn.
+
+# Mono audio downmix
+Mono audio	Âm thanh mono
+Mix left and right sound into one channel in games and menus.	Gộp âm thanh trái và phải thành một kênh trong trò chơi và menu.
+# Favourites first per console shelf
+Favourites first	Yêu thích lên đầu
+Each console	Mỗi hệ máy
+Turn off	Tắt
+Which systems are on Home, and whether favourites sit first on each console.	Chọn hệ máy hiện trên Trang chính và có đưa game yêu thích lên đầu mỗi hệ máy hay không.
+Starred games sit first on each console's shelf, before the A to Z list.	Game gắn sao đứng đầu kệ của mỗi hệ máy, trước danh sách theo bảng chữ cái.
+Getting warm. A short break helps it cool down.	Máy đang ấm lên. Nghỉ một lát sẽ giúp máy mát lại.
+Checking the card after an unexpected power-off…	Đang kiểm tra thẻ sau khi tắt máy đột ngột…
+Reading your games…	Đang đọc trò chơi của bạn…
+About {n} s left	Còn khoảng {n} giây
+Almost done…	Sắp xong rồi…
+Last restart	Lần khởi động lại gần nhất
+The code of the last unexpected restart, for a bug report or a support chat. Shown for 30 days.	Mã của lần khởi động lại bất ngờ gần nhất, dùng cho báo lỗi hoặc kênh hỗ trợ. Hiển thị trong 30 ngày.
+Last restart {s}: {t} on {s2} (version {s3}). Share this code when you report a problem or ask in chat.	Lần khởi động lại gần nhất {s}: {t} vào {s2} (phiên bản {s3}). Hãy gửi kèm mã này khi báo lỗi hoặc hỏi trong nhóm trò chuyện.
+pocket-ui stopped unexpectedly	pocket-ui đã dừng đột ngột
+the device shut down unexpectedly	thiết bị đã tắt đột ngột
+a game stopped unexpectedly	một trò chơi đã dừng đột ngột
+Previewing. Confirm to keep, or restore.	Đang xem trước. Xác nhận để áp dụng hoặc khôi phục.
+Your 4 buttons	4 nút cơ bản
+Everything you need to play and get around.	Đủ mọi thứ để chơi và di chuyển.
+Open, pick, or start a game.	Mở, chọn hoặc bắt đầu game.
+Go back or close a menu.	Quay lại hoặc đóng menu.
+Open Settings from the shelf.	Mở Cài đặt từ kệ game.
+More shortcuts any time in Settings › Help & tools › Shortcuts.	Xem thêm phím tắt bất cứ lúc nào tại Cài đặt › Trợ giúp & công cụ › Phím tắt.
+Couldn't load where you quit. Load › Where I quit tries again.	Không tải được chỗ bạn đã thoát. Tải › Chỗ vừa thoát để thử lại.
+Couldn't load where you quit, so the game started from its own save. That moment is kept: Load lists it.	Không tải được chỗ bạn đã thoát nên game bắt đầu từ bản lưu của chính nó. Thời điểm đó vẫn được giữ: có trong mục Tải.
+Couldn't load where you quit, and the card is too full to keep that moment and save a new one. This session wasn't saved; your earlier moment is still there.	Không tải được chỗ bạn đã thoát, và thẻ nhớ quá đầy để vừa giữ thời điểm đó vừa lưu thời điểm mới. Lượt chơi này chưa được lưu; thời điểm trước của bạn vẫn còn.
+Settings › Look › Seasons	Cài đặt › Giao diện › Mùa
+Settings › Look › Cozy extras › Soft lamp light	Cài đặt › Giao diện › Tiện ích ấm cúng › Ánh đèn dịu
+Settings › Look › Cozy extras	Cài đặt › Giao diện › Tiện ích ấm cúng

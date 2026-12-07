@@ -17,7 +17,19 @@ at all.
    system update). The next time pocket-ui starts, a card explains what happened.
 
 A frozen black screen counts as a crash too: if pocket-ui draws nothing for 45 seconds after launch, it restarts through
-the same steps.
+the same steps. While the start picture says "Reading your games…" (a big library read for the first time), pocket-ui
+gets up to 5 minutes.
+
+## Last restart code
+
+After an unexpected restart, Settings → Help & tools shows a **Last restart** row with a six-character code, for example
+`D140AK`. It stays there for 30 days. Press A on it to read what it means, for example "Last restart D140AK: the device
+shut down unexpectedly on 2026-12-06 (version 0.9.0)". Share the code when you report a problem or ask in chat: it
+tells us at a glance what happened, on which version and on which day.
+
+The first letter says what happened: **A** pocket-ui stopped and started again, **D** the device shut down unexpectedly
+(it froze, the power went or Power was held), **G** a game stopped unexpectedly. Only the newest restart is kept. The
+code is also in [Report a problem](troubleshooting.md#report-a-problem) and at the end of the line in `crash.log`.
 
 ## Safe mode
 

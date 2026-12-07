@@ -2,7 +2,7 @@
 //! can do beyond a normal app once the player gives it more. Standard needs none of it; each step is the player's choice.
 //!
 //! - **ADB grant**: Android's WRITE_SECURE_SETTINGS, given once from a computer, or with A on its row through Shizuku or root
-//!   (which also take it back there; nothing is granted behind the player's back, a review 26.11.2026). The switches of
+//!   (which also take it back there; nothing is granted behind the player's back). The switches of
 //!   this page: no pop-up notifications, no animations, the screen on while charging, the bars hidden everywhere on Android
 //!   10 and older. The pause menu's service is turned on on Android's own accessibility page.
 //! - **Shizuku**: Android's shell, for the pause menu over other emulator apps (their save and load keys pressed) and for
@@ -162,7 +162,7 @@ pub enum Row {
     StayAwake,
 }
 
-/// Settings › Games › Emulators' first row on Android (Alex 02.12.2026: the pause menu over emulator apps was too hidden):
+/// Settings › Games › Emulators' first row on Android (the pause menu over emulator apps was too hidden):
 /// "On" with Save and Load, "On · no Save/Load" without Shizuku or root (or on Android 12 and older), "Off"; "" before
 /// Android answered.
 pub fn pause_menu_value(status: Option<&Status>) -> &'static str {
@@ -430,7 +430,7 @@ impl Page {
             ],
             Row::Shizuku => match s.shizuku.as_str() {
                 "ready" => {
-                    // The grant's state is told whatever else Shizuku gives here (a recheck of 38cfee80f: on Android 13+
+                    // The grant's state is told whatever else Shizuku gives here (on Android 13+
                     // the Save/Load line hid it, and the line inviting A would take the grant back).
                     let mut v = vec![if s.can_save() {
                         "Shizuku is ready. pocket-ui presses save and load in other emulators and adds the whole system log to a bug report."
@@ -651,7 +651,7 @@ mod tests {
     }
 
     /// Take back that kept the grant, or a switch not fully changed: the row's lines start with why, the row still offers
-    /// A to try again, other rows don't show it, and a press that worked says nothing (a review of f6430d1c3).
+    /// A to try again, other rows don't show it, and a press that worked says nothing.
     #[test]
     fn a_press_android_did_not_finish_says_why_on_its_row() {
         assert_eq!(note_for("grant", "off", "Android refused to put a setting back. The grant stays"), Some(NOTE_TAKE_BACK));
@@ -665,7 +665,7 @@ mod tests {
         page.note = note_for("grant", "off", "Android refused to put a setting back").map(|n| (Row::AdbGrant, n));
         assert_eq!(page.describe()[..2], [NOTE_TAKE_BACK, NOTE_RETRY], "the grant row says why first, then A: {:?}", page.describe());
         assert_eq!(page.a_hint(), Some("Take back"), "and A tries again");
-        // The journal, not Android: the note says so (a re-review of e799a56b4).
+        // The journal, not Android: the note says so.
         for said in ["Could not read Android's old settings. The grant stays", "Could not update the list of Android's old settings. The grant stays"] {
             page.note = note_for("grant", "off", said).map(|n| (Row::AdbGrant, n));
             assert_eq!(page.describe()[0], NOTE_TAKE_BACK_LIST, "{said}");
@@ -712,7 +712,7 @@ mod tests {
     }
 
     /// Save and Load only where a press is bound to the emulator's window (Android 13+): on older Android the page promises
-    /// neither, on the level, the Shizuku row or the pause menu's row (a review of 6aaab4b7c: a stray press can lose a game).
+    /// neither, on the level, the Shizuku row or the pause menu's row (a stray press can lose a game).
     #[test]
     fn save_and_load_are_promised_only_from_android_13() {
         assert!(status(r#"{"sdk":34,"shizuku":"ready"}"#).can_save());
@@ -777,7 +777,7 @@ mod tests {
         assert_eq!((ready.0, ready.1, ready.2), ("Ready", Action::Nothing, false));
     }
 
-    /// The grant's state shows on every Android version, beside Save/Load where that exists (a recheck of 38cfee80f).
+    /// The grant's state shows on every Android version, beside Save/Load where that exists.
     #[test]
     fn shizuku_tells_the_grant_also_where_it_saves_and_loads() {
         for sdk in [32, 33, 34] {
@@ -848,7 +848,7 @@ mod tests {
         }
     }
 
-    /// A review 26.11.2026: the service is the player's to switch on Android's page, also with the grant.
+    /// The service is the player's to switch on Android's page, also with the grant.
     #[test]
     fn the_pause_menu_row_opens_android_s_accessibility_page() {
         for json in [PLAIN, r#"{"secure":true,"watch":true}"#, r#"{"secure":true,"shizuku":"ready"}"#] {
@@ -860,7 +860,7 @@ mod tests {
         }
     }
 
-    /// A review 26.11.2026: Shizuku or root give the grant only on A, and take it back the same way.
+    /// Shizuku or root give the grant only on A, and take it back the same way.
     #[test]
     fn the_grant_comes_and_goes_only_with_a() {
         let at = |json: &str| {
@@ -911,7 +911,7 @@ mod tests {
         for text in ["Saved", "Save key sent", "Not saved", "Load key sent", "Not loaded", "Key sent", "Key not sent", "Not sent safely"] {
             assert!(said.contains(&text), "PadWatch no longer says {text:?}: {said:?}");
         }
-        // An F-key meant for an emulator that reaches pocket-ui's own windows does nothing (lead, 27.11.2026: Android 13 can
+        // An F-key meant for an emulator that reaches pocket-ui's own windows does nothing (Android 13 can
         // deliver it elsewhere): the player and the shelf drop it before anything else sees it, and the native views map none.
         let player = include_str!("../android/java/xyz/pocketui/app/PlayerActivity.java");
         let pocket = include_str!("../android/java/xyz/pocketui/app/PocketActivity.java");
@@ -925,7 +925,7 @@ mod tests {
         for code in 131..=142 {
             assert_eq!(crate::pad::android::button(code), None, "Android key {code} (an F-key) is no pad button");
         }
-        // Both native views drop F1 to F12 before anything else in their key arm (a recheck of b203531cf: the Mobile
+        // Both native views drop F1 to F12 before anything else in their key arm (the Mobile
         // view's "any key" steps, skipping a start or the way back and leaving touch mode, ran before any mapping).
         let mobile = include_str!("../android/src/lib.rs");
         let handheld = include_str!("../android/handheld/app_android.rs");

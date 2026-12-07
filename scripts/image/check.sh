@@ -330,6 +330,17 @@ if [ -f "$S/pocket-ui/releases/$V/cores/armgba_libretro.so" ] || LC_ALL=C grep -
   sh /repo/scripts/armgba-files.sh --expected "$V" "$S/pocket-ui/releases/$V/cores" >>"$W/lists/storage.expected"
   sort -u -o "$W/lists/storage.expected" "$W/lists/storage.expected"
 fi
+# hakuX (Xbox, SM8250 is Xbox-capable): must be intact beside the release whenever pocket-ui supports Xbox.
+if [ -d "$S/pocket-ui/releases/$V/hakux" ] || LC_ALL=C grep -a -q 'hakux_libretro.so' "$S/pocket-ui/releases/$V/pocket-ui"; then
+  check "hakuX Xbox core is intact on SM8250 card (scripts/hakux-files.sh --check)" \
+    'sh /repo/scripts/hakux-files.sh --check "$S/pocket-ui/releases/$V/hakux"'
+  if [ -d "$S/pocket-ui/releases/$V/hakux" ]; then
+    sh /repo/scripts/hakux-files.sh --expected "$V" "$S/pocket-ui/releases/$V/hakux" >>"$W/lists/storage.expected"
+    sort -u -o "$W/lists/storage.expected" "$W/lists/storage.expected"
+  fi
+fi
+check "no GPL source.tar.gz on STORAGE (written SOURCE-OFFER.txt replaces bundled source archives)" \
+  '[ -z "$(find "$S" -name "source.tar.gz")" ]'
 # 25.11.2026: the font files every package carries (scripts/shipped-fonts.sh, as scripts/image/build.sh puts them in), byte for
 # byte; the 0.7.1 cards failed "exactly the expected files" because this list did not know the fonts/ folder
 SHIPPED_FONTS=$(sed -n 's/^FONTS="\(.*\)"$/\1/p' /repo/scripts/shipped-fonts.sh 2>/dev/null)

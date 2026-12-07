@@ -21,12 +21,19 @@ with tempfile.TemporaryDirectory(prefix='pocket-ds-package-') as tmp:
     for notice in package.NOTICES:
         path=package.notice_path(build/'licences/dsperate',notice);path.parent.mkdir(parents=True,exist_ok=True);path.write_text('notice fixture')
     package.record(build,'2.17');package.stage(build,dest);package.check(dest)
-    for path in [dest/'dsperate_libretro.so',dest/'dsperate/source.tar.gz',dest/'dsperate/licences/LICENSE']:
+    assert not (dest/'dsperate/source.tar.gz').exists(),'source.tar.gz must not be copied into staged package'
+    for path in [dest/'dsperate_libretro.so',dest/'dsperate/SOURCE-OFFER.txt',dest/'dsperate/licences/LICENSE']:
         original=path.read_bytes();path.write_bytes(b'changed')
         try:package.check(dest)
         except (AssertionError,FileNotFoundError):pass
         else:raise AssertionError(f'accepted changed {path.name}')
         path.write_bytes(original)
+    # A leftover source.tar.gz must be rejected by check().
+    (dest/'dsperate/source.tar.gz').write_bytes(b'extra')
+    try:package.check(dest)
+    except AssertionError:pass
+    else:raise AssertionError('accepted a staged package carrying source.tar.gz')
+    (dest/'dsperate/source.tar.gz').unlink()
     manifest=dest/'dsperate/SHA256SUMS';original=manifest.read_text()
     manifest.write_text(''.join(line+'\n' for line in original.splitlines() if not line.endswith('dsperate/licences/LICENSE')))
     try:package.check(dest)

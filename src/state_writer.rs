@@ -28,7 +28,7 @@ use crate::libretro::Frame;
 pub const MAX_WAITING: usize = 1;
 
 /// While slot saves are on their way, pocket-core's writer lists their files here, one per line (tmpfs; removed when
-/// none is left). pocket-ui reads it (review 30.11.): the pause menu lets Load reach a slot whose first save is still
+/// none is left). pocket-ui reads it: the pause menu lets Load reach a slot whose first save is still
 /// being written (`pending_on_card`), and a sleep keeps waiting for its Auto state while a big slot save goes first
 /// (`sleep::save_for_sleep`, bounded).
 pub const PENDING_MARK: &str = "/tmp/pocket-core-slot-writes";
@@ -84,6 +84,21 @@ pub fn write(path: &Path, state: &[u8], preview: Option<&Frame>) -> io::Result<(
     }
     let written = crate::state_file::write(path, state);
     crate::trace::step("save: state synced to the SD card");
+    written
+}
+
+/// [`write`] with the state read back from the card after it (`state_file::write_checked`): the exit and sleep saves,
+/// whose moment pocket-core confirms (`exit_receipt`).
+pub fn write_checked(path: &Path, state: &[u8], preview: Option<&Frame>) -> io::Result<()> {
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    if let Some(png) = preview.and_then(crate::timeline::encode_png) {
+        let _ = crate::fsutil::replace_file(&crate::slots::preview_path(path), &png);
+        crate::trace::step("save: preview written");
+    }
+    let written = crate::state_file::write_checked(path, state);
+    crate::trace::step("save: state synced to the SD card and read back");
     written
 }
 
@@ -276,7 +291,7 @@ mod tests {
         }
     }
 
-    /// review 30.11.: the pause menu refused Load on a slot whose first save was still being written, and a sleep's
+    /// The pause menu refused Load on a slot whose first save was still being written, and a sleep's
     /// 10 s wait ran out behind a big slot save. pocket-ui sees what is on its way in the list, and the list goes once
     /// the card has it.
     #[test]

@@ -7,6 +7,9 @@ use std::time::{Duration, Instant};
 pub const KILL_AFTER: Duration = Duration::from_secs(2);
 /// A power off waits this long for a game to end, unless it is writing its exit save.
 pub const POWER_OFF_WAIT: Duration = Duration::from_secs(25);
+/// After pocket-ui's own Quit of a big emulator saw it close (`Escalation::own_quit_done`): runemu.sh restores the
+/// governor and ends within about a second once the emulator is gone; ten leave it room.
+pub const AFTER_OWN_QUIT: Duration = Duration::from_secs(10);
 /// A standalone emulator closed through its window gets this long.
 pub const WINDOW_GRACE: Duration = Duration::from_secs(5);
 /// While pocket-core says it is writing its exit save (`fast_switch::saving`) nothing stops it, up to this long: a killed
@@ -106,6 +109,18 @@ impl Escalation {
         self.sent.is_some()
     }
 
+    /// pocket-ui's own Quit of a big emulator has run to its end (`standalone::quit_finished`): it saw the emulator close,
+    /// or found no process of its name to close (then the deadline's SIGTERM is the close request, as it was, only
+    /// sooner). What is left of the game (runemu.sh's clean-up) gets
+    /// [`AFTER_OWN_QUIT`] more, never longer than the deadline it had (07.12.2026: a game whose emulator process the
+    /// plan didn't find waited the whole 46 s on "Still saving" with nothing being saved).
+    pub fn own_quit_done(&mut self, now: Instant) {
+        if self.sent.is_none() && now + AFTER_OWN_QUIT < self.term_at {
+            self.term_at = now + AFTER_OWN_QUIT;
+            self.kill_at = self.term_at + KILL_AFTER;
+        }
+    }
+
     /// The game is writing its exit save right now: nothing is due yet, up to `SAVE_LIMIT` after Quit. When it is done the game
     /// has `KILL_AFTER`-style room again to close.
     pub fn still_saving(&mut self, now: Instant) {
@@ -156,6 +171,39 @@ pub fn restart_due(at: Option<Instant>, now: Instant, game_running: bool) -> boo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The Xbox stand-in (timing journey, 07.12.2026): pocket-ui's Quit plan found no emulator process and was done at
+    /// once, then the game waited the whole `QUIT_GRACE` (46 s) on "Still saving". Once the own Quit has seen the
+    /// emulator close, the rest of the game gets `AFTER_OWN_QUIT`; a Quit still under way keeps its full grace, and
+    /// nothing moves a deadline later.
+    #[test]
+    fn a_finished_own_quit_leaves_seconds_not_the_whole_grace() {
+        let t = Instant::now();
+        let grace = crate::standalone::QUIT_GRACE;
+        let mut q = Escalation::new(t, grace);
+        assert_eq!(q.due(t + Duration::from_secs(20)), None, "still quitting: no signal");
+        let done = t + Duration::from_secs(20);
+        q.own_quit_done(done);
+        assert_eq!(q.due(done + AFTER_OWN_QUIT - Duration::from_millis(1)), None, "runemu.sh's clean-up has its seconds");
+        assert_eq!(q.due(done + AFTER_OWN_QUIT), Some(Signal::Term));
+        assert_eq!(q.due(done + AFTER_OWN_QUIT + KILL_AFTER), Some(Signal::Kill));
+        assert!(done + AFTER_OWN_QUIT + KILL_AFTER < t + grace, "well before the old deadline");
+        // Done just before the deadline: never later than it was.
+        let mut late = Escalation::new(t, grace);
+        late.own_quit_done(t + grace - Duration::from_secs(1));
+        assert_eq!(late.due(t + grace), Some(Signal::Term));
+        // Called on every tick: the first time counts.
+        let mut ticks = Escalation::new(t, grace);
+        for s in 0..4u64 {
+            ticks.own_quit_done(t + Duration::from_secs(s));
+        }
+        assert_eq!(ticks.due(t + AFTER_OWN_QUIT), Some(Signal::Term));
+        // After a signal nothing changes.
+        let mut sent = Escalation::new(t, Duration::from_secs(1));
+        assert_eq!(sent.due(t + Duration::from_secs(1)), Some(Signal::Term));
+        sent.own_quit_done(t + Duration::from_secs(1));
+        assert_eq!(sent.due(t + Duration::from_secs(1) + KILL_AFTER), Some(Signal::Kill));
+    }
 
     /// A card busy with something else: the Quit took 11 s, SIGKILL at 7 s killed the writer and the moment was lost.
     #[test]

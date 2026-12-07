@@ -183,7 +183,7 @@ pub const USAGE_MIN_UNIX: u64 = 1_767_225_600;
 pub const USAGE_RELEASE_BASE: &str = "https://github.com/robbyczgw-cla/pocket-ui/releases/download";
 /// The one separate, permanent counter release (a prerelease, never Latest) that holds every version's count files as
 /// `update-check-<version>-<slug>.json` (since 0.8.2; 0.8.1 builds keep counting on `v0.8.1`). GitHub allows 1000 assets
-/// per release, so one counter release holds 13 versions of 73 files; the release kit refuses to publish when the next
+/// per release, so one counter release holds 12 versions of 77 files (13 of 73 before the RK3326 image b rows); the release kit refuses to publish when the next
 /// version does not fit, and the fix is a new tag here (`usage-2`, ...): older builds keep their files on the old tag.
 /// Kept in lockstep with `COUNTER_TAG` in `scripts/usage-check-assets.py` (unit test).
 pub const USAGE_COUNTER_TAG: &str = "usage-1";
@@ -199,7 +199,8 @@ pub const USAGE_TARGETS: &[&str] = &[
     "rg40xx-h", "rg40xx-v", "rg34xx", "rg34xx-sp", "rg-sp", "rgcubexx",
     // Rockchip RK3566 / RK3568 & RK3326 (ROCKNIX)
     "rg353m", "rg353p", "rg353ps", "rg353v", "rg353vs", "rg503",
-    "rgb30", "rgb20sx", "rk2023", "miniloong", "rgdsplus", "r36s",
+    "rgb30", "rgb20sx", "rk2023", "rg-arc-d", "rg-arc-s", "rgb10max3", "rgb20-pro", "miniloong", "x55",
+    "rgdsplus", "r36s", "g350", "eeclone", "rgb20s", "rgb10x",
     // Unisoc Linux
     "rg556", "rgrotate",
     // TrimUI A133P

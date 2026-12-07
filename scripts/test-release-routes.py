@@ -101,17 +101,32 @@ with tempfile.TemporaryDirectory(prefix="test-release-routes-") as tmp:
     paths = {e[0]: e for e in d["entries"]}
     check("card: the seed lands in /storage", "/storage/pocket-ui/releases/9.9.9/pocket-ui" in paths and paths["/storage/pocket-ui/current"][1] == "l")
 
-    # OTA and the offline update: the same tarball, its hash recorded for the byte compare
+    # OTA, companion hakuX archive and the offline update: base OTA has no hakux/, companion carries verified hakux/,
+    # offline update carries both byte for byte.
     ota = os.path.join(tmp, "pocket-ui-9.9.9-aarch64.tar.gz")
     with open(ota, "wb") as f:
         f.write(tar_bytes({"pocket-ui": PROBE, "cores/dsperate_libretro.so": ELF}))
+    hakux_tar = os.path.join(tmp, "pocket-ui-hakux-0.38.0-aarch64.tar.gz")
+    with open(hakux_tar, "wb") as f:
+        f.write(tar_bytes({f"hakux/{n}": d for n, d in hakux.items()}))
     up = os.path.join(tmp, "update.zip")
     with zipfile.ZipFile(up, "w") as z:
         z.write(ota, "pocket-ui-9.9.9-aarch64.tar.gz")
+        z.write(hakux_tar, "pocket-ui-hakux-0.38.0-aarch64.tar.gz")
     d_ota = R.payload_from(b, "rocknix-ota", ota, "9.9.9")
+    d_hk = R.payload_from(b, "rocknix-hakux", hakux_tar, "9.9.9")
     d_up = R.payload_from(b, "rocknix-update", up, "9.9.9")
-    check("ota: unpacked into releases/<version>", any(e[0] == "/storage/pocket-ui/releases/9.9.9/cores/dsperate_libretro.so" for e in d_ota["entries"]))
-    check("update zip: carries the OTA tarball byte for byte", d_up["inner_sha256"] == d_ota["sha256"])
+    check("ota: unpacked into releases/<version> without hakux/",
+          any(e[0] == "/storage/pocket-ui/releases/9.9.9/cores/dsperate_libretro.so" for e in d_ota["entries"])
+          and not d_ota.get("ota_has_hakux") and d_ota.get("seed") is None)
+    check("companion hakux: verified seed ready for Xbox-capable devices", d_hk.get("seed", {}).get("ok") is True, d_hk.get("seed"))
+    check("update zip: carries base OTA and companion hakux byte for byte",
+          d_up["inner_sha256"] == d_ota["sha256"] and d_up.get("hakux_sha256") == d_hk["sha256"] and d_up.get("seed", {}).get("ok") is True)
+    bad_ota = os.path.join(tmp, "bad-ota.tar.gz")
+    with open(bad_ota, "wb") as f:
+        f.write(tar_bytes({"pocket-ui": PROBE, **{f"hakux/{n}": d for n, d in hakux.items()}}))
+    d_bad_ota = R.payload_from(b, "rocknix-ota", bad_ota, "9.9.9")
+    check("ota: flags hakux/ inside base OTA tarball", d_bad_ota.get("ota_has_hakux") is True)
 
     # Brick update: every asset its list names counts as there, carried or not
     app = tar_bytes({"bin/pocket-ui": PROBE, "asset-packages.json": json.dumps({"assets": [
@@ -173,7 +188,7 @@ with tempfile.TemporaryDirectory(prefix="test-release-routes-") as tmp:
     t.write("/usr/bin/dolphin-emu-nogui", ELF)
     check("find: Dolphin with its program", R.find_core(t, fam, exe, "dolphin", "dolphin-sa-gc", "gamecube") == ["/usr/bin/start_dolphin_gc.sh", "/usr/bin/dolphin-emu-nogui"])
     check("find: hakux needs core, .info and RetroArch", R.find_core(t, fam, exe, "hakux", "hakux", "xbox") is None)
-    # AURKNIX (MiniLoong Pocket 1): flycast2022-sa starts through start_flycast.sh, which runs /usr/bin/flycast2022 (review 01.12.)
+    # AURKNIX (MiniLoong Pocket 1): flycast2022-sa starts through start_flycast.sh, which runs /usr/bin/flycast2022
     t.write("/usr/bin/start_flycast.sh", b"#!/bin/sh")
     check("find: flycast2022-sa without /usr/bin/flycast2022 is None", R.find_core(t, fam, exe, "flycast", "flycast2022-sa", "dreamcast") is None)
     t.write("/usr/bin/flycast2022", ELF)

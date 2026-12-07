@@ -121,6 +121,7 @@ pipewire (alsa)
 
 # src/battery.rs
 ·  {s} left at that rate
+, Type-C port online
 
 # src/battery_history.rs
 not a battery history
@@ -277,8 +278,10 @@ output {s} enable power on transform {s}
 output {s} enable power on
 sway refused the subscription
 not sway's IPC
-# src/device_model.rs: the device tree's `model` of AURKNIX's MiniLoong Pocket 1 tree, matched and written to the installers' lists, never painted.
+# src/device_model.rs: device trees' `model` strings (AURKNIX's MiniLoong Pocket 1, ROCKNIX's RGB10 Max 3 and X55), matched and written to the installers' lists, never painted.
 MINILOONG Pocket1
+Powkiddy RGB10MAX3
+Powkiddy x55
 # src/dsv.rs
 {s} bytes is not the size of a DS save (512 bytes to 8 MiB, a power of two)
 it ends like a DeSmuME save but its footer is damaged
@@ -672,7 +675,7 @@ the pause menu is open (buttons only)
 the first-start setup is open (buttons only)
 a system panel is open (buttons only)
 the last frame had nothing to touch
-the touch screen is the lower screen's, which only shows the game (buttons for the shelf)
+the touch screen is the lower screen's, which is dark or busy now (buttons for the shelf)
 touch: ignored, {s}
 
 # src/wifi.rs
@@ -1092,6 +1095,12 @@ device: unknown ({s}), generic
 {s} (POCKETUI_DEVICE)
 lid {s}  src {s}
 the lid
+the swivel
+something must not be interrupted
+the setup is open
+the power menu is open
+a save is being written
+a computer is connected over USB
 # The report's device line (report.rs): file text
 device_profile
 unknown to pocket-ui
@@ -1182,6 +1191,8 @@ puzzle game
 # src/platform/android.rs: JNI method names and startup diagnostics, never painted as interface labels.
 bridge initialization raced
 Activity not ready
+null JavaVM
+null Activity
 dataPath
 speakerState
 localAudioOutput
@@ -2042,6 +2053,8 @@ the console stands twice: {s} and {s}
 {s} hangs on no wall: {s}..{s} x {s}..{s} ({s})
 {s} hangs behind {s} ({s} x {s} px)
 the wall over the cabinet
+the wall behind the season's wreath
+the season's wreath
 , out
 the window
 the window's sill
@@ -2054,8 +2067,10 @@ on its way between its shelf and the showcase
 prop {s} on the shelf at {s}
 shelf {s} case {s}
 shelf {s} case {s}, out
+shelf {s} cup {s}
 shelf {s}, case {s} selected, {s} ms: {s}
 the cabinet's top board
+the era room's lamp on the top board
 the shelf's board
 game {s} coming back, {s} ms: {s}
 pressed down as its game seats
@@ -2098,6 +2113,7 @@ Velocità e vibrazione
 
 # src/cozy_level.rs and setup's step name (19.11.2026): log line, test name
 how cozy
+your 4 buttons
 first start: {} ({:?}, lived-in {})
 the sync record could not be read from the card
 
@@ -2532,3 +2548,101 @@ importApply
 # The early picture's index file (deploy/image/early-splash/art/index-*), read by its program, never shown.
 model {s} {s}
 compatible {s} {s}
+RomM's save is {s} bytes, not a battery save
+the save couldn't be written to the card
+saveFile
+the save is too big to be a battery save
+the save is not a plain file
+save history: {s}
+save history: RomM's version is not in the history
+RomM gives no checksum for this save
+two versions of this save wait for a choice (Settings › System › Advanced › Sync)
+an older save restore is waiting to finish
+the backup folder can't be synced: {s}
+the save changed meanwhile
+RomM keeps another version of this save on top
+Final Quest.cue
+Pocket CD Demo.cue
+{s}: {s} differs from what was written
+quit confirm
+the game didn't quit
+save: state synced to the SD card and read back
+{s} changed before it was repaired
+autosave {s}
+Wm0 é
+the posters' thread could not start
+no free name
+pocket-ui year
+not a first-seen file
+a damaged header
+line {s} is damaged
+pocket-ui first seen
+pocket-ui year story
+pocket-ui year square
+postersTotal
+private, no-store
+held back
+No compatible emulator installed
+Install and configure the emulator first
+No emulator profile
+{s} rests={s}
+
+# src/second_screen.rs (sway commands, panel and device names, the panel table's log line: never shown)
+CHECK: {s} (set {s})
+for_window [app_id="{s}"] move container to output {s}; for_window [app_id="{s}"] fullscreen enable; no_focus [app_id="{s}"]
+[app_id="{s}"] move container to output {s}; focus output {s}
+output {s} power {s}
+{s} move scratchpad
+focus output {s}
+{s} scratchpad show, floating disable, fullscreen enable
+pocket-ui game info
+DSI-2
+DSI-1
+Goodix Capacitive TouchScreen
+top and bottom must be different outputs and backlights
+no mode
+output {s} power on
+# src/control.rs (DraStic over both screens: sway commands)
+[app_id="pocket-ui"] fullscreen disable
+[app_id="{s}"] fullscreen disable; {s} focus
+[app_id="{s}"] fullscreen disable; [con_id={s}] focus
+[app_id="{s}"] fullscreen disable; [con_id={s}] focus; [con_id={s}] fullscreen enable
+# src/app_cabinet.rs (a timing mark, `cabinet.made`)
+deck game
+onboarding-09: the 0.9 update tour
+back in front
+Read-only file system (os error 30) while writing /storage/roms/gb/Tobu Tobu Girl (World).gb.part
+pocket-ui is free software (GPL version 2 or later). The emulators in it are separate programs with their own licences.
+licenceList
+the plaque of {s}
+i18n: 7571 strings found in src/: 4987 translated, 493 shown in English on purpose (keep.txt), 2081 never shown (skip.txt), 10 missing
+skipped: Android's link to internal storage
+internal storage, no ROMs folder
+internal storage, reads {s}
+card (FAT/exFAT), no ROMs folder at its top
+card (FAT/exFAT), reads {s}
+card with a long id and ROCKNIX's .config: left to ROCKNIX (the first start offers its games)
+card with a long id (ext4/NTFS), no ROMs folder at its top
+card with a long id (ext4/NTFS), reads {s}
+skipped: not a folder
+skipped: not a card's name
+no surface
+buffer: {s}
+{s} [restart code {s}]
+none in the last 30 days
+restart code {s}: {s}, {s}, {s}
+
+# src/armsx2_launch.rs
+armsx2-qt -bigpicture -fullscreen
+armsx2-qt -batch -nogui -fullscreen
+# The Brick's word swap: words around "Pocket" in names it keeps (i18n::BRICK_KEEPS_BEFORE/AFTER), matched, never painted.
+MINILOONG
+Monsters
+Mini
+Flip
+Nova
+Two
+Demo
+Fighter
+Color
+Gamepad

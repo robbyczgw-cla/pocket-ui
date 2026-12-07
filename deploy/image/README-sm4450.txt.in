@@ -1,5 +1,5 @@
 Needs ROCKNIX's bootloader (ABL) already installed on your Classic; this card does not install it.
-Classic Rev Q only; the six-button variant is not supported. Untested on real hardware.
+For the Classic, Classic Rev Q and Classic 6 Rev Q; not the six-button Classic without Rev Q. Untested on real hardware.
 
 @OS_NAME@ @VERSION@ for the @MODEL_NAME@: SD card image
 ================================================================
@@ -19,10 +19,13 @@ Before you start
 ---------------
 
 Needs ROCKNIX's bootloader (ABL) already installed on your Classic; this card does not install it.
-Classic Rev Q with FOUR face buttons only. The six-button variant and other revisions are NOT supported.
+The card carries ROCKNIX's three Classic device trees of this release: Retroid Pocket Classic, Classic Rev Q and
+Classic 6 Rev Q. The bootloader starts the one its "Device model" setting names, the same one ROCKNIX uses, so keep
+the model your Classic already boots ROCKNIX with. The six-button Classic without Rev Q is NOT supported yet (its tree
+came with a later ROCKNIX release).
 This is an experimental beta, never booted or played on a real Classic by this project.
 
-Use this card only if this exact Classic Rev Q already boots ROCKNIX from microSD.
+Use this card only if your Classic already boots ROCKNIX from microSD.
 The upstream bootloader information is https://github.com/ROCKNIX/abl/releases/tag/v1.2 .
 The official ROCKNIX SM4450 image's openabl/README describes a separate Android/root flashing
 procedure. It modifies internal ABL and is outside this test. Do NOT flash or update ABL for this beta.
@@ -30,7 +33,7 @@ This image carries neither ABL nor a flash payload. RP5/Flip 2 stock Loader inst
 With the existing ABL configured for your exact model and SD boot with the 20261101 EFI/BLS format, insert the card while powered off.
 To return to Android, choose Android in your existing ABL menu.
 
-The official Classic tree disables internal eMMC (/soc@0/mmc@7c4000); the removable SD
+Each official Classic tree on the card disables internal eMMC (/soc@0/mmc@7c4000); the removable SD
 controller remains enabled. Offline checks verify this, firmware and boot files; they cannot
 prove real hardware boot or safety. No Android data migration or internal install is performed.
 

@@ -100,17 +100,31 @@ fn run(tmp: &Path, stub: &Option<Stub>, lived: Option<bool>, size: &str, state: 
 /// [`run`] in the look `theme`.
 #[allow(dead_code)]
 fn run_in(tmp: &Path, stub: &Option<Stub>, lived: Option<bool>, theme: &str, size: &str, state: &str) -> (String, (i32, i32, Vec<u8>)) {
+    // "<look>-seasons": Settings › Look › Seasons on, on a December day (`pocket_ui::seasons`).
+    let (theme, seasons) = match theme.strip_suffix("-seasons") {
+        Some(t) => (t, true),
+        None => (theme, false),
+    };
     let setting = match lived {
         None => "unset",
         Some(false) => "off",
         Some(true) => "on",
     };
-    let name = format!("{theme}-{setting}-{size}-{}", state.replace(':', "_"));
+    let name = format!("{theme}{}-{setting}-{size}-{}", if seasons { "-seasons" } else { "" }, state.replace(':', "_"));
     let lib = library_in(&tmp.join(format!("lib-{name}")), lived, theme);
+    if seasons {
+        let file = lib.join("data").join("settings.json");
+        let mut settings: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        settings["seasons"] = serde_json::json!("on");
+        std::fs::write(&file, settings.to_string()).unwrap();
+    }
     let png = tmp.join(format!("{name}.png"));
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_pocket-ui"));
     if let Some(s) = stub {
         cmd.env("WAYLAND_DISPLAY", &s.1);
+    }
+    if seasons {
+        cmd.env("POCKETUI_ROOM_DATE", "12-15");
     }
     let out = cmd
         .args(["--snapshot", state, png.to_str().unwrap()])

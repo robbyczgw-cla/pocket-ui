@@ -8,6 +8,8 @@
 SM8250 rp-mini-v2 miniv2
 SM8250 rp5 rp5
 SM8250 flip2 flip2
+SM8250 rp5-visionox rp5
+SM8250 flip2-visionox flip2
 H700 rg35xx-plus rg35xx-plus
 H700 rg35xx-sp rg35xx-sp
 H700 rg28xx rg28xx
@@ -35,5 +37,10 @@ SM8550 nova nova
 SM4450 rp-classic rp-classic
 RK3566 rg-ds-plus rgdsplus
 RK3566 rk3566 generic
+RK3566 x55 x55
 RK3326 r36s r36s
 RK3326 r36s-devtest r36s
+RK3326 g350 g350
+RK3326 eeclone eeclone
+RK3326 rgb20s rgb20s
+RK3326 rgb10x rgb10x

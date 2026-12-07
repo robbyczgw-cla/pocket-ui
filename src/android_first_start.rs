@@ -115,7 +115,7 @@ fn volume_and_inner(path: &Path) -> Option<(String, String)> {
         if parts[i] == "emulated" && parts.get(i + 1).map(String::as_str) == Some("0") {
             return Some(("primary".into(), join(i + 2)));
         }
-        if is_card(&parts[i]) {
+        if is_volume(&parts[i]) {
             return Some((parts[i].clone(), join(i + 1)));
         }
     }
@@ -131,10 +131,19 @@ fn encode(s: &str) -> String {
         .collect()
 }
 
-/// A storage volume's name on a card: "1234-ABCD".
+/// A storage volume's name on a card: "1234-ABCD" (FAT, exFAT).
 fn is_card(volume: &str) -> bool {
     let b = volume.as_bytes();
     b.len() == 9 && b[4] == b'-' && b.iter().enumerate().all(|(i, c)| i == 4 || c.is_ascii_hexdigit())
+}
+
+/// Any card's or drive's volume under /storage: "1234-ABCD", or a longer id (an ext4 or NTFS card's UUID, the long names
+/// AYN's and Retroid's Android give a card that isn't FAT; Discord #testers 05.12.2026, an Odin 2 Portal and a Thor "won't
+/// detect my SD cards"). Not `emulated` (internal storage) or `self`.
+fn is_volume(volume: &str) -> bool {
+    // An ext4 UUID has dashes, an NTFS serial is 16 hex digits without; at least 8 hex digits either way ("--------" is none).
+    is_card(volume)
+        || ((8..=36).contains(&volume.len()) && volume.bytes().all(|c| c.is_ascii_hexdigit() || c == b'-') && volume.bytes().filter(u8::is_ascii_hexdigit).count() >= 8)
 }
 
 /// The folder named `name` (any case) in `dir`.
@@ -210,7 +219,7 @@ fn systems_in(disk: &dyn Disk, dir: &Path, can_read: bool) -> Vec<(&'static str,
 /// Android 11); without it only the system folders are known.
 pub fn find_game_folders(disk: &dyn Disk, storage: &Path, can_read: bool) -> Vec<FoundFolder> {
     let mut volumes: Vec<(PathBuf, bool)> = vec![(storage.join("emulated/0"), false)];
-    let mut cards: Vec<String> = disk.list(storage).unwrap_or_default().into_iter().filter(|(n, d)| *d && is_card(n)).map(|(n, _)| n).collect();
+    let mut cards: Vec<String> = card_volumes(disk, storage);
     cards.sort();
     volumes.extend(cards.into_iter().map(|c| (storage.join(c), true)));
     let mut found: Vec<FoundFolder> = Vec::new();
@@ -222,11 +231,27 @@ pub fn find_game_folders(disk: &dyn Disk, storage: &Path, can_read: bool) -> Vec
                 at = at.and_then(|d| child(disk, &d, part));
             }
             if let Some(p) = at {
-                places.push((p, parts.len() == 1 && parts[0] == "roms"));
+                // `usual`: the ROMs folder the shelf reads by itself (`android_handheld::roms_roots`): internal storage's
+                // and every card's but a ROCKNIX card's partition (its `.config` beside `roms`), whose games are ROCKNIX's on
+                // a dual-boot handheld: that one is offered, never taken without asking.
+                // The same rule as `android_handheld::is_rocknix_storage`, on a long-id card only (a FAT card is always read).
+                let long = volume.file_name().and_then(|n| n.to_str()).is_some_and(|n| !is_card(n));
+                let config = child(disk, &volume, ".config");
+                let rocknix = card && long && config.as_ref().is_some_and(|c| child(disk, c, "system").is_some() || child(disk, &volume, ".update").is_some());
+                places.push((p, parts.len() == 1 && parts[0] == "roms" && !rocknix));
             }
         }
-        // A card with the systems' folders at its top: the card itself.
         if card {
+            // A ROMs folder one folder down on a card ("Retro/roms", "Games/ROMs", "Handheld/Roms"): the usual places miss
+            // the folder a player named themselves. A few dozen folder reads at most.
+            let folders = disk.list(&volume).unwrap_or_default().into_iter()
+                .filter(|(name, is_dir)| *is_dir && !name.starts_with('.') && !never_a_system(name) && !name.eq_ignore_ascii_case("roms"));
+            for (name, _) in folders.take(64) {
+                if let Some(p) = child(disk, &volume.join(&name), "roms") {
+                    places.push((p, false));
+                }
+            }
+            // A card with the systems' folders at its top: the card itself.
             places.push((volume.clone(), false));
         }
         for (path, usual) in places {
@@ -243,6 +268,13 @@ pub fn find_game_folders(disk: &dyn Disk, storage: &Path, can_read: bool) -> Vec
         }
     }
     found
+}
+
+/// The cards and drives under `storage` (`is_volume`), in name order.
+fn card_volumes(disk: &dyn Disk, storage: &Path) -> Vec<String> {
+    let mut cards: Vec<String> = disk.list(storage).unwrap_or_default().into_iter().filter(|(n, d)| *d && is_volume(n)).map(|(n, _)| n).collect();
+    cards.sort();
+    cards
 }
 
 /// The systems with games in any of `folders`, once each.
@@ -287,8 +319,8 @@ pub fn app_only_systems() -> impl Iterator<Item = &'static str> {
 }
 
 /// For each system with games (`found`, in its order) that only an app plays, the first installed app that takes it,
-/// unless a choice for that system is made: a choice is kept even while its app isn't installed (the owner, 02.12.2026:
-/// Continue on the first start, run again, never replaces what is set; `missing_choices` says so instead). A system
+/// unless a choice for that system is made: a choice is kept even while its app isn't installed
+/// (Continue on the first start, run again, never replaces what is set; `missing_choices` says so instead). A system
 /// without games is offered nothing: the first start talks about what is there (the Mini V2 offered RetroArch twice for
 /// systems it had no game of, 18.11.).
 pub fn app_offers(phone: &Phone, plays_with: &BTreeMap<String, String>, found: &[&str]) -> Vec<AppOffer> {
@@ -311,7 +343,7 @@ pub fn missing_choices(phone: &Phone, plays_with: &BTreeMap<String, String>, fou
         .iter()
         .filter_map(|&system| {
             let system = crate::document_library::SYSTEM_IDS.into_iter().find(|id| *id == system)?;
-            // A built-in core chosen (`own`, armGBA, the DS's two cores) is no app to install (review 02.12.2026).
+            // A built-in core chosen (`own`, armGBA, the DS's two cores) is no app to install.
             let package = plays_with.get(system).filter(|p| !crate::play_route::own_choice(p))?;
             let installed = phone.apps_for(system).iter().any(|a| &a.package == package);
             (!installed).then(|| (system, format!("{} is set to {}, which isn't installed. Change it on a game's Runs on page.", crate::document_library::system_name(system), package)))
@@ -350,6 +382,8 @@ pub const APP_DOWNLOADS: &[(&str, &str, &str)] = &[
     ("gamecube", "Dolphin", "https://dolphin-emu.org/download/"),
     ("3ds", "Azahar", "https://github.com/azahar-emu/azahar/releases"),
     ("xbox", "hakuX", "https://github.com/rfandango/hakuX/releases"),
+    // Cemu's Android build is a port of its own (the Cemu team publishes none), as the Android guides link it.
+    ("wiiu", "Cemu", "https://github.com/SSimco/Cemu/releases"),
 ];
 
 /// A system with games that no installed app plays, and where its app comes from.
@@ -504,6 +538,8 @@ pub struct Facts {
     pub can_read: bool,
     /// The names in the found folders' `bios`.
     pub bios: Vec<String>,
+    /// Cards and drives seen under /storage, games or not: "Your games" says a card is in but has no games folder.
+    pub cards: usize,
 }
 
 static FACTS: std::sync::RwLock<Option<Facts>> = std::sync::RwLock::new(None);
@@ -512,7 +548,8 @@ static FACTS: std::sync::RwLock<Option<Facts>> = std::sync::RwLock::new(None);
 pub fn look(storage: &Path, can_read: bool) -> Facts {
     let folders = find_game_folders(&RealDisk, storage, can_read);
     let roots: Vec<PathBuf> = folders.iter().map(|f| f.path.clone()).collect();
-    let facts = Facts { bios: bios_names(&RealDisk, &roots), folders: Some(folders), can_read };
+    let cards = card_volumes(&RealDisk, storage).len();
+    let facts = Facts { bios: bios_names(&RealDisk, &roots), folders: Some(folders), can_read, cards };
     *FACTS.write().unwrap_or_else(|e| e.into_inner()) = Some(facts.clone());
     facts
 }
@@ -593,17 +630,54 @@ mod tests {
             "/storage/1234-ABCD/Roms/psx/Crash.chd",
             "/storage/1234-ABCD/Roms/gc/Wind Waker.rvz",
             "/storage/1234-ABCD/Roms/gamecube/Melee.iso",
+            "/storage/1234-ABCD/Roms/GCN/Pikmin.rvz",
             "/storage/self/primary/",
         ]);
         let found = find_game_folders(&disk, Path::new("/storage"), true);
         let rows: Vec<String> = found.iter().map(FoundFolder::row).collect();
-        assert_eq!(rows, ["2 games in ROMs", "1 game in Emulation/roms", "4 games in Roms on the SD card"]);
+        assert_eq!(rows, ["2 games in ROMs", "1 game in Emulation/roms", "5 games in Roms on the SD card"]);
         assert!(found[0].usual && !found[1].usual && found[2].usual && found[2].card);
-        // A disc game's folder with its .m3u is one game; "gc" and "gamecube" are one system.
-        assert_eq!(found[2].systems, vec![("psx", Some(2)), ("gamecube", Some(2))]);
+        // A disc game's folder with its .m3u is one game; "gc", "gamecube" and "GCN" are one system.
+        assert_eq!(found[2].systems, vec![("psx", Some(2)), ("gamecube", Some(3))]);
         assert_eq!(systems_found(&found), ["gba", "snes", "psx", "gamecube"]);
         assert_eq!(found[2].document_uri().as_deref(), Some("content://com.android.externalstorage.documents/document/1234-ABCD%3ARoms"));
         assert_eq!(found[1].document_uri().as_deref(), Some("content://com.android.externalstorage.documents/document/primary%3AEmulation%2Froms"));
+    }
+
+    /// Discord #testers 05.12.2026, an Odin 2 Portal and a Thor: "the launcher won't detect my SD cards". A card with a long id
+    /// (ext4 or NTFS) was never looked at, and a ROMs folder one folder down ("Retro/roms") was missed. Both are found now:
+    /// a ROCKNIX card's ROMs (its `.config` beside them) is offered (not `usual`: ROCKNIX's games on a dual-boot card are not
+    /// taken without asking), a long-id card without one is read like any card (`usual`), the
+    /// folder one down too. A card with no games folder still counts as a card seen.
+    #[test]
+    fn a_card_with_a_long_id_and_a_roms_folder_one_down_are_found() {
+        let disk = FakeDisk::with(&[
+            "/storage/emulated/0/Music/song.mp3",
+            "/storage/7f3d2c1e-9a4b-4c2d-8e1f-0123456789ab/roms/gba/Golden Sun.gba",
+            "/storage/7f3d2c1e-9a4b-4c2d-8e1f-0123456789ab/roms/snes/Chrono.sfc",
+            "/storage/7f3d2c1e-9a4b-4c2d-8e1f-0123456789ab/.config/system/",
+            "/storage/ABCD-1234/Retro/roms/psx/Crash.chd",
+            "/storage/ABCD-1234/DCIM/photo.jpg",
+            "/storage/self/primary/",
+            "/storage/knox-emulated/",
+        ]);
+        let found = find_game_folders(&disk, Path::new("/storage"), true);
+        let paths: Vec<String> = found.iter().map(|f| f.path.display().to_string()).collect();
+        assert_eq!(paths, ["/storage/7f3d2c1e-9a4b-4c2d-8e1f-0123456789ab/roms", "/storage/ABCD-1234/Retro/roms"], "{found:?}");
+        assert!(found.iter().all(|f| f.card && !f.usual), "offered, never read without asking: {found:?}");
+        assert_eq!(found[1].row(), "1 game in Retro/roms on the SD card");
+        assert_eq!(card_volumes(&disk, Path::new("/storage")), ["7f3d2c1e-9a4b-4c2d-8e1f-0123456789ab", "ABCD-1234"]);
+        // A card with nothing but photos: no games folder, but the card is seen.
+        let photos = FakeDisk::with(&["/storage/ABCD-1234/DCIM/photo.jpg"]);
+        assert!(find_game_folders(&photos, Path::new("/storage"), true).is_empty());
+        assert_eq!(card_volumes(&photos, Path::new("/storage")).len(), 1);
+        assert!(!is_volume("emulated") && !is_volume("self") && !is_volume("knox-emulated") && is_volume("ABCD-1234"));
+        assert!(is_volume("0123456789ABCDEF"), "an NTFS card's serial, no dash");
+        assert!(!is_volume("--------") && !is_volume("abc-def"), "no id");
+        // An ext4 card without ROCKNIX's .config: the shelf reads its ROMs by itself, so it is no new folder to offer.
+        let plain = FakeDisk::with(&["/storage/9c1f2e3d-4a5b-6c7d-8e9f-0a1b2c3d4e5f/ROMs/gba/Golden Sun.gba"]);
+        let found = find_game_folders(&plain, Path::new("/storage"), true);
+        assert!(found.len() == 1 && found[0].usual && found[0].card, "{found:?}");
     }
 
     #[test]
@@ -670,7 +744,7 @@ mod tests {
         assert!(!take_offers(&mut plays, &offers));
         assert!(app_offers(&p, &plays, &["3ds", "ps2", "gamecube"]).is_empty());
         assert!(missing_choices(&p, &plays, &["3ds", "ps2", "gamecube"]).is_empty(), "every chosen app is installed");
-        // A choice whose app is gone from the device stays (the owner, 02.12.2026: Continue on the first start, run again,
+        // A choice whose app is gone from the device stays (Continue on the first start, run again,
         // never replaces what is set): nothing is offered over it, and "Your games" names it as not installed.
         plays.insert("ps2".into(), "xyz.aethersx2.android".into());
         assert!(app_offers(&p, &plays, &["3ds", "ps2", "gamecube"]).is_empty(), "the installed ARMSX2 is not offered over the choice");
@@ -702,7 +776,7 @@ mod tests {
             assert!(official_page(url));
         }
         // Every system only an app plays whose app pocket-ui can start (the profiles `EmulatorIntents.apps` knows) has its entry.
-        let startable = ["ps2", "dolphin", "3ds", "xbox"];
+        let startable = ["ps2", "dolphin", "3ds", "xbox", "wiiu"];
         for system in app_only_systems().filter(|s| crate::play_route::profile_of(s).is_some_and(|p| startable.contains(&p))) {
             assert!(APP_DOWNLOADS.iter().any(|(s, ..)| *s == system), "{system} has no download page");
         }

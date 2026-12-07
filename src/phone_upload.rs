@@ -74,7 +74,7 @@ const DS: u64 = 512 << 20;
 const ARCADE: u64 = 1 << 30;
 const DISC: u64 = files::MAX_ROM;
 
-/// What this page takes (security review M1): systems whose games are plain data an emulator reads, each with the
+/// What this page takes: systems whose games are plain data an emulator reads, each with the
 /// file types that are game files there and the largest one it takes (cartridges at most 64 MB, the most a core
 /// that takes the game in memory gets unpacked; a DS card 512 MB; discs up to a dual-layer DVD, read by the
 /// emulator from the card). A system is offered only where es_systems.cfg lists it, and only the types both lists
@@ -148,12 +148,12 @@ const DISC_PARTS: &[&str] = &["cue", "bin", "gdi", "raw", "img", "wav", "m3u", "
 /// A disc's tracks: es_systems.cfg lists what starts a game, so a sheet but not the files it names. Without them the sheet
 /// can't start and the library leaves it out; they never show up as games themselves. Only where the system has sheets.
 const TRACKS: &[&str] = &["bin", "raw", "img", "iso", "wav"];
-/// Disc sheets: text that names other files, checked before they are kept (security review M6).
+/// Disc sheets: text that names other files, checked before they are kept.
 const SHEETS: &[&str] = &["cue", "gdi", "m3u"];
 /// Endings a core may react to anywhere in a path, not only at its end: PCSX-ReARMed treats any path containing
 /// ".m3u" as a playlist and any containing ".exe" as a PS-EXE (`strcasestr`), and looks for a game's ".cue", ".toc",
 /// ".ccd", ".mds" and ".sbi" beside it. A file or folder name may hold one only as the file's own last ending, where it
-/// is a type this page takes and checks (review recheck M6).
+/// is a type this page takes and checks.
 const MARKERS: &[&str] = &["m3u", "cue", "gdi", "ccd", "toc", "mds", "sbi", "cbn", "pbp", "exe"];
 
 /// The first marker ending (".m3u", ...) in `s`, anywhere, ignoring case.
@@ -259,7 +259,7 @@ struct Inner {
     /// Files and folders made so far ([`MAX_NEW_ENTRIES`]).
     made: AtomicUsize,
     /// The folders uploads under way write into, and how many of them use each: a cut upload removes a folder it made
-    /// only when no other upload uses it (review N1).
+    /// only when no other upload uses it.
     in_use: Arc<Mutex<std::collections::HashMap<PathBuf, usize>>>,
     /// Files arriving in pieces (`start`, `part`): a phone's browser can't send a large file in one request.
     pieces: files::Pieces<Piece>,
@@ -295,7 +295,7 @@ impl Inner {
         }
         // Refuse new connections now, not at the listener's next tick. The lock is held across the shutdown; the
         // listener thread closes its socket only while holding it too (after setting -1), so the descriptor can't
-        // have been closed and reused in between (review N2).
+        // have been closed and reused in between.
         let fd = self.listen_fd.lock().unwrap_or_else(|e| e.into_inner());
         if *fd >= 0 {
             // SAFETY: shutdown on the listening socket this server owns, still open while the lock is held.
@@ -314,7 +314,7 @@ static OPEN: Mutex<Vec<Weak<Inner>>> = Mutex::new(Vec::new());
 static SLEEP_CALLS: AtomicUsize = AtomicUsize::new(0);
 
 /// The Pocket is going dark (light sleep, screen off, deep sleep): every page open on the Wi-Fi closes now, its code is
-/// gone, an upload under way stops and keeps nothing (security review M2). Called by `sleep` before it turns the
+/// gone, an upload under way stops and keeps nothing. Called by `sleep` before it turns the
 /// screen off or suspends; cheap (flags and `shutdown`), never waits.
 pub fn sleeping() {
     SLEEP_CALLS.fetch_add(1, Ordering::SeqCst);
@@ -488,7 +488,7 @@ fn listen(inner: &Arc<Inner>, listener: TcpListener) {
             inner.close(Some(Closed::TimeUp));
             break;
         }
-        // Only requests with the code keep it open (security review M3): a connection that never shows it doesn't.
+        // Only requests with the code keep it open: a connection that never shows it doesn't.
         let idle = inner.last.lock().unwrap_or_else(|e| e.into_inner()).elapsed();
         if inner.active_auth.load(Ordering::SeqCst) == 0 && idle >= inner.cfg.idle {
             inner.close(Some(Closed::Idle));
@@ -600,7 +600,7 @@ fn after_token<'a>(path: &'a str, token: &str) -> Option<&'a str> {
 }
 
 /// The request names this page as its Host, and a browser's Origin and Fetch Metadata, when sent, say it comes from
-/// this page or was typed (security review L1): a page of another site that learned the code can't post to it.
+/// this page or was typed: a page of another site that learned the code can't post to it.
 fn same_page(inner: &Inner, req: &http::Request) -> bool {
     if req.header("host").map(str::trim) != Some(inner.authority.as_str()) {
         return false;
@@ -722,7 +722,7 @@ fn every_fit<'a>(roots: &Roots, systems: &'a [SysInfo], name: &str) -> Vec<&'a S
         .collect()
 }
 
-/// Where a file will go, worked out without touching the card (security review M4): nothing is made until the code,
+/// Where a file will go, worked out without touching the card: nothing is made until the code,
 /// the size, the free space and the reservation are through ([`Plan::make`]).
 #[derive(Debug)]
 pub struct Plan {
@@ -864,7 +864,7 @@ pub fn plan(roots: &Roots, systems: &[SysInfo], raw: &str, system: Option<&str>,
     if files::bios_for(&name).is_some() || bios_name(&name) {
         return Err(Refused::NotAllowed("That is a BIOS file. BIOS files go in roms/bios with the SD card or the web companion.".into()));
     }
-    // A marker ending anywhere but as this file's own last ending: refused, whatever the type (review recheck M6).
+    // A marker ending anywhere but as this file's own last ending: refused, whatever the type.
     let before_ext = if MARKERS.contains(&ext.as_str()) { &name[..name.len() - ext.len() - 1] } else { name.as_str() };
     if let Some(m) = marker_in(before_ext) {
         return Err(Refused::NotAllowed(format!("A name with \".{m}\" inside can't be sent this way. Rename the file first.")));
@@ -991,7 +991,7 @@ fn sheet_refs(ext: &str, text: &str) -> Vec<String> {
     }
 }
 
-/// Whether a disc sheet names only files beside it (security review M6). The emulator opens what the sheet names; a
+/// Whether a disc sheet names only files beside it. The emulator opens what the sheet names; a
 /// sheet sent from a phone may not reach anything outside its own folder.
 /// `dir`: the folder the sheet goes into; a name there that is a link (made some other way) counts as outside too.
 pub fn sheet_ok(ext: &str, data: &[u8], dir: &Path) -> Result<(), Refused> {
@@ -1125,7 +1125,7 @@ fn upload(inner: &Inner, req: &http::Request, body: &mut BufReader<Timed>) -> Re
     let Some(len) = req.content_length else {
         return refused(Refused::Io("The phone did not say how large the file is.".into()));
     };
-    // Every check before anything is made on the card (security review M4).
+    // Every check before anything is made on the card.
     let p = match plan_of(inner, req).and_then(|p| room_for(inner, &p, len).map(|()| p)) {
         Ok(p) => p,
         Err(e) => return refused(e),
@@ -1143,7 +1143,7 @@ fn upload(inner: &Inner, req: &http::Request, body: &mut BufReader<Timed>) -> Re
         Err(e) => return refused(e),
     };
     body.get_mut().until = None;
-    // A disc sheet is small: read whole and checked before it is kept (security review M6).
+    // A disc sheet is small: read whole and checked before it is kept.
     let sheet = if p.sheet() {
         let mut data = Vec::new();
         if (&mut *body).take(len).read_to_end(&mut data).is_err() || data.len() as u64 != len {
@@ -1317,7 +1317,7 @@ fn part(inner: &Inner, req: &http::Request, body: &mut BufReader<Timed>) -> Resp
             let (ext, sheet_dir) = (pc.plan.ext.clone(), pc.plan.path().parent().map(Path::to_path_buf).unwrap_or_else(|| inner.cfg.roots.roms.clone()));
             let sheet = pc.plan.sheet();
             let t = pc.part.target().to_path_buf();
-            // A disc sheet is small: read whole and checked before it is kept (security review M6).
+            // A disc sheet is small: read whole and checked before it is kept.
             let result = pc.part.finish(|tmp| {
                 if !sheet {
                     return Ok(());
@@ -1753,7 +1753,7 @@ mod tests {
     fn too_large_or_no_room_is_said_before_a_byte_is_written() {
         let env = Env::new(IDLE);
         let t = env.token();
-        // Each system its own limit (security review M5): a cartridge is at most 64 MB here.
+        // Each system its own limit: a cartridge is at most 64 MB here.
         let (status, body) = env.post(&format!("/{t}/check?name=Big.gba&size={}", CART + 1), b"");
         assert_eq!(status, 413, "{body}");
         assert!(body.contains("64 MB"), "{body}");
@@ -1923,7 +1923,7 @@ mod tests {
         assert!(!PAGE_HTML.contains("onclick") && !PAGE_HTML.contains("style=\""));
     }
 
-    /// Security review M1: only game files of the systems in ALLOWED; nothing a launcher or interpreter runs.
+    /// Only game files of the systems in ALLOWED; nothing a launcher or interpreter runs.
     #[test]
     fn launcher_files_scripts_and_interpreters_are_never_taken() {
         let env = Env::new(IDLE);
@@ -1944,7 +1944,7 @@ mod tests {
         assert_eq!(env.up("name=Lair.zip&system=daphne", b"x").0, 403);
     }
 
-    /// Security review M2: the moment the Pocket goes dark, the page closes and its code is gone.
+    /// The moment the Pocket goes dark, the page closes and its code is gone.
     #[test]
     fn going_dark_closes_an_open_page_at_once() {
         let env = Env::new(IDLE);
@@ -1963,7 +1963,7 @@ mod tests {
         assert!(!env.roms.join("gba/Dark.gba").exists());
     }
 
-    /// Security review M3: connections without the code never keep the page open, and are capped.
+    /// Connections without the code never keep the page open, and are capped.
     #[test]
     #[ignore = "timing tier: scripts/test-timing.sh (serial)"]
     fn timing_connections_without_the_code_never_keep_it_open() {
@@ -1988,7 +1988,7 @@ mod tests {
         wait_for(|| env.server().closed() == Some(Closed::Guessing));
     }
 
-    /// Security review M4: a check makes nothing; a refused or cut upload leaves no folder behind; a page takes at
+    /// A check makes nothing; a refused or cut upload leaves no folder behind; a page takes at
     /// most MAX_NEW_ENTRIES files and folders.
     #[test]
     #[ignore = "timing tier: scripts/test-timing.sh (serial)"]
@@ -2016,7 +2016,7 @@ mod tests {
         assert!(body.contains("open it again"), "{body}");
     }
 
-    /// Security review M6: disc sheets may name only files beside them.
+    /// Disc sheets may name only files beside them.
     #[test]
     fn disc_sheets_may_name_only_files_beside_them() {
         let env = Env::new(IDLE);
@@ -2051,7 +2051,7 @@ mod tests {
         }
     }
 
-    /// Security review L1: the Host must be this page; a browser's Origin and Fetch Metadata too.
+    /// The Host must be this page; a browser's Origin and Fetch Metadata too.
     #[test]
     fn only_this_page_may_post_with_the_code() {
         let env = Env::new(IDLE);
@@ -2068,7 +2068,7 @@ mod tests {
         assert_eq!(post(&format!("Host: {h}\r\nOrigin: http://{h}\r\nSec-Fetch-Site: same-origin\r\n")), 200, "the page itself");
     }
 
-    /// Security review L3: temporary files live in roms/.pocket-ui-uploads; a file of their pattern elsewhere is never touched.
+    /// Temporary files live in roms/.pocket-ui-uploads; a file of their pattern elsewhere is never touched.
     #[test]
     fn temporary_files_live_only_in_the_uploads_folder() {
         let env = Env::new(IDLE);
@@ -2084,7 +2084,7 @@ mod tests {
         assert_eq!(std::fs::read(env.roms.join("gba/.Keep.gba.99999999-0.upload")).unwrap(), b"keep");
     }
 
-    /// Review recheck M6: PCSX-ReARMed treats any path containing ".m3u" as a playlist; such a marker anywhere but as
+    /// PCSX-ReARMed treats any path containing ".m3u" as a playlist; such a marker anywhere but as
     /// the file's own checked last ending is refused, in the name and in the disc's folder.
     #[test]
     fn marker_endings_inside_names_and_folders_are_refused() {
@@ -2112,7 +2112,7 @@ mod tests {
         assert_eq!(env.up("name=Exe.m3u&system=psx", b"boot.exe\n").0, 403);
     }
 
-    /// Review recheck M6: a one-line gdi (track on the count's line) and a sheet naming a link are refused.
+    /// A one-line gdi (track on the count's line) and a sheet naming a link are refused.
     #[cfg(unix)]
     #[test]
     fn a_one_line_gdi_and_a_name_that_is_a_link_are_refused() {
@@ -2125,7 +2125,7 @@ mod tests {
         assert_eq!(status, 403, "{body}");
     }
 
-    /// Review recheck N1: a cut upload doesn't take a folder another upload under way still writes into.
+    /// A cut upload doesn't take a folder another upload under way still writes into.
     #[test]
     fn a_cut_upload_leaves_the_folders_of_another_upload_alone() {
         for dir in ["", "&dir=Shared%20Game"] {

@@ -103,7 +103,7 @@ pub fn content_box(img: &Rgba) -> Option<(u32, u32, u32, u32)> {
 
 /// The region `(x, y, w, h)` of `img` (source pixels, it may reach past the picture: transparent there) as an opaque 0RGB
 /// picture `ow` x `oh`, each pixel the mean of its part of the region, a cut-out's edge laid on `under`. Never larger than
-/// asked: a huge or oddly shaped file costs no more memory than its result (review 26.11., P1: an 8192 x 512 disc picture
+/// asked: a huge or oddly shaped file costs no more memory than its result (an 8192 x 512 disc picture
 /// squared at full size took half a gigabyte). Each pixel reads at most `SAMPLES` x `SAMPLES` points of its part.
 fn sample(img: &Rgba, (x, y, w, h): (f64, f64, f64, f64), ow: u32, oh: u32, under: u32) -> Image {
     const SAMPLES: u32 = 6;
@@ -247,7 +247,7 @@ enum State {
     Ready(Arc<Image>, Instant),
 }
 
-/// The most labels kept made (review 26.11., P2: every label rested on stayed): about 20 MB at most, a long walk
+/// The most labels kept made (every label rested on stayed): about 20 MB at most, a long walk
 /// along a shelf makes the oldest again when it comes back.
 pub const KEEP: usize = 48;
 

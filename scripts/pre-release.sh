@@ -66,7 +66,7 @@ if git rev-parse --git-dir >/dev/null 2>&1; then
     [ -z "$dirty" ] || { [ -z "$RECEIPT" ] && [ -z "$PART" ]; } || { echo "pre-release: uncommitted changes; commit them first (a receipt must name the tree it checked):"; echo "$dirty" | head -5; exit 2; }
     COMMIT=$(git rev-parse HEAD) TREEH=$(git rev-parse 'HEAD^{tree}')
 else
-    # A copy without .git (the Air's build copy): the checks run, but nothing can be named, so no receipt and no --since.
+    # A copy without .git (the build copy): the checks run, but nothing can be named, so no receipt and no --since.
     [ -z "$RECEIPT" ] && [ -z "$SINCE" ] && [ -z "$PART" ] || { echo "pre-release: not a git checkout: --receipt, --since and --part need the commit"; exit 2; }
     COMMIT=no-git TREEH=no-git
 fi

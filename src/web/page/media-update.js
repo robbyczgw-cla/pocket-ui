@@ -103,19 +103,22 @@ window.PocketMediaUpdate = (() => {
     const showGame = opts && opts.showGame;
     const onDelete = opts && opts.onDelete;
     const isShelf = Boolean(item.shelf);
+    const isPoster = Boolean(item.poster);
     const viewUrl = isShelf
       ? "/api/shot?shelf=1&at=" + encodeURIComponent(item.at)
-      : "/api/shot?id=" + encodeURIComponent(item.id) + "&at=" + encodeURIComponent(item.at);
+      : isPoster
+        ? "/api/shot?poster=" + encodeURIComponent(item.poster) + "&at=" + encodeURIComponent(item.at)
+        : "/api/shot?id=" + encodeURIComponent(item.id) + "&at=" + encodeURIComponent(item.at);
     const dlUrl = viewUrl + "&download=1";
     const nice = formatStamp(item.at);
     const delBtn = h("button", { type: "button", class: "media-del", onclick: async () => {
-      const promptText = isShelf ? t("Delete this shelf picture?") : t("Delete this screenshot?");
+      const promptText = isShelf ? t("Delete this shelf picture?") : isPoster ? t("Delete this poster?") : t("Delete this screenshot?");
       if (!confirm(promptText)) return;
       delBtn.disabled = true;
       try {
-        const payload = isShelf ? { shelf: true, at: item.at } : { id: item.id, at: item.at };
+        const payload = isShelf ? { shelf: true, at: item.at } : isPoster ? { poster: item.poster, at: item.at } : { id: item.id, at: item.at };
         await post("/api/shot/delete", payload);
-        toast(isShelf ? t("Shelf picture deleted") : t("Screenshot deleted"));
+        toast(isShelf ? t("Shelf picture deleted") : isPoster ? t("Poster deleted") : t("Screenshot deleted"));
         if (onDelete) onDelete();
       } catch (e) {
         delBtn.disabled = false;
@@ -125,10 +128,10 @@ window.PocketMediaUpdate = (() => {
 
     return h("figure", { class: "media-card shot-card", stripe: item.stripe || null },
       h("a", { class: "media-thumb", href: viewUrl, target: "_blank", rel: "noopener", title: nice },
-        h("img", { src: viewUrl, alt: (isShelf ? t("Your shelf as a picture") : (item.game || t("Screenshots"))) + " " + nice, loading: "lazy" })),
+        h("img", { src: viewUrl, alt: (isShelf ? t("Your shelf as a picture") : isPoster ? t("Your year poster") : (item.game || t("Screenshots"))) + " " + nice, loading: "lazy" })),
       h("figcaption", { class: "media-cap" },
-        showGame ? (isShelf
-          ? h("div", { class: "media-game" }, t("Your shelf as a picture"))
+        showGame ? (isShelf || isPoster
+          ? h("div", { class: "media-game" }, isPoster ? t("Your year poster") : t("Your shelf as a picture"))
           : h("a", { class: "media-game", href: "#/game/" + encodeURIComponent(item.id) }, item.game)) : null,
         h("div", { class: "quiet small" }, [nice, item.bytes ? size(item.bytes) : null].filter(Boolean).join(" · ")),
         h("div", { class: "media-actions" },
@@ -144,7 +147,7 @@ window.PocketMediaUpdate = (() => {
     paintBadge(upd);
 
     const albumTotal = album.albumTotal || 0;
-    const shotsTotal = (album.shotsTotal || 0) + (album.shelfTotal || 0);
+    const shotsTotal = (album.shotsTotal || 0) + (album.shelfTotal || 0) + (album.postersTotal || 0);
     const mediaParts = [];
     if (albumTotal) mediaParts.push(albumTotal === 1 ? t("1 album photo") : t("{n} album photos", { n: albumTotal }));
     if (shotsTotal) mediaParts.push(shotsTotal === 1 ? t("1 screenshot") : t("{n} screenshots", { n: shotsTotal }));
@@ -172,7 +175,7 @@ window.PocketMediaUpdate = (() => {
     stopPolls();
     const { h, api, view } = pw();
     const data = await api("/api/album");
-    const totalAll = (data.albumTotal || 0) + (data.shotsTotal || 0) + (data.shelfTotal || 0);
+    const totalAll = (data.albumTotal || 0) + (data.shotsTotal || 0) + (data.shelfTotal || 0) + (data.postersTotal || 0);
 
     const draw = () => {
       const filters = h("div", { class: "seg", role: "group", "aria-label": t("Photos") },
@@ -191,7 +194,7 @@ window.PocketMediaUpdate = (() => {
       const hasForScope = mediaFilter === "album"
         ? data.albumTotal > 0
         : mediaFilter === "shots"
-          ? (data.shotsTotal + data.shelfTotal) > 0
+          ? (data.shotsTotal + data.shelfTotal + (data.postersTotal || 0)) > 0
           : totalAll > 0;
 
       const zipBtn = hasForScope
@@ -219,14 +222,14 @@ window.PocketMediaUpdate = (() => {
         } else {
           const emptyAlbum = data.albumOn
             ? t("No album photos yet. Big moments from your saves land here automatically.")
-            : t("No album photos yet. Photos of big moments is off on the Pocket (Settings › Screen & sound › Photos of big moments).");
+            : t("No album photos yet. Photos of big moments is off on the Pocket (Settings › Games › Photos of big moments).");
           parts.push(h("p", { class: "quiet" }, emptyAlbum));
         }
       }
 
       if (mediaFilter === "all" || mediaFilter === "shots") {
-        const shotsAll = (data.shots || []).concat(data.shelf || []);
-        const shotsTotal = (data.shotsTotal || 0) + (data.shelfTotal || 0);
+        const shotsAll = (data.posters || []).concat(data.shots || []).concat(data.shelf || []);
+        const shotsTotal = (data.shotsTotal || 0) + (data.shelfTotal || 0) + (data.postersTotal || 0);
         const shotsCount = shotsTotal === 1
           ? t("1 screenshot")
           : t("{n} screenshots", { n: shotsTotal });
@@ -264,7 +267,7 @@ window.PocketMediaUpdate = (() => {
         ? h("div", { class: "media-grid" }, albumList.map((p) => photoCard(Object.assign({ id: g.id, game: g.name, stripe: g.stripe }, p), { showGame: false, onDelete: reload })))
         : h("p", { class: "quiet" }, g.albumOn
             ? t("No album photos for this game yet.")
-            : t("No album photos yet. Photos of big moments is off on the Pocket (Settings › Screen & sound › Photos of big moments).")),
+            : t("No album photos yet. Photos of big moments is off on the Pocket (Settings › Games › Photos of big moments).")),
     ];
 
     const shotsBlock = [

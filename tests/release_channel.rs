@@ -59,16 +59,23 @@ fn throwaway_key(dir: &Path) -> (PathBuf, [u8; 32]) {
 }
 
 fn run(args: &[&str]) -> Output {
+    run_env(args, &[])
+}
+
+fn run_env(args: &[&str], env: &[(&str, &str)]) -> Output {
     let root = &std::env::var("CARGO_MANIFEST_DIR").unwrap();
-    Command::new("sh")
-        .arg(Path::new(root).join("scripts/release-channel.sh"))
+    let mut cmd = Command::new("sh");
+    cmd.arg(Path::new(root).join("scripts/release-channel.sh"))
         .args(args)
         .env("STORE_TOOL", STORE_TOOL)
         .env("SOURCE_DATE_EPOCH", "1761436800")
         .env_remove("POCKETUI_SIGNING_KEY")
-        .current_dir(root)
-        .output()
-        .unwrap()
+        .env_remove("HAKUX_TEST_PIN_SHA")
+        .current_dir(root);
+    for (k, v) in env {
+        cmd.env(k, v);
+    }
+    cmd.output().unwrap()
 }
 
 fn text(out: &Output) -> String {
@@ -109,14 +116,35 @@ fn app_update_carries_the_xbox_core_and_its_source_and_licences() {
     std::fs::write(bundle.join("hakux_libretro.so"), &core).unwrap();
     std::fs::write(bundle.join("licenses/COPYING"), "licence").unwrap();
     std::fs::write(bundle.join("BUILD-INFO"), "hakuX 1.3.0").unwrap();
+    let core_sha = sha(&bundle.join("hakux_libretro.so"));
 
-    let (out, site) = build(&tmp.0, &inp, &key, &["--hakux", s(&bundle)]);
+    // Without matching the pinned sha256 in deploy/hakux/SOURCE.txt, staging refuses the core.
+    let (bad, _) = build(&tmp.0, &inp, &key, &["--hakux", s(&bundle)]);
+    assert!(!bad.status.success(), "unpinned hakux core must be refused");
+
+    let site = tmp.0.join("site-pinned");
+    let out = run_env(
+        &["--repo", "owner/pocket-ui", "--in", s(&inp), "--out", s(&site), "--key", s(&key), "--allow-foreign-key", "--hakux", s(&bundle)],
+        &[("HAKUX_TEST_PIN_SHA", &core_sha)],
+    );
     assert!(out.status.success(), "{}", text(&out));
-    let app = signed_list(&site, &public).app.unwrap();
+    let manifest = signed_list(&site, &public);
+    let app = manifest.app.unwrap();
     let tarball = site.join(format!("github/pocket-ui-{VERSION}-aarch64.tar.gz"));
     assert_eq!(app.sha256, sha(&tarball));
+    let app_unpacked = tmp.0.join("app-unpacked");
+    pocket_ui::untar::unpack(&std::fs::read(&tarball).unwrap(), &app_unpacked).unwrap();
+    assert!(!app_unpacked.join("hakux").exists(), "base app OTA must not carry hakux/");
+
+    let hakux = manifest.hakux.expect("signed hakux companion entry in update.json");
+    assert!(!hakux.version.is_empty());
+    let hakux_tar = site.join(format!("github/pocket-ui-hakux-{}-aarch64.tar.gz", hakux.version));
+    assert_eq!(hakux.sha256, sha(&hakux_tar));
+    assert_eq!(hakux.size, std::fs::metadata(&hakux_tar).unwrap().len());
+    let assets = std::fs::read_to_string(site.join("github/assets.txt")).unwrap();
+    assert!(assets.lines().any(|l| l.ends_with(&format!("/pocket-ui-hakux-{}-aarch64.tar.gz", hakux.version))));
     let unpacked = tmp.0.join("unpacked");
-    pocket_ui::untar::unpack(&std::fs::read(&tarball).unwrap(), &unpacked).unwrap();
+    pocket_ui::untar::unpack(&std::fs::read(&hakux_tar).unwrap(), &unpacked).unwrap();
     let staged = unpacked.join("hakux");
     assert_eq!(std::fs::read(staged.join("hakux_libretro.so")).unwrap(), core);
     for item in ["hakux_libretro.info", "licenses/COPYING", "SOURCE.txt", "BUILD-INFO", "SHA256SUMS"] {
@@ -152,7 +180,7 @@ fn builds_a_signed_list_that_names_the_files_of_the_github_release() {
     let listing = Command::new("tar").arg("-tzf").arg(&tarball).output().unwrap();
     let mut names: Vec<String> = String::from_utf8_lossy(&listing.stdout).lines().map(str::to_string).collect();
     names.sort();
-    assert_eq!(names, ["fonts/", "fonts/FusionPixel12-ja-CJK.otf", "fonts/FusionPixel12-zh_hans-CJK.otf", "fonts/NotoSansJP-Regular-CJK.otf", "fonts/NotoSansSC-Regular-CJK.otf", "pocket-core", "pocket-ui", "portmaster-setup.sh"]);
+    assert_eq!(names, ["fonts/", "fonts/FusionPixel12-ja-CJK.otf", "fonts/FusionPixel12-zh_hans-CJK.otf", "fonts/Galmuri11-KSX1001.ttf", "fonts/NotoSansJP-Regular-CJK.otf", "fonts/NotoSansKR-Regular-KSX1001.otf", "fonts/NotoSansSC-Regular-CJK.otf", "pocket-core", "pocket-ui", "portmaster-setup.sh"]);
     // The device resolves the URL as it stands: absolute, on https.
     assert_eq!(pocket_ui::update::resolve(pocket_ui::update::DEFAULT_URL, &app.url), app.url);
     assert!(m.os.is_none(), "no system update without --os-tar");

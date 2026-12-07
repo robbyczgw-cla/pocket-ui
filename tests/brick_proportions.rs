@@ -21,6 +21,9 @@ include!("common/shelf_library.rs");
 const PLUS: (&str, &str) = ("640x480", "rg35xx-plus");
 const BRICK: (&str, &str) = ("1024x768", "brick");
 const SMART_PRO: (&str, &str) = ("1280x720", "smartpro");
+/// The design's 1280x960 canvas as painted for no handheld in particular: the Plus's own type is the Brick's millimetres
+/// (`type_scale::density_for`), so the Plus is no longer the design's pixels.
+const DESIGN: (&str, &str) = ("1280x960", "");
 
 /// A mark's rectangle (x, y, w, h) and the canvas it was painted on (w, h).
 #[derive(Clone, Copy, Debug)]
@@ -190,24 +193,24 @@ fn the_save_preview_the_romm_code_and_the_pocket_code_keep_the_plus_share() {
 /// looks' top line, the pause menu's title) and the hint bar under them. The Brick's 1024x768 is painted natively, and
 /// with the frame's pixels made for 960 lines it took 25 % of the height (120 + 74 lines) against the Plus's 20 %; the
 /// pictures between lost it. On the Brick each part takes the Plus's share of the height within three points; the
-/// Smart Pro's 1280x720 (16:9, its own layouts) keeps the design's pixels, as on the Plus's 1280x960 canvas.
+/// Smart Pro's 1280x720 (16:9, its own layouts) keeps the design's pixels, as on the design's 1280x960 canvas.
 #[test]
 fn the_header_and_the_hint_bar_take_the_plus_share_on_the_brick() {
     let (_tmp, stub, lib) = setup();
     let mut bad = Vec::new();
     for state in ["settings", "home", "menu:pocket-core", "big-shelf", "curator:home", "shelf:psx:split"] {
         for look in ["barlow", "retro"] {
-            let (plus, brick, pro) = (marks(&lib, &stub, PLUS, state, look), marks(&lib, &stub, BRICK, state, look), marks(&lib, &stub, SMART_PRO, state, look));
+            let (plus, brick, pro, design) = (marks(&lib, &stub, PLUS, state, look), marks(&lib, &stub, BRICK, state, look), marks(&lib, &stub, SMART_PRO, state, look), marks(&lib, &stub, DESIGN, state, look));
             let mut frame = [0.0f32; 2];
             for name in ["header", "hints"] {
                 let what = format!("{state} {look}: {name}");
-                let (p, b, s) = (mark(&plus, name, &what), mark(&brick, name, &what), mark(&pro, name, &what));
+                let (p, b, s, d) = (mark(&plus, name, &what), mark(&brick, name, &what), mark(&pro, name, &what), mark(&design, name, &what));
                 println!("{what}: Brick {:.3} ({} lines), Plus {:.3}, Smart Pro {} lines", b.h_share(), b.r[3], p.h_share(), s.r[3]);
                 if (b.h_share() - p.h_share()).abs() > 0.03 {
                     bad.push(format!("{what} takes {:.3} of the Brick's height, {:.3} of the Plus's", b.h_share(), p.h_share()));
                 }
-                if s.r[3] != p.r[3] {
-                    bad.push(format!("{what} is {} lines on the Smart Pro, {} on the Plus's canvas (the design's)", s.r[3], p.r[3]));
+                if s.r[3] != d.r[3] {
+                    bad.push(format!("{what} is {} lines on the Smart Pro, {} on the design's 1280x960 canvas", s.r[3], d.r[3]));
                 }
                 frame[0] += b.h_share();
                 frame[1] += p.h_share();
@@ -252,7 +255,7 @@ fn visible(lib: &Path, stub: &Option<Stub>, (size, device): (&str, &str), state:
     text.lines().map(str::to_string).collect()
 }
 
-/// review polish 21.11.2026: the Brick's first start, in English at Normal text, cut the Shelf's line to "The one you pick
+/// The Brick's first start, in English at Normal text, cut the Shelf's line to "The one you pick
 /// shows its…" and showed none of the three lines under the rows (a note on two lines beside its pills took the one line
 /// kept for them; the Brick's Normal is a few pixels larger, `type_scale::brick_base`). The unit tests paint without the
 /// Brick's sizes, the share tests measure pictures, not words. On the Plus, the Brick and the Smart Pro, in Barlow and
@@ -283,7 +286,7 @@ fn the_first_start_says_all_of_it_on_the_brick() {
     assert!(bad.is_empty(), "{}", bad.join("\n"));
 }
 
-/// review polish 21.11.2026: Pocket Sync on the Brick said "Keep saves the same on your other Bricks", "Pair a Brick",
+/// Pocket Sync on the Brick said "Keep saves the same on your other Bricks", "Pair a Brick",
 /// "Which Bricks: Bricks with pocket-ui OS…", "A paired Brick is listed by its model", though it pairs any handheld with
 /// pocket-ui; "Pocket" there is any of them. A line wrapped or cut short is painted piece by piece, and each piece went
 /// through the Brick's words again: the headings were right and the paragraphs under them still said "Bricks". On the
@@ -293,7 +296,7 @@ fn the_first_start_says_all_of_it_on_the_brick() {
 fn pocket_sync_names_no_brick_for_the_other_handhelds() {
     let (_tmp, stub, lib) = setup();
     let mut bad = Vec::new();
-    let states = ["pockets:on", "pockets:off", "pockets:none", "pockets:what", "pockets:pair", "pockets:nobody", "pockets:code", "settings:0:5"];
+    let states = ["pockets:on", "pockets:off", "pockets:none", "pockets:what", "pockets:pair", "pockets:nobody", "pockets:code", "settings:0:2"];
     for (screen, word) in [(BRICK, "Brick"), (SMART_PRO, "Smart Pro")] {
         for look in ["barlow", "retro"] {
             let mut sync_row = false;
@@ -312,7 +315,7 @@ fn pocket_sync_names_no_brick_for_the_other_handhelds() {
                 }
             }
             if !sync_row {
-                bad.push(format!("{} {look}: settings:0:5 shows no Pocket Sync line (the row moved?)", screen.0));
+                bad.push(format!("{} {look}: settings:0:2 shows no Pocket Sync line (the row moved?)", screen.0));
             }
         }
     }
@@ -336,7 +339,7 @@ fn game_frame(dir: &Path) -> PathBuf {
     path
 }
 
-/// review polish 21.11.2026, choice A: on Continue, Options and Save & quit the pause menu's right two thirds
+/// Choice A: on Continue, Options and Save & quit the pause menu's right two thirds
 /// stood empty (dark); they now show the paused game in Save's window. With a picture of the game behind the menu, the
 /// window (`pause-preview`) is there on each of the three rows, where Save's is (the same rectangle), on the Plus, the
 /// Brick and the Smart Pro in Barlow and Retro, and on the Brick within five points of the Plus's share.

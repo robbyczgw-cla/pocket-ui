@@ -2,7 +2,7 @@
 """Frozen games on the X300 emulator, from a fresh install with default settings. Emulator only.
 
 Usage: frozen-smoke.py ADB emulator-5582 APK OUTPUT PHASE...
-Phases (each starts from a fresh install, so another agent's session in between doesn't matter):
+Phases (each starts from a fresh install, so another session in between doesn't matter):
   flow     first start with real SAF picker, play, Quit, the case stands open, tap, the same moment is back
   five     seven games played: five stand open, an external game never does; off switch; every look, both orientations
   safety   changed file (same and other size), file gone, state gone, broken state, app reinstalled, kill

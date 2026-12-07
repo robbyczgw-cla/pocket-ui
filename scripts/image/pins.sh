@@ -78,10 +78,14 @@ GRUB_COMMON_ARM64_DEB_SHA256=648e1f8036a52f885d3d636c06f1ce79e1f87ffef5a36f578e3
 # SM8250 EFI cards. Trees are selected by their exact model in the pinned KERNEL,
 # rather than a filename on FAT (this base carries its trees appended to KERNEL).
 # Columns: image key | exact model | original MD5 | UFS-disabled MD5.
+# The -visionox cards are for the 12 GB Pocket 5 and Flip 2 with the Visionox screen: ROCKNIX's own trees for them, in the same
+# pinned KERNEL (sm8250-retroidpocket-{rp5,flip2}-visionox.dts at 20261001: the board's tree with the Visionox panel and touch).
 SM8250_MODELS="
 rp-mini-v2|Retroid Pocket Mini V2|4c49e68a9625eda8ea6a37283ca52740|1ff6d2a9f7221a3aa3c7c683e1bd5080
 rp5|Retroid Pocket 5|f7502e1a1453aecee136bd3bf504860e|7655f05d1502a7aa705f783e12a13d78
 flip2|Retroid Pocket Flip2|97154a65cf345121ed65f92cff39152b|13321ee941e568d0cd5cc1c68d044bf5
+rp5-visionox|Retroid Pocket 5 Visionox|bd59326f86ab9848c626244dafd8801f|09ea5678aa57e209be754abc6fe3e98e
+flip2-visionox|Retroid Pocket Flip2 Visionox|f4462b694ba2bc43cfa2330824b53f50|a6108192c715c6afadbe26f868391bc6
 "
 # Partition type of p1 on SM8250 cards. The Pocket 5 and Flip 2 mark it an EFI system partition: Retroid's newer
 # "Boot mode: UEFI" is reported to start only from one (r/retroid, Pocket 6, 2026-08). Retroid's u-boot, OpenABL and
@@ -89,7 +93,7 @@ flip2|Retroid Pocket Flip2|97154a65cf345121ed65f92cff39152b|13321ee941e568d0cd5c
 SM8250_ESP_TYPE=C12A7328-F81F-11D2-BA4B-00A0C93EC93B
 SM8250_DATA_TYPE=EBD0A0A2-B9E5-4433-87C0-68B6B72699C7
 sm8250_p1_type() {
-  case ${1:-} in rp5 | flip2) echo "$SM8250_ESP_TYPE" ;; *) echo "$SM8250_DATA_TYPE" ;; esac
+  case ${1:-} in rp5 | flip2 | rp5-visionox | flip2-visionox) echo "$SM8250_ESP_TYPE" ;; *) echo "$SM8250_DATA_TYPE" ;; esac
 }
 
 sm8250_pins() {
@@ -280,8 +284,11 @@ usr/config/amiberry/whdboot/boot-data.zip Devs/Kickstarts/*.RTB
 # md5 of the repacked SM8550 SYSTEM; two strip runs side by side (2026-10-31) gave this md5.
 SM8550_POCKET_SYSTEM_MD5=ca26139c1ec4416b42bb3ea80a014e99
 
-# SM4450 Classic Rev Q beta. Official 20261101 tree already disables internal eMMC;
-# requires the existing ROCKNIX ABL. Other Classic revisions/six-button models unsupported.
+# SM4450 Retroid Pocket Classic beta. Requires the existing ROCKNIX ABL (OpenABL). Every official 20261101 Classic tree
+# already disables internal eMMC. The card carries the three Classic trees of this release (SM4450_TREES), as ROCKNIX's own
+# image does, and OpenABL starts the one its "Device model" setting names (it lists the .dtb files of dtbs/ by `model`), so
+# a Classic that already boots ROCKNIX keeps its own tree; one card for all of them. The RG55G1's tree goes (its firmware
+# goes too, below). The six-button Classic WITHOUT Rev Q has a tree only from ROCKNIX 20261202 on: not on this card.
 SM4450_TAG=20261101
 SM4450_COMMIT=cefc14339a4ae18c02bb69888f27835e50664b60
 SM4450_LICENSE_FILES=75
@@ -293,7 +300,15 @@ SM4450_KERNEL_MD5=f0db233941e22d36e3c63d0bea1bb469
 SM4450_SYSTEM_MD5=e062fd2c8b1d889dac71fc86fe4b1bbe
 SM4450_BLS_MD5=21bb31a6c66fb28a665614247bd26a2f
 SM4450_MODELS="
-rp-classic sm4450-retroid-pocket-classic-revq 62352309b1e1261984e91e551a6ab6f9 Retroid_Pocket_Classic_Rev_Q
+rp-classic - - Retroid_Pocket_Classic
+"
+# The trees in dtbs/ on the Classic card: name, md5, `model` (spaces as _), checked on the finished card. Rev Q and 6 Rev Q
+# are the same tree but for `model` (both qcom,board-id 0x1000b); the first Classic (board-id 0x22) has another panel
+# (vendor "g1392") and other panel supplies.
+SM4450_TREES="
+sm4450-retroid-pocket-classic 81c5b90089bff9313c0b7acc6c8026c7 Retroid_Pocket_Classic
+sm4450-retroid-pocket-classic-revq 62352309b1e1261984e91e551a6ab6f9 Retroid_Pocket_Classic_Rev_Q
+sm4450-retroid-pocket-classic-6-revq de602b0e249d49eda83e7275b5888ba2 Retroid_Pocket_Classic_6_Rev_Q
 "
 SM4450_SYSTEM_REMOVE="$H700_SYSTEM_REMOVE
 usr/share/bootloader/openabl
@@ -338,11 +353,24 @@ is_generic() {
   eval "pu_models=\${${1}_MODELS:-}"
   echo "$pu_models" | awk -v m="$2" '$1 == m && $5 == "generic" { f = 1 } END { exit !f }'
 }
+# is_image_b FAMILY MODEL: the model's line in <FAMILY>_MODELS has "b" as its fifth field (RK3326 only): the card boots with ROCKNIX's
+# image "b" U-Boot and boot.scr (pins-rk3326.sh RK3326_B_*); the rest is the image "a" card's.
+is_image_b() {
+  eval "pu_models=\${${1}_MODELS:-}"
+  echo "$pu_models" | awk -v m="$2" '$1 == m && $5 == "b" { f = 1 } END { exit !f }'
+}
 # is_devtest FAMILY MODEL: the model's line in <FAMILY>_MODELS has "devtest" as its fifth field (RK3326 only): the card also carries
-# the USB network preset, SSH on and the build machine's public key, for agents' device tests (make-image-family.sh --authorized-keys).
+# the USB network preset, SSH on and the build machine's public key, for device tests (make-image-family.sh --authorized-keys).
 is_devtest() {
   eval "pu_models=\${${1}_MODELS:-}"
   echo "$pu_models" | awk -v m="$2" '$1 == m && $5 == "devtest" { f = 1 } END { exit !f }'
+}
+# is_default_fdt FAMILY MODEL: the model's tree (second field of <FAMILY>_MODELS) is the one ROCKNIX's own extlinux.conf already
+# names (<FAMILY>_DEFAULT_FDT; RK3566 only: the Powkiddy X55): its card keeps extlinux.conf unchanged.
+is_default_fdt() {
+  eval "pu_models=\${${1}_MODELS:-}; pu_fdt=\${${1}_DEFAULT_FDT:-}"
+  [ -n "$pu_fdt" ] || return 1
+  echo "$pu_models" | awk -v m="$2" -v f="$pu_fdt" '$1 == m && "/device_trees/" $2 ".dtb" == f { x = 1 } END { exit !x }'
 }
 # has_games_drive FAMILY MODEL
 has_games_drive() {

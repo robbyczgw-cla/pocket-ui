@@ -1308,9 +1308,7 @@ impl Server {
         let Some(rgba) = layer.shot(w, h) else { return false };
         let shot = pocket_ui::preview::shot_from_screen(&rgba, w, h);
         // The game's rectangle first, the picture last, as pocket-core's own shot (Zoom crops to the game).
-        let game = layer.game_rect(w, h).map(pocket_ui::preview::game_rect_image);
-        let images: Vec<&pocket_ui::preview::Pixels> = game.iter().chain(std::iter::once(&shot)).collect();
-        if let Err(e) = pocket_ui::preview::write(&file, seq, &images) {
+        if let Err(e) = pocket_ui::preview::write_shot(&file, seq, shot, layer.game_rect(w, h)) {
             eprintln!("pocket-fb: menu shot {seq}: {e}");
             return false;
         }
@@ -2329,7 +2327,7 @@ mod tests {
         assert_eq!(untwist(Turn::Ccw, &[1, 2, 3, 4, 5, 6], (2, 1), 1), [4, 5, 6, 1, 2, 3], "a native port's screenshot comes back the right way up");
         assert_eq!(parse_args(["--wayland", "w", "--ipc", "i", "--turn", "ccw"].map(String::from).into_iter()).map(|a| a.turn), Ok(Turn::Ccw));
         assert!(parse_args(["--wayland", "w", "--ipc", "i", "--turn", "sideways"].map(String::from).into_iter()).is_err());
-        // A review: a 720x480 screen whose virtual size holds two pages passed start.sh's check as 720x960. pocket-fb
+        // A 720x480 screen whose virtual size holds two pages passed start.sh's check as 720x960. pocket-fb
         // reads fbdev's own xres and yres and refuses it.
         let args = parse_args(["--wayland", "w", "--ipc", "i", "--panel", "720x960"].map(String::from).into_iter()).unwrap();
         assert_eq!(args.panel, Some((720, 960)));

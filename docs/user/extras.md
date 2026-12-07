@@ -115,8 +115,8 @@ interrupted lookups retry automatically on next boot.
 
 On offline handhelds (RG28XX, RG35XX 2024, R36S), Box art reads **From a computer**: scrape covers on your PC (for
 example with Skraper) and drop them into a `covers` folder inside each console folder with matching filenames
-(`roms/gba/covers/Golden Sun (USA).png` for `roms/gba/Golden Sun (USA).gba`). Folders named `boxart`, `box2d` and
-`images` work too ([Your gamelists](library-files.md#your-gamelists)). PortMaster games reads **From the card**
+(`roms/gba/covers/Golden Sun (USA).png` for `roms/gba/Golden Sun (USA).gba`). Folders named `.media` (the TrimUI card's), `Imgs`,
+`boxart`, `box2d` and `images` work too ([Your gamelists](library-files.md#your-gamelists)). PortMaster games reads **From the card**
 ([PortMaster games without Wi-Fi](#portmaster-games-without-wi-fi)); Starter pack shows **No Wi-Fi**.
 
 ### By hand
@@ -230,7 +230,7 @@ straight from your SD card, following PortMaster's offline setup:
 
 1. On a computer, download the game zip from [portmaster.games](https://portmaster.games) and **leave it zipped**.
 2. If the game needs a runtime (Godot, Mono, …), grab it there under **Runtimes** too: either the single `.squashfs`
-   file or a bundle (**All Runtimes** / **Popular Runtimes**). Make sure to pick the **aarch64** versions.
+   file or a bundle (**All Runtimes** / **Popular Runtimes**). Make sure to pick the **aarch64** versions (64-bit ARM, what pocket-ui handhelds run).
 3. Copy the files into a `ports/autoinstall` folder on the card:
    - **RG28XX and RG35XX 2024:** on the **GAMES** drive ([The GAMES drive](games-drive.md)).
    - **Other pocket-ui OS cards:** on the card's small first partition, or on your second games card (TF2, as on the
@@ -276,15 +276,19 @@ normal.
 
 ## Tools
 
-Settings → Help & tools → **Tools** launches ROCKNIX's built-in utilities and installed package tools directly:
+Settings → System → Advanced → **Tools** launches ROCKNIX's built-in utilities and installed package tools directly. By
+default the list stays calm and shows only everyday fixes (**Calibrate gamepad**, **File manager**, **Remove `._`
+files**), Store-installed tools and emulator menus for consoles in your library. Turn **Show all system tools** on at
+the bottom of the list to show every script:
 
 - **Emulator:** native menus for **RetroArch**, **Dolphin**, **PPSSPP**, **Azahar**, **ARMSX2**, DuckStation, melonDS,
   Flycast, ScummVM and more.
-- **Controls:** **Test gamepad**, **Calibrate gamepad** (fixes stick drift) and **Test touch screen**.
-- **System:** **File manager**, **Terminal** (USB keyboard needed), Mount NFS, ScummVM/id Tech/Heroic scanners,
-  Steam/Heroic installers, Remove `._` files and cloud backup/restore.
+- **Controls:** **Calibrate gamepad** (fixes stick drift), plus **Test gamepad** and **Test touch screen** under Show
+  all.
+- **System:** **File manager** and **Remove `._` files**, plus **Terminal** (USB keyboard needed), Mount NFS,
+  ScummVM/id Tech/Heroic scanners, Steam/Heroic installers and cloud backup/restore under Show all.
 - **Store:** store-installed utilities (output shown right on the page).
-- **Unknown:** custom scripts in ROCKNIX's tools folder.
+- **Unknown:** custom scripts in ROCKNIX's tools folder (under Show all).
 
 Press **A** to launch (destructive or network tools ask for a second A in red; **X** rescans). Exit a tool via its own
 Quit menu, **L1 + SELECT + START** (where supported), or by holding **HOME for 1 second** and releasing. Anything that

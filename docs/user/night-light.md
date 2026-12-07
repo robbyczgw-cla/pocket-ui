@@ -1,8 +1,8 @@
 # Night light
 
 Settings → Screen & sound → **Night light** warms up your screen and cuts harsh blue light in the evening, both in menus
-and in games, just like night mode on a phone. It starts **Off** until you switch it on. *(Built and tested off-device;
-exact colour tint on the Mini V2's panel hasn't been eyeballed yet.)*
+and in games, just like night mode on a phone. It starts **Off** until you switch it on. *(The exact
+tint on the Mini V2's screen hasn't been checked by eye yet.)*
 
 | Row | What it does |
 |---|---|
@@ -38,5 +38,5 @@ across reboots and updates.
 
 ## Ideas that are not in it
 
-No sunrise/sunset tracking, no hourly strength curve and no extra row in quick settings (which stays compact at seven
-rows).
+No sunrise/sunset tracking and no hourly strength curve. You can switch **Night light** between Off, On and Scheduled
+straight from [Quick settings](quick-settings.md) (HOME on the shelf, or START in the pause menu).

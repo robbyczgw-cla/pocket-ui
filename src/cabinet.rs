@@ -132,6 +132,8 @@ pub enum ShelfKey {
     /// A series' shelf while Home is by series (index into the App's series shelves, `app_series`): its games keep their
     /// own consoles' cases.
     Series(usize),
+    /// The games with a RetroAchievements cup (`trophies`, Cozy extras → Trophies), standing as their cups.
+    Trophies,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -153,6 +155,8 @@ pub struct Shelf {
     pub width: i32,
     /// Inside height: the tallest case and its headroom.
     pub height: i32,
+    /// What stands there instead of each case's spine, (width, height), when not the spines (the Trophies shelf's cups).
+    sizes: Vec<(i32, i32)>,
 }
 
 impl Shelf {
@@ -165,7 +169,25 @@ impl Shelf {
         }
         let width = if cases.is_empty() { 2 * INSET } else { x - GAP + INSET };
         let height = cases.iter().map(|c| c.medium.size().h).max().unwrap_or(0) + HEADROOM;
-        Shelf { key, cases, xs, width, height }
+        Shelf { key, cases, xs, width, height, sizes: Vec::new() }
+    }
+
+    /// A shelf whose cases stand as something else `sizes` wide and tall (the Trophies shelf's cups), `gap` apart.
+    pub fn sized(key: ShelfKey, cases: Vec<Case>, sizes: Vec<(i32, i32)>, (gap, tail): (i32, i32), above: i32) -> Shelf {
+        let mut xs = Vec::with_capacity(cases.len());
+        let mut x = INSET + gap;
+        for (w, _) in &sizes {
+            xs.push(x);
+            x += w + gap;
+        }
+        let width = if cases.is_empty() { 2 * INSET } else { x + tail + INSET };
+        let height = sizes.iter().map(|(_, h)| *h).max().unwrap_or(0) + HEADROOM + above;
+        Shelf { key, cases, xs, width, height, sizes }
+    }
+
+    /// What stands at `i` (width, height) when the shelf isn't spines.
+    pub fn size(&self, i: usize) -> Option<(i32, i32)> {
+        self.sizes.get(i).copied()
     }
 
     /// Left edge of case `i`, from the shelf's start.
@@ -174,6 +196,9 @@ impl Shelf {
     }
 
     pub fn spine(&self, i: usize) -> i32 {
+        if let Some((w, _)) = self.sizes.get(i) {
+            return *w;
+        }
         self.cases.get(i).map_or(0, |c| c.medium.size().spine)
     }
 
@@ -243,6 +268,23 @@ impl Cabinet {
             .filter(|(_, cases)| !cases.is_empty())
             .map(|(key, cases)| Shelf::new(key, cases))
             .collect();
+        Cabinet::laid_out(shelves)
+    }
+
+    /// The Trophies shelf (`trophies`) put in after Continue and Favourites: its cases stand as cups `sizes` big, `gap.0`
+    /// apart with `gap.1` more room after the last, and `above` more room over them (the consoles' plaques). No cups, no
+    /// shelf.
+    pub fn with_trophies(self, cases: Vec<Case>, sizes: Vec<(i32, i32)>, gap: (i32, i32), above: i32) -> Cabinet {
+        if cases.is_empty() || cases.len() != sizes.len() {
+            return self;
+        }
+        let mut shelves = self.shelves;
+        let at = shelves.iter().position(|s| !matches!(s.key, ShelfKey::Continue | ShelfKey::Favorites)).unwrap_or(shelves.len());
+        shelves.insert(at, Shelf::sized(ShelfKey::Trophies, cases, sizes, gap, above));
+        Cabinet::laid_out(shelves)
+    }
+
+    fn laid_out(shelves: Vec<Shelf>) -> Cabinet {
         let mut ys = Vec::with_capacity(shelves.len());
         let mut y = 0;
         let mut media: Vec<Medium> = Vec::new();
@@ -487,6 +529,21 @@ impl Pull {
         self.sel = Some((item, start, at));
     }
 
+    /// The selection is `item`, already out where the selection shows (the Trophies shelf: its cups stay on the shelf,
+    /// so the game's case doesn't slide out of a cup's place); the one before is just put away.
+    pub fn follow_shown(&mut self, item: Item, at: Instant) {
+        if self.sel.is_some_and(|(s, start, _)| s == item && start >= 1.0) {
+            return;
+        }
+        self.prev = None;
+        self.sel = Some((item, 1.0, at));
+    }
+
+    /// The case before goes away without sliding back (it came from the Trophies shelf, where no case stands).
+    pub fn put_away(&mut self) {
+        self.prev = None;
+    }
+
     /// 0 = on the shelf, 1 = out and turned.
     pub fn openness(&self, item: Item, now: Instant) -> f32 {
         match (self.sel, self.prev) {
@@ -628,6 +685,38 @@ mod tests {
 
     fn shelf_of(ff: FormFactor, n: usize) -> Shelf {
         Shelf::new(ShelfKey::System(0), (0..n).map(|g| case(0, g, ff)).collect())
+    }
+
+    /// The Trophies shelf comes after Continue and Favourites, its cups standing in their own sizes (not the spines'),
+    /// and every shelf below moves down by its height; without cups there is no such shelf.
+    #[test]
+    fn the_trophies_shelf_follows_favourites_with_its_cups_sizes() {
+        let ff = FormFactor::ConsoleCart;
+        let base = || Cabinet::build(vec![case(0, 0, ff)], vec![case(0, 1, ff)], Vec::new(), vec![(0, vec![case(0, 2, ff), case(0, 3, ff)])]);
+        let plain = base();
+        let cab = base().with_trophies(vec![case(0, 2, ff), case(0, 3, ff)], vec![(80, 110), (120, 160)], (10, 25), 70);
+        let keys: Vec<ShelfKey> = cab.shelves.iter().map(|s| s.key).collect();
+        assert_eq!(keys, vec![ShelfKey::Continue, ShelfKey::Favorites, ShelfKey::Trophies, ShelfKey::System(0)]);
+        let t = &cab.shelves[2];
+        assert_eq!((t.spine(0), t.spine(1)), (80, 120), "the cups' widths, not the spines'");
+        assert_eq!(t.x(1) - t.x(0), 80 + 10);
+        assert_eq!(t.width, t.x(1) + 120 + 10 + 25 + INSET, "the room after the last cup kept");
+        assert_eq!(t.height, 160 + HEADROOM + 70, "as tall as the tallest cup and the plaques over it");
+        assert_eq!(cab.y(3), plain.y(2) + t.height + BOARD, "the system's shelf moves down by the Trophies shelf");
+        assert_eq!(base().with_trophies(Vec::new(), Vec::new(), (10, 0), 70).shelves.len(), plain.shelves.len());
+    }
+
+    /// On the Trophies shelf the selected game's case is out at once, and the one before doesn't slide back anywhere.
+    #[test]
+    fn a_shown_selection_is_out_at_once() {
+        let (a, b) = (Item::Game(0, 1), Item::Game(0, 2));
+        let t = Instant::now();
+        let mut p = Pull::default();
+        p.follow(a, t);
+        p.follow_shown(b, t);
+        assert_eq!(p.openness(b, t), 1.0);
+        assert_eq!(p.going_back(t), None);
+        assert!(!p.animating(t));
     }
 
     #[test]
@@ -898,7 +987,7 @@ mod tests {
             assert_eq!(step(&cab, (1, from), Button::Up, &scroll, &a), Some((0, 1)), "from case {from}, scrolled {scrolled}");
         }
         assert_eq!(step(&cab, (0, 1), Button::Left, &|_| 0.0, &a), Some((0, 0)), "Just Play one step left");
-        // The newest game's system hidden: the newest one shown (review 03.12.2026).
+        // The newest game's system hidden: the newest one shown.
         let hidden = Cabinet::build(vec![Case { item: Item::JustPlay, ff: DvdCase, medium: DvdCase.typical() }, Case { item: Item::Recent(1), ff: JewelCase, medium: JewelCase.typical() }], Vec::new(), Vec::new(), vec![(0, (0..3).map(|g| case(0, g, HandheldCart)).collect())]);
         assert_eq!(step(&hidden, (1, 0), Button::Up, &|_| 0.0, &a), Some((0, 1)));
         // No game played yet: the nearest case, as on every other shelf.

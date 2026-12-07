@@ -52,22 +52,10 @@ its front large above the shelf (`App::stand_pic`, `stand_front`).
   soft shadow. One box art: that game's case alone, straight. None: the series' plain front with its name, as before.
   While the covers are read and stacked the plain front shows (never a frame's wait; not on a turn's first frame).
   Kept per series and size (`CabinetUi::series_fronts`, at most 24); the series' cases are keyed by its name and
-  `series_gen`, which new covers, new logos and a changed list of series or of their games raise (`CabinetUi::series_changed`; Home made again with the same series keeps them).
-- **The spine** (`App::series_logo`; **off in 0.8**, `series_look::SERIES_LOGOS`: the series' spine shows its name, no
-  logo is fetched or drawn; on again in 0.8.1): ScreenScraper's `wheel` (the game's logo, see-through round it) of the first of
-  the series' first `LOGO_LOOK` games in logo order (`series_look::logo_order`: the games named as the series itself
-  first, "Metroid" before "Metroid Zero Mission"; then titles that start with the series' name and carry no number,
-  "Castlevania - Dracula X" before "Super Castlevania IV"; then the ranked ones) that has a readable one on the card (`wheels/<system>/<rom stem>.png`), while Real
-  spines is On. Read with its alpha on the reader thread (`Kind::Logo`: `real_label::load_rgba`,
-  `series_look::upright_logo`: its empty margin cut, a wide one turned a quarter clockwise to read top to bottom as the
-  titles, at most `LOGO_EDGE` long). `series_look::logo_spine` puts it whole into the spine's label, as large as the
-  spine's width lets it, never stretched or cut, on a ground it reads on (`logo_ground`: a warm anthracite, apart from
-  a black page; light under a very dark logo; a dark logo gets a thin light edge); nothing is written over it. No logo:
-  the painted spine with the name, unchanged. The logos are fetched by ScreenScraper's run in a pass of their own right
-  after the spines, one game per series, from the same logo order (a run also starts when Home becomes by series, after the running one if one runs) ([SCREENSCRAPER.md](SCREENSCRAPER.md#the-settings-row), "The run").
-- **Speed:** a frame only looks the cover and logo up in their caches; the four cases are made once
-  (`made("series cover's cases")`), their stack on its own thread. Tests: `series_look::tests` (0, 1 and 4+ cases, the
-  logo turned, cut and fitted, its ground), `screenscraper::tests::a_series_logo_comes_from_one_game_only`.
+  `series_gen`, which new covers and a changed list of series or of their games raise (`CabinetUi::series_changed`; Home made again with the same series keeps them).
+- **The spine:** the series' spine shows its name on the painted spine.
+- **Speed:** a frame only looks the cover up in its cache; the four cases are made once
+  (`made("series cover's cases")`), their stack on its own thread. Tests: `series_look::tests` (0, 1 and 4+ cases).
 
 ## The series card (`src/series_page.rs`)
 

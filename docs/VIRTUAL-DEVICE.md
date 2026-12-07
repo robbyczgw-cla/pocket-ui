@@ -94,7 +94,7 @@ it never starts containers or builds images.
 ## Commands
 
 ```
-vdev.sh up [--device D] | down     start / remove the container; D: miniv2 (default), rp5, flip2, mini1 (Other devices, below)
+vdev.sh up [--device D] | down     start / remove the container; D: miniv2 (default), rp5, flip2, mini1, rgdsplus (Other devices, below)
 vdev.sh lid close|open             the Flip 2's lid (a container started with --device flip2); `send lid close` does the same
 vdev.sh deploy [--no-build]        zigbuild, copy, (re)start pocket-ui; creates the container if needed
 vdev.sh send up down a home        pocket-ui's command FIFO (up down left right a b x y l1 r1 l2 r2 select start home quit)
@@ -290,6 +290,16 @@ time-zone helper, `quantum` and InputPlumber are present here: the H700 fallback
 fan, no Wi-Fi on the RG28XX) are exercised by the unit tests and by `POCKETUI_DEVICE=rg28xx` snapshots, not by this
 container. A container on the real H700 SYSTEM is a later step (`extract-rocknix.sh` assumes a GPT image; the H700 image
 is MBR). Not tested in a container yet: this was added without starting one.
+
+### Two screens: the RG DS Plus
+
+`up --device rgdsplus` writes the RG DS Plus's device tree (`Anbernic RG DS Plus` / `anbernic,rg-ds-plus`, then
+`rockchip,rk3568`) and starts sway with **two 1024×768 headless outputs**, HEADLESS-1 above HEADLESS-2 as the device's
+DSI-2 above DSI-1, with `POCKETUI_DUAL_PANELS=top=HEADLESS-1 bottom=HEADLESS-2` in dev.env, so pocket-ui's panel table
+finds them as on the device ([DUAL-SCREEN.md](DUAL-SCREEN.md)). The touch panel is 1024×768, not turned, and lies on
+the lower screen; `pad touch X Y` taps it, `lid close|open` is the lid. `shot NAME` writes the whole layout and each
+screen alone (`NAME-top.png`, `NAME-bottom.png`). The container has no backlights: the lower screen's power is sway's
+`output … power` alone, and the launcher's `--restore-second-screen` after a crash finds no lights to restore.
 
 ### Experimental SM8550 profiles
 

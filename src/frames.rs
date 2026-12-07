@@ -25,7 +25,7 @@ pub(crate) fn grow((x0, y0, x1, y1): Box4, [l, r, t, b]: [f32; 4]) -> Box4 {
 /// both sides of one axis (`bands` under 2 px: the picture meets the panel edge there, as a GBA at exactly 3x across a
 /// 720x720 screen or the DS's stacked screens at the full height). Then no side gets glass and the body meets the
 /// picture all round: glass only above and below (or only beside) the picture reads as a leftover strip of border, not
-/// as a screen (Alex's RG Rotate, 01.12.2026). Every other picture keeps the glass it had.
+/// as a screen (an RG Rotate, 01.12.2026). Every other picture keeps the glass it had.
 pub(crate) fn glass_bands(bands: [f32; 4], want: [f32; 4]) -> [f32; 4] {
     let [l, r, t, b] = bands;
     if l.min(r) < 2.0 || t.min(b) < 2.0 {

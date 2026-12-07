@@ -72,6 +72,7 @@ pub(super) fn app(root: &Path) -> App {
         state_writer: pocket_ui::state_writer::StateWriter::start(),
         slot_failed: Vec::new(),
         undo_mem: None,
+        loaded_with_undo: false,
         chime_gain: 0.0,
         pixel_window: Default::default(),
         pixel_live: Default::default(),
@@ -91,7 +92,7 @@ pub(super) fn child(name: &str, test: impl FnOnce(&Path)) {
     let root = tempfile::tempdir().unwrap();
     let source = include_str!("../../../tests/common/blocked_serialize.c").replace("#include \"POCKET_SHARED_STUB\"", include_str!("../../../scripts/crash-sweep/stub-core.c")).replace(
         "memset(d, marker, s); return true;", "if (getenv(\"POCKET_SAVE_REFUSE\")) return false; memset(d, marker, s); return true;");
-    let source = if name.contains("double_refusal") {
+    let source = if name.contains("double_refusal") || name.contains("battery_read_back") {
         source.replace("#define NO_SRAM", "")
             .replace("static uint8_t sram[SRAM_SIZE];", "static uint8_t sram[SRAM_SIZE], rtc[8];")
             .replace("id == 0 ? sram : NULL", "id == 0 ? sram : id == 1 ? rtc : NULL")
@@ -136,6 +137,114 @@ fn save_safety_failed_exit_never_announces_saved() {
     });
 }
 
+/// The power off's quit (`quit confirm`) with a card that refuses the moment: before, pocket-core exited anyway and
+/// pocket-ui took the ended process for a saved game and switched off (no test looked past the process ending). Now the
+/// game stays, paused, and its receipt says the save failed; pocket-ui's "anyway" (`quit`) ends it with a receipt that
+/// says so too; with the card working again `quit confirm` ends it with a confirmed save.
+#[test]
+fn save_safety_quit_confirm_keeps_the_game_when_its_save_is_not_on_the_card() {
+    child("save_safety_quit_confirm_keeps_the_game_when_its_save_is_not_on_the_card", |root| {
+        std::env::set_var("POCKET_CORE_TEST", "1");
+        std::env::set_var("TMPDIR", root);
+        let receipt = || exit_receipt::read_for(&exit_receipt::file(), exit_receipt::own_pgid());
+        let mut app = app(root);
+        let auto = slots::auto_path(&app.states);
+        std::fs::create_dir(&auto).unwrap(); // Atomic replacement fails, even when tests run as root.
+        app.pause_wait = true; // A Hardcore pause still waiting: Keep playing's `resume` must play on.
+        assert!(!app.end_session(Quit::Confirm), "the game ended under a save that failed");
+        assert!(app.paused, "kept, paused");
+        app.early = Some("resume".into());
+        app.handle_commands();
+        assert!(!app.paused, "Keep playing plays on");
+        app.early = Some("pause".into());
+        app.handle_commands();
+        let r = receipt().expect("a receipt");
+        assert!(!r.saved() && r.alive, "{r:?}");
+        assert!(app.end_session(Quit::Save), "pocket-ui's answer: quit anyway");
+        let r = receipt().expect("a receipt");
+        assert!(!r.saved() && !r.alive, "{r:?}");
+        std::fs::remove_dir(&auto).unwrap();
+        assert!(app.end_session(Quit::Confirm));
+        let r = receipt().expect("a receipt");
+        assert!(r.saved() && !r.alive, "{r:?}");
+        assert!(auto.is_file(), "the moment is on the card");
+    });
+}
+
+/// A battery save the card took but gives back cut short (review of the exit receipt): before, its bytes counted as
+/// written, so no flush or quit wrote it again while the game didn't change it, and every power off kept refusing. Now
+/// the next quit writes it again, whole, and confirms it.
+#[test]
+fn save_safety_battery_read_back_that_fails_is_written_again() {
+    child("save_safety_battery_read_back_that_fails_is_written_again", |root| {
+        std::env::set_var("POCKET_CORE_TEST", "1");
+        std::env::set_var("TMPDIR", root);
+        let receipt = || exit_receipt::read_for(&exit_receipt::file(), exit_receipt::own_pgid());
+        let battery = root.join("Game.srm");
+        let mut app = app(root);
+        app.core.run(0);
+        assert!(app.end_session(Quit::SkipResume));
+        let whole = std::fs::read(&battery).expect("a battery save");
+        assert!(receipt().unwrap().saved());
+        // The card gives it back cut short (a write it acknowledged and then lost).
+        std::fs::write(&battery, &whole[..whole.len() / 2]).unwrap();
+        assert!(!app.end_session(Quit::Confirm), "not confirmed: kept");
+        assert!(!receipt().unwrap().saved());
+        assert!(app.end_session(Quit::Confirm), "written again on the next try, whole, and confirmed");
+        assert!(receipt().unwrap().saved());
+        assert_eq!(std::fs::read(&battery).unwrap(), whole);
+        // A save put there meanwhile (the file share), of its full size or shorter: not confirmed, and never written over
+        // by the older memory, also not when the game ends.
+        let shorter: Vec<u8> = whole[..whole.len() / 4].iter().map(|b| b ^ 0x5a).collect();
+        std::fs::write(&battery, &shorter).unwrap();
+        assert!(!app.end_session(Quit::Confirm));
+        assert_eq!(std::fs::read(&battery).unwrap(), shorter, "a shorter imported save stays");
+        let imported: Vec<u8> = whole.iter().map(|b| b ^ 0x5a).collect();
+        std::fs::write(&battery, &imported).unwrap();
+        assert!(!app.end_session(Quit::Confirm));
+        let auto = slots::auto_path(&app.states);
+        assert!(!slots::take_battery_unsaved(&auto), "no note that would put the older memory over it at the next start");
+        drop(app);
+        assert_eq!(std::fs::read(&battery).unwrap(), imported, "the imported save stays");
+    });
+}
+
+/// The sleep save (`autosave`) leaves its receipt for pocket-ui's switch-off after sleeping: saved with the moment on the
+/// card, failed when it isn't (before, pocket-ui went by the file's time).
+#[test]
+fn save_safety_sleep_save_leaves_its_receipt() {
+    child("save_safety_sleep_save_leaves_its_receipt", |root| {
+        std::env::set_var("POCKET_CORE_TEST", "1");
+        std::env::set_var("TMPDIR", root);
+        let receipt = || exit_receipt::read_for(&exit_receipt::autosave_file(), exit_receipt::own_pgid());
+        let mut app = app(root);
+        app.autosave(None);
+        assert!(receipt().is_some_and(|r| r.saved() && r.alive));
+        let auto = slots::auto_path(&app.states);
+        std::fs::remove_file(&auto).unwrap();
+        std::fs::create_dir(&auto).unwrap(); // Atomic replacement fails, even when tests run as root.
+        app.autosave(None);
+        assert!(receipt().is_some_and(|r| !r.saved()));
+    });
+}
+
+/// `quit nosave` and an ordinary quit leave their receipt too: a battery save the card took is confirmed.
+#[test]
+fn save_safety_every_quit_leaves_a_receipt() {
+    child("save_safety_every_quit_leaves_a_receipt", |root| {
+        std::env::set_var("POCKET_CORE_TEST", "1");
+        std::env::set_var("TMPDIR", root);
+        let receipt = || exit_receipt::read_for(&exit_receipt::file(), exit_receipt::own_pgid());
+        for quit in [Quit::SkipResume, Quit::Save, Quit::ForSwitch] {
+            exit_receipt::clear(&exit_receipt::file());
+            let mut app = app(root);
+            assert!(app.end_session(quit), "{quit:?}");
+            let r = receipt().unwrap_or_else(|| panic!("{quit:?}: no receipt"));
+            assert!(r.saved() && !r.alive, "{quit:?}: {r:?}");
+        }
+    });
+}
+
 #[test]
 fn save_safety_failed_auto_never_enters_earlier() {
     child("save_safety_failed_auto_never_enters_earlier", |root| {
@@ -147,7 +256,7 @@ fn save_safety_failed_auto_never_enters_earlier() {
         for n in 0..=2001 { app.timeline.play(now + Duration::from_millis(n * 150)); }
         assert!(app.timeline.due());
         std::env::set_var("POCKET_SAVE_REFUSE", "1");
-        app.autosave();
+        app.autosave(None);
         app.timeline.wait();
         assert_eq!(pocket_ui::state_file::read(&auto).unwrap(), previous);
         assert_eq!(app.timeline.written().written, 0, "an older Auto must not masquerade as the new Earlier moment");
@@ -367,7 +476,7 @@ fn save_safety_a_load_behind_a_failed_slot_save_keeps_the_game() {
         app.load_slot(0);
         assert_eq!(app.core.save_state().unwrap(), vec![42; 16], "a finished, unreported failure stops the Load too");
 
-        // review 30.11.: a game frame showed the failure's toast before the Load. The Load still stops once and says
+        // A game frame showed the failure's toast before the Load. The Load still stops once and says
         // so again; a second Load is the player's choice of the older state.
         app.save_slot(0);
         app.state_writer.wait();
@@ -430,6 +539,28 @@ fn save_safety_freeze_guard_stuck_game_keeps_the_continue() {
         assert!(!slots::taken_auto_path(&auto).exists());
         assert!(!slots::prev_path(&auto).exists(), "nothing rotated");
         assert_eq!(pocket_ui::freeze_guard::take_kept(&root.join("pocket-core.stuck-kept")), Some(pocket_ui::freeze_guard::KEPT));
+    });
+}
+
+/// The power off's `quit confirm` of a game that looks frozen: the freeze guard keeps the Continue, and the receipt says
+/// so (frozen), keeping the game for the question. Before, a kept Continue was a confirmed save and the handheld switched
+/// off with the older moment and no word (review of the exit receipt).
+#[test]
+fn save_safety_freeze_guard_stuck_quit_confirm_keeps_the_game() {
+    child("save_safety_freeze_guard_stuck_quit_confirm_keeps_the_game", |root| {
+        std::env::set_var("POCKET_CORE_TEST", "1");
+        std::env::set_var("TMPDIR", root);
+        let mut app = app(root);
+        let auto = slots::auto_path(&app.states);
+        let good = app.core.save_state().unwrap();
+        pocket_ui::state_file::write(&auto, &good).unwrap();
+        std::fs::rename(&auto, slots::taken_auto_path(&auto)).unwrap();
+        play_pressing(&mut app, 40);
+        assert!(app.freeze.stuck(), "{}", app.freeze.line());
+        assert!(!app.end_session(Quit::Confirm), "kept for the question");
+        let r = exit_receipt::read_for(&exit_receipt::file(), exit_receipt::own_pgid()).expect("a receipt");
+        assert_eq!((r.verdict, r.alive), (exit_receipt::Verdict::Frozen, true));
+        assert_eq!(pocket_ui::state_file::read(&auto).unwrap(), good, "the Continue before it stays");
     });
 }
 

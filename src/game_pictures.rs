@@ -9,7 +9,7 @@
 //!
 //! each with a `.missing` list of the games the collection has no picture for (looked up once, not again). A PNG
 //! you put there under the right name is used like a downloaded one. A picture is only kept when its header says
-//! it is a PNG of a size pocket-ui is willing to decode (`image::size_ok`, review N2), so an absurd file never
+//! it is a PNG of a size pocket-ui is willing to decode (`image::size_ok`), so an absurd file never
 //! reaches the shelf; the download is cut off at [`MAX_BYTES`].
 //!
 //! `run_until` is the whole job (box art first, then the pictures), for the automatic download and for
@@ -564,7 +564,7 @@ mod tests {
         let d = dir("absurd");
         let games = vec![game("gba", "Advance Wars (USA)")];
         let mut fake = Fake::new(&["Advance Wars (USA)"]);
-        // A 196-byte PNG claiming 100 x 50,000,000 pixels (review N2).
+        // A 196-byte PNG claiming 100 x 50,000,000 pixels.
         fake.size = (100, 50_000_000);
         let done = scrape_until(&fake, &d, &games, |_, _, _| {}, || false);
         assert_eq!(done.found, 0);

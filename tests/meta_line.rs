@@ -238,7 +238,7 @@ fn meta_faults(whole: &str, lines: &[String]) -> Option<String> {
     if lines.iter().any(|l| l.trim_end().ends_with('…')) {
         return Some(format!("cut: {lines:?} (whole: {whole:?})"));
     }
-    // A line broken at its " · " leaves the dot out, on two lines and on three (review 19.11. #15: "Super Nintendo ·").
+    // A line broken at its " · " leaves the dot out, on two lines and on three ("Super Nintendo ·").
     if lines.iter().any(|l| l.trim_end().ends_with('·') || l.trim_start().starts_with('·')) {
         return Some(format!("a dot at a line's end: {lines:?} (whole: {whole:?})"));
     }

@@ -1,29 +1,24 @@
 # Reach your Pocket from anywhere with Tailscale
 
-Settings → Connections → **Tailscale** connects your Pocket to your private [Tailscale](https://tailscale.com) network
+Settings → System → Advanced → **Tailscale** connects your Pocket to your private [Tailscale](https://tailscale.com) network
 ("tailnet"), linking your phone, PC and Pocket across any Wi-Fi, hotspot or mobile network without opening router ports.
 Tailscale is already built into ROCKNIX; this page lets you toggle it on, sign in and check status.
 
-> **Status:** built and verified on the virtual device with mocked `tailscale` and `systemctl`
-> (`scripts/vdev-fake-tailscale.sh`) covering toggle, QR login, auth keys, naming, log out and restarts. Live sign-in on
-> a Mini V2 hasn't been run against a real tailnet yet (a Mini V2 on a real tailnet has already hosted the
-> [web companion](web-companion.md)); see the checklist in
-> [SECURITY-HARDENING.md](../SECURITY-HARDENING.md#tailscale-settings--tailscale). Let us know how it behaves on your
-> tailnet.
+> **Note:** signing in from this page hasn't been tried on a real tailnet with a Mini V2 yet (the web companion has
+> already run over one). Let us know how it behaves on your tailnet.
 
 ## What Tailscale does here, and what it does not
 
 - Gives your Pocket a private tailnet IP (`100.x.y.z`) and hostname (`pocket-mini` by default), reachable from any of
   your Tailscale devices anywhere.
-- **It's just the network tunnel.** What's reachable over it still depends on your own toggles: SSH requires Settings →
-  Connections → **Remote access (SSH)** and its password, while File sharing and Syncthing keep their own passwords.
+- **It's just the network tunnel.** What's reachable over it still depends on your own toggles: SSH requires Settings → System → Advanced → **Remote access (SSH)** and its password, while File sharing and Syncthing keep their own passwords.
   Tailscale SSH is always disabled (`--ssh=false`), so port 22 only runs Remote access SSH.
 - Access permissions across your tailnet stay under your control in the Tailscale admin console (ACLs), not on the
   Pocket.
 
 ## Turn it on and sign in
 
-1. Open Settings → Connections → **Tailscale**, highlight **Tailscale** and press **A**. The service starts and shows
+1. Open Settings → System → Advanced → **Tailscale**, highlight **Tailscale** and press **A**. The service starts and shows
    **Logged out**.
 2. Highlight **Sign in** and press **A** to display a QR code.
 3. Scan it on your phone (or open the short URL underneath in any browser), sign in to Tailscale and approve your
@@ -54,7 +49,7 @@ can log back into the same or another account. You can also remove the old entry
 
 ## Reaching the Pocket
 
-From any device on your tailnet with Settings → Connections → Remote access (SSH) turned on:
+From any device on your tailnet with Settings → System → Advanced → Remote access (SSH) turned on:
 
 ```
 ssh root@pocket-mini

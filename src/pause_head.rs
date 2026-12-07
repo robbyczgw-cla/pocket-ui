@@ -211,7 +211,6 @@ pub fn grid_step(places: &[(usize, Area)], from: usize, dir: Dir, anchor: Option
         Dir::Right => a.x >= f.x + f.w - 4 && mid(a).0 > fx,
         Dir::Left => a.x + a.w <= f.x + 4 && mid(a).0 < fx,
     };
-    let distance = |lo: i32, hi: i32, at: i32| if at < lo { lo - at } else if at >= hi { at - hi + 1 } else { 0 };
     let best = places.iter().filter(|(r, a)| *r != from && ahead(*a)).min_by_key(|(r, a)| {
         let (m, (lo, hi)) = (mid(*a), match dir { Dir::Up | Dir::Down => (a.x, a.x + a.w), _ => (a.y, a.y + a.h) });
         let (gap, beside, off) = match dir {

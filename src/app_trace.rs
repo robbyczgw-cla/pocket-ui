@@ -44,6 +44,7 @@ impl App {
                 Screen::Connection => "connection",
                 Screen::Crate => "crate",
                 Screen::Series(_) => "series",
+                Screen::Trophies => "trophies",
             }
         };
         let file = |p: &std::path::Path| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();

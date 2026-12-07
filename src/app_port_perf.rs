@@ -273,7 +273,7 @@ impl App {
         let (left, width) = (pad + NU_BTN_PAD, c.w - 2 * (pad + NU_BTN_PAD));
         let [what, choice] = page.describe(page.row());
         let note = if page.fan_control { "These apply to this port from its next start. What every port starts with is \
-in Settings › Playing › Performance & fan." } else { "These apply to this port from its next start. What every port starts with is in Settings › Playing › Performance." };
+in Settings › System › Advanced › Performance & fan." } else { "These apply to this port from its next start. What every port starts with is in Settings › System › Advanced › Performance." };
         let (what_lines, choice_lines) = (self.text.wrap_prose(Face::Body, NU_SMALL, what.as_str(), width), self.text.wrap_prose(Face::Body, NU_SMALL, choice.as_str(), width));
         let note_lines = self.text.wrap_prose(Face::Body, 24, note, width);
         let (ss, ns) = (pocket_ui::type_scale::line(NU_SMALL, 12), pocket_ui::type_scale::line(24, 8));

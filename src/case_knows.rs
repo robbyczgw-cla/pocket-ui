@@ -3064,7 +3064,7 @@ pub(crate) mod tests {
         assert_eq!(line(&read(r, &broken, None).0), "2 of 6 medallions · 11 hearts");
         broken[0x20 + 3 * 0x1450 + 0x40] ^= 1;
         assert_eq!(read(r, &broken, None).0, None);
-        // Alex's untouched SRAM (all 0xFF): nothing.
+        // A real untouched SRAM (all 0xFF): nothing.
         assert_eq!(read(r, &vec![0xFFu8; 0x48800], None).0, None);
     }
 
@@ -3268,7 +3268,7 @@ pub(crate) mod tests {
         assert_eq!(line(&read(r, &ff6_save(1, ("TERRA", 32), (18, 44)), None).0), "Terra Lv. 32 · game clock 18:44");
         // A name the player gave keeps its spelling.
         assert_eq!(line(&read(r, &ff6_save(0, ("Tina", 5), (0, 50)), None).0), "Tina Lv. 5 · game clock 0:50");
-        // Alex's never-saved SRAM (all 0x60): nothing.
+        // A real never-saved SRAM (all 0x60): nothing.
         assert_eq!(read(r, &vec![0x60u8; 0x2000], None).0, None);
         let mut broken = ff6_save(2, ("CELES", 40), (30, 0));
         broken[2 * 0xA00 + 0x100] ^= 1;
@@ -3910,7 +3910,7 @@ pub(crate) mod tests {
     fn donkey_kong_country_believes_only_what_the_game_would_load() {
         for kind in [DonkeyKong1, DonkeyKong2, DonkeyKong3] {
             let r = release_of(kind, En);
-            // Alex's never-saved cartridges (all 0x60), nothing, a cut-off file.
+            // Real never-saved cartridges (all 0x60), nothing, a cut-off file.
             assert_eq!(read(r, &vec![0x60u8; 0x800], None).0, None, "{kind:?}");
             assert_eq!(read(r, &[], None).0, None);
             let save = dkc_save(kind, &[(0, 30, HOUR)]);
@@ -3932,7 +3932,7 @@ pub(crate) mod tests {
     }
 
     /// Chrono Trigger's 8 KiB with `slots` (slot, the party's leader by number, its name, level, clock) and the slot
-    /// saved last; the rest as an untouched cartridge has it (0x60, as Alex's pocket file).
+    /// saved last; the rest as an untouched cartridge has it (0x60, as a real file from a device).
     pub(crate) fn chrono_save(slots: &[(usize, u8, &str, u8, (u8, u8))], last: u8) -> Vec<u8> {
         let mut s = vec![0x60u8; 0x2000];
         for &(i, leader, name, level, (h, m)) in slots {
@@ -4025,7 +4025,7 @@ pub(crate) mod tests {
     #[test]
     fn chrono_trigger_believes_only_what_the_game_would_load() {
         let r = release_of(ChronoTrigger, En);
-        // Alex's pocket file, never saved on (all 0x60), and an empty one: nothing.
+        // A real file from a device, never saved on (all 0x60), and an empty one: nothing.
         assert_eq!(read(r, &vec![0x60u8; 0x2000], None).0, None);
         assert_eq!(read(r, &vec![0u8; 0x2000], None).0, None, "zeros add up to 0, but no slot is marked as used");
         assert_eq!(read(r, &[], None).0, None);

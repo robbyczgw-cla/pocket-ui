@@ -184,7 +184,7 @@
       "title": "Attack on Voxelburg",
       "author": "John Tsiombikas (nuclear)",
       "year": 2022,
-      "description": "Fly over a 3D landscape and destroy every enemy pod before they bring you down.",
+      "description": "Fly over a 3D landscape and destroy every enemy pod before they bring you down. No sound in this game.",
       "license": "GPL-3.0-or-later",
       "license_url": "https://github.com/MutantStargoat/voxelburg/blob/master/README.md#license",
       "license_text": "This program is free software. Feel free to use, modify, and/or redistribute it under the terms of the GNU General Public License v3, or at your option any later version published by the Free Software Foundation.",

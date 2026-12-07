@@ -167,8 +167,11 @@ pub fn may_continue(system: &str, rom: &Path) -> bool {
     if crate::game_files::SAVE_EXTS.iter().any(|e| dir.join(format!("{stem}.{e}")).exists()) {
         return false;
     }
-    let auto = crate::slots::auto_path(&crate::slots::base_at(system, rom));
-    !auto.exists() && crate::state_file::legacy_path(&auto).is_none_or(|p| !p.exists())
+    // armGBA's moments sit apart (`armgba::state_base`): a moment there is the game's own too.
+    let base = crate::slots::base_at(system, rom);
+    let bases = if crate::armgba::is_system(system) { crate::armgba::bases(system, &base) } else { vec![base] };
+    // Every Continue a start would try, also one set aside after a crash (`slots::auto_candidates`, without the retry).
+    bases.iter().all(|base| crate::slots::auto_candidates(&crate::slots::auto_path(base), false).iter().all(|p| !p.exists()))
 }
 
 /// Removes the files and folders of a run (its frame file, its hand-over, its save folder) that may or may not be
@@ -313,10 +316,8 @@ pub fn core_for(system: &str, rom: &Path) -> Option<PathBuf> {
         .or_else(|| crate::hostsys::find(system).map(|s| s.core))?;
     #[cfg(feature = "brick")]
     let core = crate::brick_profile::additional_core(system).unwrap_or_else(|| crate::brick_profile::core_for(core));
-    #[cfg(not(feature = "brick"))]
+    // Game Boy Advance by who made the game's moments: gpSP on the H700, armGBA on the Brick (`h700_gba`), as a start.
     let core = if crate::h700_gba::is_gba(system) && crate::h700_gba::enabled() { crate::h700_gba::default_core(system, Some(rom)) } else { core };
-    #[cfg(feature = "brick")]
-    let _ = rom;
     let path = crate::store::core_path(core);
     path.is_file().then_some(path)
 }
@@ -655,7 +656,7 @@ mod tests {
     #[test]
     fn the_tv_player_is_never_taken_for_a_running_game() {
         // Step 1 (13.11.2026): the TV's player was a plain pocket-core, so `pidof pocket-core` (device-check, the
-        // latency tools, Alex's own scripts) said "a game runs" for the 25 s the TV played.
+        // latency tools, other scripts) said "a game runs" for the 25 s the TV played.
         let d = crate::testutil::TestDir::new("showcase-name");
         let bin = d.join("pocket-core");
         std::fs::copy("/bin/sleep", &bin).unwrap();

@@ -1,6 +1,6 @@
 //! Saved controls of a standalone emulator that name another controller than the one the game gets: before such a
 //! start pocket-ui sets the file aside (kept, never deleted), ROCKNIX's start script writes a fresh one for this
-//! controller, and the shelf says so. Alex's Mini V2, 25.11.2026: YabaSanshiro had no Start, no buttons at all.
+//! controller, and the shelf says so. A Mini V2, 25.11.2026: YabaSanshiro had no Start, no buttons at all.
 //!
 //! Why it happens: ROCKNIX writes these files only when they are missing, and names one controller in them. On the
 //! InputPlumber platforms (SM8250, SM8550, SM4450, SM6115, RK3576 and newer) the game sees InputPlumber's virtual
@@ -466,7 +466,7 @@ mod tests {
         assert_eq!(here.rocknix_pad().map(|p| p.name).as_deref(), Some(DUALSENSE));
     }
 
-    /// Alex's Mini V2, 25.11.2026: input.cfg of 21.11. for the real pad, and the keymap YabaSanshiro made from it for
+    /// A Mini V2, 25.11.2026: input.cfg of 21.11. for the real pad, and the keymap YabaSanshiro made from it for
     /// InputPlumber's DualSense, nothing bound. The old code started the game like that: no button worked.
     #[test]
     fn alexs_saturn_controls_are_set_aside_and_rocknix_writes_new_ones() {
@@ -602,7 +602,7 @@ mod tests {
     /// in its place or, byte for byte, in the one set-aside folder), and a line on the shelf exactly when files moved.
     #[test]
     fn file_source_rule_stale_controls() {
-        // The stale example of each emulator: Alex's Saturn files, a qt-config.ini made for the real pad.
+        // The stale example of each emulator: real Saturn files, a qt-config.ini made for the real pad.
         let real = AZAHAR_IP.replace(DUALSENSE_GUID, RETROID_GUID);
         let sources: &[(&str, &str, &str, &str)] = &[
             ("saturn", "yabasanshiro", "storage/.config/yabasanshiro/input.cfg", INPUT_RETROID),

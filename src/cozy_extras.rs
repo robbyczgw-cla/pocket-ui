@@ -69,9 +69,6 @@ pub enum Extra {
     /// (`showcase`). **Off at the start**, unlike the others: it costs CPU and battery while it plays. Off: no player
     /// is ever started.
     TvPlaysGame,
-    /// A window on the room's wall with the sky as it is now and the season's piece on its sill (Shelf and Cabinet,
-    /// `room_window`).
-    Window,
     /// After Quit the TV's picture pulls together to a line and a dot that glows on a moment (`eject::tv_off`); off: the
     /// way back starts from black.
     CrtOff,
@@ -85,10 +82,16 @@ pub enum Extra {
     /// A handheld's display switching on and off as the real one's (the Game Boy's green rise, the SP's front light, the
     /// PSP's fade, `lcd_on`). Off: the display just comes up out of the dark and goes dark, as before.
     HandheldOn,
+    /// Cups for the player's RetroAchievements progress (`trophies`): the Cabinet's Trophies shelf and, in the Shelf
+    /// look, a console's cups at the end of its shelf. **Off at the start** (0.9: nothing new switches on by itself).
+    Trophies,
+    /// The Cabinet's lamp lights its compartment's wall softly (dithered steps) instead of in rings
+    /// (`app_room_extras::lamp_glow`). Off until switched on.
+    SoftLamp,
 }
 
 impl Extra {
-    pub const ALL: [Extra; 18] = [
+    pub const ALL: [Extra; 19] = [
         Extra::CaseSounds,
         Extra::CrtOn,
         Extra::CabinetTv,
@@ -102,16 +105,17 @@ impl Extra {
         Extra::ShrinkWrap,
         Extra::ProgressFromSaves,
         Extra::TvPlaysGame,
-        Extra::Window,
         Extra::CrtOff,
         Extra::EveningGlow,
         Extra::PowerLights,
         Extra::HandheldOn,
+        Extra::Trophies,
+        Extra::SoftLamp,
     ];
 
     /// The page's rows, in its order: the things you see on the shelf, the cabinet, the case, the disc, a game
     /// starting and the game card. (`ALL`'s order is the bits' and stays.)
-    pub const PAGE_ROWS: [Extra; 17] = [
+    pub const PAGE_ROWS: [Extra; 18] = [
         Extra::CabinetTv,
         Extra::TvPlaysGame,
         Extra::Stickers,
@@ -124,11 +128,13 @@ impl Extra {
         Extra::PowerLights,
         Extra::TimeOfDayLight,
         Extra::EveningGlow,
-        Extra::Window,
         Extra::Decorations,
+        Extra::Trophies,
         Extra::ProgressFromSaves,
         Extra::Connections,
         Extra::Rediscover,
+        // 0.9: last, so the rows above keep their places (tests walk the page by row).
+        Extra::SoftLamp,
     ];
 
     /// Where its switch is in Settings: one place each.
@@ -155,11 +161,12 @@ impl Extra {
             Extra::ShrinkWrap => "sealed_new_games",
             Extra::ProgressFromSaves => "progress_from_saves",
             Extra::TvPlaysGame => "tv_plays_game",
-            Extra::Window => "window",
             Extra::CrtOff => "tv_switch_off",
             Extra::EveningGlow => "evening_tv_glow",
             Extra::PowerLights => "power_lights",
             Extra::HandheldOn => "handheld_switch_on",
+            Extra::Trophies => "trophies",
+            Extra::SoftLamp => "soft_lamp_light",
         }
     }
 
@@ -179,11 +186,12 @@ impl Extra {
             Extra::ShrinkWrap => "Sealed new games",
             Extra::ProgressFromSaves => "Progress from saves",
             Extra::TvPlaysGame => "TV plays the game",
-            Extra::Window => "Window",
             Extra::CrtOff => "Old-TV switch-off",
             Extra::EveningGlow => "Evening TV glow",
             Extra::PowerLights => "Power lights",
             Extra::HandheldOn => "Handheld switch-on",
+            Extra::Trophies => "Trophies",
+            Extra::SoftLamp => "Soft lamp light",
         }
     }
 
@@ -203,21 +211,22 @@ impl Extra {
             Extra::ShrinkWrap => "Games you have never played stand in plastic wrap. It tears off the first time you start one.",
             Extra::ProgressFromSaves => "Badges, stars and hearts from your own saves on the case; off keeps it spoiler-free.",
             Extra::TvPlaysGame => "The TV shows a game you haven't played running live, without sound. Uses more power while it plays; off, nothing extra runs.",
-            Extra::Window => "A window on the wall shows the sky as it is now, with something for the season on its sill.",
             Extra::CrtOff => "After Quit the picture shrinks to a line and a glowing dot, like an old TV.",
             Extra::EveningGlow => "After dark the room dims a little and the TV's warm light falls on the shelf.",
             Extra::PowerLights => "A handheld's power light shows your battery like the real one and blinks when you save.",
             Extra::HandheldOn => "A handheld's screen comes on and goes off like the real one: a Game Boy's green glow, a PSP's soft fade.",
+            Extra::Trophies => "Your RetroAchievements stand as cups: bronze for the first achievement, silver for half, gold for all of a game's set.",
+            Extra::SoftLamp => "The cabinet's lamp lights its wall softly, in fine steps instead of rings.",
         }
     }
 
     /// The looks it is seen in, when that is not every look.
     pub fn only(self) -> Option<&'static str> {
         match self {
-            Extra::CaseSounds | Extra::CrtOn | Extra::CrtOff | Extra::HandheldOn | Extra::Stickers | Extra::PrintedDiscs | Extra::TimeOfDayLight | Extra::Decorations | Extra::Window | Extra::Playful => {
+            Extra::CaseSounds | Extra::CrtOn | Extra::CrtOff | Extra::HandheldOn | Extra::Stickers | Extra::PrintedDiscs | Extra::TimeOfDayLight | Extra::Decorations | Extra::Playful | Extra::Trophies => {
                 Some("Shelf and Cabinet looks only.")
             }
-            Extra::CabinetTv | Extra::TvPlaysGame | Extra::EveningGlow => Some("Cabinet look only."),
+            Extra::CabinetTv | Extra::TvPlaysGame | Extra::EveningGlow | Extra::SoftLamp => Some("Cabinet look only."),
             Extra::Connections | Extra::Rediscover | Extra::ShrinkWrap | Extra::ProgressFromSaves | Extra::PowerLights => None,
         }
     }
@@ -236,7 +245,7 @@ impl Extra {
     pub fn default_on(self) -> bool {
         match self {
             Extra::Playful => crate::motion::cozy(),
-            Extra::TvPlaysGame => false,
+            Extra::TvPlaysGame | Extra::Trophies | Extra::SoftLamp => false,
             _ => true,
         }
     }
@@ -252,10 +261,10 @@ impl Extra {
         // A new one starts as `!matches!(self, Extra::<New>)` until it is built.
         // Sealed new games too on Android's handheld view (14.11.): it has its own play history, and the Mobile view's comes
         // in (`android_handheld::take_mobile_history`, `mobile_played`).
-        // The Window is taken off for 0.6 (19.11.: out of place in the room): no row, nothing drawn
-        // (`App::room_window`); its key is still read, so a choice made before stays for when it comes back.
         // TV plays the game runs a second pocket-core (`showcase`): Android has none (the player is the APK's), so no row there.
-        !matches!(self, Extra::Window) && !(self == Extra::TvPlaysGame && android)
+        // Trophies stays: the handheld view's Cabinet and Shelf are Linux's, and the player keeps the tallies it reads in the
+        // app's achievements folder (`android_handheld::share_account`).
+        !(matches!(self, Extra::TvPlaysGame) && android)
     }
 
     /// The extras with a row on the page, in its order.
@@ -293,7 +302,7 @@ impl Needs {
     pub fn note(self) -> &'static str {
         match self {
             Needs::Sounds => "Silent now: Menu sounds is off (Screen & sound \u{203a} Menu sounds).",
-            Needs::CozyFull => "Not shown now: it needs Animations on Cozy (Playing) and Motion on Full (Look).",
+            Needs::CozyFull => "Not shown now: it needs Game start animation on Cozy and Motion on Full (Look).",
             Needs::MotionFull => "Not shown now: needs Motion on Full (Look).",
         }
     }
@@ -357,8 +366,6 @@ pub struct Extras {
     pub sealed_new_games: bool,
     #[serde(default = "yes", deserialize_with = "lenient_on", skip_serializing_if = "is_on")]
     pub progress_from_saves: bool,
-    #[serde(default = "yes", deserialize_with = "lenient_on", skip_serializing_if = "is_on")]
-    pub window: bool,
     /// Off until the player switches it on: it costs power while it plays (`showcase`).
     #[serde(default, deserialize_with = "lenient_off", skip_serializing_if = "is_off")]
     pub tv_plays_game: bool,
@@ -370,6 +377,12 @@ pub struct Extras {
     pub power_lights: bool,
     #[serde(default = "yes", deserialize_with = "lenient_on", skip_serializing_if = "is_on")]
     pub handheld_switch_on: bool,
+    /// Off until the player switches it on (new in 0.9: nothing new starts by itself).
+    #[serde(default, deserialize_with = "lenient_off", skip_serializing_if = "is_off")]
+    pub trophies: bool,
+    /// Off until the player switches it on (0.9: the new lamp light is a choice, the rings stay as they were).
+    #[serde(default, deserialize_with = "lenient_off", skip_serializing_if = "is_off")]
+    pub soft_lamp_light: bool,
     /// None until the player switches it: then on with Cozy, off with Quick (`Extra::default_on`); written once chosen.
     #[serde(default, deserialize_with = "lenient_choice", skip_serializing_if = "Option::is_none")]
     pub playful_animations: Option<bool>,
@@ -397,11 +410,12 @@ impl Extras {
             Extra::ShrinkWrap => &mut self.sealed_new_games,
             Extra::ProgressFromSaves => &mut self.progress_from_saves,
             Extra::TvPlaysGame => &mut self.tv_plays_game,
-            Extra::Window => &mut self.window,
             Extra::CrtOff => &mut self.tv_switch_off,
             Extra::EveningGlow => &mut self.evening_tv_glow,
             Extra::PowerLights => &mut self.power_lights,
             Extra::HandheldOn => &mut self.handheld_switch_on,
+            Extra::Trophies => &mut self.trophies,
+            Extra::SoftLamp => &mut self.soft_lamp_light,
             Extra::Playful => return None,
         })
     }
@@ -449,11 +463,12 @@ impl Extras {
             sealed_new_games: false,
             progress_from_saves: false,
             tv_plays_game: false,
-            window: false,
             tv_switch_off: false,
             evening_tv_glow: false,
             power_lights: false,
             handheld_switch_on: false,
+            trophies: false,
+            soft_lamp_light: false,
             playful_animations: None,
         };
         for e in Extra::ALL.into_iter().filter(|e| *e != Extra::Playful) {
@@ -465,7 +480,8 @@ impl Extras {
 }
 
 /// Animations until it is [`CHOSEN`], the TV playing the game off; a test keeps this equal to `default_on`.
-const DEFAULT_BITS: u32 = ((1 << Extra::ALL.len()) - 1) & !(1 << (Extra::Playful as u32)) & !(1 << (Extra::TvPlaysGame as u32));
+const DEFAULT_BITS: u32 = ((1 << Extra::ALL.len()) - 1) & !(1 << (Extra::Playful as u32)) & !(1 << (Extra::TvPlaysGame as u32))
+    & !(1 << (Extra::Trophies as u32)) & !(1 << (Extra::SoftLamp as u32));
 /// Playful animations was switched by the player: its bit holds the choice.
 const CHOSEN: u32 = 1 << 31;
 
@@ -543,7 +559,7 @@ mod tests {
     /// 2026-11-13), and the page with its GBA console row holds at most eighteen rows (ten until Sealed new games, eleven
     /// until Progress from saves, twelve with the TV playing the game, 14.11.2026, fifteen with the Window, the TV's
     /// switch-off and evening glow, 19.11.2026, the Window's row hidden for now, seventeen
-    /// with Handheld switch-on and Power lights; the page scrolls).
+    /// with Handheld switch-on and Power lights, eighteen with Trophies, 05.12.2026, then Soft lamp light; the page scrolls).
     #[test]
     fn every_extra_has_one_home() {
         for e in Extra::ALL {
@@ -551,7 +567,7 @@ mod tests {
         }
         let mut seen = std::collections::BTreeSet::new();
         assert!(Extra::PAGE_ROWS.iter().all(|e| seen.insert(e.key())), "no row twice");
-        assert!(Extra::PAGE_ROWS.len() < 18);
+        assert!(Extra::PAGE_ROWS.len() < 19);
         // What needs another switch says which (`Needs::note`), wherever its row is.
         assert!(Extra::ALL.iter().filter_map(|e| e.needs()).all(|n| !n.note().is_empty()));
     }
@@ -583,7 +599,7 @@ mod tests {
         assert_eq!(row_line(Extra::CrtOn, &x, Extra::CrtOn.blurb()), Extra::CrtOn.blurb());
     }
 
-    /// Lead, 14.11.: Sealed new games was off on Android with "no play history of its own"; the handheld view has one and
+    /// Sealed new games was off on Android with "no play history of its own"; the handheld view has one and
     /// takes the Mobile view's. Same row, same switch, on by default, whatever the target.
     #[test]
     fn sealed_new_games_has_its_row_and_is_on_by_default_on_android_too() {
@@ -615,12 +631,17 @@ mod tests {
     #[test]
     fn the_placeholders_are_kept_off_the_page_until_built() {
         let shown = Extra::shown();
-        // All of them are built but the Window, taken off for 0.6: its row is not on the page.
-        assert_eq!(shown, Extra::PAGE_ROWS.into_iter().filter(|e| *e != Extra::Window).collect::<Vec<_>>());
-        assert!(!Extra::Window.built() && !shown.contains(&Extra::Window));
+        assert_eq!(shown, Extra::PAGE_ROWS.to_vec());
         assert_eq!(Extra::CabinetTv.only(), Some("Cabinet look only."));
         // Android has no second pocket-core for the cabinet's TV (`showcase`): no TV plays the game row there, the rest stays.
         assert!(!Extra::TvPlaysGame.built_in(true), "TV plays the game is not offered on Android");
         assert!(Extra::TvPlaysGame.built_in(false) && Extra::CabinetTv.built_in(true) && Extra::Stickers.built_in(true));
+        // Trophies on Android's handheld view too: its Cabinet and Shelf are Linux's, the player keeps the tallies.
+        assert!(Extra::Trophies.built_in(true) && Extra::Trophies.built_in(false), "Trophies on Android and Linux");
+        // Legacy settings.json carrying the removed "window" key still deserializes cleanly.
+        for json in [r#"{"window": false}"#, r#"{"window": true}"#] {
+            let x: Extras = serde_json::from_str(json).unwrap();
+            assert_eq!(x, Extras::default(), "{json}");
+        }
     }
 }

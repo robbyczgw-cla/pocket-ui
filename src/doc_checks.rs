@@ -270,7 +270,7 @@ fn the_settings_table_lists_every_settings_row_in_order() {
             assert!(row[1].contains(entry), "docs/user/settings.md, \"Open Settings\": the row of {name} names {entry}");
         }
     }
-    // Under each category's own heading, one row per entry, in its order: together every row of SETTINGS.
+    // Under each category's own heading, one row per entry, in its order, followed by System → Advanced: together every row of SETTINGS.
     let mut all = Vec::new();
     for (name, entries) in super::SETTINGS_GROUPS.iter() {
         let name = name.trim_end_matches('\u{200b}');
@@ -279,8 +279,12 @@ fn the_settings_table_lists_every_settings_row_in_order() {
         assert_eq!(doc, code, "docs/user/settings.md, \"{name}\": one row per entry of the category in main.rs SETTINGS_GROUPS, in its order");
         all.extend(doc);
     }
+    let adv_doc: Vec<String> = first_table(&section(&md, super::ADVANCED_ROW)).iter().map(|r| bold(&r[0])).collect();
+    let adv_code: Vec<&str> = super::ADVANCED_ROWS.iter().map(|s| s.0).collect();
+    assert_eq!(adv_doc, adv_code, "docs/user/settings-system.md, \"Advanced\": one row per entry of main.rs ADVANCED_ROWS, in its order");
+    all.extend(adv_doc);
     let code: Vec<&str> = super::SETTINGS.iter().map(|s| s.0).collect();
-    assert_eq!(all, code, "docs/user/settings.md: every row of main.rs SETTINGS, in its order");
+    assert_eq!(all, code, "docs/user/settings*.md: every row of main.rs SETTINGS, in its order");
 }
 
 #[test]
@@ -289,11 +293,12 @@ fn every_cozy_extra_is_described_with_its_start() {
     let doc: Vec<String> = rows.iter().map(|r| bold(&r[0])).collect();
     let mut code: Vec<&str> = pocket_ui::cozy_extras::Extra::shown().iter().map(|e| e.label()).collect();
     let extras = code.len();
+    code.push(super::app_cozy_extras::LIVED_IN_NAME);
     code.push(super::app_cozy_extras::GBA_MODEL_NAME);
     code.extend(pocket_ui::region_pairs::rows().map(|p| p.row));
-    assert_eq!(doc, code, "docs/user/settings.md, \"Cozy extras\": every switch, the GBA model selector and the console names, in page order");
+    assert_eq!(doc, code, "docs/user/settings.md, \"Cozy extras\": every switch, Lived-in shelf, the GBA model selector and the console names, in page order");
     // A console name starts as the one outside America (`region_pairs::Pair::names`' first), the American one said beside it.
-    for (r, p) in rows[extras + 1..].iter().zip(pocket_ui::region_pairs::rows()) {
+    for (r, p) in rows[extras + 2..].iter().zip(pocket_ui::region_pairs::rows()) {
         assert!(r[2].starts_with(p.names[0].label), "Cozy extras: {}'s start is {}", p.row, p.names[0].label);
         let american = p.names[p.american].label;
         assert!(p.american == 0 || r[2].contains(&format!("{american} in English with an American time zone")), "Cozy extras: {}'s American start", p.row);
@@ -303,7 +308,8 @@ fn every_cozy_extra_is_described_with_its_start() {
         let start = if e == pocket_ui::cozy_extras::Extra::Playful { "On with Cozy, Off with Quick" } else if e.default_on() { "On" } else { "Off" };
         assert_eq!(r[2], start, "docs/user/settings.md, \"Cozy extras\": {}'s start", e.label());
     }
-    assert_eq!(rows[extras][2], pocket_ui::system_art::GbaModel::default().label(), "Cozy extras: the GBA selector starts with the classic model");
+    assert_eq!(rows[extras][2], "Off", "Cozy extras: Lived-in shelf starts Off");
+    assert_eq!(rows[extras + 1][2], pocket_ui::system_art::GbaModel::default().label(), "Cozy extras: the GBA selector starts with the classic model");
 }
 
 #[test]
@@ -353,6 +359,7 @@ fn sleep_and_power_rows_their_start_values_and_choices_are_described() {
                 Row::SwitchOff => pocket_ui::auto_off::CHOICES.iter().map(|c| pocket_ui::auto_off::label(*c)).collect(),
                 Row::ShortPress => ShortPress::ALL.iter().map(|p| p.label().to_string()).collect(),
                 Row::Hold => Hold::ALL.iter().map(|h| h.label().to_string()).collect(),
+                Row::Swivel => pocket_ui::sleep_settings::Swivel::ALL.iter().map(|w| w.label().to_string()).collect(),
             };
             for c in choices {
                 assert!(cells[1].contains(&c), "{page}, {}: the choice {c:?}", row.label());
@@ -626,11 +633,12 @@ fn the_tour_table_lists_every_switch_card_and_what_the_profiles_do() {
         Pick::Keep => "As it is",
     };
     let rows: Vec<Vec<String>> = first_table(&tour);
-    let cards: Vec<_> = available().map(|(_, f)| f).filter(|f| f.switch.is_some()).collect();
+    // A setting of several values (`Values`) has its row too: what the profiles do with it.
+    let cards: Vec<_> = available().map(|(_, f)| f).filter(|f| f.switch.is_some() || f.values.is_some()).collect();
     let got: Vec<(String, String, String)> = rows.iter().map(|r| (bold(&r[0]), r.get(1).cloned().unwrap_or_default(), r.get(2).cloned().unwrap_or_default())).collect();
     let want: Vec<(String, String, String)> = cards.iter().map(|f| (f.title.to_string(), word(f.simple).to_string(), word(f.enthusiast).to_string())).collect();
     assert_eq!(got, want, "docs/user/tour.md: one row per switch card of features::FEATURES, in order: | **Title** | The shelf | Enthusiast | … |");
-    for f in available().map(|(_, f)| f).filter(|f| f.switch.is_none()) {
+    for f in available().map(|(_, f)| f).filter(|f| f.switch.is_none() && f.values.is_none()) {
         assert!(tour.contains(&format!("**{}**", f.title)), "docs/user/tour.md: the card **{}** (no switch)", f.title);
     }
 }
@@ -851,11 +859,15 @@ fn the_readme_shows_both_editions_and_points_at_the_changelog() {
         "https://pocketui.xyz/install\"",
         "https://pocketui.xyz/install#android",
         "(CHANGELOG.md)",
-        "../../releases",
     ] {
         if !md.contains(want) {
             missing.push(want);
         }
+    }
+    // The Releases page: the full address as public main has it since 04.12.2026 (a README shown outside GitHub keeps a working
+    // link), or GitHub's relative ../../releases.
+    if !md.contains("https://github.com/robbyczgw-cla/pocket-ui/releases") && !md.contains("../../releases") {
+        missing.push("https://github.com/robbyczgw-cla/pocket-ui/releases");
     }
     assert!(missing.is_empty(), "README.md must name both editions with their download links and link the changelog; missing: {missing:?}");
     let stale: Vec<_> = headings(&md).into_iter().filter(|(_, h)| h.starts_with("New in")).collect();
@@ -976,13 +988,14 @@ fn android_source_text() -> String {
 /// The problems in the Settings paths of one Android line: "Settings › R" (or with an arrow) where R must be a row of Android's
 /// Settings. `rows` are the names in the line's language, `word` is "Settings" or its translation.
 fn android_path_problems(line: &str, word: &str, rows: &[String]) -> Vec<String> {
-    let line = line.replace('\u{2192}', "\u{203a}");
+    let line = line.replace('\u{2192}', "\u{203a}").replace("**", "");
     let start = format!("{word} \u{203a} ");
     let mut out = Vec::new();
     let mut at = 0;
     while let Some(i) = line[at..].find(&start) {
         let rest = &line[at + i + start.len()..];
-        let ok = rows.iter().any(|r| rest.starts_with(r.as_str()) && !rest[r.len()..].chars().next().is_some_and(char::is_alphanumeric));
+        let is_cjk = |c: char| matches!(c as u32, 0x3040..=0x30FF | 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xAC00..=0xD7AF);
+        let ok = rows.iter().any(|r| rest.starts_with(r.as_str()) && !rest[r.len()..].chars().next().is_some_and(|c| c.is_alphanumeric() && !is_cjk(c)));
         if !ok {
             out.push(format!("{word} \u{203a} {}: not a row of the Android app's Settings (android/src/ui.rs)", rest.chars().take(30).collect::<String>()));
         }
@@ -1016,12 +1029,15 @@ fn settings_path_problems(line: &str, next: &str, word: &str, cats: &[(String, V
     fn plain(s: &str) -> &str {
         s.trim_start_matches(|c: char| c.is_whitespace() || "*[`_".contains(c))
     }
-    /// The longest of `names` that `s` starts with (as whole words), and what follows it.
+    fn is_cjk_or_hangul(c: char) -> bool {
+        matches!(c as u32, 0x3040..=0x30FF | 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xAC00..=0xD7AF)
+    }
+    /// The longest of `names` that `s` starts with (as whole words; CJK/Hangul particles may follow immediately), and what follows it.
     fn take<'a>(s: &'a str, names: impl Iterator<Item = &'a String>) -> Option<(&'a String, &'a str)> {
         let mut best: Option<(&String, &str)> = None;
         for n in names {
             if let Some(rest) = s.strip_prefix(n.as_str()) {
-                let whole = rest.chars().next().is_none_or(|c| !c.is_alphanumeric());
+                let whole = rest.chars().next().is_none_or(|c| !c.is_alphanumeric() || is_cjk_or_hangul(c));
                 if whole && best.is_none_or(|(b, _)| n.len() > b.len()) {
                     best = Some((n, rest));
                 }
@@ -1048,11 +1064,28 @@ fn settings_path_problems(line: &str, next: &str, word: &str, cats: &[(String, V
     let (line, next) = (norm(line), norm(next));
     let mut out = Vec::new();
     let head = format!("{word} \u{203a}");
+    let word_cjk = word.chars().next().is_some_and(is_cjk_or_hangul);
     let mut from = 0;
     while let Some(i) = line[from..].find(&head) {
         let at = from + i;
         from = at + head.len();
-        if line[..at].chars().next_back().is_some_and(|c| c.is_alphanumeric()) {
+        let before = &line[..at];
+        if before.chars().next_back().is_some_and(|c| c.is_alphanumeric() && !(word_cjk && is_cjk_or_hangul(c))) {
+            continue;
+        }
+        // In Japanese/Chinese, Quick settings ("クイック設定", "快捷设置") and Advanced ("詳細設定") end with the word
+        // for Settings: skip matches inside those compounds.
+        if word_cjk && ["クイック", "詳細", "快捷"].iter().any(|p| before.ends_with(p)) {
+            continue;
+        }
+        // Android's own OS settings ("Developer options (Settings › About handheld › ...") and Mobile view's Settings
+        // ("Mobile view's Settings › Plays with") are not the handheld Settings tree.
+        if before.ends_with("Developer options (") || before.ends_with("Mobile view's ") {
+            continue;
+        }
+        // A string literal that ends at the arrow names no path: a test asserting that a text has none
+        // (`!notice.contains("Settings ›")`, src/clock_check.rs).
+        if line[from..].trim_start().starts_with('"') {
             continue;
         }
         let mut rest = line[from..].trim_start().to_string();
@@ -1061,7 +1094,8 @@ fn settings_path_problems(line: &str, next: &str, word: &str, cats: &[(String, V
         }
         let rest = plain(&rest);
         let shown: String = rest.chars().take(28).collect();
-        let Some((cat, after)) = take(rest, cats.iter().map(|c| &c.0)) else {
+        let top_cats = cats.len().saturating_sub(1);
+        let Some((cat, after)) = take(rest, cats[..top_cats].iter().map(|c| &c.0)) else {
             out.push(format!("{word} \u{203a} {shown}: not a category"));
             continue;
         };
@@ -1081,9 +1115,22 @@ fn settings_path_problems(line: &str, next: &str, word: &str, cats: &[(String, V
         };
         let row = if row.trim().is_empty() { plain(&next) } else { plain(row) };
         let rows = &cats.iter().find(|c| &c.0 == cat).unwrap().1;
-        if take(row, rows.iter()).is_none() {
+        let Some((matched_row, after_row)) = take(row, rows.iter()) else {
             let shown: String = row.chars().take(28).collect();
             out.push(format!("{word} \u{203a} {cat} \u{203a} {shown}: not a row of {cat}"));
+            continue;
+        };
+        // A path into System › Advanced › <row>: check that <row> is in ADVANCED_ROWS (cats' synthetic entry keyed by Advanced's name).
+        if let Some((_, adv_rows)) = cats.iter().find(|(k, _)| k == matched_row) {
+            let after_row = past_markup(after_row).trim_start();
+            let after_row = if after_row.is_empty() { next.trim_start() } else { after_row };
+            if let Some(sub) = after_row.strip_prefix('\u{203a}') {
+                let sub = if sub.trim().is_empty() { plain(&next) } else { plain(sub) };
+                if take(sub, adv_rows.iter()).is_none() {
+                    let shown: String = sub.chars().take(28).collect();
+                    out.push(format!("{word} \u{203a} {cat} \u{203a} {matched_row} \u{203a} {shown}: not a row of {matched_row}"));
+                }
+            }
         }
     }
     out
@@ -1095,15 +1142,27 @@ fn a_row_named_before_its_category_must_be_in_it() {
     let bad = settings_path_problems("the Tour row in Settings \u{2192} System then says", "", "Settings", &en);
     assert_eq!(bad.len(), 1, "{bad:?}");
     assert!(settings_path_problems("the Tour row in Settings \u{2192} Help & tools then says", "", "Settings", &en).is_empty());
+    // System › Advanced › <row> checks the third segment against ADVANCED_ROWS, and rejects Settings › Advanced directly.
+    assert!(settings_path_problems("Settings \u{203a} System \u{203a} Advanced \u{203a} RomM", "", "Settings", &en).is_empty());
+    assert_eq!(settings_path_problems("Settings \u{203a} System \u{203a} Advanced \u{203a} Wi-Fi", "", "Settings", &en).len(), 1);
+    assert_eq!(settings_path_problems("Settings \u{203a} Advanced \u{203a} RomM", "", "Settings", &en).len(), 1);
 }
 
-/// The names of the categories and their rows, in English or through a language's table.
+#[test]
+fn a_literal_that_ends_at_the_arrow_names_no_path() {
+    let en = settings_names(None);
+    assert!(settings_path_problems("assert!(!notice.contains(\"Settings \u{203a}\"));", "", "Settings", &en).is_empty());
+    // A real path in a literal is still checked.
+    assert_eq!(settings_path_problems("say(\"Settings \u{203a} Nowhere\");", "", "Settings", &en).len(), 1);
+}
+
+/// The names of the categories and their rows (plus the synthetic Advanced sub-list), in English or through a language's table.
 fn settings_names(table: Option<&std::collections::HashMap<String, String>>) -> Vec<(String, Vec<String>)> {
     let tr = |s: &str| -> String {
         let key = table.and_then(|m| m.get(s)).map(|g| g.as_str()).unwrap_or(s);
         key.trim_end_matches('\u{200b}').to_string()
     };
-    super::SETTINGS_GROUPS
+    let mut out: Vec<(String, Vec<String>)> = super::SETTINGS_GROUPS
         .iter()
         .map(|(c, rows)| {
             let mut names: Vec<String> = rows.iter().map(|r| tr(r.0)).collect();
@@ -1111,24 +1170,28 @@ fn settings_names(table: Option<&std::collections::HashMap<String, String>>) -> 
             if rows.iter().any(|r| matches!(r.1, super::Opens::Leds)) {
                 names.push(tr("Lights & buttons"));
             }
-            // And the performance row "Performance" (no fan on the Brick, `perf_fan_page::title`).
-            if rows.iter().any(|r| matches!(r.1, super::Opens::PerfFan)) {
-                names.push(tr("Performance"));
-            }
             (tr(c), names)
         })
-        .collect()
+        .collect();
+    let mut adv: Vec<String> = super::ADVANCED_ROWS.iter().map(|r| tr(r.0)).collect();
+    // On the Brick, Performance & fan is named "Performance" (`perf_fan_page::title`).
+    if super::ADVANCED_ROWS.iter().any(|r| matches!(r.1, super::Opens::PerfFan)) {
+        adv.push(tr("Performance"));
+    }
+    out.push((tr(super::ADVANCED_ROW), adv));
+    out
 }
 
 /// A path in Settings in the user documents (docs/user, README.md), on the web page, in a string of `src/` and on
 /// both sides of each table has to name a category of main.rs SETTINGS_GROUPS, and a row of that category.
 /// Left out: dated and developer documents, comments in `src/`, this file (it spells bad paths on purpose).
+/// In the merge gate since 05.12.2026 (was a release check only): a path to a menu that doesn't exist sends a player
+/// looking in the wrong place, and the check takes seconds. The nightly found three on main (README, a de/es hint line).
 #[test]
-#[ignore = "release check: sh scripts/release-check.sh"]
 fn every_path_in_settings_names_a_category_and_one_of_its_rows() {
     let en = settings_names(None);
     let mut bad = Vec::new();
-    let mut scan = |name: String, text: &str, word: &str, cats: &[(String, Vec<String>)], skip_comments: bool| {
+    let scan = |bad: &mut Vec<String>, name: String, text: &str, word: &str, cats: &[(String, Vec<String>)], skip_comments: bool| {
         let lines: Vec<&str> = text.lines().collect();
         for (n, line) in lines.iter().enumerate() {
             let t = line.trim_start();
@@ -1142,54 +1205,87 @@ fn every_path_in_settings_names_a_category_and_one_of_its_rows() {
     };
     let rel = |p: &Path| p.strip_prefix(root()).unwrap_or(p).display().to_string();
     // The Android app's page describes that app's own Settings ("Settings → First start"), not these categories.
+    // Include bundled `.md.inc` user guide fragments (Brick and Android handheld manual) as well.
     let mut docs: Vec<PathBuf> = markdown_files()
         .into_iter()
         .filter(|p| p.starts_with(root().join("docs/user")) && !p.ends_with("android-mvp.md"))
         .collect();
+    if let Ok(entries) = std::fs::read_dir(root().join("docs/user")) {
+        for e in entries.flatten() {
+            let p = e.path();
+            if p.extension().is_some_and(|x| x == "inc") {
+                docs.push(p);
+            }
+        }
+    }
+    docs.sort();
     docs.push(root().join("README.md"));
+    let (android_rows, android_text) = (android_settings_rows(), android_source_text());
     for f in docs {
-        scan(rel(&f), &std::fs::read_to_string(&f).unwrap(), "Settings", &en, false);
+        let text = std::fs::read_to_string(&f).unwrap();
+        let name = rel(&f);
+        scan(&mut bad, name.clone(), &text, "Settings", &en, false);
+        // Any "Mobile view's Settings › …" line inside a fragment still validates against Android's Mobile Settings list.
+        for (n, line) in text.lines().enumerate() {
+            if let Some((_, tail)) = line.split_once("Mobile view's ") {
+                for p in android_path_problems(tail, "Settings", &android_rows) {
+                    bad.push(format!("{name}:{} (Mobile view): {p}", n + 1));
+                }
+            }
+        }
     }
     for e in std::fs::read_dir(root().join("src/web/page")).unwrap().flatten() {
         let p = e.path();
         if p.extension().is_some_and(|x| x == "js" || x == "html") {
-            scan(rel(&p), &std::fs::read_to_string(&p).unwrap(), "Settings", &en, false);
+            scan(&mut bad, rel(&p), &std::fs::read_to_string(&p).unwrap(), "Settings", &en, false);
         }
     }
     for f in rust_sources() {
         if !f.ends_with("doc_checks.rs") {
-            scan(rel(&f), &std::fs::read_to_string(&f).unwrap(), "Settings", &en, true);
+            scan(&mut bad, rel(&f), &std::fs::read_to_string(&f).unwrap(), "Settings", &en, true);
         }
     }
-    // Both sides of each table: the English key as the code paints it, the translation with the translated names.
-    for (file, word) in [("de.tsv", "Einstellungen"), ("es.tsv", "Ajustes"), ("pt.tsv", "Configurações"), ("fr.tsv", "Paramètres"), ("it.tsv", "Impostazioni")] {
-        let tsv = read(&format!("assets/i18n/{file}"));
-        let map: std::collections::HashMap<String, String> = tsv
-            .lines()
+    // Both sides of every base table and its Brick overlay (merged over base): all 9 non-English languages.
+    let parse_tsv = |tsv: &str| -> std::collections::HashMap<String, String> {
+        tsv.lines()
             .filter(|l| !l.starts_with('#'))
             .filter_map(|l| l.split_once('\t'))
             .map(|(k, v)| (k.to_string(), v.to_string()))
-            .collect();
-        let names = settings_names(Some(&map));
-        let (android_rows, android_text) = (android_settings_rows(), android_source_text());
-        let android_names: Vec<String> = android_rows.iter().map(|r| map.get(r).cloned().unwrap_or_else(|| r.clone())).collect();
-        for (n, line) in tsv.lines().enumerate().filter(|(_, l)| !l.starts_with('#')) {
-            let (k, v) = line.split_once('\t').unwrap_or((line, ""));
-            // A text of the Android app (its Help page, its download notes): Android has a Settings list of its own.
-            if android_text.contains(k) {
-                for p in android_path_problems(k, "Settings", &android_rows) {
-                    bad.push(format!("assets/i18n/{file}:{} (English, Android): {p}", n + 1));
+            .collect()
+    };
+    for (code, word) in [
+        ("de", "Einstellungen"), ("es", "Ajustes"), ("pt", "Configurações"),
+        ("fr", "Paramètres"), ("it", "Impostazioni"),
+        ("ko", "설정"), ("zh", "设置"), ("vi", "Cài đặt"), ("ja", "設定"),
+    ] {
+        let base_file = format!("{code}.tsv");
+        let base_tsv = read(&format!("assets/i18n/{base_file}"));
+        let base_map = parse_tsv(&base_tsv);
+        let brick_file = format!("brick-{code}.tsv");
+        let brick_tsv = read(&format!("assets/i18n/{brick_file}"));
+        let mut brick_map = base_map.clone();
+        brick_map.extend(parse_tsv(&brick_tsv));
+        for (file, tsv, map) in [(&base_file, &base_tsv, &base_map), (&brick_file, &brick_tsv, &brick_map)] {
+            let names = settings_names(Some(map));
+            let android_names: Vec<String> = android_rows.iter().map(|r| map.get(r).cloned().unwrap_or_else(|| r.clone())).collect();
+            for (n, line) in tsv.lines().enumerate().filter(|(_, l)| !l.starts_with('#')) {
+                let (k, v) = line.split_once('\t').unwrap_or((line, ""));
+                // A text of the Android app (its Help page, its download notes): Android has a Settings list of its own.
+                if android_text.contains(k) {
+                    for p in android_path_problems(k, "Settings", &android_rows) {
+                        bad.push(format!("assets/i18n/{file}:{} (English, Android): {p}", n + 1));
+                    }
+                    for p in android_path_problems(v, word, &android_names) {
+                        bad.push(format!("assets/i18n/{file}:{} (translated, Android): {p}", n + 1));
+                    }
+                    continue;
                 }
-                for p in android_path_problems(v, word, &android_names) {
-                    bad.push(format!("assets/i18n/{file}:{} (translated, Android): {p}", n + 1));
+                for p in settings_path_problems(k, "", "Settings", &en) {
+                    bad.push(format!("assets/i18n/{file}:{} (English): {p}", n + 1));
                 }
-                continue;
-            }
-            for p in settings_path_problems(k, "", "Settings", &en) {
-                bad.push(format!("assets/i18n/{file}:{} (English): {p}", n + 1));
-            }
-            for p in settings_path_problems(v, "", word, &names) {
-                bad.push(format!("assets/i18n/{file}:{} (translated): {p}", n + 1));
+                for p in settings_path_problems(v, "", word, &names) {
+                    bad.push(format!("assets/i18n/{file}:{} (translated): {p}", n + 1));
+                }
             }
         }
     }
@@ -1454,6 +1550,50 @@ fn code_shape_leaves_test_items_and_comments_out() {
     );
 }
 
+// ---- German words the glossary retired -------------------------------------------------------------------------------
+
+/// docs/i18n-glossary.md: German lines of 0.9 still said "Spielmoment" (a save state is a
+/// Spielstand), "Spielekarte" (one letter from "Spielkarte", a game's page; the SD card is "SD-Karte"), "Wer jetzt
+/// weitermacht" (no "du"), "auf der Karte" for the SD card with an update or cheats file and the formal "Lege"; the game
+/// card's Echoes row said "Mehr davon:" where its page says "Mehr wie …"; and "Couldn't save. Quit anyway?" ran past
+/// the Brick's title in Large text where its siblings say "Nicht gespeichert. Ausschalten?".
+#[test]
+fn i18n_german_follows_the_glossary_words() {
+    let tsv = read("assets/i18n/de.tsv");
+    let rows: Vec<(usize, &str, &str)> =
+        tsv.lines().enumerate().filter(|(_, l)| !l.starts_with('#')).filter_map(|(n, l)| l.split_once('\t').map(|(en, de)| (n + 1, en, de))).collect();
+    let de = |en: &str| rows.iter().find(|(_, e, _)| *e == en).map_or("", |(_, _, d)| *d);
+    let mut bad = Vec::new();
+    for (n, en, tr) in &rows {
+        for retired in ["Spielmoment", "Spielekarte", "Wer jetzt"] {
+            if tr.contains(retired) {
+                bad.push(format!("de.tsv:{n}: \"{retired}\": {tr}"));
+            }
+        }
+        // The physical second SD card ("games card") is "Spiele-SD-Karte", never "Spielkarte" (a game's page).
+        if en.contains("games card") && tr.contains("Spielkarte") {
+            bad.push(format!("de.tsv:{n}: physical games card called \"Spielkarte\": {tr}"));
+        }
+        // An update, cheats or Java file on the SD card: "SD-Karte", and "Leg" as every other instruction.
+        if ["update file", "cheats file", "Java file"].iter().any(|f| en.contains(f)) {
+            let bare = tr.match_indices("Karte").any(|(i, _)| !tr[..i].ends_with("SD-"));
+            if bare || tr.contains("Lege ") || tr.contains(" lege ") {
+                bad.push(format!("de.tsv:{n}: SD-Karte and \"Leg\": {tr}"));
+            }
+        }
+    }
+    let heading = de("More like {s}").replace("{s}", "");
+    if heading.is_empty() || !de("More like this:").starts_with(heading.trim_end()) {
+        bad.push(format!("the Echoes row \"{}\" doesn't read as its page \"{}\"", de("More like this:"), de("More like {s}")));
+    }
+    for (en, want) in [("Couldn't save. Quit anyway?", "Nicht gespeichert. Beenden?")] {
+        if de(en) != want {
+            bad.push(format!("\"{en}\": \"{}\", not \"{want}\" (its siblings' form)", de(en)));
+        }
+    }
+    assert!(bad.is_empty(), "German against docs/i18n-glossary.md:\n{}", bad.join("\n"));
+}
+
 // ---- the looks' names in every language -----------------------------------------------------------------------------
 
 /// Every look has one name per language, in its row and in every text that names it (the hand test 16.11.2026: the
@@ -1655,7 +1795,7 @@ fn the_release_only_scan_reads_ignore_reasons() {
 
 // ---- one name per value, and du everywhere -------------------------------------------------------------------------
 
-/// Two values of one row, or two entries of one list, never read the same in any language (review 19.11. #3: Italian
+/// Two values of one row, or two entries of one list, never read the same in any language (Italian
 /// had Picture › Look's Smooth and Soft both "Morbido", and the pause menu's Earlier beside Load's "Before load", both
 /// "Prima"). The class: every setting's values and every group's rows of the Options (`options::GROUPS`), each Settings
 /// category's rows (`SETTINGS_GROUPS`), the layouts, and what the pause menu shows at once (its rows, Load's chips).
@@ -1674,6 +1814,7 @@ fn i18n_no_two_entries_of_a_list_share_a_name() {
     for (category, rows) in super::SETTINGS_GROUPS.iter() {
         lists.push((format!("Settings › {category}"), rows.iter().map(|r| r.0.to_string()).collect()));
     }
+    lists.push(("Settings › System › Advanced".into(), super::ADVANCED_ROWS.iter().map(|r| r.0.to_string()).collect()));
     lists.push(("Settings › Look › Layout".into(), ["Shelf", "Easy", "Split", "Cabinet"].map(String::from).to_vec()));
     let mut pause: Vec<String> = [Item::Continue, Item::Save, Item::Load, Item::Earlier, Item::Disc, Item::Options, Item::Achievements, Item::Quit]
         .iter().map(|i| i.label().to_string()).collect();
@@ -1696,7 +1837,7 @@ fn i18n_no_two_entries_of_a_list_share_a_name() {
     assert!(bad.is_empty(), "{} entries share a name:\n{}", bad.len(), bad.join("\n"));
 }
 
-/// The interface says du/tu/tú/tu/você in every language (review 19.11. #3: one French line said "Choisissez"): no formal
+/// The interface says du/tu/tú/tu/você in every language (one French line said "Choisissez"): no formal
 /// address in any table, the Brick's included.
 #[test]
 fn i18n_no_formal_address() {
@@ -1732,7 +1873,7 @@ fn i18n_no_formal_address() {
     assert!(bad.is_empty(), "formal address:\n{}", bad.join("\n"));
 }
 
-/// A renamed row is not named by its old name in the manual (review 19.11. #15: five pages still said **Animations: Cozy**
+/// A renamed row is not named by its old name in the manual (five pages still said **Animations: Cozy**
 /// after the row became Game start animation). One line per rename: (old, new).
 #[test]
 fn the_manual_names_no_renamed_row_by_its_old_name() {

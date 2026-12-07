@@ -44,6 +44,35 @@ pub enum Hold {
     Sleep,
 }
 
+/// What closing the RG Rotate's swivel does (`device::Model::lid_turns_screen`; its hall sensor's `SW_LID`, 1 = turned over
+/// the buttons). 02.12.2026: "open = wake, close = sleep". Only that device shows the row (`rows`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Swivel {
+    /// The screen goes dark and the game pauses, as after a while without input (`Sleep::on_lid`); opening it wakes.
+    #[default]
+    Sleep,
+    /// The picture turns with the screen and everything goes on (the behaviour before this setting).
+    Turn,
+}
+
+impl Swivel {
+    pub const ALL: [Swivel; 2] = [Swivel::Sleep, Swivel::Turn];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Swivel::Sleep => "Sleep",
+            Swivel::Turn => "Rotate picture",
+        }
+    }
+
+    fn key(self) -> &'static str {
+        match self {
+            Swivel::Sleep => "sleep",
+            Swivel::Turn => "turn",
+        }
+    }
+}
+
 impl ShortPress {
     pub const ALL: [ShortPress; 2] = [ShortPress::Sleep, ShortPress::ScreenOff];
 
@@ -92,6 +121,8 @@ pub struct Config {
     pub off_after: Option<u32>,
     pub short_press: ShortPress,
     pub hold: Hold,
+    /// The RG Rotate's swivel closed (`Swivel`); kept on every device, acted on only where the lid turns the screen.
+    pub swivel: Swivel,
 }
 
 impl Default for Config {
@@ -102,6 +133,7 @@ impl Default for Config {
             off_after: crate::auto_off::DEFAULT,
             short_press: ShortPress::default(),
             hold: Hold::default(),
+            swivel: Swivel::default(),
         }
     }
 }
@@ -125,6 +157,9 @@ struct Stored {
     short_press: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     hold: Option<String>,
+    /// `Swivel`'s word; missing (every file from before 02.12.2026) = Sleep.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    swivel: Option<String>,
 }
 
 #[cfg(feature = "brick")]
@@ -152,6 +187,9 @@ struct Stored {
     /// `short_press`, which 0.3.x wrote as "screen_off" for everyone (it was no choice then); missing = `BRICK_POWER_DEFAULT`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     power_button: Option<String>,
+    /// `Swivel`'s word; missing = Sleep.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    swivel: Option<String>,
 }
 
 #[cfg(feature = "brick")]
@@ -228,6 +266,7 @@ impl From<Stored> for Config {
             off_after: s.off_after,
             short_press: ShortPress::ALL.into_iter().find(|p| s.short_press.as_deref() == Some(p.key())).unwrap_or_default(),
             hold: Hold::ALL.into_iter().find(|h| s.hold.as_deref() == Some(h.key())).unwrap_or_default(),
+            swivel: Swivel::ALL.into_iter().find(|w| s.swivel.as_deref() == Some(w.key())).unwrap_or_default(),
         }
     }
 
@@ -245,6 +284,7 @@ impl From<Stored> for Config {
             off_after: match s.off_after_min { Some(m) => never_is_zero(m), None => s.off_after.map(|h| h.saturating_mul(60)) },
             short_press: s.short_press_for(brick_choice()),
             hold: Hold::ALL.into_iter().find(|h| s.hold.as_deref() == Some(h.key())).unwrap_or_default(),
+            swivel: Swivel::ALL.into_iter().find(|w| s.swivel.as_deref() == Some(w.key())).unwrap_or_default(),
         }
     }
 }
@@ -259,6 +299,7 @@ impl From<Config> for Stored {
             off_after: c.off_after,
             short_press: Some(c.short_press.key().into()),
             hold: Some(c.hold.key().into()),
+            swivel: Some(c.swivel.key().into()),
         }
     }
 
@@ -273,6 +314,7 @@ impl From<Config> for Stored {
             short_press: Some(c.short_press.key().into()),
             hold: Some(c.hold.key().into()),
             power_button: brick_choice().then(|| c.short_press.key().into()),
+            swivel: Some(c.swivel.key().into()),
         }
     }
 }
@@ -327,10 +369,14 @@ pub enum Row {
     SwitchOff,
     ShortPress,
     Hold,
+    /// The RG Rotate only (`ROTATE_ROWS`): what closing the swivel does.
+    Swivel,
 }
 
 /// Kept short enough for the settings page in both languages.
 pub const NO_SLEEP: &str = "System sleep isn't supported here; turns off the screen instead.";
+/// Shown when the `no-autosuspend` testing marker disables idle deep sleep on a handheld that otherwise suspends.
+pub const AUTOSUSPEND_OFF: &str = "Sleep is off for testing.";
 /// The Brick's own card: the system could sleep, but it has not been proven on this firmware, and a game is never put at risk, so
 /// the screen goes off instead. Said as what happens (under Screen off in the power menu too), in one line on the Sleep & power page:
 /// at two the selected row's explanation was cut to one line with "…" (settings walk 06.11.).
@@ -347,9 +393,18 @@ pub fn no_sleep() -> &'static str {
     NO_SLEEP
 }
 const SCREEN_ONLY_ROWS: [Row; 3] = [Row::ScreenOff, Row::SwitchOff, Row::ShortPress];
+/// The RG Rotate (screen-only, with a swivel): its row after the times, before the power button's heading.
+pub const ROTATE_ROWS: [Row; 4] = [Row::ScreenOff, Row::SwitchOff, Row::Swivel, Row::ShortPress];
 
 pub fn rows() -> &'static [Row] {
-    if crate::device::current().screen_off_only() {
+    rows_for(crate::device::current())
+}
+
+/// The page's rows on `device`: the Swivel closed row only where the lid switch turns the screen (the RG Rotate).
+pub fn rows_for(device: &crate::device::Device) -> &'static [Row] {
+    if device.lid_turns_screen() && device.screen_off_only() {
+        &ROTATE_ROWS
+    } else if device.screen_off_only() {
         &SCREEN_ONLY_ROWS
     } else {
         &ROWS
@@ -369,6 +424,7 @@ impl Row {
             // Under the heading "Power button" (`starts_group`).
             Row::ShortPress => "Short press",
             Row::Hold => "Hold",
+            Row::Swivel => "Swivel closed",
         }
     }
 
@@ -417,6 +473,7 @@ impl Config {
             Row::SwitchOff => crate::auto_off::label(self.off_after),
             Row::ShortPress => self.short_press.label().into(),
             Row::Hold => self.hold.label().into(),
+            Row::Swivel => self.swivel.label().into(),
         }
     }
 
@@ -431,6 +488,7 @@ impl Config {
             Row::SwitchOff => self.off_after = step_time(&crate::auto_off::CHOICES, self.off_after, delta, round),
             Row::ShortPress => self.short_press = step_of(&ShortPress::ALL, self.short_press, delta, round),
             Row::Hold => self.hold = step_of(&Hold::ALL, self.hold, delta, round),
+            Row::Swivel => self.swivel = step_of(&Swivel::ALL, self.swivel, delta, round),
         }
     }
 
@@ -457,6 +515,10 @@ impl Config {
             Row::ShortPress => match self.short_press {
                 ShortPress::Sleep => "Saves your game and sleeps the Pocket. Press Power to wake.",
                 ShortPress::ScreenOff => "Turns off only the screen; game and audio keep running. Press any button to wake.",
+            },
+            Row::Swivel => match self.swivel {
+                Swivel::Sleep => "Turns the screen off and pauses your game when closed. Open it to wake.",
+                Swivel::Turn => "Only rotates the picture when closed; the screen stays on and your game keeps running.",
             },
             Row::Hold => match self.hold {
                 Hold::Menu => "Hold ~1 s for the power menu: Sleep, Restart, Power off, Restart pocket-ui.",
@@ -553,6 +615,43 @@ mod tests {
         assert_eq!(old.for_device(false), old, "SM8250 settings stay exactly as before");
     }
 
+    /// 02.12.2026 "open = wake, close = sleep": only the RG Rotate shows Swivel closed (Sleep by default), after the
+    /// times and before the power button's heading; every other device keeps its rows exactly.
+    #[test]
+    fn only_the_rotate_has_the_swivel_row_and_it_sleeps_by_default() {
+        use crate::device::from_override;
+        assert_eq!(rows_for(&from_override("rgrotate")), &ROTATE_ROWS);
+        assert_eq!(ROTATE_ROWS.iter().position(|r| *r == Row::Swivel), Some(2));
+        assert!(ROTATE_ROWS[3].starts_group(), "the power button's rows stay under their heading");
+        for other in ["rg556", "miniv2", "odin2mini", "flip2", "rg35xx-sp", ""] {
+            assert!(!rows_for(&from_override(other)).contains(&Row::Swivel), "{other:?}");
+        }
+        assert_eq!(rows_for(&from_override("rg556")), &SCREEN_ONLY_ROWS);
+        assert_eq!(rows_for(&from_override("miniv2")), &ROWS);
+        let c = Config::default();
+        assert_eq!((c.swivel, Row::Swivel.label(), c.value(Row::Swivel).as_str()), (Swivel::Sleep, "Swivel closed", "Sleep"));
+        assert!(Config::adjustable(Row::Swivel), "a choice on every device that shows it");
+        let mut c = c;
+        c.step(Row::Swivel, 1, false);
+        assert_eq!(c.value(Row::Swivel), "Rotate picture");
+        assert!(c.explain(Row::Swivel).contains("rotates the picture"));
+        c.step(Row::Swivel, 1, true);
+        assert_eq!(c.swivel, Swivel::Sleep, "A goes round");
+        assert!(c.explain(Row::Swivel).contains("Open it to wake"));
+    }
+
+    /// Files from before the setting (and a word of a newer version) read as Sleep; the choice is kept as a word.
+    #[test]
+    fn the_swivel_choice_is_kept_and_an_older_file_sleeps() {
+        assert_eq!(parse(r#"{"screen_off_secs":60}"#).swivel, Swivel::Sleep);
+        assert_eq!(parse(r#"{"swivel":"sideways"}"#).swivel, Swivel::Sleep);
+        let turn = Config { swivel: Swivel::Turn, ..Config::default() };
+        let json = serde_json::to_string(&turn).unwrap();
+        assert!(json.contains(r#""swivel":"turn""#), "{json}");
+        assert_eq!(parse(&json), turn);
+        assert_eq!(turn.for_device(true).swivel, Swivel::Turn, "screen-only keeps it");
+    }
+
     #[test]
     fn the_defaults_are_two_minutes_two_minutes_no_switch_off_sleep_and_the_power_menu() {
         let c = Config::default();
@@ -598,7 +697,7 @@ mod tests {
     fn what_is_written_reads_back_the_same_and_older_versions_still_find_their_minutes() {
         let all = [
             Config::default(),
-            Config { screen_off: None, sleep_after: None, off_after: None, short_press: ShortPress::ScreenOff, hold: Hold::Sleep },
+            Config { screen_off: None, sleep_after: None, off_after: None, short_press: ShortPress::ScreenOff, hold: Hold::Sleep, swivel: Swivel::Sleep },
             Config { screen_off: Some(30), sleep_after: Some(15), off_after: Some(8), ..Config::default() },
             Config { screen_off: Some(180), ..Config::default() },
         ];
@@ -617,7 +716,7 @@ mod tests {
     fn what_is_written_reads_back_the_same_and_older_versions_still_find_their_minutes() {
         let all = [
             Config::default(),
-            Config { screen_off: None, sleep_after: None, off_after: None, short_press: ShortPress::ScreenOff, hold: Hold::Sleep },
+            Config { screen_off: None, sleep_after: None, off_after: None, short_press: ShortPress::ScreenOff, hold: Hold::Sleep, swivel: Swivel::Sleep },
             Config { screen_off: Some(30), sleep_after: Some(15), off_after: Some(480), ..Config::default() },
             Config { off_after: Some(15), ..Config::default() },
             Config { screen_off: Some(180), ..Config::default() },
@@ -759,7 +858,7 @@ mod tests {
     fn every_row_and_value_has_its_explanation() {
         for c in [
             Config::default(),
-            Config { screen_off: None, sleep_after: None, off_after: None, short_press: ShortPress::ScreenOff, hold: Hold::Sleep },
+            Config { screen_off: None, sleep_after: None, off_after: None, short_press: ShortPress::ScreenOff, hold: Hold::Sleep, swivel: Swivel::Sleep },
         ] {
             for row in ROWS {
                 assert!(!c.explain(row).is_empty(), "{row:?}");

@@ -8,6 +8,10 @@ fn data_dir() -> std::path::PathBuf {
 mod play_cards;
 #[path = "../android/src/ui.rs"]
 mod ui;
+/// `android/src/lib.rs`'s question to the APK: the host plays the APK that carries armGBA (android/cores.lock.json).
+fn armgba_here() -> bool {
+    true
+}
 use pocket_ui::{controls::Target, gfx::Canvas, text::Text, text_size::TextSize, type_scale};
 fn bundled_core(system: &str) -> Option<&'static str> {
     static CORES: std::sync::OnceLock<serde_json::Value> = std::sync::OnceLock::new();
@@ -179,7 +183,7 @@ fn accessibility_preferences_survive_reload_and_back() {
     paint(&mut reloaded, 960, 1600);
     assert!(reloaded.prefs.haptics);
     assert_eq!(reloaded.prefs.remind_where, Some(true), "Off by default (0.5): the one tap switched it On");
-    assert_eq!(reloaded.prefs.text_size, TextSize::Medium);
+    assert_eq!(reloaded.prefs.text_size, TextSize::Large, "one tap: Normal to Large (two sizes)");
     assert!(!page().prefs.haptics, "a fresh install never vibrates by surprise");
 }
 #[test]
@@ -1954,7 +1958,7 @@ fn licence_list() -> &'static str {
      ppsspp\tpsp\tGPL-2.0-or-later\tgithub.com/hrydgard/ppsspp\tfa50bb1976065c4f8b1b47af227d367fe9771555\tdownload\tppsspp-no-xbrz.patch,ppsspp-pause-drain.patch\n"
 }
 
-/// The handheld view and the Mobile view call a game by the same key (review of 12.11.2026, #4: Gambatte and the folders'
+/// The handheld view and the Mobile view call a game by the same key (Gambatte and the folders'
 /// real names gave the handheld view keys of its own, and so saves of its own): for a card's game and internal storage's,
 /// with Gambatte on and off.
 #[test]
@@ -2197,8 +2201,12 @@ fn plays_with_offers_ds_cores_and_installed_apps_and_is_reached_with_the_d_pad()
     assert_eq!(sheet_rows(&mut u), ["Game Boy Advance · pocket-ui", "Nintendo DS · DSperate", "Back"]);
     assert!(matches!(u.press(Button::East), ui::Command::Persist));
     assert!(!u.prefs.plays_with.contains_key("nds"));
-    // Game Boy Advance: our player with its usual core, then armGBA, then the usual one again.
+    // Game Boy Advance: our player with its default (armGBA since 05.12.2026, mGBA kept for games it made a moment for),
+    // then mGBA by name, then armGBA by name (for every game, also those), then the default again.
     dpad_to(&mut u, "Game Boy Advance");
+    assert!(matches!(u.press(Button::East), ui::Command::Persist));
+    assert_eq!(u.prefs.plays_with.get("gba").map(String::as_str), Some("own:mgba"));
+    assert_eq!(sheet_rows(&mut u), ["Game Boy Advance · mGBA", "Nintendo DS · melonDS", "Back"]);
     assert!(matches!(u.press(Button::East), ui::Command::Persist));
     assert_eq!(u.prefs.plays_with.get("gba").map(String::as_str), Some("own:armgba"));
     assert_eq!(sheet_rows(&mut u), ["Game Boy Advance · armGBA", "Nintendo DS · melonDS", "Back"]);
@@ -2592,6 +2600,7 @@ fn retroid_found(can_read: bool) -> (pocket_ui::android_first_start::Facts, pock
         ]),
         can_read,
         bios: vec![],
+        cards: 0,
     };
     let phone = pocket_ui::play_route::Phone::from_json(r#"{"apps": {"dolphin": [{"p": "org.dolphinemu.dolphinemu", "l": "Dolphin"}]}}"#);
     (facts, phone)
@@ -2747,13 +2756,13 @@ fn the_games_step_says_what_is_there_with_no_games_no_apps_and_no_permission() {
     let (said, rows) = step2(None, None);
     assert!(said.contains("No folder chosen yet. You can add games later."), "{said}");
     assert_eq!(rows[0], "Choose your ROM folder");
-    let empty = pocket_ui::android_first_start::Facts { folders: Some(vec![]), can_read: true, bios: vec![] };
+    let empty = pocket_ui::android_first_start::Facts { folders: Some(vec![]), can_read: true, bios: vec![], cards: 0 };
     let (said, rows) = step2(Some(empty), Some(Default::default()));
     assert!(said.contains("No games found yet."), "{said}");
     assert_eq!(rows[0], "Choose your ROM folder");
     assert!(!rows.iter().any(|r| r.contains("Emulator apps") || r.starts_with("Get ")), "{rows:?}");
     // Nothing seen without the right to read: no claim that there are no games.
-    let unseen = pocket_ui::android_first_start::Facts { folders: Some(vec![]), can_read: false, bios: vec![] };
+    let unseen = pocket_ui::android_first_start::Facts { folders: Some(vec![]), can_read: false, bios: vec![], cards: 0 };
     let (said, _) = step2(Some(unseen), Some(Default::default()));
     assert!(said.contains("No folder chosen yet.") && !said.contains("No games found"), "{said}");
     let (facts, _) = retroid_found(false);

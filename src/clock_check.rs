@@ -76,12 +76,13 @@ pub fn page_line_in(clock: Clock, wifi: Option<bool>, no_chip: bool) -> Option<&
 }
 
 /// The notice on the shelf, once, when the clock is wrong.
-pub const SHELF_NOTICE: &str = "The clock looks wrong. Play history and the dates on saves will be off until it is set. Set it in Settings › System › Time, or turn Wi-Fi on.";
+/// A goes to the Time page (`notice::Go::Time`), so the line names no menu.
+pub const SHELF_NOTICE: &str = "The clock looks wrong, so play history and save dates will be off. Connect to Wi-Fi or set it now.";
 /// [`SHELF_NOTICE`] on a handheld without Wi-Fi (`device::no_wifi_chip`).
-pub const SHELF_NOTICE_NO_WIFI: &str = "The clock looks wrong. Play history and the dates on saves will be off until it is set. Set it in Settings › System › Time.";
+pub const SHELF_NOTICE_NO_WIFI: &str = "The clock looks wrong, so play history and save dates will be off. Set it now.";
 
 /// [`SHELF_NOTICE`] in the dArkOS port: the clock is dArkOS's (no Time row there, `darkos::LEAVES_OUT`).
-pub const SHELF_NOTICE_DARKOS: &str = "The clock looks wrong. Play history and the dates on saves will be off until it is set. Set it in dArkOS.";
+pub const SHELF_NOTICE_DARKOS: &str = "The clock looks wrong, so play history and save dates will be off. Set it in dArkOS.";
 
 /// The shelf's notice on this handheld.
 pub fn shelf_notice() -> Option<&'static str> {
@@ -91,8 +92,9 @@ pub fn shelf_notice() -> Option<&'static str> {
 }
 
 fn persistent_clock(model: Option<crate::device::Model>, rtc: bool) -> bool {
-    // The R36S can expose the RK817's RTC for wake alarms without a separate battery to keep time.
-    rtc && !matches!(model, Some(crate::device::Model::Rk3326(board)) if board.key == "r36s")
+    // The R36S can expose the RK817's RTC for wake alarms without a separate battery to keep time. Every RK3326 row has the same
+    // RK817 PMIC in its ROCKNIX tree (G350, EE clone, RGB20S, RGB10X); none is known to have a cell for it, so they count the same.
+    rtc && !model.is_some_and(crate::device::Model::is_rk3326)
 }
 
 fn shelf_notice_in(darkos: bool, no_wifi: bool, keeps_time: bool) -> Option<&'static str> {
@@ -102,14 +104,68 @@ fn shelf_notice_in(darkos: bool, no_wifi: bool, keeps_time: bool) -> Option<&'st
     Some(if darkos { SHELF_NOTICE_DARKOS } else if no_wifi { SHELF_NOTICE_NO_WIFI } else { SHELF_NOTICE })
 }
 
+/// Whether a game goes by the clock for its day and night (berries that grow, shops that open, a town that sleeps): the
+/// Pokémon games with a clock on the Game Boy Color, Game Boy Advance, DS and 3DS, Animal Crossing and Boktai. By its
+/// name (`search::fold`, tags in brackets left out), on the systems these games are for.
+pub fn keeps_time(system: &str, name: &str) -> bool {
+    const POKEMON: &[&str] = &[
+        "gold", "silver", "crystal", "ruby", "sapphire", "emerald", "diamond", "pearl", "platinum", "heartgold", "soulsilver",
+        "black", "white", "x", "y", "sun", "moon", "ultra", "omega", "alpha",
+    ];
+    if !matches!(system, "gb" | "gbc" | "gba" | "nds" | "3ds" | "gamecube" | "gc" | "n64") {
+        return false;
+    }
+    let title = crate::search::fold(&crate::search::clean_title(name).0);
+    let words: Vec<&str> = title.split(' ').collect();
+    // Pinball Ruby & Sapphire has no clock.
+    let pokemon = words.first() == Some(&"pokemon") && !words.contains(&"pinball") && words.iter().skip(1).any(|w| POKEMON.contains(w));
+    pokemon || title.contains("animal crossing") || title.contains("doubutsu no mori") || title.starts_with("boktai")
+}
+
+/// The question before such a game when the clock looks wrong (`App::clock_first`): A sets the clock, B plays anyway.
+pub fn before_game(name: &str) -> String {
+    format!("The clock isn't set yet. {name} uses it for day and night. Set it first?")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// 0.9 (#7): the games that go by the clock, by the names players' files have.
+    #[test]
+    fn games_that_go_by_the_clock_are_known_by_their_names() {
+        for (system, name) in [
+            ("gbc", "Pokemon - Crystal Version (USA, Europe) (Rev 1)"),
+            ("gbc", "Pokémon Gold"),
+            ("gb", "Pokemon - Silver Version (USA, Europe) (SGB Enhanced) (GB Compatible)"),
+            ("gba", "Pokemon - Emerald Version (USA, Europe)"),
+            ("gba", "0902 - Pokemon Ruby (USA)"),
+            ("gba", "Boktai - The Sun Is in Your Hand (USA)"),
+            ("nds", "Pokemon - HeartGold Version (USA)"),
+            ("nds", "Animal Crossing - Wild World (USA, Australia)"),
+            ("3ds", "Pokemon X"),
+            ("gamecube", "Animal Crossing (USA)"),
+        ] {
+            assert!(keeps_time(system, name), "{system}: {name}");
+        }
+        for (system, name) in [
+            ("gba", "Pokemon - FireRed Version (USA, Europe)"),
+            ("gb", "Pokemon - Red Version (USA, Europe)"),
+            ("gbc", "Pokemon Pinball (USA)"),
+            ("nds", "Pokemon Mystery Dungeon - Explorers of Sky (USA)"),
+            ("snes", "Pokemon Gold"),
+            ("gba", "Golden Sun (USA)"),
+            ("gba", "Pokemon Pinball - Ruby & Sapphire (USA)"),
+        ] {
+            assert!(!keeps_time(system, name), "{system}: {name}");
+        }
+    }
+
     #[test]
     fn r36s_test7_a_clock_that_cannot_stay_set_does_not_interrupt_the_shelf() {
-        let r36s = crate::device::RK3326_BOARDS.iter().find(|board| board.key == "r36s").unwrap();
-        assert!(!persistent_clock(Some(crate::device::Model::Rk3326(r36s)), true));
+        for board in crate::device::RK3326_BOARDS {
+            assert!(!persistent_clock(Some(crate::device::Model::Rk3326(board)), true), "{}", board.key);
+        }
         assert!(persistent_clock(None, true));
         assert!(!persistent_clock(None, false));
         assert_eq!(shelf_notice_in(false, true, false), None);
@@ -170,6 +226,7 @@ mod tests {
         assert!(!page_line(Clock::Wrong, Some(true)).unwrap().contains("turn Wi-Fi on"), "it is on already");
         let unsynced = page_line(Clock::Unsynced, Some(false)).unwrap();
         assert!(unsynced.contains("Wi-Fi is off") && unsynced.contains("Date and time"));
-        assert!(SHELF_NOTICE.contains("Settings › System › Time") && SHELF_NOTICE.contains("Wi-Fi"));
+        // A on the card goes to the Time page: the line names Wi-Fi and setting it, no menu path.
+        assert!(SHELF_NOTICE.contains("Wi-Fi") && SHELF_NOTICE.contains("set it now") && !SHELF_NOTICE.contains("Settings ›"));
     }
 }

@@ -31,7 +31,7 @@ pub fn start() {
             let mut guard = Guard::new(low_battery::ANDROID_PLAYER);
             loop {
                 let now = GAME.load(Ordering::SeqCst);
-                // Taken first, so a re-arm never waits to reset the next game's fresh guard (review 03.12.).
+                // Taken first, so a re-arm never waits to reset the next game's fresh guard.
                 let rearm = REARM.swap(false, Ordering::SeqCst);
                 if now != game || rearm {
                     game = now;
@@ -40,7 +40,7 @@ pub fn start() {
                 let level = low_battery::parse_android(&pocket_ui::platform::android::string("batteryLevel"));
                 let reading = level.map_or(NO_READING, |l| l.percent as u32 | if l.external_power { 0x100 } else { 0 });
                 if LAST.swap(reading, Ordering::Relaxed) != reading {
-                    // A paused page draws only when asked: its corner shows the new figure now (review 03.12.2026).
+                    // A paused page draws only when asked: its corner shows the new figure now.
                     let _ = pocket_ui::platform::android::strings("wakeFrame", &[]);
                 }
                 // On the charger: whatever was said and not yet taken no longer holds.

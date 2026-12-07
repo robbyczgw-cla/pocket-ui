@@ -11,6 +11,10 @@ fn data_dir() -> std::path::PathBuf {
 mod play_cards;
 #[path = "../android/src/ui.rs"]
 mod ui;
+/// `android/src/lib.rs`'s question to the APK: the host plays the APK that carries armGBA (android/cores.lock.json).
+fn armgba_here() -> bool {
+    true
+}
 #[path = "../android/src/insert.rs"]
 mod insert;
 #[path = "../android/src/eject.rs"]
@@ -437,7 +441,7 @@ fn the_medium_comes_down_into_a_console_standing_whole_on_the_screen() {
     }
 }
 
-/// 12.11. (Alex, on the Odin 2 Mini): with the console at Linux's size the way back showed, where the case stood on the
+/// 12.11. (on the Odin 2 Mini): with the console at Linux's size the way back showed, where the case stood on the
 /// shelf, a black field with the selection's frame (600-900 ms), until the case came into it. On the handhelds that place is
 /// a plain gap and the case comes home into it. The page under the way back keeps nothing of the case's in its place now,
 /// no frame and no shadow on the board; they belong to the case and come with it (`pocket_ui::insert_scene::Mark`), so the place is empty
@@ -524,7 +528,7 @@ fn the_case_s_place_stays_an_empty_gap_until_the_case_comes_home() {
     assert!(failures.is_empty(), "the case's place is not a clean gap:\n{}", failures.join("\n"));
 }
 
-/// 12.11. (Alex, on the Odin 2 Mini): the first start of a big disc copies it first, and the copy's window (the app's own
+/// 12.11. (on the Odin 2 Mini): the first start of a big disc copies it first, and the copy's window (the app's own
 /// dialog, made at the copy's first report) came up over the start's scene, hiding the console and the case going into it.
 /// It comes once the scene is over now: no start's picture has a window over it. The window is Java and has no host to run
 /// on, so this holds the Java side to the scene's own length: its delay is at least the Cozy start's (the fade's end), and
@@ -544,7 +548,7 @@ fn the_first_start_s_copy_window_waits_for_the_start_s_picture_to_end() {
     assert!(at.contains("first&&now-began<COPY_BAR_AFTER_MS"), "the first report doesn't wait for the picture's end:\n{at}");
 }
 
-/// 12.11. (Alex: "slow"): the player was told to come when the start's fade had run, and the Odin 2 Mini then stayed
+/// 12.11. ("slow"): the player was told to come when the start's fade had run, and the Odin 2 Mini then stayed
 /// black for its window, core and first picture (214-580 ms), where Linux shows the game as the fade ends. It is told a
 /// player's start earlier now; never before the medium is in, so even the quickest player's first picture comes after a
 /// lid or tray has shut. The quick way still lets it come at once. Missed before: the hold was only checked against the
@@ -572,7 +576,7 @@ fn the_player_is_told_to_come_a_player_s_start_before_the_fade_ends() {
     assert_eq!(release_at(false), Duration::ZERO, "the quick way: at once");
 }
 
-/// 12.11. (Alex's idea "a handheld switches on like a handheld"): on Android too a handheld's start lights its display
+/// 12.11. ("a handheld switches on like a handheld"): on Android too a handheld's start lights its display
 /// and ends dark (never in a light over the screen), the player is told to come with the light's end (sooner than the fade's), the colour is the
 /// console's own, a console on a TV keeps its black, and any button ends it at once.
 #[test]

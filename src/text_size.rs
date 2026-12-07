@@ -1,47 +1,32 @@
-/// Settings → Look & feel → Text size: the type of every screen as designed, an eighth larger, or a quarter larger
-/// (`crate::type_scale`).
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, serde::Serialize, serde::Deserialize)]
+/// Settings → Look & feel → Text size: the type of every screen as designed, or a quarter larger (`crate::type_scale`).
+/// Normal is the same size in millimetres on every handheld (`type_scale::density_for`), so every device starts with it.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum TextSize {
+    #[default]
     Normal,
-    Medium,
+    /// A settings.json from before 05.12.2026 may say "medium" (the step between, removed): it reads as Large, the
+    /// larger choice, so nobody who asked for larger type gets smaller type.
+    #[serde(alias = "medium")]
     Large,
 }
 
-/// The device's text size when none was chosen (`TextSize::for_device`).
-impl Default for TextSize {
-    fn default() -> Self {
-        // Android has no device table: the design's size, as before.
-        #[cfg(target_os = "android")]
-        return TextSize::Normal;
-        #[cfg(not(target_os = "android"))]
-        TextSize::for_device(crate::device::current().model)
-    }
-}
-
 impl TextSize {
-    /// The size a device starts with: Large on the RG Rotate, whose 720x720 panel is small for the 640x480 design
-    /// scaled up (Alex, 01.12.2026, on his unit: "everything is too small", Large looks right); Normal everywhere else.
-    pub fn for_device(model: Option<crate::device::Model>) -> TextSize {
-        if model == Some(crate::device::Model::RgRotate) { TextSize::Large } else { TextSize::Normal }
-    }
-
-    pub const ALL: [TextSize; 3] = [TextSize::Normal, TextSize::Medium, TextSize::Large];
+    pub const ALL: [TextSize; 2] = [TextSize::Normal, TextSize::Large];
 
     pub fn label(self) -> &'static str {
         match self {
             TextSize::Normal => "Normal",
-            TextSize::Medium => "Medium",
             TextSize::Large => "Large",
         }
     }
 
-    /// The next size, Large going round to Normal (A, right, R1 on the first start).
+    /// The other size (A, right, R1 on the first start; left too: two sizes).
     pub fn next(self) -> TextSize {
         TextSize::ALL[(TextSize::ALL.iter().position(|t| *t == self).unwrap_or(0) + 1) % TextSize::ALL.len()]
     }
 
-    /// The size before, Normal going round to Large (left).
+    /// The size before (left): with two sizes, the other one.
     pub fn previous(self) -> TextSize {
         TextSize::ALL[(TextSize::ALL.iter().position(|t| *t == self).unwrap_or(0) + TextSize::ALL.len() - 1) % TextSize::ALL.len()]
     }
@@ -50,13 +35,16 @@ impl TextSize {
 #[cfg(test)]
 mod tests {
     use super::TextSize;
-    use crate::device::Model;
 
+    /// Two sizes, Normal on every handheld (the RG Rotate started with Large until Normal was the
+    /// Brick's millimetres there too), and a saved "medium" reads as Large.
     #[test]
-    fn the_rg_rotate_starts_with_large_text_and_every_other_device_with_normal() {
-        assert_eq!(TextSize::for_device(Some(Model::RgRotate)), TextSize::Large);
-        for m in [None, Some(Model::Rg556), Some(Model::MiniV2), Some(Model::RgDsPlus), Some(Model::PocketClassic)] {
-            assert_eq!(TextSize::for_device(m), TextSize::Normal, "{m:?}");
-        }
+    fn every_device_starts_with_normal_and_a_saved_medium_reads_as_large() {
+        assert_eq!(TextSize::default(), TextSize::Normal);
+        assert_eq!(serde_json::from_str::<TextSize>("\"medium\"").unwrap(), TextSize::Large);
+        assert_eq!(serde_json::from_str::<TextSize>("\"large\"").unwrap(), TextSize::Large);
+        assert_eq!(serde_json::from_str::<TextSize>("\"normal\"").unwrap(), TextSize::Normal);
+        assert_eq!(serde_json::to_string(&TextSize::Large).unwrap(), "\"large\"", "written back as large");
+        assert_eq!((TextSize::Normal.next(), TextSize::Large.next(), TextSize::Normal.previous()), (TextSize::Large, TextSize::Normal, TextSize::Large));
     }
 }

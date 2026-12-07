@@ -1,0 +1,13 @@
+{
+ "screen": [
+  16,
+  15,
+  132,
+  95
+ ],
+ "size": [
+  164,
+  146
+ ],
+ "notes": "screen = bounding rect of the #FF00FF pixels (a clean rounded rectangle, the curved glass). Early 2000s silver CRT, brushed silver grey frame, dark speaker strip with small buttons under the screen; no logo. Twice the pixel density of the 80 x 70 models: drawn at half their scale."
+}

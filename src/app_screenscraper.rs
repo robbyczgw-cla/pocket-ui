@@ -7,8 +7,7 @@
 //!   an update that looks on the card or installs (the shelf's daily look for a new version only reads the list and
 //!   leaves it running); it goes on from the index after the game or the update (`screenscraper_resume`), and the log
 //!   names what stopped it.
-//! * **Spines first.** Five passes over the library: the spines (`box-2D-side`, what the shelf shows), then the series'
-//!   logos for the shelf by series (`wheel`, one game per series, `series_logo_games`), then the box
+//! * **Spines first.** Four passes over the library: the spines (`box-2D-side`, what the shelf shows), then the box
 //!   backs and the labels (`box-2D-back`, `support-texture`, `support-2D`, for the game box and the cartridge or
 //!   disc), then missing box art, then missing title screens and screenshots
 //!   (`sstitle`, `ss`) for the box's back. The description, genre and dates come with the game's `jeuInfos`
@@ -32,9 +31,7 @@ use crate::{App, UserEvent};
 
 /// The passes of a run, in order: what the shelf shows first. Last the title screen and a screenshot for the box's back
 /// and the card. The libretro run comes first (`auto_covers`).
-/// The series' logos (`wheel`) right after the spines: one game per series of the shelf by series
-/// (`screenscraper::series_logo_games`), only while Home is by series.
-const PASSES: [&[Face]; 5] = [&[Face::BoxSide], &[Face::Wheel], &[Face::BoxBack, Face::SupportTexture, Face::Support], &[Face::Cover], &[Face::Title, Face::Snap]];
+const PASSES: [&[Face]; 4] = [&[Face::BoxSide], &[Face::BoxBack, Face::SupportTexture, Face::Support], &[Face::Cover], &[Face::Title, Face::Snap]];
 
 #[derive(Debug)]
 pub(crate) enum ScreenScraperEvent {
@@ -68,8 +65,6 @@ pub(crate) struct ScreenScraperUi {
     resting: bool,
     /// Counts sign-ins and sign-outs: a run's end from before one is not the account's.
     generation: u64,
-    /// Home became by series while a run went on (its logo pass had no series): another run when it ends.
-    series_logos_due: bool,
     /// The last run was stopped (a game, an update on the card) and goes on from its index when the card is free
     /// again ([`App::screenscraper_resume`]).
     stopped: bool,
@@ -101,7 +96,7 @@ impl ScreenScraperUi {
     }
 
     /// Off (ScreenScraper or Pictures), a sign-in or a sign-out: whatever was under way speaks for nobody now, and a
-    /// refused sign-in is over too. Off and On again is the way back to guest mode (review 0.8.2 #3: after a refusal X
+    /// refused sign-in is over too. Off and On again is the way back to guest mode (after a refusal X
     /// only offers Sign in, and the shelf said "sign-in failed" until a restart). Whether a refusal ended.
     fn stop(&mut self) -> bool {
         self.cancel.store(true, Ordering::Relaxed);
@@ -214,7 +209,7 @@ impl App {
         self.screenscraper.row.show = show;
         self.save_settings();
         // Only Real manuals changed: kept, nothing else to do. The Details row follows when a card opens next; no
-        // picture is made again and no run is started (review 26.11.2026).
+        // picture is made again and no run is started.
         if !pictures_differ(before, show) {
             return;
         }
@@ -235,30 +230,17 @@ impl App {
     /// Off (ScreenScraper or Pictures), a sign-in or a sign-out: the running run gives up the request it is on, and the
     /// shelf goes back to exactly what it shows without ScreenScraper.
     pub(crate) fn screenscraper_stop(&mut self) {
-        // The open page's row loses the refusal at once too (review 02.12.2026: offline, no run's event would refresh it).
+        // The open page's row loses the refusal at once too (offline, no run's event would refresh it).
         if self.screenscraper.stop() {
             self.screenscraper_show();
         }
     }
 
-    /// The small line on the shelf while ScreenScraper works, where the quiet dot is otherwise (Alex 26.11.2026):
+    /// The small line on the shelf while ScreenScraper works, where the quiet dot is otherwise:
     /// the spines' count while they come, "Spines: more tomorrow" when the day's limit paused it. None while it is off or idle:
     /// the shelf is then exactly as without it.
     pub(crate) fn screenscraper_shelf_note(&self) -> Option<String> {
         self.screenscraper.shelf_note(self.art_off)
-    }
-
-    /// Home just became by series: the series' logos are fetched now, or after the running run (whose logo pass knew no
-    /// series).
-    pub(crate) fn screenscraper_series_appeared(&mut self) {
-        if !pocket_ui::series_look::SERIES_LOGOS {
-            return;
-        }
-        if self.screenscraper.running {
-            self.screenscraper.series_logos_due = true;
-        } else {
-            self.auto_screenscraper("series");
-        }
     }
 
     /// A run that a game or an update stopped goes on (`auto_screenscraper` checks the rest: no game, the card free,
@@ -296,8 +278,6 @@ impl App {
         let (proxy, data_dir, cancel, generation, show) = (self.proxy.clone(), self.data_dir.clone(), self.screenscraper.cancel.clone(), self.screenscraper.generation, self.screenscraper.row.show);
         let gamelist = self.gamelist.index.clone();
         let names = self.identify.names.clone();
-        // The shelf by series' logos: each series' games in the order its spine takes them (none while Home is by console).
-        let series = self.series_logo_candidates();
         std::thread::spawn(move || {
             pocket_ui::web::lower_priority();
             screenscraper::prioritize_recognized(&mut games, &names, &pocket_ui::disc_serial::Cache::load(&data_dir));
@@ -332,11 +312,7 @@ impl App {
                 };
                 let mut run = None;
                 let completed = pocket_ui::background_io::job(|| {
-                    let games = if want == [Face::Wheel] {
-                        std::borrow::Cow::Owned(screenscraper::series_logo_games(&data_dir, &series))
-                    } else {
-                        screenscraper::games_for_pass(&games, want, &gamelist)
-                    };
+                    let games = screenscraper::games_for_pass(&games, want, &gamelist);
                     run = Some(screenscraper::run_until(&mut client, &data_dir, &games, want, &progress, &stop));
                 }).is_some();
                 // A game can interrupt the job after it saved pictures. Publish those at the end too.
@@ -377,7 +353,7 @@ impl App {
         self.screenscraper.row.line = Some("Signing in…".to_string());
         // A new try: the last refusal is no longer the news.
         self.screenscraper.sign_in_refused = false;
-        // The open page says so too (the stop above may have shown it the row without the refusal; review 02.12.2026).
+        // The open page says so too (the stop above may have shown it the row without the refusal).
         self.screenscraper_show();
         std::thread::spawn(move || {
             let login = screenscraper::Login { user, password };
@@ -430,10 +406,6 @@ impl App {
                 if pass == 0 && self.screenscraper.spine_refresh_due(pictures, done == total, Instant::now()) {
                     self.cabinet.spines_changed();
                 }
-                // The series' logos show as soon as their pass is through.
-                if pass == 1 && pictures > 0 && done == total {
-                    self.cabinet.spines_changed();
-                }
             }
             ScreenScraperEvent::Done { pictures, held, ended, today, user, generation, why } => {
                 match why {
@@ -455,10 +427,6 @@ impl App {
                     if !user.is_empty() {
                         self.screenscraper.row.user = Some(user);
                     }
-                }
-                // Home became by series during the run: its logos now.
-                if std::mem::take(&mut self.screenscraper.series_logos_due) && current && ended == Ended::Done {
-                    self.auto_screenscraper("series");
                 }
                 // Stopped for a game or an update: on again from its index once the card is free. When this end comes
                 // after the update already let go (`resume_shelf_after_update` found the run still going), now.
@@ -548,7 +516,7 @@ mod tests {
         assert_eq!(ended_line(3, Ended::Stopped), None, "a game stopped it: it goes on later, nothing to say");
     }
 
-    /// review 27.11.2026: a run stopped by an update look came back only once the library was read again. A run that a
+    /// A run stopped by an update look came back only once the library was read again. A run that a
     /// game or an update stopped goes on; one ended by Off or a sign-in (no longer `current`), done or refused does not.
     #[test]
     fn a_run_stopped_for_a_game_or_an_update_goes_on_later() {
@@ -558,8 +526,8 @@ mod tests {
         assert!(!goes_on_later(Ended::Refused(Refusal::QuotaToday), true));
     }
 
-    /// Alex 26.11.2026: off or offline the shelf is today's, no line; a line only once spines really come, and
-    /// "Spines: more tomorrow" after the day's share. Android's Wi-Fi check says online even offline (review 26.11.): a run there
+    /// Off or offline the shelf is today's, no line; a line only once spines really come, and
+    /// "Spines: more tomorrow" after the day's share. Android's Wi-Fi check says online even offline: a run there
     /// that gets nothing never shows the count (`Progress` keeps it back until a picture is saved).
     #[test]
     fn the_shelf_line_shows_only_while_spines_come_or_the_day_is_over() {
@@ -588,7 +556,7 @@ mod tests {
         assert_eq!(shelf_line(true, true, Some((3, 102)), false, true).as_deref(), Some("Getting spines 3 of 102"), "the guest's spines still show while they come");
     }
 
-    /// review 0.8.2 #3: after a refused sign-in the shelf said "ScreenScraper: sign-in failed" and the row kept the refusal
+    /// After a refused sign-in the shelf said "ScreenScraper: sign-in failed" and the row kept the refusal
     /// until a restart. X on the row only offers Sign in then (no account kept), and Off and On again kept it too. Missed
     /// before: the refusal test checked the lines, never a way out. Off now ends it: On again is guest mode, nothing said.
     #[test]
@@ -626,9 +594,8 @@ mod tests {
     #[test]
     fn the_spines_come_first() {
         assert_eq!(PASSES[0], &[Face::BoxSide], "the shelf shows the spines: they are fetched before anything else");
-        assert_eq!(PASSES[1], &[Face::Wheel], "the series' logos right after the spines: they are spines too");
-        assert!(PASSES.iter().flat_map(|p| p.iter()).filter(|f| **f == Face::Cover).count() == 1 && PASSES[3] == [Face::Cover], "box art after the box's faces: libretro's comes first");
-        assert_eq!(PASSES[4], &[Face::Title, Face::Snap], "the back's pictures last, after everything the shelf and the box show");
+        assert!(PASSES.iter().flat_map(|p| p.iter()).filter(|f| **f == Face::Cover).count() == 1 && PASSES[2] == [Face::Cover], "box art after the box's faces: libretro's comes first");
+        assert_eq!(PASSES[3], &[Face::Title, Face::Snap], "the back's pictures last, after everything the shelf and the box show");
     }
 }
 
@@ -641,7 +608,7 @@ fn pictures_differ(a: screenscraper::Show, b: screenscraper::Show) -> bool {
 mod manuals_switch_tests {
     use super::*;
 
-    /// review 26.11.2026 (P2): switching Real manuals ran the pictures' handler: covers and previews thrown away, a run
+    /// Switching Real manuals ran the pictures' handler: covers and previews thrown away, a run
     /// with requests started. Only the three picture rows change pictures.
     #[test]
     fn real_manuals_alone_changes_no_picture() {

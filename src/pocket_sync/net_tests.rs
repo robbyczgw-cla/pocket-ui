@@ -227,6 +227,46 @@ fn only_home_networks_may_connect() {
 }
 
 #[test]
+fn a_game_whose_saves_romm_owns_is_left_out_both_ways() {
+    // RomM save sync owns Golden Sun on A (`romm_saves`): Pocket Sync neither gives A's save away nor writes B's on A.
+    let (a, b) = (Pocket::new("A"), Pocket::new("B"));
+    paired(&a, &b);
+    for p in [&a, &b] {
+        p.write("gba/Golden Sun.gba", b"gs rom");
+        p.write("gb/Tetris.gb", b"tetris rom");
+    }
+    a.write("gba/Golden Sun.srm", b"A's run");
+    a.write("gba/Golden Sun.rtc", b"A's clock");
+    b.write("gba/Golden Sun.srm", b"B's run");
+    a.write("gb/Tetris.srm", b"tetris");
+    a.store.set_owned_elsewhere(["gba/golden sun".to_string()].into_iter().collect());
+    assert_eq!(owned_key("GBA/Golden Sun.SRM"), "gba/golden sun");
+    let r = a.sync(&b).unwrap();
+    assert_eq!(r.sent, ["gb/Tetris.srm"], "only the game Pocket Sync owns: {r:?}");
+    assert!(r.asked.is_empty() && r.fetched.is_empty(), "{r:?}");
+    assert_eq!(a.read("gba/Golden Sun.srm").as_deref(), Some(&b"A's run"[..]), "B's save never lands on A");
+    assert_eq!(b.read("gba/Golden Sun.srm").as_deref(), Some(&b"B's run"[..]), "A's never lands on B");
+    assert!(b.read("gba/Golden Sun.rtc").is_none());
+    // RomM save sync off again: the game is Pocket Sync's like every other.
+    a.store.set_owned_elsewhere(Default::default());
+    let r = a.sync(&b).unwrap();
+    assert_eq!(r.asked.len(), 1, "both played: one question, as for any game: {r:?}");
+}
+
+#[test]
+fn a_local_restore_of_a_game_romm_owns_books_nothing_and_never_fails() {
+    // Older saves restores a RomM game's save while Pocket Sync is on: Pocket Sync keeps no record of that game, and
+    // its bookkeeping must not fail the restore (a failed hook leaves the journal, which would stop every start).
+    let a = Pocket::new("A");
+    a.write("gba/Golden Sun.gba", b"gs rom");
+    a.write("gba/Golden Sun.srm", b"restored");
+    a.store.set_owned_elsewhere(["gba/golden sun".to_string()].into_iter().collect());
+    let file = a.roms.join("gba/Golden Sun.srm");
+    let r: Result<(), String> = a.store.run_local_restore(&[file.as_path()], || "conflict".to_string(), |e| e, || false, |commit| commit());
+    assert_eq!(r, Ok(()));
+}
+
+#[test]
 fn two_pockets_saves_go_both_ways_matched_by_the_game() {
     let (a, b) = (Pocket::new("A"), Pocket::new("B"));
     paired(&a, &b);
@@ -506,7 +546,7 @@ fn file_source_rule_sync_peers_device_copies_and_saves() {
     }
 }
 
-// review 19.11.2026 #2 over real connections: two games with one file name in two folders keep their own saves,
+// Over real connections: two games with one file name in two folders keep their own saves,
 // and a save never lands on a file the card has in other letters.
 #[test]
 fn saves_in_two_folders_with_one_name_stay_apart_and_letters_never_collide() {

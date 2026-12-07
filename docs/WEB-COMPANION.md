@@ -129,12 +129,12 @@ owner's device; every `POST` also needs the CSRF token and passes the origin che
 | `GET /api/library` | yes | no | Systems with counts and colours, favourites count, stickers (with counts), smart shelves, limits |
 | `GET /api/games?system=` \| `favorites=1` \| `sticker=<id>` \| `shelf=<index>` \| `q=<text>` [`&offset=`] | yes | no | A list (600 per answer; search: 80 characters, 200 hits) |
 | `GET /api/game?id=` | yes | no | One game: the list row, note, file name, gamedb facts, `shots` (the times of its screenshots), Curator's versions |
-| `GET /api/shot?id=&at=[&download=1]` | yes | no | One of the game's screenshots (HOME + A in a game, `src/screenshot.rs`) as PNG, or `&shelf=1` for a shelf picture: `at` is the time part of the file name (`YYYY-MM-DD HH-MM-SS`, optional ` (n)`); anything else is `404`. `download=1` adds `Content-Disposition: attachment`. 16 MB at most, PNG only |
-| `GET /api/album` | yes | no | All album photos (`<data>/album/…`, JPEG + `album.tsv`), game screenshots and shelf pictures across the library, newest first, with `albumOn` and translated moment notes; no paths |
+| `GET /api/shot?id=&at=[&download=1]` | yes | no | One of the game's screenshots (HOME + A in a game, `src/screenshot.rs`) as PNG, or `&shelf=1` for a shelf picture, or `&poster=story|square` for a poster of the year (`year_shelf`): `at` is the time part of the file name (`YYYY-MM-DD HH-MM-SS`, optional ` (n)`); anything else is `404`. `download=1` adds `Content-Disposition: attachment`. 16 MB at most, PNG only |
+| `GET /api/album` | yes | no | All album photos (`<data>/album/…`, JPEG + `album.tsv`), game screenshots, shelf pictures and the year's posters (`posters`, `postersTotal`) across the library, newest first, with `albumOn` and translated moment notes; no paths |
 | `GET /api/album/photo?id=&file=[&download=1]` | yes | no | One verified album photo JPEG for the library game `id` (`file` must match an entry of `album.tsv`, plain file, JPEG magic, 4 MB max); `download=1` adds `Content-Disposition: attachment` |
-| `GET /api/media/zip[?id=&scope=all\|album\|shots]` | yes | no | Streams an uncompressed (stored) ZIP (`Transfer-Encoding: chunked`) of all (or one game's) album photos, `album.tsv` and screenshots/shelf pictures; stops if a game starts or the companion turns off; no secrets |
+| `GET /api/media/zip[?id=&scope=all\|album\|shots]` | yes | no | Streams an uncompressed (stored) ZIP (`Transfer-Encoding: chunked`) of all (or one game's) album photos, `album.tsv` and screenshots/shelf pictures/the year's posters (`year/`); stops if a game starts or the companion turns off; no secrets |
 | `POST /api/album/delete` `{id,file}` | yes | no | Deletes one verified album photo on the App thread (`Edit::DeleteAlbumPhoto`) |
-| `POST /api/shot/delete` `{id,at}` \| `{shelf:true,at}` | yes | no | Deletes one verified game or shelf screenshot on the App thread (`Edit::DeleteScreenshot`) |
+| `POST /api/shot/delete` `{id,at}` \| `{shelf:true,at}` \| `{poster:"story"\|"square",at}` | yes | no | Deletes one verified game screenshot, shelf picture or poster on the App thread (`Edit::DeleteScreenshot`) |
 | `GET /api/update` | yes | no | Current version, available signed release (`current`, `available`, `summary`, `notes`, `size`), install step/progress, low-battery warning and last message |
 | `POST /api/update/check` `{}` | yes | no | Starts a signed-channel update check on the App thread (`Edit::CheckUpdate`), never while a game runs |
 | `POST /api/update/install` `{version}` | yes | no | Starts installing the offered signed release on the App thread (`Edit::InstallUpdate`) through the existing signed channel, never while a game runs |
@@ -302,8 +302,8 @@ copied over SSH.
 
 ### Independent review (2026-10-24) and what was done
 
-An adversarial review (`REVIEW-MUSE-2026-10-24.md`, outside the repository) found one crash and eighteen smaller
-points. Each fix has a regression test (`src/web/tests.rs`, section "review 2026-10-24", and `app_web.rs`'s tests).
+An independent review found one crash and eighteen smaller
+points. Each fix has a regression test (`src/web/tests.rs`, section "security fixes of 2026-10-24", and `app_web.rs`'s tests).
 
 | | Finding | Done |
 |---|---|---|
@@ -350,7 +350,7 @@ paths; with Settings open the screenshot is a placeholder (check 5, first half).
 (3), uploads (4), a running game and the latency comparison (6).
 
 1. Off (default): `ss -ltnp` shows nothing on port 80, `ps -T` no `web` threads. Then switch it on in Settings
-   (more than 3 s after pocket-ui started: the path review F1 found crashing), off, on again; restart pocket-ui with
+   (more than 3 s after pocket-ui started: the path that once crashed), off, on again; restart pocket-ui with
    it on: it starts listening about 3 s after the start, and pocket-ui keeps running.
 2. On with Tailscale connected: port 80 on the `100.x` and `fd7a:…` addresses with `%tailscale0` and on the wlan0
    IPv4 address with `%wlan0`; from another device on the same Wi-Fi, `curl http://<wlan ip>/` gives the page and

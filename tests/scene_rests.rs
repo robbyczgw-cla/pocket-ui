@@ -22,8 +22,10 @@ include!("common/shelf_library.rs");
 fn rests(tmp: &Path, stub: &Option<Stub>, lived: bool, theme: &str, size: &str, row: &str) -> (u64, Vec<String>) {
     // Its recent games stand open, their games a little out of the case (`frozen_snapshot`): open cases on every shelf.
     std::env::set_var("POCKETUI_SNAPSHOT_FROZEN", "all");
-    let how = row.split_once('+').map(|(_, h)| if theme == "cabinet" { format!("{h}-cabinet") } else { h.to_string() });
-    let what = match (theme, how.as_deref()) {
+    let seasons = theme.ends_with("-seasons");
+    let look = theme.trim_end_matches("-seasons");
+    let how = row.split_once('+').map(|(_, h)| if look == "cabinet" { format!("{h}-cabinet") } else { h.to_string() });
+    let what = match (look, how.as_deref()) {
         (_, Some(how)) => how,
         ("cabinet", _) => "rests-cabinet",
         _ => "rests",
@@ -34,7 +36,9 @@ fn rests(tmp: &Path, stub: &Option<Stub>, lived: bool, theme: &str, size: &str, 
     println!("{theme} {row} at {size}, lived_in {lived}: {seen}");
     let need: &[&str] = if what.starts_with("rests-launch") || what.starts_with("rests-eject") {
         &[]
-    } else if theme == "cabinet" {
+    } else if look == "cabinet" && seasons {
+        &["shelf # case #", "shelf # case #, out", "the TV", "surface: the cabinet's top board", "the season's wreath", "the season's Advent"]
+    } else if look == "cabinet" {
         &["shelf # case #", "shelf # case #, out", "the TV", "surface: a shelf of the cabinet", "surface: the cabinet's top board"]
     } else {
         &["case #", "surface: the shelf's board"]
@@ -102,6 +106,24 @@ fn nothing_in_the_cabinet_floats_or_stands_inside_another() {
     for size in ["640x480", "1024x768", "1280x720"] {
         let (frames, faults) = rests(&tmp, &stub, false, "cabinet", size, "snes");
         assert!(frames > 0, "cabinet at {size}: no frame checked");
+        wrong.extend(faults);
+    }
+    drop(stub);
+    assert!(wrong.is_empty(), "{} faults:\n{}", wrong.len(), wrong.iter().take(60).cloned().collect::<Vec<_>>().join("\n"));
+}
+
+/// Settings › Look › Seasons on, in December (0.9): the wreath hangs on the wall and the advent wreath stands on the
+/// top board through every selection and every case's way out into the showcase: never inside a case, the TV or the
+/// console (the case out passes in front of them, as the window's sill did).
+#[test]
+fn the_seasons_pieces_hang_and_stand_clear_in_the_cabinet() {
+    let _guard = tempfile::tempdir().unwrap();
+    let tmp = _guard.path().to_path_buf();
+    let stub = wayland(&tmp);
+    let mut wrong = Vec::new();
+    for size in ["640x480", "1024x768", "1240x1080"] {
+        let (frames, faults) = rests(&tmp, &stub, false, "cabinet-seasons", size, "snes");
+        assert!(frames > 0, "cabinet with seasons at {size}: no frame checked");
         wrong.extend(faults);
     }
     drop(stub);

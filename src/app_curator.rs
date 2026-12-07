@@ -209,7 +209,7 @@ pub(crate) const SETTINGS_ROWS: [(&str, &str); 7] = [
     ("Merge versions in mixed lists", "A game you own on several systems shows once in Favourites, smart shelves and Echoes, and starts the version you prefer."),
     ("Games not on this device in Echoes", "Echoes also names a few games you don't have, from the offline game list. Names only."),
     // Its line over the game is Settings > Playing > Over the game since 2026-10-25 (`over_game`).
-    ("Pixel Path in the pause menu", "How a game's picture and sound reach you, stage by stage, graded in colour, in the pause menu of every game. The line beside the picture is under Settings › Playing › Over the game."),
+    ("Pixel Path in the pause menu", "How a game's picture and sound reach you, stage by stage, graded in colour, in the pause menu of every game. The line beside the picture is under Settings › System › Advanced › Over the game."),
     ("Play history", "Curator › History: what you played this week, month and year, and a Year in review. Kept on this Pocket only. Off: nothing new is recorded, and what was recorded stays."),
 ];
 
@@ -546,6 +546,10 @@ impl App {
         } else if self.history_on_home() {
             // Without the Lens there is no Curator row: History stands on Home itself, once something was played.
             rows.push(Item::History);
+        }
+        // From 15 December to 15 January the year's cards stand on Home (`app_year`), first among these rows.
+        if self.year_on_home() {
+            rows.insert(0, Item::Review(self.review_year()));
         }
         rows
     }
@@ -1387,9 +1391,11 @@ impl App {
         }
     }
 
-    /// After the card is painted: its Curator rows are what touch can reach on it.
+    /// After the card is painted: its Curator rows are what touch can reach on it. Only while the card is shown as itself:
+    /// under its sheets (status, note, chooser, Delete, More) the rows are covered, a tap there is the sheet's
+    /// (`curator_card_tap` asks the same), and the navigation explorer read them as rows of the sheet (05.12.2026).
     pub(crate) fn curator_card_hits(&mut self, screen_w: i32) {
-        let Some(open) = self.card.as_ref() else { return };
+        let Some(open) = self.card.as_ref().filter(|o| matches!(o.card.mode, game_card::Mode::View)) else { return };
         for (i, area) in open.card.row_areas().into_iter().enumerate() {
             if let Some((y, h)) = area {
                 self.hits.row(Area::new(MARGIN, y, screen_w - 2 * MARGIN, h), i);
@@ -1721,7 +1727,7 @@ impl App {
             }
         }
         if hints {
-            self.paint_hint_row(c, &p.hints());
+            self.paint_hint_row(c, &p.hints_at(&ix));
         }
     }
 
@@ -1729,7 +1735,6 @@ impl App {
         c.clear(pal().void);
         self.page_top(c, "Echoes");
         let title = self.text.fit(Face::Title, 67, &format!("More like {}", p.seed_name), c.w - 2 * MARGIN);
-        self.text.draw(c, Face::Title, 67, MARGIN, 160, pal().chalk, &title);
         let sub = match (p.echoes.len(), &p.why) {
             (0, _) => "Nothing in your library is alike enough yet.".to_string(),
             (_, Some(why)) => format!("Why these? {why}"),
@@ -1737,6 +1742,10 @@ impl App {
             (n, None) => format!("{n} games you own, the closest first"),
         };
         let sub = self.text.fit(Face::Body, 28, &sub, c.w - 2 * MARGIN);
+        // The title stands higher by as much as its letters would meet the line's (Large on the 720x720 square, hanzi and
+        // kana); the list under them keeps its place.
+        let lift = self.text.lower_under((Face::Title, 67, &title), (Face::Body, 28, &sub), 48);
+        self.text.draw(c, Face::Title, 67, MARGIN, 160 - lift, pal().chalk, &title);
         self.text.draw(c, Face::Body, 28, MARGIN, 208, pal().dust, &sub);
         // A name and a line under it: taller by both lines' growth with Settings → Text size.
         let (g1, g2) = (pocket_ui::type_scale::grow(37), pocket_ui::type_scale::grow(28));
@@ -1802,13 +1811,16 @@ impl App {
         c.clear(pal().void);
         self.page_top(c, "Versions");
         let title = self.text.fit(Face::Title, 67, &p.title, c.w - 2 * MARGIN);
-        self.text.draw(c, Face::Title, 67, MARGIN, 160, pal().chalk, &title);
         let versions = p.rows.iter().filter(|r| !r.related).count();
         let sub = match versions {
             1 => "One version on this Pocket, and a remake.".to_string(),
             n => format!("{n} versions on this Pocket. The preferred one starts from mixed lists."),
         };
         let sub = self.text.fit(Face::Body, 28, &sub, c.w - 2 * MARGIN);
+        // The title stands higher by as much as its letters would meet the line's (Large on the 720x720 square, hanzi and
+        // kana); the list under them keeps its place.
+        let lift = self.text.lower_under((Face::Title, 67, &title), (Face::Body, 28, &sub), 48);
+        self.text.draw(c, Face::Title, 67, MARGIN, 160 - lift, pal().chalk, &title);
         self.text.draw(c, Face::Body, 28, MARGIN, 208, pal().dust, &sub);
         // A heading and three lines under it.
         let (g1, g2) = (pocket_ui::type_scale::grow(37), pocket_ui::type_scale::grow(28));

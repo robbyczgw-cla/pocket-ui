@@ -642,9 +642,8 @@ impl App {
     }
 
     pub(crate) fn kids_animating(&self) -> bool {
-        // Covers still being read: the shelf and the setup's game picker (the grown-up's, `kids.flow`) paint them when they arrive.
+        // Covers still being read wake the event loop via `UserEvent::CabinetArt` (0 fps at idle).
         self.big_animating()
-            || (self.kids.entered || self.kids.flow.is_some()) && self.cabinet.pending > 0
             || self.kids.entered && (self.kids.hold_since.is_some() || self.moved_at.elapsed() < Duration::from_millis(320) || matches!(&self.kids.page, Page::Pin(g) if g.wait_until.is_some()))
     }
 
@@ -822,7 +821,7 @@ impl App {
             let (ow1, oh1) = media::front_size(om, 1.0);
             let ok = (room_w * 0.56 / ow1 as f32).min(room_h * 0.60 / oh1 as f32);
             let (ow, oh) = media::front_size(om, ok);
-            let (_, front) = self.stand_front(other, om, ok, moving);
+            let front = self.stand_front_only(other, om, ok, moving);
             if let Some(front) = front {
                 let cx = if side < 0 { (c.w as f32 * 0.06) as i32 } else { c.w - (c.w as f32 * 0.06) as i32 };
                 let ox = cx - ow / 2;
@@ -833,7 +832,7 @@ impl App {
         }
         let t = pocket_ui::motion::progress(pocket_ui::motion::Kind::Move, self.moved_at, now, Duration::from_millis(220));
         let rise = ((1.0 - t) * c.h as f32 * 0.03) as i32;
-        let (_, front) = self.stand_front(item, m, k, false);
+        let front = self.stand_front_only(item, m, k, false);
         if let Some(front) = front {
             let inserting = self.cabinet.insert.as_ref().is_some_and(|i| i.item == item);
             if !inserting {
@@ -989,7 +988,7 @@ impl App {
         for l in self.text.wrap_prose_at_most(Face::Body, small_px, small, width, 3) {
             let w = self.text.width(Face::Body, small_px, &l);
             self.kids_words(c, Face::Body, small_px, (c.w - w) / 2, y, colours.ink, colours.top, &l);
-            y += (small_px as f32 * 1.3) as i32;
+            y += (pocket_ui::type_scale::px(small_px) as f32 * 1.3) as i32;
         }
     }
 
@@ -1243,7 +1242,7 @@ impl App {
         // Above the hint bar whatever the text's size and language (Spanish, Large text, 1024x768: the second line of
         // "Forgot it?" touched it): the block stands higher where it needs to.
         // Lines of stacked Vietnamese marks stand taller (`Text::tall_extra`, 0 for Latin text).
-        let step = (spx as f32 * 1.3) as i32 + self.text.tall_extra(Face::Body, spx, &wrapped);
+        let step = (pocket_ui::type_scale::px(spx) as f32 * 1.3) as i32 + self.text.tall_extra(Face::Body, spx, &wrapped);
         let mut y = ((810.0 * u) as i32).min(pocket_ui::kit::hint_bar_top(c.h) - 16 - (wrapped.len() as i32 - 1).max(0) * step);
         for l in wrapped {
             let w = self.text.width(Face::Body, spx, &l);
@@ -1267,7 +1266,7 @@ impl App {
         let spx = (34.0 * u).round() as u32;
         for l in self.text.wrap_prose_at_most(Face::Body, spx, line, c.w - 2 * margin, 3) {
             self.text.draw(c, Face::Body, spx, margin, y, ink, &l);
-            y += (spx as f32 * 1.35) as i32;
+            y += (pocket_ui::type_scale::px(spx) as f32 * 1.35) as i32;
         }
         y
     }
@@ -1350,9 +1349,9 @@ impl App {
                     c.disc(margin + (10.0 * u) as i32, y - lpx as i32 / 3, (9.0 * u) as i32, pal().label);
                     for l in self.text.wrap_prose_at_most(Face::Body, lpx, line, c.w - 2 * margin - (40.0 * u) as i32, 2) {
                         self.text.draw(c, Face::Body, lpx, margin + (40.0 * u) as i32, y, pal().chalk, &l);
-                        y += (lpx as f32 * 1.3) as i32;
+                        y += (pocket_ui::type_scale::px(lpx) as f32 * 1.3) as i32;
                     }
-                    y += (72.0 * u) as i32 - (lpx as f32 * 1.3) as i32;
+                    y += (72.0 * u) as i32 - (pocket_ui::type_scale::px(lpx) as f32 * 1.3) as i32;
                 }
                 // Over the first start B goes on to the look, like B on its other stages: "Back" sent a parent forward
                 // (first-start walk 2026-11-06).
@@ -1417,7 +1416,7 @@ impl App {
                 for (line, colour, rows) in [("Hold SELECT and START for 5 seconds, then enter your PIN.", pal().chalk, 3), (forgot.as_str(), pal().dust, 6)] {
                     for l in self.text.wrap_prose_at_most(Face::Body, lpx, line, width, rows) {
                         self.text.draw(c, Face::Body, lpx, margin, y, colour, &l);
-                        y += (lpx as f32 * 1.35) as i32;
+                        y += (pocket_ui::type_scale::px(lpx) as f32 * 1.35) as i32;
                     }
                     y += (40.0 * u) as i32;
                 }
@@ -1502,7 +1501,7 @@ impl App {
             let mut y = c.h - (240.0 * u) as i32;
             for l in self.text.wrap_prose_at_most(Face::Body, spx, "Saves only in the game: Stop doesn't keep the moment.", c.w - x - w - (60.0 * u) as i32, 3) {
                 self.text.draw(c, Face::Body, spx, x + w + (30.0 * u) as i32, y, pal().dust, &l);
-                y += (spx as f32 * 1.3) as i32;
+                y += (pocket_ui::type_scale::px(spx) as f32 * 1.3) as i32;
             }
         }
         if let Some(item) = self.kids_library_item(&library[sel]) {
@@ -1531,7 +1530,7 @@ impl App {
         let (lines, mut y) = self.kids_grey_layout(c, y, line);
         for l in lines {
             self.text.draw(c, Face::Body, spx, x, y, pal().dust, &l);
-            y += (spx as f32 * 1.3) as i32;
+            y += (pocket_ui::type_scale::px(spx) as f32 * 1.3) as i32;
         }
     }
 
@@ -1541,7 +1540,8 @@ impl App {
         let u = c.h as f32 / 1080.0;
         let (x, spx) = ((72.0 * u) as i32, (30.0 * u).round() as u32);
         let lines = self.text.wrap_prose_at_most(Face::Body, spx, line, c.w - 2 * x, 2);
-        let step = (spx as f32 * 1.3) as i32;
+        // 1.3 lines of the size painted (Large at the Brick's millimetres on the 720x720 square ran the two lines together).
+        let step = (pocket_ui::type_scale::px(spx) as f32 * 1.3) as i32;
         let y = y.min(pocket_ui::kit::hint_bar_top(c.h) - 14 - (lines.len() as i32 - 1).max(0) * step);
         (lines, y)
     }
@@ -1559,7 +1559,7 @@ impl App {
         loop {
             self.paint(c);
             frames += 1;
-            if !self.kids_animating() || frames > 300 {
+            if (!self.kids_animating() && self.cabinet.pending == 0) || frames > 300 {
                 break;
             }
             std::thread::sleep(Duration::from_millis(10));

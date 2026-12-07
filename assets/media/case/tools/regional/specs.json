@@ -1,0 +1,174 @@
+{
+ "ps1-pal": {
+  "spine": {
+   "photo": "photos/CD_Jewel_Case__Front_.jpg",
+   "quad": [
+    320,
+    125,
+    660,
+    122,
+    513,
+    3572,
+    139,
+    3572
+   ],
+   "size": [
+    36,
+    158
+   ],
+   "radius": 1,
+   "label": [
+    5,
+    8,
+    26,
+    142
+   ]
+  },
+  "front": {
+   "photo": "photos/CD_Jewel_Case__Front_.jpg",
+   "quad": [
+    320,
+    125,
+    4220,
+    93,
+    4390,
+    3545,
+    139,
+    3572
+   ],
+   "size": [
+    180,
+    158
+   ],
+   "radius": 1,
+   "label": [
+    19,
+    5,
+    156,
+    148
+   ]
+  },
+  "meta": {
+   "source_front": "https://commons.wikimedia.org/wiki/File:CD_Jewel_Case_(Front).jpg",
+   "licence": "CC0",
+   "author": "DiscoA340",
+   "logos_removed": "the Compact Disc logo moulded into the tray and the maker's mark at the top right lie under the insert (painted label grey); no lettering on the hinge",
+   "note": "PAL PlayStation: the thicker European jewel case (room for the many-language manuals); front as the standard case, the spine (hinge) about 1.4x as thick, an estimate from photos (no measured figure found)"
+  }
+ },
+ "dc-pal": {
+  "front": {
+   "photo": "photos/CD_Jewel_Case__Front_.jpg",
+   "quad": [
+    320,
+    125,
+    4220,
+    93,
+    4390,
+    3545,
+    139,
+    3572
+   ],
+   "size": [
+    180,
+    160
+   ],
+   "radius": 1,
+   "label": [
+    19,
+    5,
+    156,
+    150
+   ]
+  },
+  "spine": {
+   "photo": "photos/CD_Jewel_Case__Front_.jpg",
+   "quad": [
+    320,
+    125,
+    660,
+    122,
+    513,
+    3572,
+    139,
+    3572
+   ],
+   "size": [
+    44,
+    160
+   ],
+   "radius": 1,
+   "label": [
+    6,
+    8,
+    32,
+    144
+   ]
+  },
+  "meta": {
+   "source_front": "https://commons.wikimedia.org/wiki/File:CD_Jewel_Case_(Front).jpg",
+   "licence": "CC0",
+   "author": "DiscoA340",
+   "logos_removed": "the Compact Disc logo moulded into the tray and the maker's mark at the top right lie under the insert (painted label grey); no lettering on the hinge",
+   "note": "PAL Dreamcast: the thicker European jewel case in blue plastic; the CC0 jewel case photo with its plastic recoloured blue before the conversion (recolour_blue in regional.py), spine about 1.4x the Dreamcast/Saturn hinge (estimate)"
+  }
+ },
+ "ds-eu": {
+  "front": {
+   "photo": "photos/Wii-optical-case.png",
+   "quad": [
+    24,
+    22,
+    576,
+    22,
+    576,
+    778,
+    24,
+    778
+   ],
+   "flip": true,
+   "size": [
+    158,
+    172
+   ],
+   "radius": 4,
+   "label": [
+    5,
+    6,
+    147,
+    160
+   ]
+  },
+  "spine": {
+   "photo": "photos/Wii-optical-case.png",
+   "quad": [
+    578,
+    22,
+    625,
+    22,
+    625,
+    778,
+    578,
+    778
+   ],
+   "size": [
+    32,
+    172
+   ],
+   "radius": 3,
+   "label": [
+    5,
+    8,
+    22,
+    156
+   ]
+  },
+  "meta": {
+   "source_front": "https://commons.wikimedia.org/wiki/File:Wii-optical-case.png",
+   "licence": "Public domain",
+   "author": "Evan Amos",
+   "logos_removed": "none on the cover half (the moulded Wii lettering is on the disc half, which was not used); the booklet and its two clips lie under the label",
+   "note": "European DS: the clear white case with a white spine; the white Wii case (Evan Amos, public domain) fitted to the DS case's size, as the 3DS case"
+  }
+ }
+}

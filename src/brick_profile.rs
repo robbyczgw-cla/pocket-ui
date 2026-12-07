@@ -114,6 +114,16 @@ impl Board {
         self == Board::Brick
     }
 
+    /// The panel's diagonal in inches (`device::Model::panel_inches`, `type_scale::density_for`): the Brick 3.2", the
+    /// Smart Pro 4.96", the Brick Pro 3.95".
+    pub fn inches(self) -> f32 {
+        match self {
+            Board::Brick => 3.2,
+            Board::SmartPro => 4.96,
+            Board::BrickPro => 3.95,
+        }
+    }
+
     /// The project has played on it (the first start doesn't call it untested; About says no "(experimental)").
     pub fn played_on(self) -> bool {
         self == Board::Brick

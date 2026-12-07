@@ -49,10 +49,10 @@ status-file page identifiers belong in `skip.txt`, and the literal hostname `poc
 2. Run `scripts/i18n-extract.py`. It prints the numbers and every string without a German line, with its file and
    line; `scripts/i18n-extract.py --stub` prints them as table lines to fill in.
 3. Translate in `assets/i18n/de.tsv`, in the section of its page, with the words of the
-   [glossary](../i18n-glossary.md). German is required in the merge gate (the owner tests in German), and every line keeps
+   [glossary](../i18n-glossary.md). German is required in the merge gate (German is the test language), and every line keeps
    its placeholders. Add `es.tsv`, `pt.tsv`, `fr.tsv` and `it.tsv` too when you can; a missing Spanish, Portuguese, French or Italian line shows English, is
    only a warning (`i18n-extract.py --check`, `sh scripts/bookkeeping.sh` in the nightly run) and is filled before a
-   release: one agent fills all gaps in one commit, then `scripts/release-check.sh` holds every language complete. A format string comes out of the script with `{s}` for each hole: make it `{n}` for a
+   release: all gaps are filled in one commit, then `scripts/release-check.sh` holds every language complete. A format string comes out of the script with `{s}` for each hole: make it `{n}` for a
    number and `{t}` for a value the table translates, keep `{s}` for a name. Put a name into `keep.txt` and a log
    line or a key into `skip.txt` instead. Every string painted is looked up, game names and descriptions too: a line
    of only `{s}` holes and a short word (`{s} of {s2}`) turns "The Legend of Zelda" into "The Legend von Zelda".
@@ -84,9 +84,12 @@ English costs one atomic load per painted string (4-5 ns). In German a string pa
 hash look-up and no allocation: 23-30 ns for a line of the table, 27-32 ns for one a pattern made, 45-50 ns for a
 name that isn't in it (build computer, a shared x86 machine, `cargo run --release --example i18n_cost`; measuring the
 same string's width takes 360-420 ns). Only the first sight of a string that is not a line of the table runs the
-patterns, 6-9 µs, once per painter (`i18n::Cache`). The table is compiled in; when German is chosen it is read on a
-thread (1.2-1.3 ms), so the first frame doesn't wait for it. The Mini V2 is slower; measure there before relying on
-these numbers.
+patterns, 6-9 µs, once per painter (`i18n::Cache`). `build_i18n.rs` packs the nine tables at build time into one
+deduplicated English key list and nine zlib-compressed language value lists (~0.9 MiB total instead of 5.1 MiB raw),
+plus a tiny two-string table for `pocket-splash`. When a non-English language is chosen, only the shared keys and that
+language are unpacked lazily on a background thread (about 2-4 ms on the build computer), so English costs nothing; if
+the first frame needs translated text before the worker finishes, it waits only for that single language rather than all
+nine. The Mini V2 is slower; measure there before relying on these numbers.
 
 ## Korean and Chinese letters
 

@@ -1,7 +1,7 @@
 //! Where the UI says it is, against what it painted (`src/app_where.rs`, docs/DEVICE-TESTS.md "Where the UI is"): each
 //! snapshot state is rendered with `POCKETUI_WHERE_RECORD`, which writes the painter `App::paint` ran and the name
 //! `App::where_now` gives; the name must be a page of that painter (`painter_of`): a page the status file and
-//! `@where` name wrongly is one an agent presses blind on, and one the navigation explorer never walks (it enters a page
+//! `@where` name wrongly is one a test presses blind on, and one the navigation explorer never walks (it enters a page
 //! only when `@where` changes; Date and time, the Tour and Settings → Controllers over the pause menu kept their opener's
 //! name until 2026-11-08).
 //!
@@ -181,7 +181,7 @@ fn at(records: &[(String, Option<Record>)], state: &str) -> String {
 
 /// The pages `@where` named after the page under them, and one state of each painter.
 const GATE_STATES: &[&str] = &[
-    "settings", "settings:0:4", "sys:time", "sys:quick", "sys:power", "tour", "search:results:mario", "curator:lens",
+    "settings", "settings:advanced:2", "sys:time", "sys:quick", "sys:power", "tour", "search:results:mario", "curator:lens",
     "card-manage:ps2:revenge:delete", "kids-pin", "kids-shelf", "this-game:gba", "port-perf", "conflicts:card",
     "setup:wifi", "menu:pocket-core", "notice:bios", "main",
 ];
@@ -192,7 +192,7 @@ fn the_page_where_says_is_the_page_that_was_painted() {
     let records = records(&states);
     let wrong = mismatches(&records);
     assert!(wrong.is_empty(), "{} states named after another page:\n{}", wrong.len(), wrong.join("\n"));
-    // What used to be named after what was under it (an agent pressed blind on these).
+    // What used to be named after what was under it (a test pressed blind on these).
     assert_eq!(at(&records, "tour"), "tour");
     assert_eq!(at(&records, "search:results:mario"), "search");
     assert!(at(&records, "sys:time").ends_with(" / time"), "{}", at(&records, "sys:time"));

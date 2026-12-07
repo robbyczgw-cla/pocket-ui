@@ -71,7 +71,39 @@ impl App {
     }
 
     pub(crate) fn open_game_check(&mut self) -> Option<SettingsPage> {
+        // Android: the folders of now first (a card put in or a ROMs folder moved onto it while the view was open); the
+        // check follows the library when the rescan brings it (`library_rescanned`).
+        #[cfg(all(target_os = "android", feature = "handheld"))]
+        self.android_read_folders_again();
         self.game_check.page = Some(GameCheckPage::running());
+        self.game_check_start();
+        Some(SettingsPage::GameCheck)
+    }
+
+    /// Game check from Home's empty card, whose files can't be read (Y, `app_starter`): the whole check, and B on its
+    /// list comes back to Home.
+    pub(crate) fn open_game_check_from_home(&mut self) -> Option<SettingsPage> {
+        let page = self.open_game_check();
+        if let Some(p) = self.game_check.page.as_mut() {
+            p.back_home = true;
+        }
+        page
+    }
+
+    /// Game check for one game's sake (A on a notice about it, `notice::Go::GameCheck`): the whole card is checked as
+    /// always, and the page opens on what it found about this game or its system's BIOS.
+    /// `name` is the game's, `said` what its notice said (shown when the check finds nothing about it). B on its detail
+    /// comes back here, where the notice was (`GameCheckPage::b_leaves`).
+    pub(crate) fn open_game_check_for(&mut self, rom: &std::path::Path, system: &str, name: &str, said: String) -> Option<SettingsPage> {
+        // "snes/Chrono Trigger.sfc": the file with its folder, as a finding's place ends.
+        let part = |p: Option<&std::ffi::OsStr>| p.map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let file = format!("{}/{}", part(rom.parent().and_then(|p| p.file_name())), part(rom.file_name()));
+        let full = self.systems.iter().find(|s| pocket_ui::region_pairs::same_shelf(&s.name, system)).map_or(system.to_string(), |s| s.fullname.clone());
+        // Where the game is, as Game check writes places: from the games folder on ("roms/psx/Collection/Game.cue").
+        let shown = rom.to_string_lossy();
+        let place = shown.rfind("/roms/").or_else(|| shown.rfind("/Roms/")).map_or_else(|| format!("roms/{file}"), |i| format!("roms/{}", &shown[i + 6..]));
+        let focus = pocket_ui::game_check_page::Focus { file, system: pocket_ui::systems_grid::short_name_of(system, &full), name: name.to_string(), said, place };
+        self.game_check.page = Some(GameCheckPage::running_for(focus));
         self.game_check_start();
         Some(SettingsPage::GameCheck)
     }
@@ -156,8 +188,11 @@ impl App {
     }
 
     pub(crate) fn game_check_input(&mut self, b: Button) -> Option<SettingsPage> {
-        let back = Some(SettingsPage::List(super::settings_row(SETTINGS_NAME)));
-        let Some(page) = self.game_check.page.as_mut() else { return back };
+        // Opened from a notice on the shelf: leaving goes back there, not into Settings (Brick device check 02.12.2026). The
+        // page itself knows (`b_leaves`), so nothing outlives it.
+        let settings = Some(SettingsPage::List(super::settings_row(SETTINGS_NAME)));
+        let Some(page) = self.game_check.page.as_mut() else { return settings };
+        let back = if page.b_leaves || page.back_home { None } else { settings };
         match page.press(b, CONFIRM, CANCEL) {
             Action::Nothing => {}
             Action::Close => {
@@ -199,7 +234,12 @@ impl App {
     /// looks again at the new one.
     pub(crate) fn game_check_list_changed(&mut self) {
         if self.game_check.page.is_some() && self.running.is_none() && self.settings_page == Some(SettingsPage::GameCheck) {
-            self.game_check.page = Some(GameCheckPage::running());
+            // A check for one game's sake keeps that game (a missing file's start reads the list again).
+            let focus = self.game_check.page.as_ref().and_then(|p| p.focus.clone());
+            let b_leaves = focus.is_some();
+            // And one opened from Home's empty card still goes back there.
+            let back_home = self.game_check.page.as_ref().is_some_and(|p| p.back_home);
+            self.game_check.page = Some(GameCheckPage { focus, b_leaves, back_home, ..GameCheckPage::running() });
             self.game_check_start();
         }
     }

@@ -67,6 +67,22 @@ fn a_core_hanging_in_serialize_size_is_noticed_within_the_limit() {
     assert!(done.try_recv().is_err(), "the hanging call has not returned");
 }
 
+/// A power off's `quit confirm` that kept the game stopped the exit save's watcher; before, that stop was for good, and
+/// the next Quit's exit save of a PPSSPP game that hung had no watcher (two minutes instead of 20 s, and no promoted
+/// fallback state). Each exit save arms its own now.
+#[test]
+fn the_next_exit_save_is_watched_again_after_a_stop() {
+    let calls = CoreCalls::new();
+    calls.watch(Duration::from_millis(300), Duration::from_millis(50), |_| panic!("the first exit save ended fine"));
+    calls.stop();
+    let (stuck_tx, stuck_rx) = channel();
+    calls.watch(Duration::from_millis(300), Duration::from_millis(50), move |taken| {
+        let _ = stuck_tx.send(taken);
+    });
+    let _done = save_state_on_thread("hang-again", true, calls.clone());
+    stuck_rx.recv_timeout(test_clock::timeout(Duration::from_secs(5))).expect("the second exit save is watched");
+}
+
 #[test]
 #[ignore = "timing tier: scripts/test-timing.sh (serial)"]
 fn timing_a_core_that_answers_is_left_alone() {

@@ -86,6 +86,8 @@ pub struct Out {
 pub enum Row {
     Brightness,
     Volume,
+    /// Warmer, low-blue screen colours in the evening (`night_light::Prefs`).
+    NightLight,
     Wifi,
     Bluetooth,
     /// Games: performance (`quick_profiles`).
@@ -100,13 +102,14 @@ pub enum Row {
 }
 
 impl Row {
-    /// Every row in panel order, as on a device with all of them (docs/user/settings.md, "Quick settings").
-    pub const ALL: [Row; 8] = [Row::Brightness, Row::Volume, Row::Wifi, Row::Bluetooth, Row::Performance, Row::Fan, Row::Power, Row::BackToEs];
+    /// Every row in panel order, as on a device with all of them (docs/user/quick-settings.md, "Quick settings").
+    pub const ALL: [Row; 9] = [Row::Brightness, Row::Volume, Row::NightLight, Row::Wifi, Row::Bluetooth, Row::Performance, Row::Fan, Row::Power, Row::BackToEs];
 
     pub fn label(self) -> &'static str {
         match self {
             Row::Brightness => "Brightness",
             Row::Volume => "Volume",
+            Row::NightLight => "Night light",
             Row::Wifi => "Wi-Fi",
             Row::Bluetooth => "Bluetooth",
             Row::Performance => "Performance",
@@ -163,7 +166,7 @@ pub(crate) struct Polled {
     pub power_error: Option<String>,
     /// The time page's facts, read by the worker (`poll_all` with `time`, `load_zones`): `/etc/localtime`, the zone's
     /// offset from UTC now, and the list of zones (a walk of the zoneinfo tree, once). None: not looked at yet; the
-    /// page says "…" (review 2026-10-24: it read all of them on the UI thread, in every frame).
+    /// page says "…" (it read all of them on the UI thread, in every frame).
     pub timezone: Option<Option<String>>,
     pub zone_offset: Option<Option<i32>>,
     pub zones: Option<Arc<Vec<String>>>,
@@ -317,6 +320,11 @@ pub struct Sys {
     pub(crate) profiles: Profiles,
     /// A change of those rows the App has not taken yet (`take_profile_change`).
     profile_change: Option<Prefs>,
+    /// The Night light row: Off, On or Scheduled (all in memory, synced with `App::night` via
+    /// `set_night_prefs` / `take_night_change`).
+    pub(crate) night_prefs: crate::night_light::Prefs,
+    /// A change of the Night light row the App has not taken yet (`take_night_change`).
+    night_change: Option<crate::night_light::Prefs>,
     /// Where a finger can tap on the quick settings (filled while painting them).
     pub hits: HitMap,
 }
@@ -360,7 +368,8 @@ impl Sys {
             look.contrast = 0;
         }
         // The night light by the clock, in the very first look: no flash of the plain colours at night, no fade.
-        look.night = crate::night_light::level_now(&crate::night_light::Prefs::load(&data_dir));
+        let night_prefs = crate::night_light::Prefs::load(&data_dir);
+        look.night = crate::night_light::level_now(&night_prefs);
         let mut sys = Sys {
             net: NetState::new(Arc::new(HwNet::new(hw.clone()))),
             net_sub: None,
@@ -421,6 +430,8 @@ impl Sys {
             offset_at: crate::appearance::utc_offset_now,
             profiles: Profiles::default(),
             profile_change: None,
+            night_prefs,
+            night_change: None,
             hits: HitMap::default(),
         };
         // Applied, not saved: nothing changed, and the atomic write (fsync on the card) cost ~35 ms of the first frame.
@@ -529,7 +540,7 @@ impl Sys {
         let mut h = std::collections::hash_map::DefaultHasher::new();
         match &self.screen {
             Screen::Closed => 0u8.hash(&mut h),
-            Screen::Quick { sel } => (1u8, sel, self.profiles.prefs).hash(&mut h),
+            Screen::Quick { sel } => (1u8, sel, self.profiles.prefs, self.night_prefs).hash(&mut h),
             Screen::Time(TimePage::Summary { sel }) => (2u8, sel).hash(&mut h),
             Screen::Time(TimePage::Regions { sel }) => (3u8, sel).hash(&mut h),
             Screen::Time(TimePage::Zones { heading, sel, .. }) => (4u8, heading, sel).hash(&mut h),
@@ -1156,6 +1167,16 @@ impl Sys {
         self.profiles.game = game;
     }
 
+    /// Settings → Screen & sound → Night light as the App has it now (in memory); the Quick settings row shows it.
+    pub fn set_night_prefs(&mut self, prefs: crate::night_light::Prefs) {
+        self.night_prefs = prefs;
+    }
+
+    /// The Night light choices after a step on Quick settings' Night light row, once: the App saves and fades to them.
+    pub fn take_night_change(&mut self) -> Option<crate::night_light::Prefs> {
+        self.night_change.take()
+    }
+
     /// The device's rows, for tests and snapshots (normally `quick_profiles::caps`).
     pub fn set_profile_caps(&mut self, cpufreq: bool, fan: bool) {
         (self.profiles.cpufreq, self.profiles.fan) = (cpufreq, fan);
@@ -1163,7 +1184,7 @@ impl Sys {
 
     /// Opens the time page (Settings > Time).
     /// Opens at once with what is known (the rows say "…" for the rest); the zone list, the zone and its offset come
-    /// from the worker (review 2026-10-24: they were read here, and again in every frame).
+    /// from the worker (they were read here, and again in every frame).
     pub fn open_time(&mut self, now: Instant) {
         self.want_offsets(&[]);
         self.screen = Screen::Time(TimePage::Summary { sel: 0 });
@@ -1541,7 +1562,7 @@ impl Sys {
             }
         }
         // The first look in the background, a moment after the start: the panel opens with what it found, and no
-        // row ever reads (pactl, systemctl, rfkill, the backlight) on this thread (review 2026-10-24).
+        // row ever reads (pactl, systemctl, rfkill, the backlight) on this thread.
         if self.warm_at.is_some_and(|t| now >= t) {
             self.warm_at = None;
             self.poll(false);
@@ -1744,6 +1765,7 @@ impl Sys {
             rows.push(Row::Brightness);
         }
         rows.push(Row::Volume);
+        rows.push(Row::NightLight);
         if unknown || self.view.wifi.is_some() {
             rows.push(Row::Wifi);
         }
@@ -1771,6 +1793,10 @@ impl Sys {
             rows.push(Row::Brightness);
         }
         rows.push(Row::Volume);
+        // Standalone Brick/Smart Pro and dArkOS have Night light; NextUI's card leaves compositor effects out.
+        if !crate::device::brick() || crate::brick_profile::standalone() {
+            rows.push(Row::NightLight);
+        }
         if !crate::device::no_own_wifi() && (unknown || self.view.wifi.is_some()) {
             rows.push(Row::Wifi);
         }
@@ -1878,6 +1904,7 @@ impl Sys {
             Row::Volume => {
                 self.step_volume(dir, now);
             }
+            Row::NightLight => self.step_night_light(dir),
             Row::Performance => self.step_profile(Which::Performance, dir, false, now),
             Row::Fan => self.step_profile(Which::Fan, dir, false, now),
             // Wi-Fi and Bluetooth: Right switches on, Left off (0.5.1: every switch takes Left/Right). A held key repeats
@@ -1904,8 +1931,14 @@ impl Sys {
         }
     }
 
+    fn step_night_light(&mut self, dir: i32) {
+        self.night_prefs.step_mode(dir);
+        self.night_change = Some(self.night_prefs);
+    }
+
     fn activate(&mut self, row: Row, now: Instant) {
         match row {
+            Row::NightLight => self.step_night_light(1),
             Row::Wifi => self.toggle_radio(true),
             Row::Bluetooth => self.toggle_radio(false),
             Row::Performance => self.step_profile(Which::Performance, 1, true, now),
@@ -2809,9 +2842,11 @@ mod tests {
         tap(&mut s, Button::Down, &SHELF, now);
         tap(&mut s, Button::Right, &SHELF, now);
         assert_eq!(hw.volume(), Some(50));
-        // Wi-Fi comes right after: no colour temperature or contrast rows in between.
+        // Night light sits right below Volume; Wi-Fi follows.
         let rows = s.rows();
-        assert_eq!(rows[2], Row::Wifi, "{rows:?}");
+        assert_eq!(rows[2], Row::NightLight, "{rows:?}");
+        assert_eq!(rows[3], Row::Wifi, "{rows:?}");
+        tap(&mut s, Button::Down, &SHELF, now);
         tap(&mut s, Button::Down, &SHELF, now);
         tap(&mut s, Button::East, &SHELF, now);
         assert_eq!(hw.wifi(), Some(false));
@@ -2855,6 +2890,7 @@ mod tests {
         tap(&mut s, Button::Mode, &SHELF, now);
         tap(&mut s, Button::Down, &SHELF, now);
         tap(&mut s, Button::Down, &SHELF, now);
+        tap(&mut s, Button::Down, &SHELF, now);
         tap(&mut s, Button::East, &SHELF, now);
         s.take_polled();
         assert_eq!(s.view.wifi, Some(false));
@@ -2886,6 +2922,7 @@ mod tests {
         let ctx = &SHELF;
         let now = Instant::now();
         tap(&mut s, Button::Mode, ctx, now);
+        tap(&mut s, Button::Down, ctx, now);
         tap(&mut s, Button::Down, ctx, now);
         tap(&mut s, Button::Down, ctx, now);
         tap(&mut s, Button::East, ctx, now);
@@ -2924,6 +2961,7 @@ mod tests {
         tap(&mut s, Button::Mode, &SHELF, now);
         tap(&mut s, Button::Down, &SHELF, now);
         tap(&mut s, Button::Down, &SHELF, now);
+        tap(&mut s, Button::Down, &SHELF, now);
         tap(&mut s, Button::East, &SHELF, now);
         s.take_polled();
         assert_eq!(s.view.wifi, Some(true), "... the radio really was off: the press turned it on");
@@ -2959,20 +2997,20 @@ mod tests {
     }
 
     #[test]
-    fn the_panel_has_seven_rows_and_power_opens_the_power_menu() {
+    fn the_panel_has_eight_rows_and_power_opens_the_power_menu() {
         let (mut s, hw) = sys();
         let now = Instant::now();
         tap(&mut s, Button::Mode, &SHELF, now);
         assert_eq!(
             s.rows(),
-            [Row::Brightness, Row::Volume, Row::Wifi, Row::Bluetooth, Row::Performance, Row::Fan, Row::Power]
+            [Row::Brightness, Row::Volume, Row::NightLight, Row::Wifi, Row::Bluetooth, Row::Performance, Row::Fan, Row::Power]
         );
         go_to(&mut s, Row::Power, now);
         tap(&mut s, Button::East, &SHELF, now);
         assert!(s.power_menu_open(), "A on Power… opens the power menu");
         // B gives the panel back, on Power….
         tap(&mut s, Button::South, &SHELF, now);
-        assert!(matches!(s.screen, Screen::Quick { sel: 6 }));
+        assert!(matches!(s.screen, Screen::Quick { sel: 7 }));
         assert!(hw.state().power_log.is_empty());
         // The power menu does what it does from the power key: Restart (second entry) at once.
         tap(&mut s, Button::East, &SHELF, now);
@@ -2980,6 +3018,28 @@ mod tests {
         tap(&mut s, Button::East, &SHELF, now);
         assert_eq!(hw.state().power_log, [PowerAction::Reboot]);
         assert!(!s.is_open() && s.message.is_some());
+    }
+
+    #[test]
+    fn night_light_in_quick_settings_steps_through_modes_and_hands_over_change() {
+        use crate::night_light::{Mode, Prefs as NightPrefs};
+        let (mut s, _) = sys();
+        let now = Instant::now();
+        s.set_night_prefs(NightPrefs::default());
+        tap(&mut s, Button::Mode, &SHELF, now);
+        go_to(&mut s, Row::NightLight, now);
+        let mark0 = s.ui_mark();
+        // A steps Off → On → Scheduled → Off; Left steps back.
+        tap(&mut s, Button::East, &SHELF, now);
+        assert_eq!(s.take_night_change().map(|p| p.mode), Some(Mode::On));
+        assert_eq!(s.take_night_change(), None, "handed over once");
+        assert_ne!(s.ui_mark(), mark0, "stepping Night light changes ui_mark for click feedback");
+        tap(&mut s, Button::Right, &SHELF, now);
+        assert_eq!(s.take_night_change().map(|p| p.mode), Some(Mode::Scheduled));
+        tap(&mut s, Button::Left, &SHELF, now);
+        assert_eq!(s.take_night_change().map(|p| p.mode), Some(Mode::On));
+        tap(&mut s, Button::Left, &SHELF, now);
+        assert_eq!(s.take_night_change().map(|p| p.mode), Some(Mode::Off));
     }
 
     #[test]
@@ -3056,7 +3116,7 @@ mod tests {
         let now = Instant::now();
         s.set_profile_caps(true, false);
         assert!(!s.rows().contains(&Row::Fan));
-        assert_eq!(s.rows().len(), 6);
+        assert_eq!(s.rows().len(), 7);
         s.set_profile_caps(false, true);
         tap(&mut s, Button::Mode, &SHELF, now);
         go_to(&mut s, Row::Performance, now);
@@ -3315,7 +3375,7 @@ mod tests {
         assert!(sent(&lines).is_empty() && s.osd.is_none());
     }
 
-    /// Review 2026-10-24: opened before the background had looked, the panel ran `pactl` (volume), `systemctl`
+    /// Opened before the background had looked, the panel ran `pactl` (volume), `systemctl`
     /// (Bluetooth) and read rfkill (Wi-Fi) on the UI thread. Opening, painting every row, the power menu, stepping a
     /// level and switching a radio never look at the system on the UI thread, before the first look or after it.
     #[test]
@@ -3335,7 +3395,7 @@ mod tests {
         let t0 = Instant::now();
         // Before the first look: every row, with "…".
         s.open_quick(t0);
-        assert_eq!(s.rows()[..4], [Row::Brightness, Row::Volume, Row::Wifi, Row::Bluetooth]);
+        assert_eq!(s.rows()[..5], [Row::Brightness, Row::Volume, Row::NightLight, Row::Wifi, Row::Bluetooth]);
         for sel in 0..s.rows().len() {
             s.screen = Screen::Quick { sel };
             paint(&mut s);
@@ -3368,7 +3428,7 @@ mod tests {
         assert_eq!(*spy.on_ui.lock().unwrap(), Vec::<&str>::new(), "looked at the system on the UI thread");
     }
 
-    /// Review 2026-10-24: Settings > System > Time listed the zoneinfo tree when it opened, read the zone from
+    /// Settings > System > Time listed the zoneinfo tree when it opened, read the zone from
     /// /etc/localtime in every painted frame and in every key press, and read a zone file per listed city on the first
     /// frame of a list. Now the page opens with "…", and the worker reads; this walks every page of it with a spy that
     /// records each look made on the test's thread, before and after the answers are in.
@@ -3622,7 +3682,7 @@ mod tests {
     }
 
     /// The pad still works alongside: a D-pad move takes the held key's "let go to confirm" back, and letting go then
-    /// runs nothing (review 29.11.2026: it powered off the entry the pad moved to). Only an armed menu runs.
+    /// runs nothing (it powered off the entry the pad moved to). Only an armed menu runs.
     #[test]
     fn a_pad_move_disarms_the_held_power_key() {
         use crate::powerkey::MenuKey;

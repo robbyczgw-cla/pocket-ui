@@ -13,7 +13,8 @@ switches to read-only or starts failing:
   to the SD card. Trying again."). You can keep playing while pocket-ui retries every 10 seconds, and the banner clears
   as soon as a write succeeds.
 - Existing saves on the card stay untouched: a failed write never corrupts them.
-- The pause menu repeats the warning below the game title.
+- The pause menu repeats the warning below the game title, and **Save & quit** says "Saving fails right now. A asks
+  before quitting." instead of promising to continue from this moment.
 - **Quit** prompts first ("Couldn't save. Quit anyway?"): pick **Keep playing** to return to the game, B to stay in the
   menu, or **Quit anyway** (retries once more on exit; unsaved progress since the last good write is lost). Free up
   space first if possible ("The SD card is full" in [Troubleshooting](troubleshooting.md#questions)).
@@ -38,6 +39,10 @@ start again, even without the moment saved by Quit. [Sync](sync.md) shares it wi
 with a clock (Pokémon Ruby, Sapphire and Emerald) read the Pocket's own time instead; if theirs is off, check the time
 zone in [Settings → System → Time](settings-system.md#system). Loading an old gpSP moment follows that time too.
 **From the start** keeps the cartridge clock, just as resetting a console does.
+
+When the Pocket's own clock isn't set (after a flat battery, before Wi-Fi has set it), pocket-ui asks before a game
+that goes by it starts: the Pokémon games with a clock (Gold, Silver, Crystal, Ruby, Sapphire, Emerald and the DS and
+3DS ones), Animal Crossing and Boktai. **A** sets the clock, **B** plays anyway; it asks once until pocket-ui starts again.
 
 ## Save slots, Where I quit and Before load
 
@@ -65,6 +70,7 @@ when there is one.
   here goes. Not on Xbox, and PS2, GameCube, Wii and 3DS keep none on a games card formatted exFAT.
 - **Before load** keeps what you were playing just before a Load replaced it, so a Load you did
   not mean can be undone: Load, then Load again and pick "Before load". It lasts until you quit.
+  A Load by the shortcut **HOME + L1** (one button from Save's HOME + R1) says this way back on the screen.
   A Quit after a Load saves the game as it is then (Where I quit); Before load is not kept after that.
 - **From the start** (pocket-ui's own host and pocket-ui for Android) begins the game again and does nothing else. Its own saves stay, and so does the
   moment on the card until the next Save & quit replaces it (the line beside it says so); Before load, Earlier and the other

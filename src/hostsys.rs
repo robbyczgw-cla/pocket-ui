@@ -475,7 +475,45 @@ pub fn host_core(system: &str) -> Option<&'static str> {
 /// needs: with that BIOS missing from `bios_dir` the game stays on the default emulator.
 /// The official PICO-8 in `roms/pico-8` keeps its games as well (`HostSystem::official`). `bios_dir` is `<roms>/bios`.
 pub fn route(system: &str, bios_dir: &Path) -> Option<&'static str> {
-    route_on(system, bios_dir, crate::device::current().model.is_some_and(|m| m.small_chip()))
+    route_for(system, bios_dir, crate::device::current().model)
+}
+
+/// `route` on `model`.
+pub fn route_for(system: &str, bios_dir: &Path, model: Option<crate::device::Model>) -> Option<&'static str> {
+    if two_screens_rocknix_first(system, model) {
+        return None;
+    }
+    route_on(system, bios_dir, model.is_some_and(|m| m.small_chip()))
+}
+
+/// Systems a two-screen handheld (`Model::two_screens`, the RG DS Plus) starts with ROCKNIX's own emulator: DS, whose
+/// DraStic lays one window over both screens as from ROCKNIX's menu (`spans_both_screens`). pocket-core's DS core draws
+/// both DS screens into its one window on the upper panel.
+pub const TWO_SCREENS_STAY_ON_ROCKNIX: &[&str] = &["nds"];
+
+/// `system` starts with ROCKNIX's own emulator first on `model` because it has two screens (`TWO_SCREENS_STAY_ON_ROCKNIX`):
+/// the launch resolver's `rocknix_first` (`app_emu_choice::inputs_for`), the same rule as `route_for`.
+pub fn two_screens_rocknix_first(system: &str, model: Option<crate::device::Model>) -> bool {
+    model.is_some_and(|m| m.two_screens()) && TWO_SCREENS_STAY_ON_ROCKNIX.contains(&system)
+}
+
+/// DraStic's window (ROCKNIX's sway rule `for_window [app_id="drastic"]` in 111-sway-init).
+pub const DRASTIC_APP_ID: &str = "drastic";
+
+/// A game whose emulator lays one window over both screens of a two-screen handheld (`Model::two_screens`), the way
+/// ROCKNIX's own menu starts it: DraStic (libdrastouch sizes its window to both outputs, 111-sway-init powers the
+/// lower one on and maps the touch screen), or RetroArch with a DS core (ROCKNIX's vertical-check floats it over the
+/// two stacked outputs). pocket-ui must leave that window as it is: made fullscreen, it squeezes both DS screens onto
+/// the upper panel. Everything else, and every game on a one-screen handheld, opens fullscreen as before.
+pub fn spans_both_screens(two_screens: bool, system: &str, emulator: &str, core: &str) -> bool {
+    two_screens
+        && matches!(system, "nds" | "ndsiware")
+        && match emulator {
+            "drastic" => true,
+            // vertical-check's list: `melonds*|desmume`.
+            "retroarch" => core.starts_with("melonds") || core == "desmume",
+            _ => false,
+        }
 }
 
 /// Systems whose pocket-core cores are far heavier than an H700's four Cortex-A53 allow (docs/DEVICES.md): on those
@@ -506,7 +544,7 @@ pub fn rocknix_first_on(system: &str, model: Option<crate::device::Model>) -> bo
 /// The PSP memory stick on ROCKNIX: standalone PPSSPP's, `<roms>/psp` (`PSP/SAVEDATA` there), for every PSP game, so an
 /// in-game save made in one emulator continues in the other. pocket-core used to take the game's own folder, which differs
 /// for a game in a subfolder (`roms/psp/Lumines/`) or on a read-only ArkOS card in TF2 (`/storage/games-external/psp`;
-/// review 29.11.2026, when the small chips left standalone PPSSPP). None (the game's folder stays the memory stick):
+/// When the small chips left standalone PPSSPP). None (the game's folder stays the memory stick):
 /// the game is in `<roms>/psp` itself, pocket-core already saved in the game's folder before 0.8.1 (a writable `PSP/SAVEDATA`
 /// with something in it; PPSSPP makes the empty folder at every start), or there is no `<roms>/psp`. `bios_dir` is `<roms>/bios`.
 pub fn psp_memory_stick(rom: &Path, bios_dir: &Path) -> Option<PathBuf> {
@@ -994,7 +1032,7 @@ mod tests {
     }
 
     /// Standalone PPSSPP keeps one memory stick, `<roms>/psp`; pocket-core gave a game in a subfolder or on a read-only ArkOS
-    /// card that folder's own, so its in-game saves were not found or not written (review 29.11.2026). Saves pocket-core
+    /// card that folder's own, so its in-game saves were not found or not written. Saves pocket-core
     /// already made in a game's folder stay found; the empty `SAVEDATA` PPSSPP makes at every start doesn't count.
     #[test]
     fn every_psp_game_shares_standalone_ppsspps_memory_stick() {
@@ -1041,6 +1079,35 @@ mod tests {
             for other in ["gba", "snes", "psx", "nds", "n64", "dreamcast"] {
                 assert!(!rocknix_first_on(other, Some(Model::Rk3326(b))), "{other}: PSP only");
             }
+        }
+    }
+
+    /// RG DS Plus: a DS game goes to ROCKNIX's DraStic and stays on both screens, as from ROCKNIX's
+    /// own menu; one-screen handhelds start DS games exactly as before (pocket-core's DSperate on the small chips).
+    #[test]
+    fn ds_games_on_two_screens_go_to_rocknix_and_stay_on_both() {
+        use crate::device::Model;
+        let bios = Path::new("/nonexistent/bios");
+        let rgds = Model::RgDsPlus;
+        assert!(rgds.two_screens());
+        // The route: not pocket-core, so runemu.sh starts es_systems.cfg's default for nds, DraStic.
+        assert_eq!(route_for("nds", bios, Some(rgds)), None);
+        assert!(two_screens_rocknix_first("nds", Some(rgds)) && !two_screens_rocknix_first("gba", Some(rgds)));
+        assert_eq!(route_for("gba", bios, Some(rgds)), route_on("gba", bios, true), "every other system as on the small chips");
+        assert!(spans_both_screens(rgds.two_screens(), "nds", "drastic", "drastic-sa"));
+        for core in ["melondsds", "melonds", "desmume"] {
+            assert!(spans_both_screens(true, "nds", "retroarch", core), "{core}: vertical-check stacks it over both");
+        }
+        // Emulators with a window per screen (ROCKNIX's rule moves the second one down) and other systems open as before.
+        for (system, emulator, core) in [("nds", "melonds", "melonds-sa"), ("nds", "dsperate", "dsperate-sa"), ("nds", "retroarch", "skyemu"), ("gba", "retroarch", "mgba"), ("3ds", "azahar", "azahar")] {
+            assert!(!spans_both_screens(true, system, emulator, core), "{system} {emulator}");
+        }
+        // One screen: unchanged.
+        for m in [Model::MiniV2, Model::Odin2Mini, Model::H700(&crate::device::H700_BOARDS[0])] {
+            assert!(!m.two_screens(), "{m:?}");
+            assert!(!spans_both_screens(m.two_screens(), "nds", "drastic", "drastic-sa"), "{m:?}");
+            assert_eq!(route_for("nds", bios, Some(m)), route_on("nds", bios, m.small_chip()), "{m:?}");
+            assert!(!two_screens_rocknix_first("nds", Some(m)), "{m:?}");
         }
     }
 
@@ -1182,7 +1249,7 @@ mod tests {
         assert!(!s.analog, "the Saturn pad is digital: the left stick works the D-pad");
         assert_eq!(s.save_ext, "srm");
         assert!(s.default_without_bios, "standalone YabaSanshiro boots without a BIOS (HLE)");
-        // Android's player has no YabaSanshiro: its Saturn core needs the BIOS, so a missing one is missing there (review 03.12.).
+        // Android's player has no YabaSanshiro: its Saturn core needs the BIOS, so a missing one is missing there.
         assert!(s.plays_without_bios(false) && !s.plays_without_bios(true));
     }
 

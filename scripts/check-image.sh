@@ -32,7 +32,8 @@ IN=$(cd "$(dirname "$IN")" && pwd)/$(basename "$IN")
 [ -n "$VERSION" ] || VERSION=$(version_of "$IN")
 [ -n "$VERSION" ] || { echo "FAIL cannot tell the version from the name $(basename "$IN"); pass --version" >&2; exit 1; }
 [ -n "$MODEL" ] || case $(basename "$IN") in
-  *-rp5.img*) MODEL=rp5 ;; *-flip2.img*) MODEL=flip2 ;; *) MODEL=rp-mini-v2 ;;
+  *-rp5.img*) MODEL=rp5 ;; *-flip2.img*) MODEL=flip2 ;;
+  *-rp5-visionox.img*) MODEL=rp5-visionox ;; *-flip2-visionox.img*) MODEL=flip2-visionox ;; *) MODEL=rp-mini-v2 ;;
 esac
 sm8250_pins "$MODEL"
 export MODEL

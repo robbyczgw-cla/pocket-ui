@@ -619,7 +619,7 @@ pub fn decide(prefs: &Prefs, cfg: Option<&Config>, game: &Path, running: impl Fn
 /// The folders to keep paused while a game of `system` runs: its emulator writes them (memory cards are whole
 /// files), and Syncthing must neither send a half-written one nor replace one the emulator holds open.
 ///
-/// That is every game's battery saves and states too (review N1): pocket-core and RetroArch keep the battery
+/// That is every game's battery saves and states too: pocket-core and RetroArch keep the battery
 /// save in memory and write it every few seconds and at the end, so a newer `.srm` Syncthing brought in while
 /// the game ran was overwritten by the next write, which Syncthing then took for an ordinary later change of
 /// ours and sent on: the other device's save was gone, without a conflict. Paused, the incoming change waits;
@@ -1246,7 +1246,7 @@ pub fn ignore_file(dir: &Dir) -> Option<String> {
     if dir.ignore.is_empty() {
         return None;
     }
-    let mut s = String::from("// Written by pocket-ui (Settings › Connections › Sync). The first line that matches counts: ! shares, the rest keeps out.\n");
+    let mut s = String::from("// Written by pocket-ui (Settings › System › Advanced › Sync). The first line that matches counts: ! shares, the rest keeps out.\n");
     for line in dir.ignore {
         s.push_str(line);
         s.push('\n');
@@ -2678,7 +2678,7 @@ mod tests {
 
     #[test]
     fn every_game_holds_the_battery_saves_and_states_so_an_incoming_save_is_not_overwritten() {
-        // Review N1: a newer .srm arriving while pocket-core (or RetroArch) runs was overwritten by the game's next
+        // A newer .srm arriving while pocket-core (or RetroArch) runs was overwritten by the game's next
         // write of the one it holds in memory. Both folders stay paused while any game runs.
         assert_eq!(held_for(&on(), "gba"), ["pocket-saves", "pocket-states"]);
         assert_eq!(held_for(&on(), "snes"), ["pocket-saves", "pocket-states"]);

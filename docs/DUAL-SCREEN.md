@@ -1,0 +1,129 @@
+# Two screens: the RG DS Plus
+
+The **Anbernic RG DS Plus** has two 1024x768 panels, one above the other, touch on the lower one only (ROCKNIX's RK3566
+image, docs/DEVICES.md). Automatic activation is limited to that profile and requires both enabled outputs. A second
+output for tests and the virtual device needs the explicit `POCKETUI_SECOND_OUTPUT` override; every other handheld keeps
+its single window without it.
+
+The upper screen is pocket-ui as on every handheld, unchanged. The lower one is the **console deck** (Variant C of
+the RG DS Plus concept, chosen 02.12.2026): the console of the game the shelf rests on stands on a wooden
+table, the game's cartridge, DS card or disc stands on the table in front of it, and a strip below says where you are.
+
+| | Upper screen | Lower screen |
+|---|---|---|
+| Home, a game | pocket-ui as on every handheld, in every look | its console on the table, its medium in front of it; the strip: its name, "Last played …, … in total" (or "Not played yet"), what its case knows (Case Knows, else the achievements line) and its save slots ("3 of 8 save slots") |
+| A on that game | the shelf stays; the game's window comes as soon as it is ready (nothing is held for the start below) | the medium goes into the console's slot, the slot lights, the screen fades (Cozy 1.6 s, Quick 0.43 s, the shelf start's own clock), with the shelf start's sounds |
+| A system | as always | its console on the table, its name and how many games |
+| Any other row | as always | the table and "Choose a game: its console shows here." |
+| A game's card (X), the recent games (SELECT) | as always | that game's deck (the card's game, the switcher's card) |
+| A menu, Settings | as always | stays as it was |
+| A game | the game | off once the start below has played: `output <lower> power off` and its backlight's `bl_power` 4, back on after it |
+| The pause menu over a one-screen game | the menu as always | on: the game in its console, the slot lit (`console_deck::IN_SLOT`), the strip with a **Continue** pill (`second_screen::power_now`) |
+| The game ends (Quit, or it closes) | the shelf | the eject: the medium comes up out of the slot and back onto the table (Cozy 0.9 s, Quick 0.35 s, `console_deck::eject_moment`), the screen coming up from black; then the deck at rest with the new play time |
+| DS, DSiWare | DraStic over both screens | left on for the emulator; our window goes to sway's scratchpad and comes back after (on the lower output's workspace, so the shelf above stays fullscreen) |
+| DS chosen in pocket-core (Runs on) | the game, both DS screens in one window | off, as for any one-screen game (`second_screen::running_key`) |
+| Settings → Screen & sound → Lower screen: Off, or Kids mode | as always | off, outside DS games too |
+
+DS games start in ROCKNIX's DraStic on the RG DS Plus when nobody chose a runner (`hostsys::two_screens_rocknix_first`,
+the launch resolver's `rocknix_first`; pocket-core's DS cores stay a choice in Runs on and draw both DS screens into one
+window): its window lies over both panels as from ROCKNIX's own menu, and pocket-ui leaves
+it so (`hostsys::spans_both_screens`, `control::game_on_both_screens`) instead of making it fullscreen on the upper one.
+N64 and Dreamcast stay on ROCKNIX's emulators as on the other small chips (`Model::small_chip`). Touch: the RG DS Plus's
+lower-panel touches never reach the shelf, quick settings or a menu above, from startup on, even before output detection
+or when the second window is unavailable (`touch::Ignored::LowerScreen`). The deck takes them (`App::second_touch`), on
+lift and only as a button would: a tap on the deck of the shelf's game opens its card above (X), a tap with a card open
+closes it (B), a tap on the pause's Continue pill resumes the game (the pill shows only while the menu's main page is in front, nothing over it); a tap never starts a game, and
+a dark screen, a start or eject playing, a game, Kids mode, setup or a page over the shelf drop it, and no lower touch reaches anything above (a notice's keys, skipping a start). In a DS game the touches are the emulator's. The lid sleeps through the usual lid path (`SW_LID`, docs/SLEEP.md); the screen-off and the
+brightness row move the upper panel's backlight, and the lower one follows its level (`second_screen::follow_light`).
+
+On other profiles, without an explicit testing override, no second-screen thread, output query, window or hardware
+command runs. Backlight selection and brightness mirroring are limited to the RG DS Plus profile.
+
+## What the device must confirm: `second_screen::Panels`
+
+Everything the RG DS Plus has to confirm is one table from ROCKNIX's sources, logged once at start, and changed on the
+device without a new build by `POCKETUI_DUAL_PANELS` (in `/storage/pocket-ui/dev.env`). The device session of
+05.11.2026 (`rgds-capture/`) logged it "all found" and the shelf on DSI-2.
+
+| Key | Value | From |
+|---|---|---|
+| `top` | `DSI-2` | `111-sway-init`: the last connected connector is the main output (`con`) |
+| `bottom` | `DSI-1` | the other one (`second_con`): powered off for EmulationStation, on for DraStic |
+| `top_light` | `backlight1` | `rk3568-anbernic-rg-ds-plus.dts`: dsi1 has `backlight1` |
+| `bottom_light` | `backlight0` | dsi0 has `backlight0` |
+| `touch` | `Goodix Capacitive TouchScreen` | one GT911, `touchscreen-size` 1024x768 (`1046:911:Goodix_Capacitive_TouchScreen` in sway) |
+| `touch_turn` | `0` | landscape like the panel; only logged |
+
+The log line, e.g. `second screen: panels top DSI-2 (light backlight1), bottom DSI-1 (light backlight0), touch "Goodix
+Capacitive TouchScreen" turned 0; sway has [DSI-1 1024x768, DSI-2 1024x768], backlights [backlight0, backlight1]; all
+found`, ends in `CHECK: ...` for what isn't there. With the outputs the wrong way round:
+`POCKETUI_DUAL_PANELS=top=DSI-1 bottom=DSI-2 top_light=backlight0 bottom_light=backlight1`. The touch screen opened is
+the `touch: <name>` line.
+
+## How it works
+
+`second_screen.rs` decides (the table, which outputs, lit or not, the sway commands; unit tests), `app_second_screen.rs`
+has the window: a second winit window with the app_id `pocket-ui-second` and the title `pocket-ui game info` (none of
+the words of ROCKNIX's rule for emulators' second windows), placed by a `for_window` rule set before it opens, with
+`no_focus`, and the shelf's window moved to the upper output with the focus (ROCKNIX's rules name EmulationStation's
+window). Every power change ends with `focus output <upper>`, so a game opens there. The game rules in `control.rs`
+(`for_window`, `show_ui`/`show_game`) leave `pocket-ui-second` alone.
+
+The deck is made once the selection has rested 180 ms (`FOLLOW_MS`), so scrolling paints nothing below
+(`app_console_deck.rs`; layout and the start's clock in `console_deck.rs`, unit tests). Its pictures are the shelf
+start's: the console from `scene_sprite` (the same fitted picture the start scene uses on a 768-line screen), the medium
+made as the start makes it (`App::deck_game`: the case's cover, the real label when there is one, printed discs), the slot
+from `insert_scene::slot_of`. The shelf's own start cache is left alone, so the upper screen keeps its warm pictures.
+Making the deck reads only what is in memory plus the save slots' file times (`CardSaves::of_core`); what the case knows
+comes from its own thread (`case_progress`) and repaints the deck when it arrives. A on the game the deck shows starts the
+start below (`second_screen_launch` from `launch_animation`): the upper screen plays no start of its own and holds no game
+window; the screen below stays lit for the start (`second_screen::power_starting`), then goes off or to DraStic.
+
+When ROCKNIX's own scripts power the lower output on during a one-screen game (vertical-check's lowerdeck for
+RetroArch), the controller sees it at its next look and switches it off again (at most two seconds). The recovery
+helper exits with an error when a light is missing or a write or sway command fails, so the launcher keeps its note.
+
+One controller thread serializes placement and power changes, coalesces pending requests, and retries failed writes.
+After any partial failure it reconciles the window as well as output power, including when the next request returns
+to the previous state: quitting DS restores Game info, and going back to DS hides the info window again.
+It checks enabled outputs every two seconds, drops the second window when either disappears, and creates a fresh
+window on reconnect. Placement rules are installed once per output, so reconnects do not accumulate sway rules.
+Failed surface presentations retry with the presenter's backoff; waking asks for a fresh frame. Sleep overrides
+Game info and DS's two-screen request. Wake restores the upper output; the controller restores the lower output
+according to the game and setting, so a one-screen game keeps its lower panel dark.
+
+Before the first RG DS Plus power write, the worker creates `/tmp/pocket-ui-second.restore`. The launcher uses it
+on exit, abort or SIGKILL: after ending the game, `pocket-ui --restore-second-screen` restores both `bl_power` values,
+brightness (including the saved light-sleep level), and output power before restarting or returning to
+EmulationStation. Other profiles do not create this note or write either panel's backlight.
+
+## Trying it without the device
+
+`--snapshot second:game:<system>:<name>` paints the lower screen at rest, `second:start:<system>:<name>:<ms>` that long
+after A, `second:pause:<system>:<name>` the game in its console under the pause menu, `second:eject:<system>:<name>:<ms>`
+that long after the game ended, `second:system:<system>` a system and `second:none` any other row; `POCKETUI_DEVICE=rgdsplus
+POCKETUI_SNAPSHOT_SIZE=1024x768` (or `640x480`, the first RG DS's panels) paints it at the device's size, and the upper
+screen with the same environment. tests/second_screen.rs renders both sizes in English and German. In the virtual
+device: `scripts/vdev.sh up --device rgdsplus` has both screens (two 1024x768 headless outputs, the panel table pointed at
+them, the touch panel below; docs/VIRTUAL-DEVICE.md), and `vdev.sh shot NAME` writes each screen. By hand on another
+profile: a second headless output and `POCKETUI_SECOND_OUTPUT` naming it (it wins over the table and shows the Settings
+row).
+
+```sh
+swaymsg create_output
+swaymsg 'output HEADLESS-1 mode --custom 1024x768@60Hz position 0 0'
+swaymsg 'output HEADLESS-2 mode --custom 1024x768@60Hz position 0 768'
+echo POCKETUI_SECOND_OUTPUT=HEADLESS-2 >> /storage/pocket-ui/dev.env   # then vdev.sh deploy
+grim -o HEADLESS-1 top.png; grim -o HEADLESS-2 bottom.png
+```
+
+Screenshots and the pause menu's picture of a one-screen game take the upper output only (`grim -o`,
+`second_screen::grim_output`); while the DS emulator plays over both, a screenshot keeps both DS screens.
+
+Not done yet (the concept's later steps): the touch keyboard below, the pause menu's rows on the lower screen, dimming
+the lower screen after 30 s idle and off after 2 min, the rig mechanisms (lids, trays) in the start below (it plays the
+plain way: into the slot), and real-device acceptance and performance measurements on the 1 GB RK3568. The deck has no animation at rest: after its pictures have come (three
+repaints at most, `AGAIN_MS`) no lower-window frame deadline remains.
+
+The lower window keeps its own image dependencies: a decoded cover requests a frame only on the window using it.
+`POCKETUI_TRACE` records successful lower presentations as `second-frame` for idle measurements; see IDLE.md.

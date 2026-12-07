@@ -385,7 +385,7 @@ pub fn curation(core: &str) -> Curation {
             hidden: &["mgba_gb_*", "mgba_use_bios", "mgba_skip_bios", "mgba_sgb_borders", "mgba_force_gbp", "mgba_idle_optimization", "mgba_frameskip*"],
             only: &[],
         },
-        // armGBA (optional, Runs on): Game Boy Advance, Game Boy and Game Boy Color. A small set, as for mGBA: frame skip, the
+        // armGBA (the GBA default on Android and the Brick, Runs on elsewhere): Game Boy Advance, Game Boy and Game Boy Color. A small set, as for mGBA: frame skip, the
         // colour correction of each screen, the Game Boy's colours and the BIOS. The core shows only those of the game's
         // console. Its intro, boot logo and restart combo are off as on the other cores (Console boot screen brings the
         // intro back, `boot_screen`); L2/R2 and L3 leave fast-forward to pocket-ui's own (pause menu, hotkeys). Its link,
@@ -1354,8 +1354,8 @@ mod tests {
         assert!(android_curation("ppsspp").shows("ppsspp_backend"), "Android: unchanged");
     }
 
-    /// Options › Emulator used to show PPSSPP's Backend row, so a game or console can have `ppsspp_backend = vulkan` saved
-    /// (review 28.11.2026). On Linux that value must not come back, at the start or on a reload (Restore defaults, a
+    /// Options › Emulator used to show PPSSPP's Backend row, so a game or console can have `ppsspp_backend = vulkan` saved.
+    /// On Linux that value must not come back, at the start or on a reload (Restore defaults, a
     /// changed setting): the PSP would draw in software. On Android a saved value still counts as before.
     #[test]
     fn a_psp_backend_saved_before_the_row_was_hidden_gives_way_to_opengl_on_linux() {

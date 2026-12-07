@@ -42,3 +42,20 @@ The PS1 jewel case (`ps1-*.png`, tools in `tools/jewel/`):
 
 The Compact Disc logo moulded into the tray and the maker's mark lie under the insert (painted label grey); the spine is
 the case's ribbed black hinge from the same photo, fitted to the template's width.
+
+## Regional cases (2026-12-03, for 0.9; not wired into the code yet)
+
+Same way as above (`tools/jewel/`: straighten + paint, three PixelLab image-to-pixelart variants per face, the closest
+to the photo kept, outline + flat label grey, json); specs and the two extra steps in `tools/regional/`.
+
+| file | region | photo (licence, author) | kept | what differs |
+|---|---|---|---|---|
+| ps1-pal-spine (36×158) | PAL PlayStation | CD_Jewel_Case_(Front).jpg (CC0, DiscoA340) | spine-3 | the thicker European jewel case: same front as `ps1-front.png`, the hinge about 1.4× as thick (an estimate from photos; no measured figure found) |
+| dc-pal-front/spine (180×160 / 44×160) | PAL Dreamcast | CD_Jewel_Case_(Front).jpg | front-3, spine-3 | the thicker blue European case: the photo's plastic recoloured blue by its own brightness before the conversion (`regional/recolour_blue.py`), the hinge about 1.4× the Dreamcast/Saturn one |
+| ds-eu-front/spine (158×172 / 32×172) | European DS | Wii-optical-case.png (PD, Evan Amos) | front-3, spine-1 | the clear white case with a white spine; after review the frame outside the label repainted calm frost white (`regional/ds_eu_clean.py`, the photo's edge left dither noise) |
+
+Packaging facts: PAL PlayStation and Dreamcast cases are thicker than the North American/Japanese jewel cases, the PAL
+Dreamcast case is blue plastic (thedreamcastjunkyard.co.uk "Does it Matter if You're Black or White?", vgcollect.com
+packaging thread); European DS cases are clear/white with a white spine (vgcollect.com). Japanese Super Famicom and N64
+boxes stand upright (portrait); in pocket-ui the cardboard boxes are plain frames under the cover (`draw_media.py`), so a
+JP box is a size in the case table, not a picture: no asset made, and no measured size found yet (measure a real box first).

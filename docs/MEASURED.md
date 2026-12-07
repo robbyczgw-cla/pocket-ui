@@ -193,6 +193,6 @@ PSP2048 (homebrew) in a generated ISO, padded. The emulator's disk is the Mac's 
 | What | Time |
 |---|---|
 | Copy of 600 MiB of real bytes, page cache dropped | 3.25 s, about 185 MiB/s: about 10 s for 1.8 GB |
-| Copy of 1843 MiB, mostly holes in the file (the Air's disk had no room for real bytes) | 1.6 to 2.7 s |
+| Copy of 1843 MiB, mostly holes in the file (the build machine's disk had no room for real bytes) | 1.6 to 2.7 s |
 | Tap on Play to the game on screen, 1843 MiB with holes, first start | 6.0 to 7.2 s |
 | Second start's check instead of a copy (`copy:` in the log) | 12 to 23 ms |

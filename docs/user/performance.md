@@ -1,6 +1,6 @@
 # Performance and fan
 
-Settings → Playing → **Performance & fan** sets your default CPU speed for games and how your fan behaves in menus and
+Settings → System → Advanced → **Performance & fan** sets your default CPU speed for games and how your fan behaves in menus and
 gameplay. Highlight a row with Up/Down and switch with Left/Right (or A); changes save immediately. The two rows you'll
 use most also live in [Quick settings](quick-settings.md#quick-settings) (HOME on the shelf or in the pause menu):
 **Performance** maps to Games: performance, while **Fan** controls Fan outside games on the shelf and Games: fan during
@@ -14,7 +14,9 @@ a game.
 | **Smooth fan** | **On**, Off |
 
 On fanless handhelds (such as the experimental Anbernic H700 models), the fan rows are hidden: the page is called
-**Performance** and has only Games: performance. On handhelds where ROCKNIX manages the fan directly (including the experimental Classic Rev Q),
+**Performance** and has only Games: performance. If a fanless handheld stays warm (checked quietly in the background
+against a per-chip threshold, never during a game's first seconds), a brief gentle note suggests a short break once per
+session. On handhelds where ROCKNIX manages the fan directly (including the experimental Classic Rev Q),
 they show "ROCKNIX". Read-only rows omit change arrows and show only B Back.
 
 - **Games: performance:** sets how fast the CPU runs during games. **Auto** *(called Balanced before October 2026; old

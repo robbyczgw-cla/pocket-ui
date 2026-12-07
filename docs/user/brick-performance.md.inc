@@ -1,6 +1,6 @@
 # Performance
 
-Settings → Playing → **Performance** sets how fast the processor may run in your games. Left/Right (or A) change it; a change is
+Settings → System → Advanced → **Performance** sets how fast the processor may run in your games. Left/Right (or A) change it; a change is
 saved at once. The same choice is in [Quick settings](quick-settings.md#quick-settings) (MENU on the shelf, or START in the pause menu). The Brick has no fan,
 so there are no fan rows.
 
@@ -25,3 +25,5 @@ page's value. See [Options](options.md#speed-rumble-fan).
 
 The bottom of the page shows, refreshed every second: the hottest temperature on the Brick, the clock of the processor and how
 much power the battery delivers ("On the charger" while plugged in). It only reads; nothing on this part can be changed.
+
+If the Brick stays warm (never during a game's first seconds), a brief gentle note appears once per session suggesting a short break to let it cool down.

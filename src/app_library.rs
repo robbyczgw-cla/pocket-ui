@@ -29,6 +29,16 @@ pub(crate) enum AfterStart {
     Store(Key),
 }
 
+/// Counts what the shelf leaves unread (`library::unread_count`) and tells the app (`LibraryUnread`, no rise): Home's empty
+/// page says it. Reads every ROM folder: on a thread only.
+fn say_unread(proxy: &winit::event_loop::EventLoopProxy<UserEvent>, es_systems: &std::path::Path) {
+    let count = pocket_ui::background_io::job(|| pocket_ui::library::all_systems(es_systems).map_or(0, |c| pocket_ui::library::unread_count(&c)));
+    let _ = proxy.send_event(match count {
+        Some(count) => UserEvent::LibraryUnread { count, rose: false },
+        None => UserEvent::LibraryScanDeferred,
+    });
+}
+
 /// The file in the data folder with the count of unread things the last look counted, so a new start tells only a rise.
 pub(crate) const UNREAD_KNOWN: &str = "library-unread-known";
 
@@ -80,9 +90,11 @@ pub(crate) fn settings_page_holds_games(page: &SettingsPage) -> bool {
         SettingsPage::Curator => true,
         SettingsPage::List(_)
         | SettingsPage::Tabs(_)
+        | SettingsPage::Advanced(_)
         | SettingsPage::Starter
         | SettingsPage::Updates
         | SettingsPage::Battery(_)
+        | SettingsPage::Shortcuts(_)
         | SettingsPage::Manual
         | SettingsPage::About
         | SettingsPage::Sync
@@ -206,24 +218,36 @@ impl App {
                 self.library_ui.key = Some(key.clone());
                 // An empty shelf: Home says whether games are there that can't be read, so count them (on this thread).
                 let ask = systems.is_empty().then(|| (self.proxy.clone(), self.es_systems.clone()));
+                // The start's list takes its place in `first_seen`'s order here, before any rescan can start.
+                let first_seen = pocket_ui::first_seen::reserve(&self.data_dir);
                 let _ = std::thread::Builder::new().name("library-cache".into()).spawn(move || {
+                    if let Some(day) = pocket_ui::first_seen::today() {
+                        first_seen.fill(pocket_ui::first_seen::paths(&systems), day);
+                    }
                     let t0 = Instant::now();
                     match library_cache::write(&data_dir, &key, &systems) {
                         Ok(()) => println!("library: cache written in {:?}", t0.elapsed()),
                         Err(e) => eprintln!("library: cache not written: {e}"),
                     }
+                    // The day each game first appeared (`first_seen`): written only when one is new; after a game.
+                    pocket_ui::first_seen::write_waiting(&data_dir);
                     if let Some((proxy, es_systems)) = ask {
-                        let count = pocket_ui::background_io::job(|| pocket_ui::library::all_systems(&es_systems)
-                            .map_or(0, |c| pocket_ui::library::unread_count(&c)));
-                        if let Some(count) = count {
-                            let _ = proxy.send_event(UserEvent::LibraryUnread { count, rose: false });
-                        } else {
-                            let _ = proxy.send_event(UserEvent::LibraryScanDeferred);
-                        }
+                        say_unread(&proxy, &es_systems);
                     }
                 });
             }
         }
+    }
+
+    /// An empty shelf at the start of the headless test driver, which skips the device's start jobs: the same count of
+    /// what can't be read as the start's (`library_after_first_frame`), so a journey sees Home's line (beginner journeys
+    /// 05.12.2026: no journey reached it before).
+    pub(crate) fn library_unread_for_empty_home(&self) {
+        if !self.systems.is_empty() {
+            return;
+        }
+        let (proxy, es_systems) = (self.proxy.clone(), self.es_systems.clone());
+        let _ = std::thread::Builder::new().name("library-unread".into()).spawn(move || say_unread(&proxy, &es_systems));
     }
 
     /// Reads the folders again on a thread; a different list comes back as `UserEvent::LibraryRescanned`. One at a
@@ -245,10 +269,23 @@ impl App {
         // Games the player copied, or an empty shelf: count what the shelf leaves unread (never the plain start read).
         let look_for_unread = shown.is_empty() || !matches!(why, "after the start" | "after the game the start began" | "games recognised");
         let seen = self.library_ui.unread_seen.clone();
+        // This scan's place in `first_seen`'s order (scans are written in the order they started); a scan without a
+        // result frees it.
+        let first_seen = pocket_ui::first_seen::reserve(&self.data_dir);
         let spawned = std::thread::Builder::new().name("library-scan".into()).spawn(move || {
             let t0 = Instant::now();
             let Some((result, unread)) = pocket_ui::background_io::job(|| {
                 let result = library_cache::rescan(&data_dir, &es_systems, &shown, key.as_ref());
+                // The shelf this scan found, in its place for `first_seen` at once, with the day the result was there,
+                // before the count of unread files: a game that stops the count can't take it back.
+                let found = match &result {
+                    Rescan::Changed { systems: fresh, .. } => Some(fresh.as_slice()),
+                    Rescan::Same | Rescan::KeyChanged(_) => Some(shown.as_slice()),
+                    Rescan::Failed(_) => None,
+                };
+                if let (Some(found), Some(day)) = (found, pocket_ui::first_seen::today()) {
+                    first_seen.fill(pocket_ui::first_seen::paths(found), day);
+                }
                 let unread = look_for_unread.then(|| library::all_systems(&es_systems).map_or(0, |c| library::unread_count(&c)));
                 (result, unread)
             }) else {
@@ -287,6 +324,9 @@ impl App {
                 Rescan::KeyChanged(key) => { let _ = proxy.send_event(UserEvent::LibraryCacheStored(key)); }
                 _ => {}
             }
+            // The day each game first appeared (`first_seen`): written only when one is new; with a game running, after
+            // it (`library_apply_pending`).
+            pocket_ui::first_seen::write_waiting(&data_dir);
         });
         if spawned.is_err() {
             self.library_ui.rescanning.store(false, Ordering::SeqCst);
@@ -381,6 +421,10 @@ impl App {
 
     /// Swaps a waiting list in when it may (called after each event, `about_to_wait`). Cheap when nothing waits.
     pub(crate) fn library_apply_pending(&mut self) {
+        // Scans that a game held back from `first_seen`'s file: written on a thread once it ended (an atomic load).
+        if pocket_ui::first_seen::any_waiting() && !pocket_ui::background_io::paused() {
+            pocket_ui::first_seen::write_later();
+        }
         if self.library_ui.system_list_check_due && !pocket_ui::background_io::paused() {
             self.library_system_list_check();
         }

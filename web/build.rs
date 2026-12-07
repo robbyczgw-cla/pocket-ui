@@ -1,6 +1,10 @@
 //! The browser demo's build script: the root build.rs (clock stamp, libretro log shim, rcheevos) with the crate root's
 //! paths (`../src`, `../vendor`). cc uses emcc for wasm32-unknown-emscripten.
+#[path = "../build_i18n.rs"]
+mod i18n_tables;
+
 fn main() {
+    i18n_tables::pack(std::path::Path::new(".."));
     // The browser demo shows a few systems' games (web/demo/storage/roms): their part of the offline game facts is
     // enough, and the rest of assets/gamedb.bin would be a megabyte more to download (src/gamedb.rs reads this one).
     println!("cargo:rerun-if-changed=../assets/gamedb.bin");

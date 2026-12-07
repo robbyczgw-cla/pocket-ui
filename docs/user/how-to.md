@@ -49,9 +49,7 @@ More: [Emulators](settings-playing.md#emulators) and [Runs on](options.md#runs-o
 2. Open Settings → Connections → **Bluetooth** → **Search for devices** and press **A**.
 3. Pick your controller and press **A** to pair, trust and connect in one step.
 
-It reconnects automatically next time you wake it up. Wrong button layout? Remap it in Settings → Controls →
-[Controller setup](controls-settings.md#controller-setup), and verify presses in Settings → Controls →
-[Test buttons](settings-sound.md#test-buttons). Bluetooth headphones and speakers pair the exact same way. More:
+It reconnects automatically next time you wake it up. Wrong button layout? Remap it in Settings → System → Advanced → [Controller setup](controls-settings.md#controller-setup), and verify presses in Settings → System → Advanced → [Test buttons](settings-sound.md#test-buttons). Bluetooth headphones and speakers pair the exact same way. More:
 [Bluetooth](bluetooth.md).
 
 ![Bluetooth with a controller found](pictures/bluetooth.webp)
@@ -78,7 +76,7 @@ the Mobile view's Settings): **Export saves**, then **Import saves** on the new 
 - **Between two Pockets:** use **Pocket Sync** (Settings → Connections → Pocket Sync). Turn it on on both handhelds and
   pair once with a six-digit code, with no PC or cloud needed.
 - **With a computer, phone or Syncthing:**
-  1. Connect to Wi-Fi and open Settings → Connections → **Sync** → **Syncthing** (**A**).
+  1. Connect to Wi-Fi and open Settings → System → Advanced → **Sync** → **Syncthing** (**A**).
   2. Install Syncthing on your computer, phone or second handheld and add this Pocket by its **Device ID** (or scan the
      QR code shown on screen).
   3. Share the "Pocket saves" and "Pocket save states" folders as walked through in

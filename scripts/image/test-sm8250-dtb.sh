@@ -14,7 +14,7 @@ if [ "$(md5 "$1")" = "$SM8550_KERNEL_MD5" ]; then
   MODELS=$(echo "$SM8550_EFI_MODELS" | awk -F '|' 'NF { print $1 }') NODES=$SM8550_UFS_NODES
 else
   [ "$(md5 "$1")" = "$KERNEL_MD5" ]
-  MODELS="rp-mini-v2 rp5 flip2" NODES="/soc@0/ufshc@1d84000 /soc@0/phy@1d87000"
+  MODELS=$(echo "$SM8250_MODELS" | awk -F '|' 'NF { print $1 }') NODES="/soc@0/ufshc@1d84000 /soc@0/phy@1d87000"
 fi
 for model in $MODELS; do
   if [ "$NODES" = "$SM8550_UFS_NODES" ]; then

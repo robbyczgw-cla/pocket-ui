@@ -78,7 +78,7 @@ before it is placed; for a zip, the ROM inside is checked too). Source code: the
 
 > This game is licensed under the MIT License.
 
-**Attack on Voxelburg** (John Tsiombikas (nuclear), 2022). Licence: GPL-3.0-or-later. Source: <https://github.com/MutantStargoat/voxelburg>. Page: <https://github.com/MutantStargoat/voxelburg/blob/master/README.md#license>.
+**Attack on Voxelburg** (John Tsiombikas (nuclear), 2022). Licence: GPL-3.0-or-later. Source: <https://github.com/MutantStargoat/voxelburg>. Page: <https://github.com/MutantStargoat/voxelburg/blob/master/README.md#license>. The jam release has no sound (measured: silent in mGBA for 60 s), so its description says so.
 
 > This program is free software. Feel free to use, modify, and/or redistribute it under the terms of the GNU General Public License v3, or at your option any later version published by the Free Software Foundation.
 

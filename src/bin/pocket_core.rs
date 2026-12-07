@@ -65,6 +65,7 @@ use glutin_winit::{DisplayBuilder, GlWindow};
 use pocket_ui::audio::Audio;
 use pocket_ui::controls::{self, Mapping, StickPad};
 use pocket_ui::core_options::{self, CoreOptionsFile};
+use pocket_ui::exit_receipt;
 use pocket_ui::extras::Extras;
 use pocket_ui::hostsys;
 use pocket_ui::hotkeys::Action;
@@ -160,6 +161,8 @@ fn spawn_exit_watchdog(limit: Duration, states: PathBuf) {
             kept.map_or("no promoted state (existing resume rules apply)".to_string(), |p| p.display().to_string())
         );
         pocket_ui::fast_switch::saving(false);
+        // No new moment: pocket-ui's power off must not take this end for a confirmed save (`exit_receipt`).
+        exit_receipt::write_to(&exit_receipt::file(), &exit_receipt::Receipt { pgid: exit_receipt::own_pgid(), verdict: exit_receipt::Verdict::Failed(None), alive: false });
         // Not `exit`: the core's destructors would wait for the same thing.
         unsafe { libc::_exit(0) };
     });
@@ -414,6 +417,8 @@ struct App {
     /// still when that write failed: Load → Before load reads it from here. It lives only for the session, as its file
     /// does (cleared at the start and at Quit).
     undo_mem: Option<Vec<u8>>,
+    /// The last `load_state_file` loaded, with what ran before kept as "Before load": HOME + L1 then says the way back.
+    loaded_with_undo: bool,
     /// Pixel Path: the FPS counter's last half-seconds of play (one push every 0.5 s, `pixel_path::Window`).
     pixel_window: pocket_ui::pixel_path::Window,
     /// Over the game on Pixel Path (`pixel_live`): what the strip remembers between updates (its alerts).
@@ -828,6 +833,7 @@ impl App {
         // game repeats every sixth picture), more after a missed refresh when they fit.
         let due = self.pacer.due(now);
         let missed = self.pacer.missed();
+        let resting = self.pacer.resting();
         if !self.inject_release.is_empty() {
             for (bit, _) in self.inject_release.iter().filter(|(_, t)| *t <= now) {
                 self.input.inject(*bit, false);
@@ -1032,7 +1038,8 @@ impl App {
             if let Some(c0) = plain_c0 {
                 self.ex.ahead.note_plain((pocket_ui::run_ahead::thread_cpu_ms() - c0) as f32);
             }
-            if self.ex.cfg.rewind {
+            // A planned rest between two core frames (a fast panel, `Pacer::resting`) has no new moment to keep.
+            if self.ex.cfg.rewind && !resting {
                 let c0 = Instant::now();
                 if ran_ahead {
                     // Run-ahead saved the real game already; the picture shown is ahead of it, so no rewind check.
@@ -1054,6 +1061,9 @@ impl App {
         if judged {
             // While fast-forward or rewind runs: what the pacer asked for (as on Android).
             self.pacing.call(now, if back || ff.is_some() { due } else { ran }, core_time);
+            if resting {
+                self.pacing.rest();
+            }
             self.pacing.missed(missed);
         }
         if now.saturating_duration_since(self.pacing_at) >= Duration::from_secs(10) {
@@ -1061,7 +1071,7 @@ impl App {
             let cpu = pocket_ui::core_pacing::current_cpu();
             let mhz = pocket_ui::core_pacing::cpu_mhz(Path::new("/"), cpu);
             // Linux leaves the core's thread to the scheduler: it may run on all CPUs.
-            println!("player pacing: {}", self.pacing.line(self.pacer.locked(), self.core.av.timing.fps, 1.0 / self.period.as_secs_f64(), cpu, mhz, "all"));
+            println!("player pacing: {}", self.pacing.line(self.pacer.refreshes_per_frame(), self.core.av.timing.fps, 1.0 / self.period.as_secs_f64(), cpu, mhz, "all"));
         }
         if self.core.take_snapshot_dirty() {
             self.write_snapshot();
@@ -1131,7 +1141,10 @@ impl App {
         // time. FPS + sensors starts or ends the reader thread when the level changes; nothing else per frame.
         self.hud.show_fps = self.ex.over_game.counter();
         self.hud.set_sensors(self.ex.over_game.sensors());
-        self.hud.badge = pocket_ui::play_speed::badge(back, ff);
+        // A planned rest keeps the badge of the frame before it (no fast-forward or rewind runs on a rest).
+        if !resting {
+            self.hud.badge = pocket_ui::play_speed::badge(back, ff);
+        }
         // Hold to toggle: a button latched down says so in the same quiet corner, until it is let go.
         if let Some(id) = self.toggled[0].held().filter(|_| !self.dark) {
             let held = format!("{} held", controls::physical_label(id));
@@ -1283,11 +1296,22 @@ impl App {
     /// go to the writer thread, `save_slot`). Err(None): the core handed over no state; Err(Some): it didn't reach the
     /// card (full, read-only, failing), the file there stays as it was.
     fn save_to(&self, path: &Path) -> Result<(), Option<std::io::Error>> {
+        self.save_to_with(path, false)
+    }
+
+    /// [`save_to`](Self::save_to) for the exit and sleep saves: the state is read back from the card after the write
+    /// (`state_writer::write_checked`); Err(Some(InvalidData)) when the card holds something else (`exit_receipt`).
+    fn save_to_checked(&self, path: &Path) -> Result<(), Option<std::io::Error>> {
+        self.save_to_with(path, true)
+    }
+
+    fn save_to_with(&self, path: &Path, checked: bool) -> Result<(), Option<std::io::Error>> {
         let t0 = Instant::now();
         let data = self.take_state()?;
         // Hardware-rendered cores leave no frame in memory: their preview is read back from the GPU.
         let hw_frame = if self.last_frame.is_none() { self.hw_snapshot() } else { None };
-        let written = pocket_ui::state_writer::write(path, &data, self.last_frame.as_ref().or(hw_frame.as_ref()));
+        let preview = self.last_frame.as_ref().or(hw_frame.as_ref());
+        let written = if checked { pocket_ui::state_writer::write_checked(path, &data, preview) } else { pocket_ui::state_writer::write(path, &data, preview) };
         match &written {
             Ok(()) => println!("saved {} ({} KB, {:.0} ms)", path.display(), data.len() / 1024, t0.elapsed().as_secs_f32() * 1000.0),
             Err(e) => eprintln!("not saved {}: {e}", path.display()),
@@ -1468,7 +1492,7 @@ impl App {
             }
         }
         // "Before load" of a session that didn't end with a Quit (a crash) is gone with it. A Load sent before this
-        // (deferred) resume may have one on its way: it lands first, then goes (review 01.12.).
+        // (deferred) resume may have one on its way: it lands first, then goes.
         self.drain_state_writes();
         slots::clear_undo(&self.states);
         self.undo_mem = None;
@@ -1557,7 +1581,7 @@ impl App {
                 println!("not resumed: the battery save is newer than the resume state of {}", path.display());
                 // Game Boy consoles share the in-game save between armGBA and the other cores, so a switch makes it newer
                 // than a core's own moment as a matter of course: that moment goes into a free slot (Load has it) instead
-                // of being dropped at the next Quit (`Core::keep_resume_point`; review P0 01.12.2026).
+                // of being dropped at the next Quit (`Core::keep_resume_point`).
                 let aside = if pocket_ui::armgba::is_system(&self.video_src.0) {
                     pocket_ui::frozen_phone::set_aside_refused(&self.states, self.core.resumed_from())
                 } else {
@@ -1655,7 +1679,17 @@ impl App {
             pocket_ui::save_trouble::report_moment(&save_runtime_file(ERROR_FILE), false, Some(trouble));
             return AutoSaveOutcome { moment: MomentSaved::Failed, battery: Some(trouble) };
         }
-        let battery = self.core.write_sram();
+        // Written, then read back from the card: what the exit save's receipt confirms (`exit_receipt`). One put there
+        // meanwhile (`replaced`: the file share) isn't ours to call older: the new moment gets no "battery unsaved" note
+        // for it, or the next start would put this session's older memory over it.
+        // Looked at also when the write failed (a cartridge clock that couldn't be written): another file there counts either way.
+        let written = self.core.write_sram();
+        let on_card = self.core.battery_on_card();
+        let replaced = on_card.as_ref().is_err_and(|(_, r)| *r);
+        let battery = written.and(on_card.map_err(|(e, r)| {
+            eprintln!("battery save: not on the card as written{}: {e}", if r { " (another file there)" } else { "" });
+            pocket_ui::save_trouble::Trouble::of(&e)
+        }));
         self.album_finish();
         self.note_save_trouble(battery.err().or(self.core.save_trouble()));
         pocket_ui::trace::step("save: battery save checked");
@@ -1685,11 +1719,11 @@ impl App {
         // The Continue this session found becomes Previous quit once the new one is on the card, once a session (a
         // sleep's save, then the Quit's).
         let mut prev = if self.prev_kept { None } else { slots::prepare_prev(&path) };
-        let moment = match self.save_to(&path) {
+        let moment = match self.save_to_checked(&path) {
             Ok(()) => {
                 pocket_ui::freeze_guard::note_kept(&save_runtime_file(pocket_ui::freeze_guard::KEPT_FILE), false);
-                // The battery note belongs to the new Auto at once, before Previous quit's files move (review 01.12.).
-                slots::battery_unsaved(&path, battery.is_err());
+                // The battery note belongs to the new Auto at once, before Previous quit's files move.
+                slots::battery_unsaved(&path, battery.is_err() && !replaced);
                 if let Some(plan) = prev.take() {
                     slots::commit_prev(&path, plan);
                 }
@@ -1698,9 +1732,22 @@ impl App {
                 self.flash_frame_light();
                 MomentSaved::Written
             }
-            // The moment didn't reach the card (a full one: a 4 MB state that no longer fits beside an 8 KB battery save).
+            // In place, but its folder's sync failed (`fsutil::is_after_rename`): no confirmed moment, and the one before it is
+            // no longer under the name. It is kept as Previous quit, for Load.
+            Err(Some(e)) if pocket_ui::fsutil::is_after_rename(&e) => {
+                eprintln!("exit save: {}: {e}", path.display());
+                slots::battery_unsaved(&path, battery.is_err() && !replaced);
+                if let Some(plan) = prev.take() {
+                    slots::commit_prev(&path, plan);
+                }
+                self.prev_kept = true;
+                self.note_save_trouble(Some(pocket_ui::save_trouble::Trouble::of(&e)));
+                MomentSaved::Failed
+            }
+            // The moment didn't reach the card (a full one: a 4 MB state that no longer fits beside an 8 KB battery save), or it
+            // didn't read back as written (`state_file::write_checked`; the file before it stays).
             // The previous moment stays; the player hears of it, over the game and on the shelf after a Quit, instead of
-            // finding an older moment at the next start (save-safety review 2026-11-06).
+            // finding an older moment at the next start.
             Err(Some(e)) => {
                 self.note_save_trouble(Some(pocket_ui::save_trouble::Trouble::of(&e)));
                 MomentSaved::Failed
@@ -1720,17 +1767,28 @@ impl App {
         outcome
     }
 
-    fn autosave(&mut self) {
+    /// The sleep save; `token`: pocket-ui's request (`autosave <token>`), answered in the receipt.
+    fn autosave(&mut self, token: Option<u64>) {
         let outcome = self.save_auto();
         if outcome.moment == MomentSaved::Written {
             self.timeline_after_autosave();
         }
+        // pocket-ui's sleep (`sleep::autosave_confirmed`): this moment on the card, written and read back. Only a new moment
+        // counts (a system without states, a frozen game's kept Continue: no spot of now).
+        let verdict = match outcome.moment {
+            MomentSaved::Written if outcome.complete() => exit_receipt::Verdict::Saved,
+            MomentSaved::Kept => exit_receipt::Verdict::Frozen,
+            _ => exit_receipt::Verdict::Failed(outcome.battery.or(self.hud.save_trouble)),
+        };
+        exit_receipt::write_answer(&exit_receipt::autosave_file(), &exit_receipt::Receipt { pgid: exit_receipt::own_pgid(), verdict, alive: true }, token);
     }
 
-    fn save_for_handoff(&mut self) {
-        if self.save_exit().complete() {
+    fn save_for_handoff(&mut self) -> AutoSaveOutcome {
+        let outcome = self.save_exit();
+        if outcome.complete() {
             pocket_ui::fast_switch::request();
         }
+        outcome
     }
 
     /// Whether the game's saves reach the card (`pocket_ui::save_trouble`): the line over the game and pocket-ui's
@@ -1752,6 +1810,19 @@ impl App {
 
     /// The exit save: the auto state, and "Before load" ends with the session.
     fn save_exit(&mut self) -> AutoSaveOutcome {
+        let outcome = self.save_exit_moment();
+        self.end_undo();
+        outcome
+    }
+
+    /// "Before load" ends with the session.
+    fn end_undo(&mut self) {
+        slots::clear_undo(&self.states);
+        self.undo_mem = None;
+    }
+
+    /// The exit save without ending "Before load": `quit confirm` may keep the session (`end_session`).
+    fn save_exit_moment(&mut self) -> AutoSaveOutcome {
         pocket_ui::fast_switch::saving(true);
         // Slot saves still on their way, before the watchdog's clock starts (its fallback picks the newest written one).
         self.drain_state_writes();
@@ -1771,8 +1842,6 @@ impl App {
             slots::untake(&slots::auto_path(&self.states), self.core.resumed_ok());
         }
         CORE_CALLS.stop();
-        slots::clear_undo(&self.states);
-        self.undo_mem = None;
         pocket_ui::fast_switch::saving(false);
         outcome
     }
@@ -1780,19 +1849,57 @@ impl App {
     /// The pause menu's "Quit" with Continue where I quit off: the battery save as on every exit, but no new auto state.
     /// The one this session resumed from is left for Load, not for the next start (`Core::keep_resume_point`); one
     /// older than the battery save written now doesn't roll it back (`Core::resume`).
-    fn exit_without_saving(&mut self) {
+    fn exit_without_saving(&mut self) -> exit_receipt::Verdict {
         self.drain_state_writes();
         *RECOVERY_MOMENT.lock().unwrap() = None;
         pocket_ui::fast_switch::saving(true);
-        let battery = self.core.write_sram();
+        let battery = self.core.write_sram().and_then(|()| self.core.battery_on_card().map_err(|(e, _)| pocket_ui::save_trouble::Trouble::of(&e)));
         self.album_finish();
         self.note_save_trouble(battery.err().or(self.core.save_trouble()));
         if !self.core.saves_blocked() {
             self.core.keep_resume_point(&slots::auto_path(&self.states));
         }
-        slots::clear_undo(&self.states);
-        self.undo_mem = None;
+        self.end_undo();
         pocket_ui::fast_switch::saving(false);
+        match battery.err().or(self.core.save_trouble()) {
+            None => exit_receipt::Verdict::Saved,
+            Some(t) => exit_receipt::Verdict::Failed(Some(t)),
+        }
+    }
+
+    /// The end of a session that pocket-ui (or SIGTERM, the window, SELECT + START) asked for: the exit save of its kind,
+    /// then its receipt for pocket-ui (`exit_receipt`). True when the process goes on to end; false when `quit confirm`
+    /// found the save not confirmed and keeps the game, paused, for pocket-ui's question (`sleep`, the power off).
+    fn end_session(&mut self, exit: Quit) -> bool {
+        let outcome = match exit {
+            Quit::Save => Ok(self.save_exit()),
+            Quit::SkipResume => Err(self.exit_without_saving()),
+            Quit::ForSwitch => Ok(self.save_for_handoff()),
+            Quit::Confirm => Ok(self.save_exit_moment()),
+        };
+        let verdict = match outcome {
+            // The power off's quit of a game that looked frozen: the Continue before it stays, and the player is asked (a
+            // Quit from the pause menu goes as it always did, the shelf saying the Continue stayed).
+            Ok(o) if exit == Quit::Confirm && o.moment == MomentSaved::Kept => exit_receipt::Verdict::Frozen,
+            Ok(o) if o.complete() => exit_receipt::Verdict::Saved,
+            // Why, as far as the player can act on it (the line over the game says the same).
+            Ok(o) => exit_receipt::Verdict::Failed(o.battery.or(self.hud.save_trouble)),
+            Err(v) => v,
+        };
+        let keep = exit == Quit::Confirm && verdict != exit_receipt::Verdict::Saved;
+        if keep {
+            println!("exit save not confirmed ({verdict:?}): the game stays, paused, for pocket-ui's answer");
+            // Paused for real now: a Hardcore pause still waiting (`pause_wait`) would take the next `resume` for itself and
+            // leave the game paused after Keep playing.
+            self.pause_wait = false;
+            self.paused = true;
+            self.paused_at.get_or_insert_with(Instant::now);
+            self.timeline.stop();
+        } else if exit == Quit::Confirm {
+            self.end_undo();
+        }
+        exit_receipt::write_to(&exit_receipt::file(), &exit_receipt::Receipt { pgid: exit_receipt::own_pgid(), verdict, alive: keep });
+        !keep
     }
 
     fn save_slot(&mut self, slot: usize) {
@@ -1925,9 +2032,9 @@ impl App {
         }
         // A slot saved a moment ago may still be on its way to the card: the load reads the new one. When that save
         // failed, the player hears so first ("Couldn't save slot 2") and the older state is not loaded behind it.
-        // Also when a frame already showed that toast (review 30.11.): the first Load after a failed save says so
+        // Also when a frame already showed that toast: the first Load after a failed save says so
         // again and loads nothing; pressing Load once more is the player's choice of the older state.
-        // Before load read from its copy here (`undo_mem`) needs no wait for its own write (review 01.12.): the
+        // Before load read from its copy here (`undo_mem`) needs no wait for its own write: the
         // new Before load queues behind it, so the files still land in order.
         let undo = slots::undo_path(&self.states);
         let from_memory = path == undo && self.undo_mem.is_some();
@@ -1942,11 +2049,13 @@ impl App {
         }
         self.toggled.iter_mut().for_each(controls::HoldToggle::clear);
         // The state to load: Before load's copy here while it is the newest (`undo_mem`), else the file (also in a
-        // recovery, review 01.12.: an older Before load file must not stand in for the copy here).
+        // recovery, an older Before load file must not stand in for the copy here).
         let data = match self.undo_mem.as_ref() {
             Some(mem) if from_memory => Ok(mem.clone()),
             _ => pocket_ui::state_file::read(path),
         };
+        // A recovery's load keeps no "Before load" (the moment before it can't be saved).
+        let keeps_undo = !self.core.saves_blocked();
         let loaded = if self.core.saves_blocked() {
             match data {
                 Err(_) => slots::Loaded::Unreadable,
@@ -1986,6 +2095,7 @@ impl App {
             }
             slots::Loaded::Loaded => {
                 println!("loaded {}", path.display());
+                self.loaded_with_undo = keeps_undo;
                 // Achievements start again from waiting: the loaded moment itself can't unlock anything.
                 if let Some(a) = self.cheevos.as_mut() {
                     a.reset();
@@ -2008,7 +2118,7 @@ impl App {
                 why.into()
             }
             // The core may have put part of the state in place (its battery save among it) before it gave up
-            //: `load_keeping_undo` went back to the moment just written as "Before load".
+            // and `load_keeping_undo` went back to the moment just written as "Before load".
             slots::Loaded::Refused(why) => {
                 println!("couldn't load {}: {why}", path.display());
                 format!("Couldn't load {label}: {why}")
@@ -2043,7 +2153,7 @@ impl App {
     fn load_earlier(&mut self, name: &str, listed: Option<u64>) {
         use pocket_ui::timeline;
         // Slot saves on their way reach the card before the listed time is checked, not between the check and the
-        // read (review 30.11.: a pause capture could replace the file while Load waited for a slot save).
+        // read (a pause capture could replace the file while Load waited for a slot save).
         let _ = self.drain_state_writes();
         match timeline::to_load(&self.states, name, listed) {
             Ok(e) => {
@@ -2134,7 +2244,14 @@ impl App {
     fn hotkey(&mut self, action: Action) {
         match action {
             Action::Save => self.save_slot(self.slot),
-            Action::Load => self.load_slot(self.slot),
+            Action::Load => {
+                // HOME + L1 sits one button from HOME + R1: a load by the shortcut says how to go back (0.9 #7).
+                self.loaded_with_undo = false;
+                self.load_slot(self.slot);
+                if self.loaded_with_undo {
+                    self.hud.note(slots::quick_loaded(self.slot));
+                }
+            }
             Action::SlotPrev | Action::SlotNext => {
                 self.set_slot(slots::step(self.slot, if action == Action::SlotNext { 1 } else { -1 }));
                 let path = slots::state_path(&self.states, self.slot);
@@ -2276,6 +2393,7 @@ impl App {
     fn reload_settings(&mut self) {
         #[cfg(feature = "brick")] self.brick_picture.reload();
         self.video = VideoSettings::load(&data_dir(), &self.video_src.0, &self.video_src.1);
+        pocket_ui::audio::set_mono(pocket_ui::settings::mono_audio(&data_dir()));
         let settings = GameSettings::load(&data_dir(), &self.video_src.0, &self.video_src.1);
         self.mapping = Mapping::from_values(&self.video_src.0, &settings.values);
         let mut saved = core_options::saved_from(&settings.values);
@@ -2445,8 +2563,8 @@ impl App {
                         println!("awake{}", if self.paused { " (still paused)" } else { "" });
                     }
                 }
-                CoreCommand::Autosave => {
-                    self.autosave();
+                CoreCommand::Autosave(token) => {
+                    self.autosave(token);
                 }
                 // The pause menu's Pixel Path page asks a few times a second while it is open.
                 CoreCommand::PixelPath(seq) => self.write_pixel_path(seq),
@@ -2611,9 +2729,8 @@ impl App {
         let shot = pocket_ui::preview::shot_from_screen(&rgba, sw, sh);
         // Where the game itself is in it (no black borders, no frame): Zoom crops to that.
         // Keep the picture last: older pocket-ui readers take the last image in a shot.
-        let game = gfx.video.picture(sw, sh, aspect, &self.video).map(|p| pocket_ui::preview::game_rect_image((p.x as u32, p.y as u32, p.w as u32, p.h as u32)));
-        let images: Vec<&pocket_ui::preview::Pixels> = game.iter().chain(std::iter::once(&shot)).collect();
-        if let Err(e) = pocket_ui::preview::write(Path::new(pocket_ui::preview::SHOT_FILE), seq, &images) {
+        let game = gfx.video.picture(sw, sh, aspect, &self.video).map(|p| (p.x as u32, p.y as u32, p.w as u32, p.h as u32));
+        if let Err(e) = pocket_ui::preview::write_shot(Path::new(pocket_ui::preview::SHOT_FILE), seq, shot, game) {
             eprintln!("shot: {e}");
         }
         pocket_ui::trace::step("menu shot written");
@@ -2696,7 +2813,8 @@ impl ApplicationHandler for App {
             pocket_ui::fast_switch::mark("quit received (window closed)");
             PROGRESS.exiting();
             self.publish_status(Some(Quit::Save));
-            self.save_exit();
+            // The same exit save and receipt as a Quit (`end_session`; a plain Quit never keeps the game).
+            self.end_session(Quit::Save);
             self.publish_status(Some(Quit::Save));
             pocket_ui::fast_switch::mark("exit save done");
             el.exit();
@@ -2734,14 +2852,12 @@ impl ApplicationHandler for App {
             }
             // Why, in the log: pocket-ui's command, or a signal (SIGTERM: pocket-ui's escalation, a parent that died).
             pocket_ui::fast_switch::mark(if signalled { "quit received (SIGTERM)" } else { "quit received" });
-            match exit {
-                _ if self.bench.is_some() => {}
-                Quit::Save => { self.save_exit(); }
-                Quit::SkipResume => self.exit_without_saving(),
-                // The switcher: the same exit save; the hand-over line follows once the system is back (`main`).
-                Quit::ForSwitch => {
-                    self.save_for_handoff();
-                }
+            // The switcher's quit: the same exit save; the hand-over line follows once the system is back (`main`).
+            if self.bench.is_none() && !self.end_session(exit) {
+                // `quit confirm` with a save the card didn't confirm: the game stays, paused, and waits for pocket-ui.
+                PROGRESS.stays();
+                self.publish_status(None);
+                return;
             }
             self.publish_status(Some(exit));
             pocket_ui::fast_switch::mark("exit save done");
@@ -3304,7 +3420,7 @@ fn main() {
     let data = data_dir();
     let values = GameSettings::load(&data, &system, &rom).effective();
     // The CPU is this game's only once the game before (a port's session, a handed-over pocket-core) has put it back:
-    // its caps would otherwise be noted as the system's (`power::Lease`, review). Held until the
+    // its caps would otherwise be noted as the system's (`power::Lease`). Held until the
     // restore at the end; uncontended it is one `flock`.
     let perf_lease = pocket_ui::power::Lease::for_game("pocket-core");
     Power::system().recover();
@@ -3366,6 +3482,7 @@ fn main() {
 
     // The sound device is opened while the window and GL come up (`resumed` takes it): connecting to PipeWire took
     // 13-18 ms in the virtual device.
+    pocket_ui::audio::set_mono(pocket_ui::settings::mono_audio(&data));
     let audio_opening = {
         let (rate, heavy) = (core.av.timing.sample_rate, hw_render::is_3d_core(core_so) || core.name == "DSperate");
         std::thread::spawn(move || Audio::open(rate, heavy))
@@ -3445,6 +3562,7 @@ fn main() {
         state_writer: pocket_ui::state_writer::StateWriter::start(),
         slot_failed: Vec::new(),
         undo_mem: None,
+        loaded_with_undo: false,
         chime_gain: {
             let sounds = pocket_ui::ui_sound::Config::load(&data);
             if sounds.on { sounds.gain() } else { 0.0 }
@@ -3554,12 +3672,12 @@ fn main() {
         }
         pocket_ui::fast_switch::announce_saved();
         // Pending older-saves captures to the spool on the card after the announcement: the Brick's card is mounted
-        // `sync`, so even unsynced writes would hold the next game (review 03.12.). One the drain after this game
+        // `sync`, so even unsynced writes would hold the next game. One the drain after this game
         // misses is drained after the next one, or at the next start (`save_history::drain_spools`).
         app.core.spool_pending_history();
     }
     if std::env::var_os("POCKET_CORE_TEST").is_some() {
-        println!("player pacing: {}", app.pacing.line(app.pacer.locked(), app.core.av.timing.fps, 1.0 / app.period.as_secs_f64(), -1, 0, "all"));
+        println!("player pacing: {}", app.pacing.line(app.pacer.refreshes_per_frame(), app.core.av.timing.fps, 1.0 / app.period.as_secs_f64(), -1, 0, "all"));
     }
     app.stats.report(app.audio.as_ref());
     println!("core rate {:.3} fps  audio peak {}  {}", app.core.av.timing.fps, app.audio_peak, if app.pacer.locked() { "one per refresh" } else { "scheduled by time" });
@@ -3787,9 +3905,7 @@ impl App {
         #[cfg(feature = "brick")]
         if let Some((rgba, game)) = self.brick_direct_shot(sw, sh) {
             let shot = pocket_ui::preview::shot_from_screen(&rgba, sw, sh);
-            let game = game.map(pocket_ui::preview::game_rect_image);
-            let images: Vec<&pocket_ui::preview::Pixels> = game.iter().chain(std::iter::once(&shot)).collect();
-            if let Err(e) = pocket_ui::preview::write(Path::new(pocket_ui::preview::SHOT_FILE), seq, &images) {
+            if let Err(e) = pocket_ui::preview::write_shot(Path::new(pocket_ui::preview::SHOT_FILE), seq, shot, game) {
                 eprintln!("shot: {e}");
             }
             println!("menu shot {seq}: {sw}x{sh} by the direct way's renderer in {:.1} ms", t0.elapsed().as_secs_f32() * 1000.0);
@@ -3820,8 +3936,7 @@ impl App {
         };
         let shot = pocket_ui::preview::Pixels { w: sw, h: sh, px };
         // The game's rectangle first, as `write_shot` does: where the CPU blit put it (Zoom crops to it).
-        let game = pocket_ui::preview::game_rect_image(rect);
-        if let Err(e) = pocket_ui::preview::write(Path::new(pocket_ui::preview::SHOT_FILE), seq, &[&game, &shot]) {
+        if let Err(e) = pocket_ui::preview::write_shot(Path::new(pocket_ui::preview::SHOT_FILE), seq, shot, Some(rect)) {
             eprintln!("shot: {e}");
         }
         println!("menu shot {seq}: {sw}x{sh} in {:.1} ms (CPU copy)", t0.elapsed().as_secs_f32() * 1000.0);

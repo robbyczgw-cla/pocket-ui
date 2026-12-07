@@ -90,10 +90,10 @@ pocket-ui closes and EmulationStation comes back. Your games, saves and settings
 The starter pack isn't available on dArkOS (pocket-ui only reads dArkOS's folders). Copy games into EASYROMS instead.	Das Startpaket geht in pocket-ui auf dArkOS nicht: pocket-ui liest die Spieleordner von dArkOS und schreibt nicht hinein. Kopiere Spiele stattdessen in die Ordner von dArkOS (auf den Teil EASYROMS).
 Set up Wi-Fi in dArkOS. pocket-ui uses the connection dArkOS makes.	Richte das WLAN in dArkOS ein. pocket-ui nutzt die Verbindung, die dArkOS herstellt.
 Set up in dArkOS. Shows whether it is connected.	Wird in dArkOS eingerichtet. Zeigt, ob es verbunden ist.
-The clock looks wrong. Play history and the dates on saves will be off until it is set. Set it in dArkOS.	Die Uhr geht offenbar falsch. Spielverlauf und das Datum der Spielstände stimmen nicht, bis sie gestellt ist. Stell sie in dArkOS.
 The clock looks wrong, so the update server can't be checked. Set it in dArkOS, or wait for network time over Wi-Fi.	Die Uhr geht offenbar falsch, darum lässt sich der Update-Server nicht prüfen. Stell sie in dArkOS oder warte auf die Netzwerkzeit über WLAN.
 It listens on your Wi-Fi. Set up Wi-Fi in dArkOS; Settings › Connections › Wi-Fi shows the connection.	Er lauscht in deinem WLAN. Richte das WLAN in dArkOS ein; Einstellungen › Verbindungen › WLAN zeigt die Verbindung.
 Turn on to browse your library in any browser on your Wi-Fi. The URL appears here.	Schalte ihn ein, um deine Bibliothek in einem Browser im selben WLAN zu öffnen. Hier steht dann die Adresse.
 Pair one in dArkOS, or plug one into the USB-C port. This handheld's own buttons show up here too.	Koppel einen in dArkOS oder steck einen in den USB-C-Anschluss. Die Tasten dieses Handhelds erscheinen hier ebenfalls.
 Copy games into dArkOS's EASYROMS folders (one per system), then restart pocket-ui.	Kopiere Spiele in die Ordner von dArkOS (auf den Teil EASYROMS, ein Ordner je System) und starte pocket-ui dann neu.
-Sleep failed. Still on.	Standby fehlgeschlagen. Gerät bleibt an.
+Sleep failed. Still on.	Ruhezustand fehlgeschlagen. Gerät bleibt an.
+The clock looks wrong, so play history and save dates will be off. Set it in dArkOS.	Die Uhr geht offenbar falsch, darum stimmen Spielverlauf und Datum der Spielstände nicht. Stell sie in dArkOS.

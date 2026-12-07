@@ -28,7 +28,7 @@
   (the DS frame draws the lens when the screens aren't stacked).
 - Like every Picture setting they are kept per console and per game, and pocket-core applies them
   live (`set <key> <value>`, `VideoSettings::set`).
-- Defaults (the owner's choice, 2026-10-23): None on every console, and no screen effect either, for a clean picture out of the box.
+- Defaults: None on every console, and no screen effect either, for a clean picture out of the box.
   Settings → Playing → Screen frames (`settings::Frames`: Off, the start setting; Handhelds; Every console) puts Auto below the
   console's and the game's own choice (`GameSettings::load` in `src/options.rs`; `options::HANDHELDS`).
 
@@ -278,9 +278,12 @@ Picture settings used to be a loop of change, resume, look, open the menu again.
    rename): an exact `w`×`h` crop from the screen centre and the whole screen box-filtered to height `h`.
    Format in `src/preview.rs`. Several queued requests are drawn once, after all `set` lines before them.
 3. **pocket-ui** asks for a preview when the Picture group opens and after every change, polls the file
-   header for its sequence number from a helper thread, and shows **Whole screen** (scaling, frame,
-   layout) and **Actual size** (scanlines, LCD grid, CRT mask exactly as in game) between the settings
-   and their explanation. The previous preview stays up until the new one is in, so nothing flickers.
+   header for its sequence number from a helper thread, and shows the whole screen large (scaling, frame,
+   layout) with a square **1:1** loupe on its corner (scanlines, LCD grid, CRT mask exactly as in game) and
+   a marker where the loupe's pixels come from, between the settings and their explanation
+   (`preview::layout`: the same size on every console, the list scrolls). It asks for a crop as wide as
+   the loupe and as tall as the whole picture (`Layout::asked`), so the overview comes at that height; on a
+   panel painted natively at half the design size (640x480) in the screen's own pixels. The previous preview stays up until the new one is in, so nothing flickers.
    Only the newest answer counts.
 
 Latency is logged on both sides: pocket-core `preview N: … in X ms (render and read back Y ms)`,

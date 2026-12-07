@@ -1,5 +1,5 @@
 //! A handheld without a Wi-Fi chip (the RG28XX, the RG35XX 2024, the R36S: `device::Device::has_wifi`), page by page
-//! (review gap #6, 15.11.2026): no page tells the player to check, connect or turn on Wi-Fi, or to do something over
+//! (15.11.2026): no page tells the player to check, connect or turn on Wi-Fi, or to do something over
 //! Wi-Fi, where there is none. A page that needs a network says what to do instead (a computer, the card) or that this
 //! device has no Wi-Fi. Commit 43f91d2b2 fixed Updates alone ("Couldn't reach the update server. Check Wi-Fi." on the
 //! R36S); every other page still said it.
@@ -20,7 +20,7 @@ include!("common/root.rs");
 /// The pages the merge gate paints: each one that names Wi-Fi, a download or being online somewhere.
 const GATED: &[&str] = &[
     "settings:0",
-    "settings:7:3",
+    "settings:7:4",
     "setup:games",
     "tailscale",
     "tailscale:offline",

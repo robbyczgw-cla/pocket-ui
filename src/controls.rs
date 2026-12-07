@@ -738,7 +738,7 @@ mod tests {
 
     #[test]
     fn without_sticks_the_d_pad_walks_in_n64_psp_and_dreamcast_games() {
-        // Review gaps #8: Brick, RG35XX Plus/SP, RG28XX have no stick; Mario 64 only walks with one.
+        // Brick, RG35XX Plus/SP, RG28XX have no stick; Mario 64 only walks with one.
         for system in ["n64", "psp", "dreamcast"] {
             assert!(Mapping::defaults_on(system, false).dpad_stick, "{system} without sticks");
             assert!(!Mapping::defaults_on(system, true).dpad_stick, "{system}: a handheld with sticks keeps its D-pad");

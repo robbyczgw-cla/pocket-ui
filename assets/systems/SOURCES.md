@@ -117,6 +117,8 @@ thumbnail of each was used.
 | atari5200 | https://commons.wikimedia.org/wiki/File:Atari-5200-4-Port-Console-FL.jpg | Evan-Amos | Public domain | 2026-11-02 |
 | amiga | https://commons.wikimedia.org/wiki/File:Amiga_500_Plus_(white_background).jpg | Sernot (it.wikipedia), retouched by Ubcule | Public domain | 2026-11-02 |
 | zxspectrum | https://commons.wikimedia.org/wiki/File:ZX_Spectrum_Plus2_(retouched).jpg | StuartBrady ("Photographed by StuartBrady. Public domain.", his upload comment of 2005-12-30), retouched by Ubcule | Public domain | 2026-11-02 |
+| pc (DOS, 0.9; before: two floppy disks drawn in pixels) | https://commons.wikimedia.org/wiki/File:IBMPS1.jpg (an IBM PS/1, 1990: beige monitor on its base with a 3.5-inch drive, keyboard) | Kungfoocow369 (English Wikipedia) | Public domain | 2026-12-05 |
+| scene/c64 (the C64's start only, 0.9) | `c64.png` above, unchanged, and https://commons.wikimedia.org/wiki/File:Commodore-64-1541-Floppy-Drive-01.jpg (its 1541 floppy drive) | Evan-Amos | Public domain | 2026-12-05 |
 | arcade | https://commons.wikimedia.org/wiki/File:Sega_astro_city_candy_cab.jpg | The real dog god (own work, uploaded 2010-01-13) | Public domain (PD-self) | 2026-11-11 |
 
 The first Dreamcast choice, `Dreamcast-Console-Set.jpg`, is CC BY-SA 3.0 on Commons, so the public-domain
@@ -223,16 +225,15 @@ Neither drawing copies a real product or carries a logo.
 
 | System | Source | Licence | What was changed |
 |---|---|---|---|
-| pc (DOS) | Drawn for this project: two 3.5 inch floppy disks with blank labels (`tools/draw_pixel.py`) | GPL-2.0-or-later, like pocket-ui | Drawn in pixels directly, no photo and no conversion |
 | scummvm | Drawn for this project: a beige CRT monitor showing a plain adventure scene, a pointer and blank verb bars | GPL-2.0-or-later | The same |
 | tic-80 | Drawn for this project: a small handheld computer whose screen shows a 16 colour palette | GPL-2.0-or-later | The same |
 | streaming | Drawn for this project: a monitor with a play triangle, radio waves and a small handheld; used by the "PC streaming" row in Settings > Games > Systems on the shelf | GPL-2.0-or-later | The same |
 
 DOS has no console, ScummVM and TIC-80 are software, and "PC streaming" is an app, so none has a device to
 photograph (Evan Amos's Commons photos cover consoles; an IBM PC photo would have shown a brand's logo and
-case). The four were drawn instead, in the style of the converted photos next to them: a one pixel dark outline,
-three or four tones a material, transparent background. No lettering, no logos: the floppy labels, the screens
-and the verb bars are blank. PICO-8 already had its cartridge (above) and was left as it is. PixelLab was not
+case). The three were drawn instead, in the style of the converted photos next to them: a one pixel dark outline,
+three or four tones a material, transparent background. No lettering, no logos: the screens and the verb bars
+are blank. PICO-8 already had its cartridge (above) and was left as it is. PixelLab was not
 used for them, so no generations were spent.
 
 ## Rim for pictures that are dark all over
@@ -267,3 +268,44 @@ on the cleaned one; seed 19 kept (8 credits). The steps are in the workshop scri
 size. The game has no medium to show: the cabinet's screen lights up when a game starts (`insert_scene::lights_up_only`).
 An earlier try (2026-10, a CC0 illustration from the aggregator publicdomainq with no named author) was taken out before
 0.1.12 because its licence could not be shown.
+
+## Console colours 4 (2026-12-04, for 0.9; files only, not in `COLOURS` yet)
+
+Seven colours finished in two earlier probes (2026-11-12, never built in; their workshops and reports are outside the repo) and checked again on 2026-12-04 against main 6b21291fd (after the
+handheld rigs were redone): every rig picture has its original's canvas and layers; for the handhelds the display that
+`insert_rig::display_mask` finds from the original's `rig.json` (seed, fuzz) covers 89-98 % of the original's display, and
+the display check as for the built-in colours. No new PixelLab call. Shelf pictures
+are a few pixels smaller than the originals, as the built-in colours are. Method as "Console colours" 1-3 above: picture
+from Evan-Amos's public-domain photo in the original's pose; where no free photo of the colour exists, the plastic's colour
+measured from a photo of the real console (brightness-rank matching, no picture content taken from it).
+
+| File (`colours/<id>.png`, `../media/rig/<id>/`) | Name | Picture from | Colour from | Licence / credit |
+|---|---|---|---|---|
+| gba-arctic | Arctic White | [Nintendo-Game-Boy-Advance-White-FL.jpg](https://commons.wikimedia.org/wiki/File:Nintendo-Game-Boy-Advance-White-FL.jpg) (same pose as the Purple original) | same photo | Public domain, Evan-Amos |
+| n64-fireorange | Fire Orange | [N64-Console-Orange.jpg](https://commons.wikimedia.org/wiki/File:N64-Console-Orange.jpg) (shelf); rig: the original rig photo with this console's plastic laid on | same photo | Public domain, Evan-Amos |
+| n64-watermelon | Watermelon Red | as n64-iceblue above | plastic of [Nintendo_64_Rouge_Translucide.JPG](https://commons.wikimedia.org/wiki/File:Nintendo_64_Rouge_Translucide.JPG) | PD picture; colour from "Nintendo 64 Rouge Translucide" by Aurélien POUZAT, CC BY-SA 3.0 |
+| gamecube-spice | Spice | [GameCube-Set.jpg](https://commons.wikimedia.org/wiki/File:GameCube-Set.jpg) and the rig photos (first probe) | the orange plastic of [N64-Console-Orange.jpg](https://commons.wikimedia.org/wiki/File:N64-Console-Orange.jpg) | Public domain, Evan-Amos (the second probe's amber version read as mustard yellow in review) |
+| gamecube-pearl | Pearl White | as gamecube-jetblack above | plastic in [12_Gamecubes.JPG](https://commons.wikimedia.org/wiki/File:12_Gamecubes.JPG) | PD picture; colour from "12 Gamecubes" by Ursinx, CC BY-SA 4.0 |
+| gamecube-platinum | Platinum | [GameCube-Set.jpg](https://commons.wikimedia.org/wiki/File:GameCube-Set.jpg) and the rig photos | the silver console of [GameCube-Silver-Optional-Set.jpg](https://commons.wikimedia.org/wiki/File:GameCube-Silver-Optional-Set.jpg) | Public domain, Evan-Amos |
+| nds-red | Red | the DS rig photo ([Nintendo-DS-Fat-Blue.jpg](https://commons.wikimedia.org/wiki/File:Nintendo-DS-Fat-Blue.jpg)) | red shell of [NDS-12.16.2005_161430_(74274542).jpg](https://commons.wikimedia.org/wiki/File:NDS-12.16.2005_161430_(74274542).jpg) | PD picture; colour from Lordcolus, CC BY 2.0 |
+
+Not taken: N64 Grape (its colour photo names no author), GBC Teal (a hue-turned photo, no real teal console); dropped in
+GBC Kiwi and Berry (flat scan pictures beside the new, finely shaded GBC base), GameCube Mint
+(clashes with the console page's violet field). When wiring them in: credits for the CC BY/BY-SA
+colour sources go into NOTICE.md as for colours 2/3; `every_handheld_rig_in_every_colour`
+covers the GBA and DS ones.
+
+## The DOS PC and the C64's floppy drive (0.9)
+
+`pc.png` is the IBM PS/1 photo (public domain) cut out of its floor with OpenCV's GrabCut (the mouse beside the
+keyboard left out), the IBM logo on the monitor and the PS/1 badge on the base painted out (a blend between the
+edges of their boxes), then PixelLab `image-to-pixelart` at 200x189 (seed 2 of 3, 1 generation each). PixelLab warmed
+the beige to tan: the hue and saturation were taken back from the photo pixel by pixel (the value is PixelLab's), the
+saturation capped at a beige's except on the blue knobs, the alpha from the cut-out.
+
+`scene/c64.png` is what the C64's start shows: the system picture `c64.png` unchanged and, behind it to the right, its
+1541 floppy drive from Evan-Amos's photo (public domain): the Commodore logo, the rainbow, "1541" and the emblem on
+the lid painted out (OpenCV inpainting), PixelLab `image-to-pixelart` at 140x100 (seed 1 of 2), the drive's beige
+taken to the C64's (hue and saturation), scaled 1.4 times without smoothing and placed with its door in view; the photo's pale edge dropped and the drive's
+outline drawn in the C64's own outline colour. The
+C64's card, shelf and TV keep `c64.png` (`system_art::scene_get`). Budget line `floppy-09`.

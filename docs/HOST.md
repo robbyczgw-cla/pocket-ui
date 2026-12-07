@@ -426,7 +426,7 @@ reference within 2/255; LCD grid and colours; the CRT mask; N64 at 2× gets 240 
    then with mGBA's own Color Correction on (ours steps back, Pixel Path's Look says so). NDS at Aspect (2.8×): an
    even, faint grid.
 4. Crisp at Aspect (SNES, ScummVM): no uneven columns, pixel weights even.
-5. The pause menu's live preview ("Actual size") shows the same as the game.
+5. The pause menu's live preview (the 1:1 loupe) shows the same as the game.
 
 ## Look (Options → Picture, 2026-11-04)
 
@@ -739,7 +739,7 @@ variant (a second copy of the core, kept in step) is not built: on these cores t
   it). The row is shown only for `run_ahead::SYSTEMS` (`options::applies`). `pocket-core --run-ahead N` overrides
   the setting (benches).
 
-**Measured** (virtual device, 2026-10-23, M1 Max colima, the host busy with other agents' containers; core ms are
+**Measured** (virtual device, 2026-10-23, M1 Max colima, the host busy with other containers; core ms are
 CPU time of the game thread per refresh from `examples/run_ahead_bench.rs`, 1200 refreshes after 300 of boot, no
 drawing; VIRTUAL-DEVICE.md found the emulation itself to cost about the same as on the Mini V2):
 
@@ -1540,7 +1540,7 @@ has no swap or invert properties, so the coordinates are the panel's own. sway t
 coordinates have to be turned the same way. fbcon's 1 is FB_ROTATE_CW (the picture turned clockwise onto the panel), so
 screen x = y/1239, screen y = 1 - x/1079 (`touch::Rotation::Deg270`). Until 2026-10-23 it was read the other way round
 (screen x = 1 - y/1239, screen y = x/1079), and on the device every touch landed point-mirrored: a tap on the DS's top
-screen reached the bottom one, a tap on the bottom one was dropped (found by the owner, Super Mario 64 DS). The virtual device has
+screen reached the bottom one, a tap on the bottom one was dropped (Super Mario 64 DS). The virtual device has
 no fbcon value and keeps its quarter turn. `POCKETUI_TOUCH_ROTATE=0|90|180|270` overrides it if a device disagrees. Both programs read the device themselves (no grab, like the pad), logic in
 `src/touch.rs`; `touch::linux::open()` is the one place that picks the device.
 
@@ -2324,7 +2324,7 @@ the Pocket's motor at the same time, and the Players page (A on each controller)
 - **Hardware recordings** (19.11.2026, the ritual): the cartridge, card, lid and CRT sounds are real recordings now,
   not generated: Freesound, all CC0 (`assets/ui-sounds/SOURCES.md`: file, source, author, cut). `cart-in` (a cartridge
   into a top slot), `hh-cart-in` (a GBA cartridge, every handheld's), `card-in`, `disc-shut` (a GameCube lid; the old
-  file sat 9 LU under the rest, -33 LUFS / -13 dBTP, review finding 16), `crt-on` (a CRT TV's relay click and degauss).
+  file sat 9 LU under the rest, -33 LUFS / -13 dBTP), `crt-on` (a CRT TV's relay click and degauss).
   The way back has its own (`eject::Way::sounds`): `tv-off`, `lid-open`, `cart-out`, `hh-cart-out`, `card-out`,
   `umd-open`, then the case shutting as before; `umd-shut`, `tv-static`, `switch-on`, `switch-off` are there for the
   PSP's door, the old TV's switch-on and the power switches. Cut with `EXACT=1 prep_media_sounds.py` (the cut in
@@ -2494,7 +2494,7 @@ the Pocket's motor at the same time, and the Players page (A on each controller)
 - **Checked on the virtual device**: output opens in 7–10 ms, about 10.5 ms queued per sound; a capture of the sink
   monitor shows the ticks at the computed level; off, muted and in a game silent; pause menu, switcher, Error, Vol±.
 - **Checked on the Mini V2 (2026-10-22)**: all seven sounds in order (shelf, Settings, switcher, quick settings),
-  output opens in 27–41 ms, about 55 ms queued per sound (ROCKNIX's quantum of 1024 outside games). The owner, at 20 %
+  output opens in 27–41 ms, about 55 ms queued per sound (ROCKNIX's quantum of 1024 outside games). At 20 %
   system volume and the default 30 %: loudness right, sound right, slightly late but not disturbing. Not heard on
   the device yet: Error and Vol± (both checked on the virtual device).
 

@@ -32,6 +32,9 @@ pub const INCOMPLETE: &str = "The update file on the card is incomplete or damag
 pub const NOT_SIGNED: &str = "The update file on the card isn't signed by us. Nothing was installed.";
 pub const OTHER_TARGET: &str = "The update file on the card is for another kind of handheld. Get the one for this handheld at pocketui.xyz/install. Nothing was installed.";
 pub const NOTHING: &str = "No update file on the card. Put the update file from pocketui.xyz/install on the card, then look again.";
+/// [`NOTHING`] after a check that found no network, on a handheld with Wi-Fi: the check never reached the internet, and
+/// Wi-Fi is the first way on (`App::card_update_looked`).
+pub const NOTHING_OFFLINE: &str = "Not connected to Wi-Fi, and no update file on the card. Connect in Settings › Connections › Wi-Fi, or put the update file from pocketui.xyz/install on the card.";
 pub const NEEDS_MORE: &str = "This update needs files that aren't in the update file on the card. Get the newest update file, or update over Wi-Fi. Nothing was installed.";
 /// [`NEEDS_MORE`] on a handheld without Wi-Fi (`device::no_wifi_chip`): the card is the only way there.
 pub const NEEDS_MORE_NO_WIFI: &str = "This update needs files that aren't in the update file on the card. Get the newest update file from pocketui.xyz/install. Nothing was installed.";
@@ -267,6 +270,18 @@ enum Refusal { Not(String), NotNewer(String) }
 
 /// Every check of one update file, in the order a Wi-Fi update does them, and the app's tarball read once whole.
 fn inspect(file: &Path, current: &str, release_build: bool, key: &[u8; 32], target: Target) -> Result<Found, Refusal> {
+    inspect_for(file, current, release_build, key, target, crate::device::current(), Path::new(super::APP_ROOT))
+}
+
+fn inspect_for(
+    file: &Path,
+    current: &str,
+    release_build: bool,
+    key: &[u8; 32],
+    target: Target,
+    device: &crate::device::Device,
+    app_root: &Path,
+) -> Result<Found, Refusal> {
     let bundle = Bundle::open(file).map_err(Refusal::Not)?;
     let json = bundle.read_small("update.json", 1 << 20).ok_or_else(|| Refusal::Not(INCOMPLETE.into()))?;
     let sig = bundle.read_small("update.json.sig", 4096).ok_or_else(|| Refusal::Not(INCOMPLETE.into()))?;
@@ -279,14 +294,41 @@ fn inspect(file: &Path, current: &str, release_build: bool, key: &[u8; 32], targ
     if !release_build {
         return Err(Refusal::Not(super::DEVELOPMENT_BUILD.into()));
     }
-    if !super::newer(&app.version, current) {
+    // On Xbox-capable ROCKNIX handhelds, allow the same release version when the live hakuX core is
+    // missing, damaged or older so a user who already upgraded (e.g. from 0.8.x) can repair from the ZIP.
+    #[cfg(target_os = "linux")]
+    let hakux_capable = target == Target::Rocknix && crate::hakux::supported(device);
+    #[cfg(not(target_os = "linux"))]
+    let hakux_capable = { let _ = (device, app_root); false };
+    #[cfg(target_os = "linux")]
+    let hakux_repair = hakux_capable
+        && app.version == current
+        && manifest.hakux.as_ref().is_some_and(|h| crate::hakux::needs_update(app_root, &h.version));
+    #[cfg(not(target_os = "linux"))]
+    let hakux_repair = false;
+    if !super::newer(&app.version, current) && !hakux_repair {
         return Err(Refusal::NotNewer(app.version));
     }
     if bundle.find(app.size, &app.sha256).is_none() {
         return Err(Refusal::Not(INCOMPLETE.into()));
     }
-    // Only the app: a system update or the people's downloads in the same list are no business of the card's.
-    manifest = Manifest { format: manifest.format, app: Some(app), ..Default::default() };
+    // Fail closed on Xbox-capable ROCKNIX handhelds if a needed companion hakuX archive is missing.
+    #[cfg(target_os = "linux")]
+    if hakux_capable {
+        match manifest.hakux.as_ref() {
+            Some(h) if crate::hakux::needs_update(app_root, &h.version) => {
+                if bundle.find(h.size, &h.sha256).is_none() {
+                    return Err(Refusal::Not(INCOMPLETE.into()));
+                }
+            }
+            None if crate::hakux::needs_update(app_root, "") => {
+                return Err(Refusal::Not(INCOMPLETE.into()));
+            }
+            _ => {}
+        }
+    }
+    // Only the app (and optional hakuX package for ROCKNIX Xbox-capable devices): a system update or people's downloads are ignored.
+    manifest = Manifest { format: manifest.format, app: Some(app), hakux: manifest.hakux, ..Default::default() };
     Ok(Found { file: file.to_path_buf(), manifest, id: file_id(file) })
 }
 
@@ -359,11 +401,19 @@ pub fn look() -> Look {
 /// Installs the app of `found` from its update file the way a Wi-Fi update installs it, then deletes the file.
 pub fn install(found: &Found, cancel: &Cancel, progress: &dyn Fn(u64)) -> Result<(), String> {
     let rel = found.manifest.app.clone().ok_or(INCOMPLETE)?;
+    let hakux = found.manifest.hakux.clone();
     install_with(&found.file, &rel, cancel, progress, &|rel, url, cancel, progress| {
+        #[cfg(feature = "brick")]
+        let _ = &hakux;
         #[cfg(feature = "brick")]
         return super::install(rel, url, cancel, progress);
         #[cfg(not(feature = "brick"))]
-        super::install_app(rel, url, Path::new(super::APP_ROOT), cancel, progress)
+        {
+            if let Some(h) = hakux.as_ref() {
+                note_named(std::iter::once(h.sha256.clone()));
+            }
+            super::install_app_with_hakux(rel, hakux.as_ref(), url, Path::new(super::APP_ROOT), cancel, progress)
+        }
     })
 }
 
@@ -423,6 +473,19 @@ fn remove_used(file: &Path, used: &[PathBuf], named: &std::collections::HashSet<
         let ours = std::fs::read(&readme).is_ok_and(|b| b.starts_with(b"pocket-ui update "));
         let mut members: Vec<PathBuf> = [f.join("update.json"), f.join("update.json.sig")].into_iter().chain(ours.then_some(readme)).collect();
         members.extend(used.iter().filter(|p| p.parent() == Some(f) || (p.parent() == Some(assets.as_path()) && !assets_linked)).cloned());
+        // Unpacked ROCKNIX hakuX tarball on a non-Xbox device (named by manifest.hakux, not installed here):
+        // remove it only when its SHA-256 matches what the signed manifest named.
+        if let Ok(list) = std::fs::read_dir(f) {
+            for e in list.flatten() {
+                let name = e.file_name().to_string_lossy().into_owned();
+                if name.starts_with("pocket-ui-hakux-") && name.ends_with(".tar.gz")
+                    && e.file_type().is_ok_and(|t| t.is_file())
+                    && crate::store::sha256_file(&e.path()).is_ok_and(|h| named.contains(&h.to_lowercase()))
+                {
+                    members.push(e.path());
+                }
+            }
+        }
         // A component package this handheld already had (so the install didn't take it): ours when the installed release
         // names it and its content is the SHA-256 its name carries (`<platform>-asset-<sha256>.tar.gz`,
         // scripts/brick-update-pack.py).

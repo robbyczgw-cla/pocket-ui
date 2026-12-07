@@ -5,7 +5,7 @@
 //!   directory. The target is always either the old or the new content. (Rename alone is not enough on
 //!   the card's vfat/exFAT: without the `fsync` the rename can reach the disk before the data does.) The
 //!   temporary file has a name of its own (`<name>.<pid>-<n>.tmp`) and is created exclusively without following
-//!   links, so nothing found there is ever written through (review N3). [`replace_file`]: the same without `fsync`.
+//!   links, so nothing found there is ever written through. [`replace_file`]: the same without `fsync`.
 //! * [`write_json`]: the same, and the content is kept once more as `<name>.bak`, the last good copy.
 //! * [`read_json_or_backup`]: reads the file; when it is there but unreadable (0 bytes, cut off, wrong
 //!   shape), says so on stderr and uses the `.bak` instead of quietly starting from defaults.
@@ -43,7 +43,7 @@ fn retry_flash_write<T>(mut act: impl FnMut() -> io::Result<T>, mount: impl Fn(&
 /// Renames, or copies when `to` is on another file system: `/storage/roms` can be the GAMES drive or a games card, and
 /// the emulators' own folders are on STORAGE. The copy goes to a temporary file beside `to`, is synced and renamed over
 /// it, as [`write_atomic`] does, and only then is `from` removed: a full card or a power cut during the copy leaves the
-/// old `to` and `from` whole (review 03.12.: the copy went straight into `to`).
+/// old `to` and `from` whole (the copy went straight into `to`).
 pub fn move_file(from: &Path, to: &Path) -> io::Result<()> {
     if rename_for_move(from, to).is_ok() {
         return Ok(());
@@ -63,7 +63,7 @@ pub fn move_file(from: &Path, to: &Path) -> io::Result<()> {
         let _ = fs::remove_file(&tmp);
         return Err(e);
     }
-    // The rename has to be on the card too before the only other copy goes (review 03.12.: a dropped EIO here lost it).
+    // The rename has to be on the card too before the only other copy goes (a dropped EIO here lost it).
     if let Some(dir) = parent_dir(to) {
         sync_dir_checked(dir)?;
     }
@@ -216,7 +216,7 @@ static TEMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::ne
 
 /// A new temporary file beside `path`, `<name>.<pid>-<n>.tmp`, made now: created exclusively and without following
 /// links (`O_CREAT | O_EXCL | O_NOFOLLOW`), so whatever lies there already, a planted symlink included, is never
-/// opened, written through or reused, and two writers of one file never share a temporary file (review N3).
+/// opened, written through or reused, and two writers of one file never share a temporary file.
 fn create_temp(path: &Path) -> io::Result<(PathBuf, File)> {
     use std::os::unix::fs::OpenOptionsExt;
     let mut last = io::Error::from(io::ErrorKind::AlreadyExists);
@@ -275,7 +275,7 @@ pub(crate) fn crash_point(_: &str) {}
 
 /// Writes of pocket-ui's own files that the card refused, the newest last: a full card, one that turned read-only, one
 /// that fails. Settings, Favourites, Recently played, play time and the other lists used to log that and go on, so the
-/// change was there until the next start and then gone without a word (review 21.11.2026). pocket-ui looks here
+/// change was there until the next start and then gone without a word. pocket-ui looks here
 /// ([`take_write_trouble`]) and says it once on the shelf. A failure of another kind (a folder that was just removed)
 /// is not counted: it says nothing about the card.
 static REFUSED: std::sync::Mutex<Vec<(PathBuf, crate::save_trouble::Trouble)>> = std::sync::Mutex::new(Vec::new());
@@ -338,6 +338,18 @@ fn write_via_temp(path: &Path, bytes: &[u8], durable: bool, bulk: bool) -> io::R
     let written = write_via_temp_inner(path, bytes, durable, bulk, |_, _| Ok(()));
     if let Err(e) = &written {
         note_refused(path, e);
+    }
+    written
+}
+
+/// [`write_atomic`] that gives up before the sync and the rename when `go_on` says no (a game took the card since the
+/// write began): nothing is published, the temporary copy is removed, and the error is `Interrupted`.
+pub fn write_atomic_while(path: &Path, bytes: &[u8], go_on: impl FnOnce() -> bool) -> io::Result<()> {
+    let written = write_via_temp_inner(path, bytes, true, false, |_, _| if go_on() { Ok(()) } else { Err(io::Error::new(io::ErrorKind::Interrupted, "held back")) });
+    if let Err(e) = written.as_ref() {
+        if e.kind() != io::ErrorKind::Interrupted {
+            note_refused(path, e);
+        }
     }
     written
 }
@@ -444,6 +456,91 @@ pub(crate) fn dir_syncs_fail(fail: bool) {
     DIR_SYNC_FAILS.set(fail);
 }
 
+/// The exit save's proof (`exit_receipt`): the file at `path` holds exactly `expected`, read back from the card, not from
+/// what the page cache kept of the write (`POSIX_FADV_DONTNEED` first; a file system that keeps its pages anyway still
+/// proves the name, the size and the bytes). The whole file: a bad sector anywhere would make the state unloadable.
+/// Err(InvalidData) when they differ, the read's own error otherwise.
+pub fn verify_on_card(path: &Path, expected: &[u8]) -> io::Result<()> {
+    use std::io::Read;
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    use std::os::fd::AsRawFd;
+    let mut f = File::open(path)?;
+    let differs = |what: &str| io::Error::new(io::ErrorKind::InvalidData, format!("{}: {what} differs from what was written", path.display()));
+    if f.metadata()?.len() != expected.len() as u64 {
+        return Err(differs("size"));
+    }
+    // SAFETY: an advisory call on our own open descriptor; failing is harmless (the read then may come from memory).
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    unsafe { libc::posix_fadvise(f.as_raw_fd(), 0, 0, libc::POSIX_FADV_DONTNEED) };
+    let mut buf = vec![0u8; 256 << 10];
+    let mut at = 0;
+    while at < expected.len() {
+        let n = (expected.len() - at).min(buf.len());
+        f.read_exact(&mut buf[..n])?;
+        if buf[..n] != expected[at..at + n] {
+            return Err(differs("content"));
+        }
+        at += n;
+    }
+    Ok(())
+}
+
+/// [`write_atomic`] for a save that must be confirmed (`exit_receipt`): the temporary file is synced and read back from
+/// the card ([`verify_on_card`]) before it replaces `path`. A read-back that differs or fails leaves `path` as it was, the
+/// file before it untouched; nothing half-confirmed is ever under the name.
+pub fn write_verified(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    // Not the durable helper's own syncs: its folder sync drops its error, and a second descriptor wouldn't see an error
+    // the first one was told of. The file is synced here, the folder once, checked, below.
+    let written = write_via_temp_inner(path, bytes, false, false, |tmp, f| {
+        f.sync_all()?;
+        #[cfg(test)]
+        if SPOIL_NEXT_VERIFIED.replace(false) {
+            fs::write(tmp, &bytes[..bytes.len() / 2])?;
+        }
+        verify_on_card(tmp, bytes)
+    })
+    // The rename lives in the folder: one whose sync fails (EIO) may not survive a power cut, so it is no confirmed save.
+    // The new file is in place by then ([`is_after_rename`]).
+    .and_then(|()| match parent_dir(path) {
+        Some(dir) => sync_dir_checked(dir).map_err(|e| io::Error::new(e.kind(), AfterRename(e))),
+        None => Ok(()),
+    });
+    if let Err(e) = &written {
+        note_refused(path, e);
+    }
+    written
+}
+
+/// [`write_verified`]'s error after its rename: the new file is under the name, its folder's sync failed.
+#[derive(Debug)]
+struct AfterRename(io::Error);
+
+impl std::fmt::Display for AfterRename {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "in place, but its folder couldn't be synced: {}", self.0)
+    }
+}
+
+impl std::error::Error for AfterRename {}
+
+/// Whether [`write_verified`] failed after its rename (the new file replaced the one before, unconfirmed), not before it
+/// (the one before is untouched).
+pub fn is_after_rename(e: &io::Error) -> bool {
+    e.get_ref().is_some_and(|inner| inner.is::<AfterRename>())
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Tests: the next [`write_verified`] on this thread finds its temporary file cut short when it reads it back.
+    static SPOIL_NEXT_VERIFIED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Tests: see `SPOIL_NEXT_VERIFIED`.
+#[cfg(test)]
+pub(crate) fn spoil_next_verified_write() {
+    SPOIL_NEXT_VERIFIED.set(true);
+}
+
 /// [`sync_dir`] for a caller that is about to remove the only other copy: a folder sync the file system doesn't do
 /// (EINVAL, ENOTSUP, EBADF, EROFS, or a folder it won't open) is fine, a real error (EIO) is returned.
 pub fn sync_dir_checked(dir: &Path) -> io::Result<()> {
@@ -451,7 +548,13 @@ pub fn sync_dir_checked(dir: &Path) -> io::Result<()> {
     if DIR_SYNC_FAILS.get() {
         return Err(io::Error::from_raw_os_error(libc::EIO));
     }
-    let Ok(d) = File::open(dir) else { return Ok(()) };
+    // A folder that can't even be opened for its sync: fine where the file system won't (a FUSE or vfat oddity), not
+    // when the card says EIO or the folder is gone (review of the exit receipt).
+    let d = match File::open(dir) {
+        Ok(d) => d,
+        Err(e) if matches!(e.raw_os_error(), Some(libc::EIO | libc::ENOENT)) => return Err(e),
+        Err(_) => return Ok(()),
+    };
     match d.sync_all() {
         Err(e) if matches!(e.raw_os_error(), Some(libc::EINVAL | libc::ENOTSUP | libc::EBADF | libc::EROFS)) => Ok(()),
         other => other,
@@ -496,8 +599,9 @@ pub fn count_files(path: &Path) -> u64 {
 /// never copied over it because only what was just serialized goes there.
 pub fn write_json<T: serde::Serialize + ?Sized>(path: &Path, value: &T) -> io::Result<()> {
     let bytes = serde_json::to_vec_pretty(value).map_err(io::Error::other)?;
-    // A write of this file (or any other) handed to the card writer before this one lands first.
-    settle();
+    // A write of this file (or any other) handed to the card writer before this one lands first. Without a limit: an older
+    // copy must never land after this one, and this write needs the same card anyway.
+    wait_for_writes(None);
     write_json_bytes(path, &bytes)
 }
 
@@ -622,14 +726,57 @@ impl Drop for SettlingThread {
     }
 }
 
-/// Waits until everything handed to [`write_json_soon`] is on the card. Returns at once when nothing is waiting.
-pub fn settle() {
+/// How long [`settle`] waits for the card writer. A card that stopped answering (pulled, broken) would otherwise hold its
+/// caller for good: Android's suspend and a game's end (the system kills an app that doesn't answer), Power off, a
+/// backup. A card that is only slow is done well within it: each queued list is a few `fsync`s of 10 to 50 ms.
+pub const SETTLE_LIMIT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Waits until everything handed to [`write_json_soon`] is on the card, at most [`SETTLE_LIMIT`]. Returns at once when
+/// nothing is waiting. False: writes were still waiting at the limit (said on stderr); they land when the card answers.
+pub fn settle() -> bool {
+    #[cfg(test)]
+    if let Some(limit) = SETTLE_LIMIT_HERE.get() {
+        return settle_within(limit);
+    }
+    settle_within(SETTLE_LIMIT)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Tests: [`settle`]'s limit on this thread, for a caller's way when the card doesn't answer.
+    static SETTLE_LIMIT_HERE: std::cell::Cell<Option<std::time::Duration>> = const { std::cell::Cell::new(None) };
+}
+
+/// Tests: see `SETTLE_LIMIT_HERE`.
+#[cfg(test)]
+pub(crate) fn settle_limit_on_this_thread(limit: Option<std::time::Duration>) {
+    SETTLE_LIMIT_HERE.set(limit);
+}
+
+/// [`settle`] with its own limit.
+fn settle_within(limit: std::time::Duration) -> bool {
+    wait_for_writes(Some(limit))
+}
+
+/// Waits for the card writer to have nothing left, at most `limit` (None: for as long as it takes). True when it has.
+fn wait_for_writes(limit: Option<std::time::Duration>) -> bool {
+    let start = std::time::Instant::now();
     let mut q = lock_queue();
     #[cfg(test)]
     let _observer = (!q.waiting.is_empty() || q.busy).then(SettlingThread::observe);
     while !q.waiting.is_empty() || q.busy {
-        q = QUEUE_CHANGED.wait(q).unwrap_or_else(|e| e.into_inner());
+        let Some(limit) = limit else {
+            q = QUEUE_CHANGED.wait(q).unwrap_or_else(|e| e.into_inner());
+            continue;
+        };
+        let left = limit.saturating_sub(start.elapsed());
+        if left.is_zero() {
+            eprintln!("fsutil: the card writer still has {} write(s) after {} s; going on without them", q.waiting.len() + usize::from(q.busy), limit.as_secs_f32());
+            return false;
+        }
+        q = QUEUE_CHANGED.wait_timeout(q, left).unwrap_or_else(|e| e.into_inner()).0;
     }
+    true
 }
 
 struct Queue {
@@ -707,8 +854,8 @@ fn card_writer() {
 pub fn remove_json(path: &Path) -> bool {
     // Deletion must follow earlier queued writes just like write_json does.
     // Otherwise a pending Options change can recreate an override after reset
-    // or after moving its settings to the whole console.
-    settle();
+    // or after moving its settings to the whole console. Without a limit, as `write_json`.
+    wait_for_writes(None);
     let remove = |p: &Path| match fs::remove_file(p) {
         Ok(()) => true,
         Err(e) => e.kind() == io::ErrorKind::NotFound,
@@ -770,8 +917,8 @@ fn process_alive(pid: i32) -> bool {
 }
 
 /// Removes the temporary files of [`write_atomic`] / [`replace_file`] below `dir` (to `depth` folders down) whose
-/// writer is gone: an exit or a kill between creating one and renaming it leaves it for ever (review
-/// #12: sixteen `battery-history.bin.<pid>-0.tmp` on the device). Only names of exactly that shape go, and only when
+/// writer is gone: an exit or a kill between creating one and renaming it leaves it for ever
+/// (once sixteen `battery-history.bin.<pid>-0.tmp` on the device). Only names of exactly that shape go, and only when
 /// their process doesn't hold them open and either is no longer running or the file is older than `max_age` (a pid
 /// used again by another process). A live writer's file is never touched. Links are not followed. Returns the
 /// files removed.
@@ -878,10 +1025,40 @@ pub fn wait_new_version(path: &Path, before: Option<Stamp>, within: std::time::D
 mod tests {
     use super::*;
 
+    /// The exit save's read-back (`exit_receipt`): a file cut short, one with a byte changed in the whole-file range, and a
+    /// big one changed inside a sample all fail; what was written passes. A missing file is the read's own error.
+    #[test]
+    fn the_read_back_finds_a_file_that_differs_from_what_was_written() {
+        let d = crate::testutil::TestDir::new("fsutil-verify");
+        std::fs::create_dir_all(&*d).unwrap();
+        let small = d.join("Game.srm");
+        let bytes: Vec<u8> = (0..8192u32).map(|i| (i * 7) as u8).collect();
+        write_atomic(&small, &bytes).unwrap();
+        verify_on_card(&small, &bytes).unwrap();
+        fs::write(&small, &bytes[..4096]).unwrap();
+        assert_eq!(verify_on_card(&small, &bytes).unwrap_err().kind(), io::ErrorKind::InvalidData, "cut short");
+        let mut changed = bytes.clone();
+        changed[5000] ^= 0xff;
+        fs::write(&small, &changed).unwrap();
+        assert_eq!(verify_on_card(&small, &bytes).unwrap_err().kind(), io::ErrorKind::InvalidData, "a byte changed");
+        // The whole file: a change anywhere in a 4 MB state is found (one at 128 KB fell between samples).
+        let state = d.join("Game.pstate.auto.z");
+        let bytes: Vec<u8> = (0..4u32 << 20).map(|i| (i % 251) as u8).collect();
+        write_atomic(&state, &bytes).unwrap();
+        verify_on_card(&state, &bytes).unwrap();
+        for at in [128usize << 10, bytes.len() - 10] {
+            let mut changed = bytes.clone();
+            changed[at] ^= 0xff;
+            fs::write(&state, &changed).unwrap();
+            assert_eq!(verify_on_card(&state, &bytes).unwrap_err().kind(), io::ErrorKind::InvalidData, "a byte at {at} changed");
+        }
+        assert_eq!(verify_on_card(&d.join("gone"), &bytes).unwrap_err().kind(), io::ErrorKind::NotFound);
+    }
+
     /// A move between two file systems (a Dolphin or Azahar state from STORAGE to the games card, `standalone`) that fails
     /// half way, a full card: the file already at the destination (the slot's earlier state) stays whole, the one moved
     /// stays where it was, and nothing else is left. Before, the copy went straight into the destination, cut it short,
-    /// and the caller then removed the source too (review 03.12., review); no test crossed file systems.
+    /// and the caller then removed the source too; no test crossed file systems.
     #[test]
     fn a_move_across_file_systems_that_fails_keeps_both_files() {
         let d = crate::testutil::TestDir::new("fsutil-move-across");
@@ -937,6 +1114,23 @@ mod tests {
         }
         let result = retry_flash_write(|| Ok(17), |_| panic!("an already writable partition needs no remount"));
         assert_eq!(result.unwrap(), 17);
+    }
+
+    /// A card that stops answering doesn't hold `settle` for good (Android's suspend and a game's end wait in it): it gives
+    /// up at its limit and says so, and the write still lands once the card answers. Before, it waited without end
+    /// (save safety 0.9, small items).
+    #[test]
+    fn settle_gives_up_at_its_limit_when_the_card_does_not_answer() {
+        let d = TestDir::new("settle-limit");
+        let path = d.join("recents.json");
+        slow_write_of(&path, std::time::Duration::from_millis(1500));
+        write_json_soon(&path, &[1]);
+        let t = std::time::Instant::now();
+        assert!(!settle_within(std::time::Duration::from_millis(200)), "the write is still on its way");
+        assert!(t.elapsed() < std::time::Duration::from_millis(1200), "{:?}", t.elapsed());
+        assert!(settle_within(std::time::Duration::from_secs(20)), "settled once the card answered");
+        assert_eq!(fs::read_to_string(&path).unwrap().split_whitespace().collect::<String>(), "[1]");
+        assert!(SETTLE_LIMIT >= std::time::Duration::from_secs(10), "a slow card is not given up on");
     }
 
     #[test]
@@ -1082,7 +1276,7 @@ mod tests {
 
     #[test]
     fn a_file_written_just_before_the_request_is_no_confirmation() {
-        // Review: "written within the last second and the same size twice" took a file that was there
+        // "written within the last second and the same size twice" took a file that was there
         // before as the one just asked for.
         let d = dir("version-old");
         fs::create_dir_all(&d).unwrap();
@@ -1151,7 +1345,7 @@ mod tests {
 
     #[test]
     fn temp_files_of_writers_that_are_gone_are_reaped_and_a_live_writers_never() {
-        // Review 2026-10-24: a writer killed between its temporary file and the rename leaves it for ever.
+        // A writer killed between its temporary file and the rename leaves it for ever.
         let d = dir("reap");
         let sub = d.join("game-settings/ports");
         fs::create_dir_all(&sub).unwrap();
@@ -1208,7 +1402,7 @@ mod tests {
 
     #[test]
     fn a_planted_temp_link_is_never_written_through() {
-        // Review N3: `<file>.tmp` was opened with File::create, which follows a symlink someone left there (the
+        // `<file>.tmp` was opened with File::create, which follows a symlink someone left there (the
         // states folder is synced, links included): the link's target was overwritten, and then renamed into place.
         let d = dir("symlink");
         fs::create_dir_all(&d).unwrap();

@@ -118,7 +118,7 @@ pub fn linux_entries(groups: usize, emulator: Option<bool>, cheats: bool) -> Vec
 /// The rows of Speed, rumble, fan the player has, in Linux's order (`options::GROUPS`).
 pub const EXTRAS_ROWS: [Entry; 5] = [Entry::FastForward, Entry::Rewind, Entry::Earlier, Entry::OverGame, Entry::Rumble];
 
-/// Speed, rumble, fan's line: what the player's group holds (no performance, no fan: Android's own; review 19.11. #2).
+/// Speed, rumble, fan's line: what the player's group holds (no performance, no fan: Android's own).
 pub const EXTRAS_DESC: &str = "Fast-forward, rewind, earlier states, the frame rate and rumble.";
 
 impl Entry {
@@ -130,7 +130,7 @@ impl Entry {
             Entry::Controls => "Controls",
             Entry::Zoom => "Zoom",
             Entry::Cheats => "Cheats",
-            // Android sets no fan: the group by its name without one (`i18n::FANLESS_NAMES`, review 19.11. #2).
+            // Android sets no fan: the group by its name without one (`i18n::FANLESS_NAMES`).
             Entry::Extras => "Speed & rumble",
             Entry::FastForward => "Fast-forward speed",
             Entry::Rewind => "Rewind",
@@ -448,20 +448,13 @@ pub fn setting_step(key: &str, system: &str, range: Option<crate::render_scale::
     vec![(s.key, next.to_string())]
 }
 
-/// A row's line for its value: Linux's (the Look's explanation, a value's own line, else the row's; Screen scaling's
-/// without Integer smaller, which the player has not).
+/// A row's line for its value beside the preview: only what the value chosen does (`option_table::picture_help`,
+/// Linux's Picture page shows the same), in the player's values (Screen scaling without Integer smaller, Mode 7 without
+/// Snes9x and widescreen).
 pub fn setting_desc(key: &str, system: &str, range: Option<crate::render_scale::Range>, values: &BTreeMap<String, String>) -> &'static str {
-    use crate::option_table::{android_desc, setting, value_descs, LOOK};
-    let Some(s) = setting(key) else { return "" };
-    if let Some(text) = android_desc(key) {
-        return text;
-    }
     let value = setting_value_of(key, system, range, values);
-    if key == LOOK {
-        let gba = values.get("lcd_colour").map(String::as_str) == Some("on") && crate::option_table::applies_in("lcd_colour", system, true);
-        return crate::look::Look::from_value(value).map_or(s.desc, |l| crate::look::explain(l, gba));
-    }
-    value_descs(key).iter().find(|(v, _)| *v == value).map_or(s.desc, |(_, d)| *d)
+    let gba = values.get("lcd_colour").map(String::as_str) == Some("on") && crate::option_table::applies_in("lcd_colour", system, true);
+    crate::option_table::picture_help(key, value, gba, true)
 }
 
 /// Every line a row of the Picture page can show for `system` (each value's), for the room the page leaves for them.
@@ -677,8 +670,9 @@ mod tests {
             assert_eq!(setting_step(KEY, "snes", None, &hd, 1), vec![(KEY, "original".to_string())], "round");
             let wide: BTreeMap<String, String> = [(KEY.to_string(), "wide".to_string())].into();
             assert_eq!(setting_value_of(KEY, "snes", None, &wide), "hd", "widescreen chosen on a card: HD here");
-            assert_eq!(setting_desc(KEY, "snes", None, &values), crate::mode7_hd::ANDROID_DESC);
-            assert!(!crate::mode7_hd::ANDROID_DESC.contains("bsnes-hd") && crate::mode7_hd::DESC.contains("bsnes-hd"));
+            assert_eq!(setting_desc(KEY, "snes", None, &values), crate::option_table::MODE7_ORIGINAL_ANDROID);
+            assert_eq!(setting_desc(KEY, "snes", None, &hd), crate::option_table::MODE7_HD_ANDROID);
+            assert!(!crate::option_table::MODE7_HD_ANDROID.contains("bsnes-hd") && crate::option_table::MODE7_HD.contains("bsnes-hd"));
         });
         with_offer(None, || {
             assert!(!picture_settings("snes", None, &values).iter().any(|s| s.key == KEY), "a handheld without it: no row");
@@ -696,7 +690,7 @@ mod tests {
     /// and line, Off where nothing is chosen; Left/Right step round; nothing on other consoles.
     #[test]
     fn dreamcast_widescreen_is_on_the_picture_page() {
-        use crate::dc_widescreen::{DESC, KEY};
+        use crate::dc_widescreen::KEY;
         let values = BTreeMap::new();
         let keys: Vec<_> = picture_settings("dreamcast", None, &values).iter().map(|s| s.key).collect();
         assert_eq!(keys.last(), Some(&KEY), "{keys:?}");
@@ -708,7 +702,9 @@ mod tests {
         assert_eq!(choices, [("off", "Off"), ("patch", "Patch"), ("hack", "Hack")]);
         assert_eq!(setting_step(KEY, "dreamcast", None, &values, 1), vec![(KEY, "patch".to_string())]);
         assert_eq!(setting_step(KEY, "dreamcast", None, &values, -1), vec![(KEY, "hack".to_string())], "round");
-        assert_eq!(setting_desc(KEY, "dreamcast", None, &values), DESC, "Linux's line");
+        assert_eq!(setting_desc(KEY, "dreamcast", None, &values), crate::option_table::WIDESCREEN_OFF, "Linux's line for Off");
+        let hack: BTreeMap<String, String> = [(KEY.to_string(), "hack".to_string())].into();
+        assert_eq!(setting_desc(KEY, "dreamcast", None, &hack), crate::option_table::WIDESCREEN_HACK);
         assert!(crate::option_table::applies_in(KEY, "dreamcast", false) && !crate::option_table::applies_in(KEY, "psx", false));
     }
 
@@ -857,7 +853,7 @@ mod tests {
         let mut faults = Vec::new();
         for lang in crate::i18n::Lang::ALL {
             crate::i18n::set(lang);
-            for size in [TextSize::Normal, TextSize::Medium, TextSize::Large] {
+            for size in TextSize::ALL {
                 crate::type_scale::set(size);
                 for (pw, ph) in screens {
                     let (w, h) = crate::scaled_layout::logical_size((pw, ph));
@@ -966,7 +962,7 @@ mod tests {
                         let _wide = crate::type_scale::panel(crate::type_scale::wide_page(w as i32, h as i32));
                         // The page as the player lays it out: the preview below, the list showing what the room leaves and
                         // scrolling to the selected row (as Linux's).
-                        let (shown, layout) = picture_page(&mut text, w as i32, h as i32, picture_max_rows(system, *range), &descs);
+                        let (shown, layout) = picture_page(&mut text, w as i32, h as i32);
                         let at = format!("{lang:?} {size:?} {pw}x{ph} {system} {pairs:?}");
                         if shown == 0 {
                             faults.push(format!("{at}: the page shows no row"));
@@ -1003,6 +999,98 @@ mod tests {
         crate::i18n::set(crate::i18n::Lang::En);
         assert!(faults.is_empty(), "{} faults:\n{}", faults.len(), faults.iter().take(25).cloned().collect::<Vec<_>>().join("\n"));
     }
+    /// The Picture page's preview on every handheld screen (photos of 04.12.2026 on the Mini V2: under a Dreamcast
+    /// game's six rows and four lines of explanation the preview was a strip 80 px high, its 1:1 part looked cut off; under
+    /// the GBA's four rows a tiny whole screen beside a wide crop): in every language and text size, for every console,
+    /// the whole screen takes at least a quarter of the screen's height (120 of its pixels) and is the same on every console, the loupe is a square
+    /// of a third of it at least, the list shows two rows or more and the selected one's line reads whole in the room
+    /// kept for it, under the preview, never over it.
+    #[test]
+    fn the_picture_preview_is_large_and_the_same_on_every_console_screen_and_language() {
+        use crate::pause_page::{paint_options, picture_page, OptRow, OptionsPage};
+        use crate::text_size::TextSize;
+        let n64 = crate::render_scale::range(crate::render_scale::Class::Sm8250, "n64");
+        let dc = crate::render_scale::range(crate::render_scale::Class::Sm8250, "dreamcast");
+        let systems: [(&str, Option<crate::render_scale::Range>); 6] = [("gba", None), ("gb", None), ("snes", None), ("psx", None), ("n64", n64), ("dreamcast", dc)];
+        let mut text = crate::text::Text::builtin();
+        let corner = crate::status_corner::Corner::battery_only("80%");
+        let live = crate::preview::Live::default();
+        let mut faults = Vec::new();
+        for lang in crate::i18n::Lang::ALL {
+            crate::i18n::set(lang);
+            for size in TextSize::ALL {
+                crate::type_scale::set(size);
+                for (pw, ph) in [(640, 480), (720, 720), (1024, 768), (1240, 1080), (1280, 720), (1920, 1080)] {
+                    let (w, h) = crate::scaled_layout::logical_size((pw, ph));
+                    let _wide = crate::type_scale::panel(crate::type_scale::wide_page(w as i32, h as i32));
+                    let (shown, layout) = picture_page(&mut text, w as i32, h as i32);
+                    let at = format!("{lang:?} {size:?} {pw}x{ph}");
+                    let (_, wy, _, wh) = layout.whole;
+                    // A quarter of the height and 120 of the screen's pixels at least (640x480 is laid out at twice its size).
+                    if wh * 100 < h as i32 * 25 || wh * ph as i32 / (h as i32) < 120 {
+                        faults.push(format!("{at}: the whole screen is {wh} of {h} px high"));
+                    }
+                    if layout.detail.2 != layout.detail.3 || layout.detail.2 * 3 < wh {
+                        faults.push(format!("{at}: the loupe {:?} for a picture {wh} high", layout.detail));
+                    }
+                    if shown < crate::preview::LEAST_ROWS {
+                        faults.push(format!("{at}: {shown} rows"));
+                    }
+                    let mut px = vec![0u32; (w * h) as usize];
+                    let mut c = crate::gfx::Canvas::new(&mut px, w, h);
+                    for (system, range) in systems {
+                        // Every value of every row of the console, selected: its line whole, under the preview.
+                        for s in picture_settings(system, range, &BTreeMap::new()) {
+                            for choice in setting_choices(s.key, system, range) {
+                                let mut values = BTreeMap::new();
+                                match crate::look::Look::from_value(choice.value).and_then(|l| l.canonical()).filter(|_| s.key == crate::option_table::LOOK) {
+                                    Some((sh, ef)) => {
+                                        values.insert("sharpness".to_string(), sh.to_string());
+                                        values.insert("effect".to_string(), ef.to_string());
+                                    }
+                                    None => {
+                                        values.insert(s.key.to_string(), choice.value.to_string());
+                                    }
+                                }
+                                let rows = picture_settings(system, range, &values);
+                                let opt: Vec<OptRow> = rows.iter().map(|r| OptRow::new(r.name, crate::option_table::label_in(r, setting_value_of(r.key, system, range, &values), true), setting_desc(r.key, system, range, &values))).collect();
+                                let Some(sel) = rows.iter().position(|r| r.key == s.key) else { continue };
+                                let mut hits = crate::touch::HitMap::default();
+                                let preview = crate::pause_page::PicturePreview { rows: shown, layout, live: &live };
+                                let page = OptionsPage { heading: Some("Options \u{203a} Picture"), counts: None, rows: &opt, sel, footer: None, description_above_hints: false, explanation: false, accent: 0x808080, corner: &corner, picture: Some(preview) };
+                                let out = paint_options(&mut c, &mut text, &mut hits, &page);
+                                // The rows the page is laid out for are painted, not fewer.
+                                let painted = out.rows.iter().filter(|r| r.is_some()).count();
+                                if painted != shown.min(rows.len()) {
+                                    faults.push(format!("{at} {system} {}: {painted} rows painted, {} laid out", s.key, shown.min(rows.len())));
+                                }
+                                let desc = &opt[sel].desc;
+                                let painted: String = out.desc.iter().flat_map(|l| l.split_whitespace()).collect();
+                                let want: String = desc.lines().map(|p| text.translated(p).to_string()).collect::<Vec<_>>().iter().flat_map(|p| p.split_whitespace().map(str::to_string).collect::<Vec<_>>()).collect();
+                                if painted != want || out.desc.iter().any(|l| l.contains('\u{2026}')) {
+                                    faults.push(format!("{at} {system} {}={}: cut: {:?}", s.key, choice.value, out.desc));
+                                }
+                                let step = crate::type_scale::line(crate::kit::SMALL, 10);
+                                let desc_top = crate::kit::footer_baseline(h as i32) - out.desc.len() as i32 * step;
+                                if desc_top < wy + wh {
+                                    faults.push(format!("{at} {system} {}={}: the line ({desc_top}) runs into the preview (to {})", s.key, choice.value, wy + wh));
+                                }
+                                match out.rows[sel] {
+                                    Some(a) if a.y + a.h <= wy => {}
+                                    r => faults.push(format!("{at} {system} {}: the selected row {r:?} isn't above the preview ({wy})", s.key)),
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        crate::type_scale::set(TextSize::Normal);
+        crate::i18n::set(crate::i18n::Lang::En);
+        faults.dedup();
+        assert!(faults.is_empty(), "{} faults:\n{}", faults.len(), faults.iter().take(30).cloned().collect::<Vec<_>>().join("\n"));
+    }
+
     /// The space a row keeps around and between its name and value (`pause_page`'s padding), for the width check above.
     const PAD_FOR_TEST: i32 = 40;
 
@@ -1012,7 +1100,7 @@ mod tests {
         ("Runs on", "Linux only: on Android the emulator is chosen before the start (Plays with)"),
     ];
     /// The Controls page's rows Linux has and the player hasn't.
-    const CONTROLS_NOT_ON_ANDROID: &[(&str, &str)] = &[("Controller setup", "Linux only: it opens Linux's Settings → Controls → Controller setup; Android sets its controllers in Android's own settings")];
+    const CONTROLS_NOT_ON_ANDROID: &[(&str, &str)] = &[("Controller setup", "Linux only: it opens Linux's Settings → System → Advanced → Controller setup; Android sets its controllers in Android's own settings")];
     const TOP_ANDROID_ONLY: &[(&str, &str)] = &[("Screenshot", "Android only: Linux takes it with HOME + A, which Android hasn't")];
 
     /// The class of pages, not one page: the Options page of Android's player is Linux's (`linux_entries`, the very list

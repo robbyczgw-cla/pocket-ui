@@ -545,7 +545,7 @@ fn leftovers_of_an_earlier_run_are_swept_only_in_the_uploads_folder() {
     for n in [".Game.gba.1-0.upload", ".Other (USA).gba.4242-17.upload", ours.as_str(), "notes.upload", ".hidden"] {
         std::fs::write(uploads.join(n), b"x").unwrap();
     }
-    // The same pattern in a game folder is not ours: never touched (review L3).
+    // The same pattern in a game folder is not ours: never touched.
     std::fs::write(dir.join(".Keep.gba.99999999-0.upload"), b"x").unwrap();
     files::receive(&mut &b"data"[..], &dir.join("New.gba"), &uploads, 4, false, &files::Gate::OPEN).unwrap();
     let mut left: Vec<String> = std::fs::read_dir(&uploads).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
@@ -786,7 +786,7 @@ fn timing_pairing_gives_a_cookie_and_wrong_codes_are_refused() {
     *r.shared.pairing.lock().unwrap() = Some(Pairing { code: "135790".into(), until: Instant::now() + Duration::from_secs(60), tries_left: 5 });
     let wrong = post("000000");
     assert_eq!(wrong.status, 403);
-    assert!(t.elapsed() >= Duration::from_millis(900), "a second after an answer without a code too (review F5)");
+    assert!(t.elapsed() >= Duration::from_millis(900), "a second after an answer without a code too");
     assert_eq!(wrong.body, none.body, "the same answer whether a code is showing or not: no oracle");
     assert!(wrong.json().get("triesLeft").is_none(), "no count of tries");
     assert_eq!(wrong.json()["error"], api::NOT_PAIRED);
@@ -876,7 +876,7 @@ fn a_stranger_on_the_tailnet_needs_a_code() {
     assert_eq!(r.req("GET", "/api/library", &[], b"").status, 401);
 }
 
-/// 0.5, Alex: a browser on the home Wi-Fi gets in with the code shown on the Pocket and stays paired; without the code
+/// 0.5, a browser on the home Wi-Fi gets in with the code shown on the Pocket and stays paired; without the code
 /// it gets nothing, even from an address that Tailscale would call the owner's (the Wi-Fi socket never asks Tailscale).
 /// Red before: `Conn` had no Wi-Fi side and the owner's `whois` answer let such a browser in without a code.
 #[test]
@@ -1268,7 +1268,7 @@ fn a_taken_port_is_reported_not_waited_for() {
     assert!(shared.listening.lock().unwrap().is_empty());
 }
 
-// --- review 2026-10-24 (docs/WEB-COMPANION.md, "Security self-review") ------------------------------------------
+// --- security fixes of 2026-10-24 (docs/WEB-COMPANION.md, "Security self-review") ------------------------------------------
 
 /// F2: a client that trickles a pairing body gets the short deadline, not a minute per byte.
 #[test]

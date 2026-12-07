@@ -1,9 +1,9 @@
 //! Part of the pocket-ui binary: Settings → Look → Cozy extras (`pocket_ui::cozy_extras` has the switches). A list of
-//! switches in the Settings style, one per extra you see (`Extra::PAGE_ROWS`), each On or Off, followed by the GBA
-//! console-model choice and the names of the consoles sold under regional names (`region_pairs`: Mega Drive / Genesis,
-//! SNES / Super Famicom, NES / Famicom, PC Engine / TurboGrafx-16); the selected one's line
-//! under the list, with the looks it is seen in. Playful cases and old-TV switch-on came here from Sound & feel with the
-//! tree of 2026-11-13; case sounds is a row of Screen & sound.
+//! switches in the Settings style, one per extra you see (`Extra::PAGE_ROWS`), followed by Lived-in shelf (`App::lived_in`,
+//! Shelf layout only, starts Off), the GBA console-model choice and the names of the consoles sold under regional names
+//! (`region_pairs`: Mega Drive / Genesis, SNES / Super Famicom, NES / Famicom, PC Engine / TurboGrafx-16); the selected
+//! one's line under the list, with the looks it is seen in. Playful cases and old-TV switch-on came here from Sound & feel
+//! with the tree of 2026-11-13; case sounds is a row of Screen & sound.
 //!
 //! A switch takes effect at once (an atomic, read where the extra is drawn or heard) and is saved at once with the
 //! other settings. Nothing here reads a file or starts work.
@@ -20,6 +20,9 @@ use super::{settings_row, window_start, App, SettingsPage, CANCEL, CONFIRM, NU_B
 
 /// The name in the Settings list, to come back to.
 pub(crate) const SETTINGS_NAME: &str = "Cozy extras";
+/// The Shelf look's rows as a real shelf: some cases lean, a few lie on a stack (`pocket_ui::lived_in`).
+pub(crate) const LIVED_IN_NAME: &str = "Lived-in shelf";
+pub(crate) const LIVED_IN_LINE: &str = "Shelf layout: some cases lean, a few lie on a small stack, like a shelf at home.";
 pub(crate) const GBA_MODEL_NAME: &str = "GBA console";
 
 fn rows() -> Vec<Extra> {
@@ -31,9 +34,9 @@ fn name_rows() -> Vec<&'static pocket_ui::region_pairs::Pair> {
     pocket_ui::region_pairs::rows().collect()
 }
 
-/// The page's rows: the extras, the GBA console, the console names.
+/// The page's rows: the extras, Lived-in shelf, the GBA console, the console names.
 fn page_len() -> usize {
-    rows().len() + 1 + name_rows().len()
+    rows().len() + 2 + name_rows().len()
 }
 
 impl App {
@@ -80,6 +83,14 @@ impl App {
     /// The line under extra `e` (`line` its own): what keeps it from showing, while another switch does and it is on,
     /// else the row's own line (Playful cases: that it follows Animations until switched).
     pub(crate) fn extra_row_line(&self, e: Extra, line: &'static str) -> &'static str {
+        // Trophies on with no cup yet: where they come from, never an empty shelf without a word.
+        if e == Extra::Trophies && cozy_extras::on(e) && self.cabinet.room.cups_known_empty() {
+            return if self.achievements.signed_in() {
+                "No cups yet: they come with your first achievement in a game."
+            } else {
+                "Shows once you sign in: Settings › Playing › RetroAchievements."
+            };
+        }
         match e.needs().filter(|n| cozy_extras::on(e) && !self.cozy_need_met(*n)) {
             Some(n) => n.note(),
             None => cozy_extras::row_line(e, &cozy_extras::get(), line),
@@ -100,7 +111,11 @@ impl App {
         if b == CONFIRM || matches!(b, Button::Left | Button::Right) {
             if let Some(e) = list.get(sel) {
                 self.switch_extra(*e);
-            } else if let Some(pair) = sel.checked_sub(list.len() + 1).and_then(|i| name_rows().get(i).copied()) {
+            } else if sel == list.len() {
+                self.lived_in = !self.lived_in;
+                self.forget_shelf_row();
+                self.save_settings();
+            } else if let Some(pair) = sel.checked_sub(list.len() + 2).and_then(|i| name_rows().get(i).copied()) {
                 pocket_ui::region_pairs::step(pair, if b == Button::Left { -1 } else { 1 });
                 self.console_names_changed();
                 self.save_settings();
@@ -128,6 +143,17 @@ impl App {
         if matches!(e, Extra::Stickers | Extra::PrintedDiscs | Extra::ShrinkWrap | Extra::ProgressFromSaves) {
             self.cases_look_changed();
         }
+        // Trophies: the Cabinet's shelves are made again (its Trophies shelf comes or goes); the room's cups are read again.
+        if e == Extra::Trophies {
+            self.cabinet.dirty = true;
+            // Switched off while on its shelf: back to Home, as the shelf goes.
+            if !cozy_extras::on(e) && self.screen == super::Screen::Trophies {
+                self.screen = super::Screen::Home;
+                self.rebuild();
+            }
+            // Read now, so the row can say at once when there is no cup yet (`extra_row_line`).
+            self.room_earned();
+        }
         // The TV playing the game switched off: a run on the glass ends now (on, it starts after the next rest).
         if e == Extra::TvPlaysGame && !cozy_extras::on(e) {
             self.cabinet.tv.showcase_stop();
@@ -135,8 +161,8 @@ impl App {
     }
 
     /// Where the page's switches stand: a change is what the menu sounds and haptics answer.
-    pub(crate) fn cozy_extras_mark(&self) -> (cozy_extras::Extras, pocket_ui::system_art::GbaModel, std::collections::BTreeMap<String, String>) {
-        (cozy_extras::get(), pocket_ui::system_art::gba_model(), pocket_ui::region_pairs::chosen())
+    pub(crate) fn cozy_extras_mark(&self) -> (cozy_extras::Extras, bool, pocket_ui::system_art::GbaModel, std::collections::BTreeMap<String, String>) {
+        (cozy_extras::get(), self.lived_in, pocket_ui::system_art::gba_model(), pocket_ui::region_pairs::chosen())
     }
 
     pub(crate) fn paint_cozy_extras(&mut self, c: &mut Canvas, sel: usize) {
@@ -149,9 +175,10 @@ impl App {
         let len = page_len();
         let sel = sel.min(len - 1);
         let x = cozy_extras::get();
-        let pair_at = |i: usize| i.checked_sub(list.len() + 1).and_then(|i| names.get(i).copied());
+        let pair_at = |i: usize| i.checked_sub(list.len() + 2).and_then(|i| names.get(i).copied());
         // The selected row's line and the looks it is seen in, under the list over the hints.
         let desc = match list.get(sel) {
+            None if sel == list.len() => LIVED_IN_LINE.to_string(),
             None if pair_at(sel).is_some() => pair_at(sel).map_or("", |p| p.blurb).to_string(),
             None => "Choose the GBA console: Game Boy Advance or Game Boy Advance SP. Changes its picture everywhere and its cartridge slot at launch.".to_string(),
             // Playful cases and old-TV switch-on say what keeps them from showing (Animations, Motion), as their rows did.
@@ -168,6 +195,7 @@ impl App {
             self.hits.row(Area::new(pad, y, right - pad, row), i);
             let (label, v) = match (list.get(i), pair_at(i)) {
                 (Some(e), _) => (e.label(), pocket_ui::settings_values::on_off(x.get(*e))),
+                (None, _) if i == list.len() => (LIVED_IN_NAME, pocket_ui::settings_values::on_off(self.lived_in)),
                 (None, Some(p)) => (p.row, pocket_ui::region_pairs::name_of(p).label),
                 (None, None) => (GBA_MODEL_NAME, pocket_ui::system_art::gba_model().label()),
             };
@@ -246,13 +274,13 @@ mod tests {
     #[test]
     fn the_page_has_the_extras_you_see_and_nothing_else() {
         let r = rows();
-        // The page's rows in their order, less what is taken off for now (the Window, 19.11.2026: `Extra::built`).
-        assert_eq!(r, Extra::PAGE_ROWS.into_iter().filter(|e| *e != Extra::Window).collect::<Vec<_>>());
-        assert!(r.contains(&Extra::Playful) && r.contains(&Extra::CrtOn) && !r.contains(&Extra::CaseSounds) && !r.contains(&Extra::Window));
+        assert_eq!(r, Extra::PAGE_ROWS.to_vec());
+        assert!(r.contains(&Extra::Playful) && r.contains(&Extra::CrtOn) && !r.contains(&Extra::CaseSounds));
         // Twelve switches since Sealed new games, Progress from saves and the TV playing the game (14.11.2026), fourteen
         // with the TV's switch-off and evening glow (19.11.2026; the Window and the power switch taken off again), sixteen
-        // with Handheld switch-on and Power lights; the page scrolls.
-        assert!(r.len() < 17);
+        // with Handheld switch-on and Power lights, seventeen with Trophies (05.12.2026), eighteen with Soft lamp light (0.9);
+        // the page scrolls.
+        assert!(r.len() < 19);
         assert!(r.iter().all(|e| e.home() == pocket_ui::cozy_extras::Home::Page));
     }
 }

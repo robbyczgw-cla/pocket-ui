@@ -154,8 +154,14 @@ impl Summary {
         data_dir.join("achievements").join("games").join(system).join(format!("{stem}.json"))
     }
 
+    /// The game's kept tally; where its own folder has none, the one the other Android view keeps for it ([`other_view`]).
     pub fn load(data_dir: &Path, system: &str, rom: &Path) -> Option<Summary> {
-        serde_json::from_slice(&std::fs::read(Self::path(data_dir, system, rom)).ok()?).ok()
+        let read = |system: &str| std::fs::read(Self::path(data_dir, system, rom)).ok().and_then(|b| serde_json::from_slice::<Summary>(&b).ok());
+        let own = read(system);
+        match other_view_for(crate::region_pairs::own_system(system, rom), rom).and_then(read) {
+            Some(other) if own.as_ref().is_none_or(|o| other.updated > o.updated) => Some(other),
+            _ => own,
+        }
     }
 
     pub fn save(&self, data_dir: &Path, system: &str, rom: &Path) {
@@ -177,12 +183,34 @@ impl Summary {
     }
 }
 
+/// The name the other Android view gives a folder this one calls `system`, for the one pair they name differently with
+/// the same achievements: another card's `WSC` folder is WonderSwan Color in the handheld view (`library::system_for_folder`)
+/// and WonderSwan in the Mobile view (`document_library::folder_system`), and the player keeps a game's tally under the name
+/// of the view that started it. (ROMs/ngc and the Wii's names mean different consoles in the two views: `play_route_cfg`
+/// tests list them.)
+pub fn other_view(system: &str) -> Option<&'static str> {
+    match system {
+        "wonderswancolor" => Some("wonderswan"),
+        "wonderswan" => Some("wonderswancolor"),
+        _ => None,
+    }
+}
+
+/// [`other_view`] for the game `rom`: only for a game in a folder called `WSC` (or below it), the one name the two views read
+/// differently (`play_route_cfg` tests). A game in `wonderswan/` or `WS/` never reads `wonderswancolor/`'s tally of another
+/// game with its file name. Of the two tallies the newer counts.
+pub fn other_view_for(system: &str, rom: &Path) -> Option<&'static str> {
+    // At any depth: a library reads games in subfolders (`WSC/Favorites/Game.wsc`).
+    let in_wsc = rom.parent().is_some_and(|p| p.components().any(|c| c.as_os_str().to_str().is_some_and(|n| n.eq_ignore_ascii_case("wsc"))));
+    other_view(system).filter(|_| in_wsc)
+}
+
 /// The tallies of a console's games that have a set: (unlocked, total, games), for the console page. Reads the
 /// console's folder of tallies once (only games played or looked up have one), not a file per game.
 pub fn console_tally<'a>(data_dir: &Path, system: &str, roms: impl Iterator<Item = &'a Path>) -> Option<(u32, u32, usize)> {
     let dir = data_dir.join("achievements").join("games").join(system);
     let mut kept = std::collections::HashMap::new();
-    for e in std::fs::read_dir(&dir).ok()?.flatten() {
+    for e in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
         let path = e.path();
         if let (Some(stem), Ok(bytes)) = (path.file_stem().and_then(|s| s.to_str()).map(str::to_string), std::fs::read(&path)) {
             if let Ok(s) = serde_json::from_slice::<Summary>(&bytes) {
@@ -190,10 +218,29 @@ pub fn console_tally<'a>(data_dir: &Path, system: &str, roms: impl Iterator<Item
             }
         }
     }
+    // The other Android view's folder for the same games (`other_view_for`: games in a folder of another name only), the
+    // newer tally of a game counting.
+    let mut others: std::collections::HashMap<String, Summary> = std::collections::HashMap::new();
+    if let Some(other) = other_view(system) {
+        for e in std::fs::read_dir(data_dir.join("achievements").join("games").join(other)).into_iter().flatten().flatten() {
+            let path = e.path();
+            if let (Some(stem), Ok(bytes)) = (path.file_stem().and_then(|s| s.to_str()).map(str::to_string), std::fs::read(&path)) {
+                if let Ok(s) = serde_json::from_slice::<Summary>(&bytes) {
+                    others.insert(stem, s);
+                }
+            }
+        }
+    }
     let (mut unlocked, mut total, mut games) = (0, 0, 0);
     for rom in roms {
         let stem = rom.file_stem().and_then(|s| s.to_str()).unwrap_or_default();
-        if let Some(s) = kept.get(stem).filter(|s| s.game_id != 0 && s.total > 0) {
+        let own = kept.get(stem);
+        let other = other_view_for(system, rom).and_then(|_| others.get(stem));
+        let newest = match (own, other) {
+            (Some(o), Some(t)) => Some(if t.updated > o.updated { t } else { o }),
+            (o, t) => o.or(t),
+        };
+        if let Some(s) = newest.filter(|s| s.game_id != 0 && s.total > 0) {
             unlocked += s.unlocked.min(s.total);
             total += s.total;
             games += 1;
@@ -288,5 +335,33 @@ mod tests {
         assert_eq!(console_text((1, 5, 1)), "1 of 5 achievements in 1 game");
         assert_eq!(console_text((1, 1, 1)), "1 of 1 achievement in 1 game");
         assert_eq!(crate::i18n::tr_in(crate::i18n::Lang::De, &console_text(t)), "15 von 30 Erfolgen in 2 Spielen");
+    }
+
+    /// The other Android view's tally (`other_view_for`) counts only for a game in a folder of another name, and then the
+    /// newer of the two: a WonderSwan game never takes a WonderSwan Color game's tally that has its file name, and an
+    /// older tally of one view never hides the other's newer unlock.
+    #[test]
+    fn the_other_views_tally_only_for_its_folder_and_only_when_newer() {
+        let dir = crate::testutil::TestDir::new("tally-other-view");
+        let data: &Path = &dir;
+        let tally = |unlocked: u32, updated: u64| Summary { game_id: 7, total: 10, unlocked, updated, ..Default::default() };
+        // Two games with one file name, each in its own system's folder: never each other's.
+        let (ws, wsc) = (Path::new("/r/wonderswan/Game.ws"), Path::new("/r/wonderswancolor/Game.wsc"));
+        tally(9, 500).save(data, "wonderswancolor", wsc);
+        assert_eq!(Summary::load(data, "wonderswan", ws), None, "a WonderSwan game is not the Color game of its name");
+        assert_eq!(console_tally(data, "wonderswan", [ws].into_iter()), None);
+        let other_card = Path::new("/r/WS/Game.ws");
+        assert_eq!(Summary::load(data, "wonderswan", other_card), None, "WS/ is WonderSwan in both views: no other view's tally");
+        // Another card's WSC folder: the handheld view's WonderSwan Color, the Mobile view's WonderSwan.
+        let card = Path::new("/r/WSC/Lantern Road.wsc");
+        tally(2, 100).save(data, "wonderswancolor", card);
+        tally(6, 300).save(data, "wonderswan", card);
+        let sub = Path::new("/r/WSC/Favourites/Star Courier.wsc");
+        tally(4, 200).save(data, "wonderswan", sub);
+        assert_eq!(Summary::load(data, "wonderswancolor", sub).map(|s| s.unlocked), Some(4), "a game in a subfolder of WSC too");
+        for system in ["wonderswancolor", "wonderswan"] {
+            assert_eq!(Summary::load(data, system, card).map(|s| s.unlocked), Some(6), "{system}: the newer tally");
+            assert_eq!(console_tally(data, system, [card].into_iter()), Some((6, 10, 1)), "{system}");
+        }
     }
 }

@@ -689,6 +689,39 @@ pub fn write_on(text: &mut Text, p: &mut Pic, (x, y, w, h): (i32, i32, i32, i32)
     write_lines(text, p, (x, y, w, h), pen, px, &lines, g.tilt * 0.8, g.ink, &mut r);
 }
 
+/// A name too small to write (a floppy disk's or a tape's label at the size it has beside its case): one or two short
+/// strokes of the hand's ink across `(x, y, w, h)` of `p`, as a written name looks from afar, never letters broken into
+/// dots. Stable per title (`hand`).
+pub fn scribble(p: &mut Pic, (x, y, w, h): (i32, i32, i32, i32), title: &str) {
+    if w < 8 || h < 4 || title.trim().is_empty() {
+        return;
+    }
+    let ink = 0xff00_0000 | hand(title).ink;
+    let mut r = Rng::new(seed(title), 7);
+    let lines = if h >= 12 && title.chars().count() > 12 { 2 } else { 1 };
+    for i in 0..lines {
+        let row = y + h * (2 * i + 1) / (2 * lines);
+        let (from, to) = (x + w / 8, x + w / 8 + (w as f32 * if i == 0 { r.range(0.6, 0.75) } else { r.range(0.3, 0.5) }) as i32);
+        let (amp, step) = ((h as f32 / (6.0 * lines as f32)).max(1.0), r.range(3.0, 5.0));
+        // Uneven, as a hand writes: each stroke's height and the next letter's width wander (a plain sine read as `~~~`).
+        let (mut phase, mut a) = (0.0f32, amp);
+        for col in from..to.min(x + w) {
+            phase += 1.0 / (step * r.range(0.6, 1.5));
+            if r.f() < 0.15 {
+                a = amp * r.range(0.4, 1.3);
+            }
+            let yy = row + (phase.sin() * a).round() as i32;
+            for t in 0..((h / 10).max(1)) {
+                let (cx, cy) = (col, yy + t);
+                if cx >= 0 && cy >= 0 && cx < p.w && cy < p.h {
+                    p.px[(cy * p.w + cx) as usize] = ink;
+                }
+            }
+        }
+    }
+    p.changed();
+}
+
 /// `lines` written at `px` in the middle of `(x, y, w, h)`, turned `deg`, see-through around the ink.
 #[allow(clippy::too_many_arguments)]
 fn write_lines(text: &mut Text, p: &mut Pic, (x, y, w, h): (i32, i32, i32, i32), pen: Pen, px: u32, lines: &[String], deg: f32, ink: u32, r: &mut Rng) {

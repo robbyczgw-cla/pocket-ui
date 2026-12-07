@@ -120,6 +120,17 @@ pub fn describe_in(setting: &Setting, values: Option<&GameSettings>, android: bo
     table.iter().find(|(value, _)| *value == current).map_or(setting.desc, |(_, d)| d).to_string()
 }
 
+/// The Picture page's line for a row beside the preview: what its value does (`option_table::picture_help`).
+pub fn picture_help(setting: &Setting, values: Option<&GameSettings>) -> &'static str {
+    let value = match values {
+        Some(v) if setting.key == LOOK => v.look().value(),
+        Some(v) => setting.choices[v.index(setting)].value,
+        None => setting.choices[setting.default].value,
+    };
+    let gba_colours = values.is_some_and(|v| v.value_of("lcd_colour") == "on" && applies("lcd_colour", &v.system));
+    crate::option_table::picture_help(setting.key, value, gba_colours, crate::device::android_profile())
+}
+
 pub use crate::game_settings::Level;
 
 pub struct GameSettings {
@@ -160,7 +171,7 @@ impl GameSettings {
         let mut globals = crate::perf_fan::game_defaults(data_dir);
         // Settings → Screen frames: Auto below the console's and the game's own choice, on every console or only on
         // the handhelds; Off (the start setting) leaves every console without a frame, and no console starts with
-        // a screen effect either (the owner, 2026-10-23: a clean picture out of the box).
+        // a screen effect either (a clean picture out of the box).
         match crate::settings::frames(data_dir) {
             crate::settings::Frames::Every => {
                 globals.insert("frame".into(), "auto".into());
@@ -637,7 +648,7 @@ mod tests {
     fn consoles_start_with_their_own_look() {
         let dir = TestDir::new("defaults");
         let effect = |sys: &str| GameSettings::load(&dir, sys, Path::new("x.rom")).effective()["effect"].clone();
-        // A clean picture out of the box (Alex, 2026-10-23): no console starts with a screen effect.
+        // A clean picture out of the box: no console starts with a screen effect.
         for sys in ["gbc", "gba", "snes", "megadrive-japan", "sg-1000", "atari2600", "neogeo", "ggh", "pokemini", "atarilynx", "n64"] {
             assert_eq!(effect(sys), "none", "{sys}");
         }

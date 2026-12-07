@@ -118,7 +118,7 @@ fn the_box_turns_over_in_perspective_never_to_a_line() {
     }
 }
 
-/// Brick review 20.11.2026 (NEON-BRICK-ANIM #2): turning a box over, its perspective grew it past the room it stands in,
+/// Turning a box over, its perspective grew it past the room it stands in,
 /// over the title line (black rows of the face's picture wiped letters of "PlayStation · Castlevania") and into the hint
 /// bar, on the Brick for every box and on the Plus for the Game Boy Advance's and the PSP's. The box marks the room and the
 /// turning face's extent (`shares`: `box-room`, `box-turn`), the page its strings (`nav_probe`): through the whole turn

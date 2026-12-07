@@ -45,7 +45,7 @@ build_tar() { # $1 = version, $2 = hakux
     echo source >"$H/SOURCE.txt"; echo build >"$H/BUILD-INFO"
     echo gpl >"$H/licenses/COPYING"
     echo patch >"$H/patches/0001-apu-dsp-preference-per-apu-state.patch"
-    (cd "$H" && find . -type f | sort | xargs sha256sum >SHA256SUMS)
+    (cd "$H" && find . -type f ! -name SHA256SUMS | sort | xargs sha256sum >SHA256SUMS)
   fi
   tar --format=gnu --sort=name --owner=0 --group=0 --numeric-owner -C "$T/tree" -cf - . | gzip -n -9 >"$T/seed.tar.gz"
 }
@@ -86,6 +86,14 @@ boot() {
   ' >"$T/out" 2>&1
 }
 
+# A device tree as the kernel shows it: model and NUL-separated compatible.
+dt() { # $1 = model, $2 = first compatible, $3 = SoC
+  rm -rf "$T/dt" && mkdir "$T/dt"
+  printf '%s\000' "$1" >"$T/dt/model"
+  printf '%s\000%s\000' "$2" "$3" >"$T/dt/compatible"
+  PU_DT_DIR=$T/dt
+}
+
 build_tar $V hakux
 MD5=$(md5sum "$T/seed.tar.gz" | cut -d' ' -f1)
 make_hook $V "$MD5" 200000
@@ -99,7 +107,8 @@ check "hook and tar stay" '[ -f "$T/flash/mount-storage.sh" ] && [ -f "$T/flash/
 check "no log written, /flash not touched" '[ ! -e "$T/flash/pocket-ui-install.log" ] && ! grep -q "^mount " "$T/calls"'
 check "no stray output" '[ ! -s "$T/out" ]'
 
-echo "== second boot: STORAGE grown"
+echo "== second boot: STORAGE grown (SM8250 Mini V2 keeps hakuX)"
+dt "Retroid Pocket Mini V2" "retroidpocket,rpminiv2" qcom,sm8250
 setup resized
 boot
 check "no shell error" '! grep -qi "not found\|error\|syntax" "$T/out"'
@@ -116,6 +125,7 @@ check "logs on /flash and /storage say installed" 'grep -q "installed" "$T/flash
 check "progress line shown" 'grep -q "^progress pocket-ui: installing" "$T/calls"'
 
 echo "== third boot: hook gone, ROCKNIX mounts /storage itself"
+unset PU_DT_DIR
 : >"$T/calls"
 boot
 check "plain mount" '[ "$(cat "$T/calls")" = "mount_part LABEL=STORAGE /storage rw,noatime" ]'
@@ -183,13 +193,6 @@ cp "$T/bad.tar.gz" "$T/flash/pocket-ui-seed.tar.gz"
 boot
 check "no-op, no half install, reason in the log" '[ ! -e "$T/storage/pocket-ui" ] && [ ! -e "$T/storage/.pocket-ui-stage" ] && grep -q "unpacking" "$T/flash/pocket-ui-install.log"'
 
-# A device tree as the kernel shows it: model and NUL-separated compatible.
-dt() { # $1 = model, $2 = first compatible, $3 = SoC
-  rm -rf "$T/dt" && mkdir "$T/dt"
-  printf '%s\000' "$1" >"$T/dt/model"
-  printf '%s\000%s\000' "$2" "$3" >"$T/dt/compatible"
-  PU_DT_DIR=$T/dt
-}
 build_tar $V
 MD5=$(md5sum "$T/seed.tar.gz" | cut -d' ' -f1)
 make_hook $V "$MD5" 200000
@@ -207,15 +210,16 @@ for m in "Anbernic RG99XX|anbernic,rg99xx" "Trimui Smart Pro|trimui,smart-pro"; 
   boot
   check "${m%%|*}: refused with a sentence, nothing installed, files stay, ROCKNIX goes on" '[ ! -e "$T/storage/pocket-ui" ] && [ -f "$T/flash/mount-storage.sh" ] && [ -f "$T/flash/pocket-ui-seed.tar.gz" ] && grep -q "has no profile for it" "$T/flash/pocket-ui-install.log" && grep -q "NOT INSTALLED: this H700 handheld is .${m%%|*}." "$T/flash/pocket-ui-install.log" && grep -q "^mount_part LABEL=STORAGE" "$T/calls"'
 done
-for m in "Anbernic RG353M|anbernic,rg353p" "Anbernic RG503|anbernic,rg503" "Powkiddy RGB30|powkiddy,rgb30" "Powkiddy RK2023|powkiddy,rk2023" "MINILOONG Pocket1|powkiddy,x55"; do
+for m in "Anbernic RG353M|anbernic,rg353p" "Anbernic RG503|anbernic,rg503" "Powkiddy RGB30|powkiddy,rgb30" "Powkiddy RK2023|powkiddy,rk2023" "MINILOONG Pocket1|powkiddy,x55" "Powkiddy x55|powkiddy,x55" "Anbernic RG ARC-D|anbernic,rg-arc-d" "Powkiddy RGB10MAX3|powkiddy,rgb10max3" "Powkiddy RGB20 Pro|powkiddy,rgb20-pro"; do
   echo "== RK3566 card: ${m%%|*}"
   dt "${m%%|*}" "${m##*|}" rockchip,rk3566
   setup resized
   boot
   check "${m%%|*}: installed, the log names the device" '[ -x "$T/storage/pocket-ui/current/pocket-ui" ] && [ ! -e "$T/flash/mount-storage.sh" ] && grep -q "device: ${m%%|*} (RK3566 image, experimental)" "$T/flash/pocket-ui-install.log"'
 done
-# The X55 stays refused: the MiniLoong Pocket 1's AURKNIX tree borrows its compatible, its model is what tells them apart.
-for m in "Powkiddy x35s|powkiddy,x35s|rockchip,rk3566" "Powkiddy x55|powkiddy,x55|rockchip,rk3566" "Anbernic RG DS|anbernic,rg-ds|rockchip,rk3568"; do
+# Trees of the image without a profile stay refused. The hook goes by the tree's model (the X55's and the MiniLoong's trees
+# share a compatible): the x35s's model on the X55's compatible is refused too.
+for m in "Powkiddy x35s|powkiddy,x35s|rockchip,rk3566" "Powkiddy x35s|powkiddy,x55|rockchip,rk3566" "Anbernic RG DS|anbernic,rg-ds|rockchip,rk3568"; do
   soc=${m##*|}; rest=${m%|*}
   echo "== RK3566 card, no profile: ${rest%%|*}"
   dt "${rest%%|*}" "${rest##*|}" "$soc"
@@ -228,16 +232,61 @@ dt "Game Console R36S" "gameconsole,r35s" rockchip,rk3326
 setup resized
 boot
 check "R36S: installed, the log names the device" '[ -x "$T/storage/pocket-ui/current/pocket-ui" ] && [ ! -e "$T/flash/mount-storage.sh" ] && grep -q "device: Game Console R36S (RK3326 image, experimental)" "$T/flash/pocket-ui-install.log"'
+# The image b cards (pins-rk3326.sh): each tree's model is installed as the R36S's is.
+for b in "BatleXP G350|batlexp,g350" "Generic EE clone|gameconsole,eeclone" "Powkiddy RGB20S|powkiddy,rgb20s" "Powkiddy RGB10X|powkiddy,rk3326-rgb10x"; do
+  echo "== RK3326 card: ${b%%|*}"
+  dt "${b%%|*}" "${b##*|}" rockchip,rk3326
+  setup resized
+  boot
+  check "${b%%|*}: installed, the log names the device" '[ -x "$T/storage/pocket-ui/current/pocket-ui" ] && [ ! -e "$T/flash/mount-storage.sh" ] && grep -q "device: ${b%%|*} (RK3326 image, experimental)" "$T/flash/pocket-ui-install.log"'
+done
 echo "== RK3326 card, no profile: Game Console R33S"
 dt "Game Console R33S" "gameconsole,r33s" rockchip,rk3326
 setup resized
 boot
 check "R33S: refused with a sentence, nothing installed, files stay, ROCKNIX goes on" '[ ! -e "$T/storage/pocket-ui" ] && [ -f "$T/flash/mount-storage.sh" ] && grep -q "has no profile for it" "$T/flash/pocket-ui-install.log" && grep -q "NOT INSTALLED: this RK3326 handheld is .Game Console R33S." "$T/flash/pocket-ui-install.log"'
 echo "== a Snapdragon device is not asked about H700 profiles"
+build_tar $V hakux
+MD5=$(md5sum "$T/seed.tar.gz" | cut -d' ' -f1)
+make_hook $V "$MD5" 200000
 dt "Retroid Pocket Mini V2" "retroidpocket,rpminiv2" qcom,sm8250
 setup resized
 boot
 check "Mini V2: installed as before" '[ -x "$T/storage/pocket-ui/current/pocket-ui" ]'
+echo "== hakuX kept only on Xbox-capable SoCs, stripped on weak/unknown boards, fails closed if missing on capable"
+for cap in "Retroid Pocket Mini V2|retroidpocket,rpminiv2|qcom,sm8250" "AYN Odin 2 Mini|ayn,odin2mini|qcom,sm8550"; do
+  soc=${cap##*|}; rest=${cap%|*}
+  dt "${rest%%|*}" "${rest##*|}" "$soc"
+  setup resized
+  boot
+  check "${rest%%|*} ($soc): keeps hakuX" '[ -x "$T/storage/pocket-ui/current/hakux/hakux_libretro.so" ]'
+done
+for weak in "Anbernic RG35XX Plus|anbernic,rg35xx-plus|allwinner,sun50i-h700" "Anbernic RG DS Plus|anbernic,rg-ds-plus|rockchip,rk3568" "Anbernic RG353M|anbernic,rg353p|rockchip,rk3566" "Game Console R36S|gameconsole,r35s|rockchip,rk3326" "Retroid Pocket Classic Rev Q|retroid,pocket-classic|qcom,sm4450" "AYN Thor|ayn,thor|qcom,qcs8550" "AYN Thor Lite|ayn,thorlite|qcom,sm8250" "MANGMI Pocket Max|mangmi,pocketmax|qcom,sm8250"; do
+  soc=${weak##*|}; rest=${weak%|*}
+  dt "${rest%%|*}" "${rest##*|}" "$soc"
+  setup resized
+  boot
+  check "${rest%%|*} ($soc): strips hakuX" '[ -x "$T/storage/pocket-ui/current/pocket-ui" ] && [ ! -e "$T/storage/pocket-ui/current/hakux" ]'
+done
+unset PU_DT_DIR
+setup resized
+boot
+check "unreadable/unknown device tree: strips hakuX (allowlist)" '[ -x "$T/storage/pocket-ui/current/pocket-ui" ] && [ ! -e "$T/storage/pocket-ui/current/hakux" ]'
+dt "Spreadtrum UMS9620 2H10 Board" "sprd,ums9620-2h10" sprd,ums9620
+setup resized
+boot
+check "generic UMS9620 without RG556 panel node: omits hakuX" '[ -x "$T/storage/pocket-ui/current/pocket-ui" ] && [ ! -e "$T/storage/pocket-ui/current/hakux" ]'
+mkdir -p "$T/dt/lcds/lcd_ch13721b_gvo548_truly_mipi_fhd"
+setup resized
+boot
+check "RG556 (UMS9620 + RG556 panel node): keeps hakuX" '[ -x "$T/storage/pocket-ui/current/hakux/hakux_libretro.so" ]'
+build_tar $V
+MD5=$(md5sum "$T/seed.tar.gz" | cut -d' ' -f1)
+make_hook $V "$MD5" 200000
+dt "Retroid Pocket Mini V2" "retroidpocket,rpminiv2" qcom,sm8250
+setup resized
+boot
+check "SM8250 seed missing hakuX: fails closed, nothing installed" '[ ! -e "$T/storage/pocket-ui" ] && [ -f "$T/flash/mount-storage.sh" ] && grep -q "missing a valid hakuX core" "$T/flash/pocket-ui-install.log"'
 echo "== H700 first boot (not grown yet): silent, as everywhere"
 dt "Anbernic RG99XX" "anbernic,rg99xx" allwinner,sun50i-h700
 setup
@@ -247,15 +296,21 @@ unset PU_DT_DIR
 
 if [ -n "${POCKETUI_FAT_DIR:-}" ]; then
   echo "== the real files from scripts/make-fat-install.sh ($POCKETUI_FAT_DIR)"
+  dt "Retroid Pocket Mini V2" "retroidpocket,rpminiv2" qcom,sm8250
   setup resized
   cp "$POCKETUI_FAT_DIR/mount-storage.sh" "$POCKETUI_FAT_DIR/pocket-ui-seed.tar.gz" "$T/flash/"
   boot
-  check "installed: programs, links, drop-in; hook and tar gone" '[ -x "$T/storage/pocket-ui/current/pocket-ui" ] && [ -x "$T/storage/pocket-ui/pocket-core" ] && [ -f "$T/storage/.config/system.d/essway.service.d/10-pocket-ui.conf" ] && [ ! -e "$T/flash/mount-storage.sh" ] && [ ! -e "$T/flash/pocket-ui-seed.tar.gz" ]'
+  check "SM8250 installed: programs, links, drop-in; hook and tar gone" '[ -x "$T/storage/pocket-ui/current/pocket-ui" ] && [ -x "$T/storage/pocket-ui/pocket-core" ] && [ -f "$T/storage/.config/system.d/essway.service.d/10-pocket-ui.conf" ] && [ ! -e "$T/flash/mount-storage.sh" ] && [ ! -e "$T/flash/pocket-ui-seed.tar.gz" ]'
   # Every real card carries pocket-ui's own emulators (scripts/package-complete.py rocknix): red when one is missing, not only
   # checked when it happens to be there (25.11.2026: hakuX was in no seed from 0.2.1 to 0.7.2, and this test stayed green).
   check "the seed carries hakuX, gpSP, DSperate, bsnes-hd and armGBA" 'python3 -I "$HERE/../../scripts/package-complete.py" rocknix "$POCKETUI_FAT_DIR/pocket-ui-seed.tar.gz"'
-  check "Xbox core from the tar (--hakux): installed, with its licences" '[ -x "$T/storage/pocket-ui/current/hakux/hakux_libretro.so" ] && [ -f "$T/storage/pocket-ui/current/hakux/licenses/COPYING" ] && (cd "$T/storage/pocket-ui/current/hakux" && sha256sum -c SHA256SUMS >/dev/null)'
+  check "Xbox core from the tar (--hakux): installed on SM8250, with its licences" '[ -x "$T/storage/pocket-ui/current/hakux/hakux_libretro.so" ] && [ -f "$T/storage/pocket-ui/current/hakux/licenses/COPYING" ] && (cd "$T/storage/pocket-ui/current/hakux" && sha256sum -c SHA256SUMS >/dev/null)'
   check "gpSP, DSperate, bsnes-hd and armGBA from the tar: installed beside the programs" '(for c in gpsp dsperate bsnes_hd_beta armgba; do [ -s "$T/storage/pocket-ui/current/cores/${c}_libretro.so" ] || exit 1; done)'
+  dt "Anbernic RG35XX Plus" "anbernic,rg35xx-plus" allwinner,sun50i-h700
+  setup resized
+  cp "$POCKETUI_FAT_DIR/mount-storage.sh" "$POCKETUI_FAT_DIR/pocket-ui-seed.tar.gz" "$T/flash/"
+  boot
+  check "H700 real seed: installs programs and bundled cores without hakuX" '[ -x "$T/storage/pocket-ui/current/pocket-ui" ] && [ ! -e "$T/storage/pocket-ui/current/hakux" ] && [ -s "$T/storage/pocket-ui/current/cores/gpsp_libretro.so" ]'
 fi
 
 echo

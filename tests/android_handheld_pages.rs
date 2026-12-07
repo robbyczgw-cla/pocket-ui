@@ -137,17 +137,19 @@ fn select_start_asks_to_restart_or_report_on_android() {
 fn this_game_shows_only_the_rows_the_android_player_has() {
     let card = Card::new();
     let page = card.screen("this-game:gba", true);
-    for gone in ["Rewind", "Earlier states", "Rumble", "Fast-forward", "Fan", "Performance", "Run-ahead", "Screen orientation", "Over the game", "Shortcut:", "runs on pocket-core"] {
+    for gone in ["Speed & shortcuts", "Rewind", "Earlier states", "Rumble", "Fast-forward", "Fan", "Performance", "Run-ahead", "Screen orientation", "Over the game", "Shortcut:", "runs on pocket-core"] {
         assert!(!sees(&page, gone), "{gone} on Android's This game: {page}");
     }
-    for want in ["Screen scaling", "Screen frame", "Controls", "Runs on"] {
+    for want in ["Picture", "Controls", "Runs on"] {
         assert!(sees(&page, want), "{want} is missing: {page}");
     }
-    // Linux's list scrolls to its end (row 99 is clamped to the last): its shortcuts are there.
-    let linux = card.screen("this-game:gba:99", false);
-    for want in ["Shortcut:", "Controls", "Runs on"] {
+    // Linux's This game has the four calm groups, and Speed & shortcuts holds its shortcuts.
+    let linux = card.screen("this-game:gba", false);
+    for want in ["Picture", "Controls", "Speed & shortcuts", "Runs on"] {
         assert!(sees(&linux, want), "{want} is missing on Linux: {linux}");
     }
+    let linux_speed = card.screen("this-game:gba:speed:99", false);
+    assert!(sees(&linux_speed, "Shortcut:"), "Shortcut: is missing in Linux Speed & shortcuts: {linux_speed}");
 }
 
 /// The picture rows on Android: Screen scaling, Look and Screen frame only (the player's four effects are the Look's four values,
@@ -155,7 +157,7 @@ fn this_game_shows_only_the_rows_the_android_player_has() {
 #[test]
 fn this_game_s_picture_rows_are_the_players() {
     let card = Card::new();
-    let page = card.screen("this-game:gba", true);
+    let page = card.screen("this-game:gba:picture", true);
     for gone in ["Sharpness", "Effect", "LCD colours", "GBC colour", "Ambient", "Glow", "Woodgrain", "Integer, smaller"] {
         assert!(!sees(&page, gone), "{gone} on Android's This game: {page}");
     }
@@ -168,11 +170,11 @@ fn this_game_s_picture_rows_are_the_players() {
 #[test]
 fn help_and_tools_lines_match_what_android_has() {
     let card = Card::new();
-    // First-start setup, the fourth row of Help & tools (category 7) on both (Manual, Tour, How you like to play before it).
-    let page = card.screen("settings:7:3", true);
+    // First-start setup, the fifth row of Help & tools (category 7) on both (Shortcuts, Manual, Tour, How you like to play before it).
+    let page = card.screen("settings:7:4", true);
     assert!(sees(&page, "First-start setup"), "{page}");
     assert!(!sees(&page, "Wi-Fi"), "Wi-Fi on Android's Help & tools: {page}");
-    let linux = card.screen("settings:7:3", false);
+    let linux = card.screen("settings:7:4", false);
     assert!(sees(&linux, "Wi-Fi"), "Linux's line names Wi-Fi: {linux}");
 }
 
@@ -222,6 +224,7 @@ const ANDROID_SURFACES: &[(&str, &str)] = &[
     ("manual:1", ""),
     ("manual:2", ""),
     ("achievements", "pocket-ui"),
+    ("setup:first-buttons", "HOME"),
 ];
 
 #[test]
@@ -280,7 +283,7 @@ fn the_card_offers_choose_cover_on_android_and_reset_once_one_is_chosen() {
 /// language, with its two ways in the hint bar. `POCKETUI_TEST_SHOTS=<dir>` keeps the pictures to look at.
 #[test]
 fn read_your_games_is_a_pocket_ui_sheet_in_the_menus_language() {
-    // Dark and light (review/lead 26.11.: the sheet looked at in both).
+    // Dark and light (the sheet looked at in both).
     let light = Card::with("light");
     for lang in ["en", "de"] {
         let page = light.paint("android-files", true, lang);
@@ -291,7 +294,9 @@ fn read_your_games_is_a_pocket_ui_sheet_in_the_menus_language() {
         }
     }
     let card = Card::new();
-    for (lang, want) in [("en", ["Read your games", "Allow access", "Mobile view", "pocket-ui saves"]), ("de", ["Deine Spiele lesen", "Zugriff erlauben", "Mobil-Oberfläche", "pocket-ui saves"])] {
+    // The saves line points at Save backup (the copy into "pocket-ui saves" is only the Mobile view's);
+    // one word of it, as the line wraps where the screen says.
+    for (lang, want) in [("en", ["Read your games", "Allow access", "Mobile view", "backup"]), ("de", ["Deine Spiele lesen", "Zugriff erlauben", "Mobil-Oberfläche", "sichern"])] {
         let page = card.paint("android-files", true, lang);
         for w in want {
             assert!(sees(&page, w), "{lang}: {w} is missing: {page}");
@@ -301,7 +306,7 @@ fn read_your_games_is_a_pocket_ui_sheet_in_the_menus_language() {
             let _ = std::fs::copy(card.dir.path().join("shot.png"), std::path::Path::new(&dir).join(format!("read-your-games-{lang}.png")));
         }
     }
-    // A finger gets out too (review P1-1): the two ways are the only targets, the pills at the bottom, nothing of the page
+    // A finger gets out too: the two ways are the only targets, the pills at the bottom, nothing of the page
     // behind (a tap there must never start a game).
     let hits = card.dir.path().join("hits.txt");
     card.paint_with_hits("android-files", true, "en", Some(&hits));
@@ -314,7 +319,7 @@ fn read_your_games_is_a_pocket_ui_sheet_in_the_menus_language() {
     assert!(!sees(&shelf, "Read your games"), "{shelf}");
 }
 
-/// review P1-1 (26.11.2026): on Android a finger alone gets through the first start. Every step of it, the look step
+/// On Android a finger alone gets through the first start. Every step of it, the look step
 /// included (the App paints that one itself, `previewing`), offers its A pill to tap; on Linux the same steps don't.
 #[test]
 fn every_first_start_step_offers_its_a_pill_to_a_finger_on_android() {
@@ -325,10 +330,56 @@ fn every_first_start_step_offers_its_a_pill_to_a_finger_on_android() {
         card.paint_with_hits(state, android, "en", Some(&hits));
         std::fs::read_to_string(&hits).unwrap_or_default()
     };
-    for step in ["setup:welcome", "setup:first-games", "setup:first-look", "setup:first-cozy"] {
+    for step in ["setup:welcome", "setup:first-games", "setup:first-look", "setup:first-cozy", "setup:first-buttons"] {
         let found = targets(step, true);
         assert!(found.lines().any(|l| l.ends_with("Button(East)")), "{step}: no A to tap on Android:\n{found}");
     }
     let linux = targets("setup:welcome", false);
     assert!(!linux.lines().any(|l| l.ends_with("Button(East)")), "the Linux welcome stays pad only:\n{linux}");
+}
+
+/// Settings › Controls › Buttons on Android: Button symbols and Game buttons (where A sits in games), no Button layout (Android's
+/// A confirms in the menus). Right on Game buttons steps Auto → Xbox and keeps it in settings.json, where the player reads it.
+/// Linux has no Game buttons row (pocket-core reads Linux pads by place).
+#[test]
+fn android_buttons_page_has_game_buttons_and_keeps_the_choice() {
+    let card = Card::new();
+    let page = card.screen("buttons:1", true);
+    for want in ["Button symbols", "Game buttons", "Auto", "Where A sits in games"] {
+        assert!(sees(&page, want), "{want} is missing: {page}");
+    }
+    assert!(!sees(&page, "Button layout"), "no Button layout on Android: {page}");
+    let page = card.screen("buttons:1:r", true);
+    assert!(sees(&page, "Xbox"), "Right steps to Xbox: {page}");
+    let saved = std::fs::read_to_string(card.dir.path().join("data/settings.json")).unwrap_or_default();
+    assert!(saved.contains("\"game_buttons\":\"xbox\"") || saved.contains("\"game_buttons\": \"xbox\""), "kept for the player: {saved}");
+    let linux = card.screen("buttons", false);
+    assert!(!sees(&linux, "Game buttons") && sees(&linux, "Button layout"), "{linux}");
+}
+
+/// Settings › Controls on Android: the Buttons row's line names what its page has (symbols, Game buttons), not "which
+/// button confirms", which Android decides itself (RG Rotate on Android, 05.12.2026).
+#[test]
+fn android_controls_buttons_line_names_no_confirm_choice() {
+    let card = Card::new();
+    let controls = (0..9).map(|i| card.screen(&format!("settings:{i}"), true)).find(|p| sees(p, "Game rumble")).expect("a Controls page");
+    assert!(sees(&controls, "where A sits in games"), "{controls}");
+    assert!(!sees(&controls, "Which button confirms"), "{controls}");
+}
+
+/// Android's handheld view had no licences page (only the retiring Mobile view had one; About hid "Licences" there): Help &
+/// tools now has Licences, a page of the manual made from the APK's list of cores. Off a device the list can't be read and the
+/// page says so, never an empty page. Linux keeps its About row instead.
+#[test]
+fn android_help_has_licences_and_its_page_is_never_empty() {
+    let card = Card::new();
+    let help = (0..9).map(|i| card.screen(&format!("settings:{i}"), true)).find(|p| sees(p, "First-start setup")).expect("Help & tools");
+    assert!(sees(&help, "Licences"), "{help}");
+    let page = card.screen("manual:4", true);
+    assert!(sees(&page, "Licences") && sees(&page, "GPL"), "{page}");
+    // The page's words come one a line: the sentence over all of them.
+    let words = page.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(words.contains("could not be read"), "{page}");
+    let linux = (0..9).map(|i| card.screen(&format!("settings:{i}"), false)).find(|p| sees(p, "First-start setup")).expect("Help & tools on Linux");
+    assert!(!sees(&linux, "Licences"), "{linux}");
 }

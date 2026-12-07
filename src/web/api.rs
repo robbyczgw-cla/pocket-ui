@@ -35,7 +35,7 @@ pub const SHOT_EVERY: Duration = Duration::from_secs(10);
 /// Games in one list answer at most (a system of more pages through `offset`).
 const PAGE: usize = 600;
 /// What a pairing try that did not pair says, whatever the reason.
-pub const NOT_PAIRED: &str = "That code is not right, or no code is showing. On the Pocket: Settings › Connections › Web companion › Pair a browser.";
+pub const NOT_PAIRED: &str = "That code is not right, or no code is showing. On the Pocket: Settings › System › Advanced › Web companion › Pair a browser.";
 /// A cover larger than this is not served (nor read).
 const COVER_MAX: u64 = crate::covers::custom::MAX_BYTES;
 /// A screenshot is a PNG of the screen at most (1240 x 1080); this is far above one.
@@ -69,7 +69,7 @@ pub struct Conn {
     pub peer: SocketAddr,
     pub local: SocketAddr,
     /// When the supervisor accepted it: the head's deadline counts from here, so a connection that waited in the
-    /// queue has had its time (review F2).
+    /// queue has had its time.
     pub accepted: Instant,
     /// It came in on the Wi-Fi socket: a browser on the home network, which always pairs with the code (Tailscale's
     /// `whois` is never asked about it).
@@ -261,8 +261,7 @@ impl Ctx {
     /// Who is asking: a paired browser by its cookie, else (when the player allows it, and only over Tailscale) the
     /// owner's tailnet device.
     pub fn principal(&self, conn: &Conn, req: &Request) -> Option<Principal> {
-        // Every cookie of that name is tried: one set for a wider domain by another site can't hide the real one
-        // (review F16).
+        // Every cookie of that name is tried: one set for a wider domain by another site can't hide the real one.
         for token in req.cookies(auth::COOKIE) {
             if let Some(b) = self.shared.sessions.lock().unwrap().check(token) {
                 return Some(Principal::Browser(b));
@@ -323,7 +322,7 @@ impl Read for Timed {
 pub fn handle(ctx: &Ctx, conn: &Conn, stream: TcpStream) {
     let _ = stream.set_write_timeout(Some(Duration::from_secs(30)));
     let Ok(read_half) = stream.try_clone() else { return };
-    // From the moment it was accepted: time spent waiting in the queue counts (review F2).
+    // From the moment it was accepted: time spent waiting in the queue counts.
     let mut reader = BufReader::with_capacity(16 * 1024, Timed { stream: read_half, until: Some(conn.accepted + ctx.deadline) });
     let mut writer = stream;
     let t0 = Instant::now();
@@ -516,7 +515,7 @@ fn pair(ctx: &Ctx, conn: &Conn, req: &Request, body: &mut impl Read) -> Response
             }
         }
         // The same answer whether the code was wrong or none is showing, and no count of tries: nobody learns from it
-        // when a code appears (review F5).
+        // when a code appears.
         Tried::Wrong => {
             ctx.shared.notify();
             Response::error(403, NOT_PAIRED)
@@ -805,7 +804,7 @@ fn cover(ctx: &Ctx, req: &Request) -> Result<Response, Response> {
         Some(_) if !crate::settings::game_pictures(&ctx.shared.data_dir) => return Err(Response::error(404, "No cover.")),
         Some(kind) => crate::game_pictures::path(&ctx.shared.data_dir, kind, system, rom),
     };
-    // The size first: a huge file in the covers folder is never read into memory (review F8).
+    // The size first: a huge file in the covers folder is never read into memory.
     let small = std::fs::metadata(&path).is_ok_and(|m| m.is_file() && m.len() <= COVER_MAX);
     let mut bytes = Vec::new();
     if !small || std::fs::File::open(&path).and_then(|f| f.take(COVER_MAX).read_to_end(&mut bytes)).is_err() {
@@ -827,6 +826,9 @@ fn shot(ctx: &Ctx, req: &Request) -> Result<Response, Response> {
     let path = if req.query("shelf").is_some() {
         // A picture of the player's shelf: no game behind it.
         crate::screenshot::find(&ctx.roots.screenshots, crate::share_shelf::FOLDER, crate::share_shelf::NAME, at).ok_or_else(none)?
+    } else if let Some(name) = req.query("poster").and_then(crate::gallery::year_poster_name) {
+        // A poster of the year (`year_shelf`): no game behind it either.
+        crate::screenshot::find(&ctx.roots.screenshots, crate::gallery::YEAR_FOLDER, name, at).ok_or_else(none)?
     } else {
         let lib = ctx.library();
         let (s, g) = req.query("id").and_then(|id| lib.game(id)).ok_or_else(none)?;
@@ -840,8 +842,10 @@ fn shot(ctx: &Ctx, req: &Request) -> Result<Response, Response> {
     if !small || std::fs::File::open(&path).and_then(|f| f.take(SHOT_MAX).read_to_end(&mut bytes)).is_err() || !bytes.starts_with(b"\x89PNG") {
         return Err(none());
     }
-    // The name says when it was taken and never changes: the browser may keep it.
-    let mut resp = Response::new(200, "image/png", bytes).with("Cache-Control", "private, max-age=86400");
+    // The name says when it was taken and never changes: the browser may keep it. A poster's name can come again (one
+    // deleted, a clock set back): never kept.
+    let cache = if req.query("poster").is_some() { "private, no-store" } else { "private, max-age=86400" };
+    let mut resp = Response::new(200, "image/png", bytes).with("Cache-Control", cache);
     if req.query("download") == Some("1") {
         let fname = path.file_name().and_then(|n| n.to_str()).unwrap_or("screenshot.png");
         resp = resp.with("Content-Disposition", &super::media::attachment_header(fname));
@@ -887,8 +891,8 @@ fn stats(ctx: &Ctx) -> Response {
 }
 
 /// The play history as the browser gets it: no path leaves the Pocket. Every `path` field goes; a game that is in the
-/// library gets its id instead (for a link to its page). Beyond that, whatever looks like a path goes too (review
-/// F15): an entry whose key has a slash in it, and any text that starts with a slash, mentions `/storage/` or `roms/`,
+/// library gets its id instead (for a link to its page). Beyond that, whatever looks like a path goes too:
+/// an entry whose key has a slash in it, and any text that starts with a slash, mentions `/storage/` or `roms/`,
 /// or contains one of `private` (the data folder, the ROMs folder) becomes null.
 pub fn without_paths(v: &mut Value, lib: &LibCache, private: &[String]) {
     match v {
@@ -929,7 +933,7 @@ fn battery(ctx: &Ctx) -> Response {
 
 /// The screen, at most every [`SHOT_EVERY`] (the last one again in between), half size, as PNG.
 fn screenshot(ctx: &Ctx) -> Response {
-    // Settings and the first-start steps can show the pairing code, passwords and keys: never captured (review F4).
+    // Settings and the first-start steps can show the pairing code, passwords and keys: never captured.
     let private = || ctx.shared.screen_private.load(Ordering::Relaxed);
     if private() {
         return hidden_screen();
@@ -1083,7 +1087,7 @@ fn upload(ctx: &Ctx, req: &Request, body: &mut impl BufRead) -> Response {
         Ok(t) => t,
         Err(e) => return Response::json(e.status(), &json!({ "ok": false, "error": e.message() })),
     };
-    // Room for it, held until it ends: uploads at the same time can't all take the same free space (review F9).
+    // Room for it, held until it ends: uploads at the same time can't all take the same free space.
     let _room = match files::reserve(&t, len, max) {
         Ok(r) => r,
         Err(e) => return Response::json(e.status(), &json!({ "ok": false, "error": e.message() })),
@@ -1271,7 +1275,7 @@ fn edit(ctx: &Ctx, path: &str, req: &Request, body: &mut impl Read) -> Result<Re
         let (sys, gm) = (&lib.systems[s], &lib.systems[s].games[g]);
         Ok((sys.name.clone(), gm.name.clone(), gm.path.clone()))
     };
-    // Numbers that don't fit are refused, never cut down to another shelf's (review F18).
+    // Numbers that don't fit are refused, never cut down to another shelf's.
     let shelf = || v.get("index").and_then(|n| n.as_u64()).and_then(|n| usize::try_from(n).ok()).ok_or_else(|| Response::error(400, "Which shelf?"));
     let e = match path {
         "/api/game/favorite" => {

@@ -45,9 +45,17 @@ public final class PlayerActivity extends Activity {
         final boolean noTouch=connected||Tv.isTelevision(this);
         queuePlayer(()->nativeControllers(noTouch,interrupted));surface.requestRender();
     }
-    /** One line a gamepad (`id, descriptor, name, vendor, product`, tab-separated): who is which player is Rust's business (`android_pads`). */
+    /** One line a gamepad (`id, descriptor, name, vendor, product, vibrator`, tab-separated): who is which player is Rust's business (`android_pads`). */
     static String rosterLine(android.view.InputDevice d){
-        return d.getId()+"\t"+d.getDescriptor().replace('\t',' ')+"\t"+d.getName().replace('\t',' ').replace('\n',' ')+"\t"+d.getVendorId()+"\t"+d.getProductId();
+        return d.getId()+"\t"+d.getDescriptor().replace('\t',' ').replace('\n',' ')+"\t"+d.getName().replace('\t',' ').replace('\n',' ')+"\t"+d.getVendorId()+"\t"+d.getProductId()+"\t"+vibrator(d);
+    }
+    /** The pad's own vibrator, "1" or "0": a handheld's built-in pad has none (its motor is the handheld's,
+     *  `android_pads::rumble_targets`); "?" when Android wouldn't say (no guess that shakes the handheld). */
+    static String vibrator(android.view.InputDevice d){
+        try{
+            if(android.os.Build.VERSION.SDK_INT>=31)return d.getVibratorManager().getVibratorIds().length>0?"1":"0";
+            android.os.Vibrator v=d.getVibrator();return v!=null&&v.hasVibrator()?"1":"0";
+        }catch(RuntimeException e){return "?";}
     }
     /** `diagnosticInput` launch extra: the keys and triggers as Android delivers them go to the log (tag PocketInput). */
     private boolean diagnosticInput,lastTriggers;
@@ -67,7 +75,7 @@ public final class PlayerActivity extends Activity {
     private native void nativeAccessibility(boolean on);
     private android.view.accessibility.AccessibilityManager accessibility;
     private final android.view.accessibility.AccessibilityManager.AccessibilityStateChangeListener accessibilityListener=on->{nativeAccessibility(on);
-        // A paused game draws only when asked: a service that starts now gets the menu's tree at once (review 03.12.2026).
+        // A paused game draws only when asked: a service that starts now gets the menu's tree at once.
         GLSurfaceView s=this.surface;if(s!=null)s.requestRender();};
     private int orientation=android.content.pm.ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR;
     /** As the launcher's `orientFor`: with a controller (a handheld's own counts) the game stays the long way round; a square panel follows the system (`Orientation`). UI thread. */
@@ -195,6 +203,39 @@ public final class PlayerActivity extends Activity {
     }
     public String language(){return java.util.Locale.getDefault().getLanguage();}
     @SuppressWarnings("deprecation") public String displayRefreshRate(){return Float.toString(getWindowManager().getDefaultDisplay().getRefreshRate());}
+    /** The game's rate voted to the compositor (FrameRate), kept so a new Surface (back from the background) gets it again. */
+    private volatile float frameRateVote=0f;
+    /** `core_pacing`: the core's frame rate to Android (FrameRate); "" when voted, else why not (the player logs it). */
+    @SuppressWarnings("deprecation") public String requestFrameRate(String fps){
+        float core;try{core=Float.parseFloat(fps.trim());}catch(RuntimeException e){return "core rate "+fps;}
+        android.view.Display.Mode[] modes=getWindowManager().getDefaultDisplay().getSupportedModes();
+        float[] rates=new float[modes.length];for(int i=0;i<modes.length;i++)rates[i]=modes[i].getRefreshRate();
+        float vote=FrameRate.vote(android.os.Build.VERSION.SDK_INT,rates,core);
+        synchronized(this){
+            if(vote<=0f){
+                // A rate without a vote takes back an earlier one (0: no preference), so no old rate outlives it.
+                if(frameRateVote>0f){frameRateVote=0f;applyFrameRate();}
+                return FrameRate.why(android.os.Build.VERSION.SDK_INT,rates,core);
+            }
+            frameRateVote=vote;return applyFrameRate();
+        }
+    }
+    /** "true" when the panel has a mode of 80 Hz or more (FrameRate.fast): the player reads its rate every second. */
+    @SuppressWarnings("deprecation") public String fastPanel(){
+        android.view.Display.Mode[] modes=getWindowManager().getDefaultDisplay().getSupportedModes();
+        float[] rates=new float[modes.length];for(int i=0;i<modes.length;i++)rates[i]=modes[i].getRefreshRate();
+        return Boolean.toString(FrameRate.fast(rates));
+    }
+    /** The stored vote to the current Surface. Synchronized with requestFrameRate (GL thread) and the UI thread's
+     *  surfaceCreated, so the last one to apply always applies the newest vote. */
+    private synchronized String applyFrameRate(){
+        float vote=frameRateVote;GLSurfaceView s=surface;
+        if(android.os.Build.VERSION.SDK_INT<30)return "no vote";
+        if(s==null)return "no surface";
+        android.view.Surface target=s.getHolder().getSurface();
+        if(target==null||!target.isValid())return "no surface";
+        try{target.setFrameRate(vote,android.view.Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE);return "";}catch(RuntimeException e){return "refused: "+e.getMessage();}
+    }
     /** Where a diagnostic launch leaves its audio capture: the app's own folder on shared storage, which adb reads without root. */
     public String diagnosticsPath(){java.io.File shared=getExternalFilesDir(null);return shared==null?"":shared.getAbsolutePath();}
     public String diagnosticAudio(){return Boolean.toString(getIntent().getBooleanExtra("diagnosticAudio",false));}
@@ -279,6 +320,12 @@ public final class PlayerActivity extends Activity {
                 else if (state==1) surface.setRenderMode(GLSurfaceView.RENDERMODE_WHEN_DIRTY);
                 else if (state==3) surface.setRenderMode(GLSurfaceView.RENDERMODE_CONTINUOUSLY);
             }
+        });
+        // A new Surface (the game back from the background) has no vote of its own: it gets the game's again (FrameRate).
+        surface.getHolder().addCallback(new android.view.SurfaceHolder.Callback(){
+            public void surfaceCreated(android.view.SurfaceHolder holder){if(frameRateVote>0f)applyFrameRate();}
+            public void surfaceChanged(android.view.SurfaceHolder holder,int format,int width,int height){}
+            public void surfaceDestroyed(android.view.SurfaceHolder holder){}
         });
         pinch=new android.view.ScaleGestureDetector(this,new android.view.ScaleGestureDetector.SimpleOnScaleGestureListener(){
             @Override public boolean onScaleBegin(android.view.ScaleGestureDetector detector){if(!paused)return false;queuePlayer(()->nativeZoom(1));surface.requestRender();return true;}

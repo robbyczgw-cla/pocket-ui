@@ -221,6 +221,22 @@ pub fn sheet_button(key: &str) -> Option<Button> {
     })
 }
 
+/// The rows a hint's key gives the sheet: one for a single key (`sheet_button`), one per shoulder for a pair the bar
+/// names together ("L1 R1 Scroll", "L1/R1 Pages": before 0.9, Play History's week, month and year and a zoomed manual's
+/// pages were out of a remote's reach). A pair with a key the remote has (the D-pad's "< >") gives none.
+pub fn sheet_keys(key: &str) -> Vec<(&str, Button)> {
+    if let Some(b) = sheet_button(key) {
+        return vec![(key, b)];
+    }
+    let parts: Vec<&str> = key.split([' ', '/']).filter(|p| !p.is_empty()).collect();
+    let buttons: Vec<Option<Button>> = parts.iter().map(|p| sheet_button(p)).collect();
+    if parts.len() > 1 && buttons.iter().all(Option::is_some) {
+        parts.into_iter().zip(buttons.into_iter().flatten()).collect()
+    } else {
+        Vec::new()
+    }
+}
+
 /// One row of the sheet: the key as the hint bar shows it, its word, and the button a choice presses.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Entry {
@@ -245,7 +261,7 @@ pub fn note_bar(hints: &[(&str, &str)]) {
         let mut b = b.borrow_mut();
         b.clear();
         for &(key, label) in hints {
-            if let Some(button) = sheet_button(key) {
+            for (key, button) in sheet_keys(key) {
                 if !b.iter().any(|e| e.button == button) {
                     b.push(Entry { key: key.to_string(), label: label.to_string(), button });
                 }
@@ -351,7 +367,7 @@ pub fn bar_for_remote<'a>(hints: &[(&'a str, &'a str)]) -> Vec<(&'a str, &'a str
 }
 
 fn bar_for<'a>(hints: &[(&'a str, &'a str)], remote: bool) -> Vec<(&'a str, &'a str)> {
-    if !remote || !hints.iter().any(|(k, _)| sheet_button(k).is_some()) {
+    if !remote || !hints.iter().any(|(k, _)| !sheet_keys(k).is_empty()) {
         return hints.to_vec();
     }
     if hints.iter().any(|(k, _)| *k == "HOME") {
@@ -421,7 +437,7 @@ mod tests {
     #[test]
     fn the_sheet_offers_what_the_bar_names_and_a_remote_lacks() {
         let _tv = for_this_thread(true);
-        note_bar(&[("HOME", "Quick settings"), ("X", "Details"), ("START", "Settings"), ("A", "Play"), ("Left/Right", "Move")]);
+        note_bar(&[("HOME", "Quick settings"), ("X", "Details"), ("START", "Settings"), ("A", "Play"), ("< >", "Move")]);
         let bar = last_bar();
         assert_eq!(bar.iter().map(|e| e.label.as_str()).collect::<Vec<_>>(), ["Quick settings", "Details", "Settings"]);
         let mut s = Sheet::new(bar);
@@ -442,6 +458,17 @@ mod tests {
         assert_eq!(s.entries, [Entry { key: "HOME".into(), label: QUICK_LABEL.into(), button: Button::Mode }]);
         note_no_bar();
         assert!(last_bar().is_empty());
+    }
+
+    #[test]
+    fn a_pair_of_shoulders_on_the_bar_is_a_row_each_in_the_sheet() {
+        // Found in the 0.9 hint-bar check: Play History's "L1 R1 Week, month, year" and a zoomed manual's "L1/R1 Page" gave the
+        // sheet nothing, so a five-key remote could never switch the span or turn a page there.
+        let _tv = for_this_thread(true);
+        note_bar(&[("L1 R1", "Week, month, year"), ("< >", "Earlier, later"), ("L1/R1", "Page"), ("L2/R2", "Letter"), ("A", "Details")]);
+        let rows: Vec<(String, Button)> = last_bar().into_iter().map(|e| (e.key, e.button)).collect();
+        assert_eq!(rows, [("L1".into(), Button::L1), ("R1".into(), Button::R1), ("L2".into(), Button::L2), ("R2".into(), Button::R2)], "the D-pad's pair is the remote's own");
+        assert_eq!(bar_for(&[("L1 R1", "Scroll"), ("B", "Back")], true)[0], HOLD_HINT, "a remote is told where they are");
     }
 
     #[test]

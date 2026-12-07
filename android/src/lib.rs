@@ -43,7 +43,7 @@ pub extern "system" fn Java_xyz_pocketui_app_PocketActivity_nativeBack(_: *mut j
         .get()
         .and_then(|p| p.read().ok())
         .and_then(|p| p.as_ref().map(|p| p.send_event(BridgeEvent::Back).is_ok()))
-        .unwrap_or(false) as jni::sys::jboolean
+        .unwrap_or(false)
 }
 #[no_mangle]
 pub extern "system" fn Java_xyz_pocketui_app_PocketActivity_nativeConfigurationChanged(_: *mut jni::sys::JNIEnv, _: jni::sys::jobject) {
@@ -56,26 +56,35 @@ fn bridge(name: &str, args: &[&str]) -> String {
 }
 /// Own the worker's duplicate, prime only checksum metadata and close the temporary launcher alias.
 #[no_mangle]
-pub extern "system" fn Java_xyz_pocketui_app_PocketActivity_nativePrepareDocument(
-    mut env: jni::JNIEnv, _: jni::objects::JObject, fd: jni::sys::jint,
-    key: jni::objects::JString, name: jni::objects::JString,
-) -> jni::sys::jstring {
+pub extern "system" fn Java_xyz_pocketui_app_PocketActivity_nativePrepareDocument<'local>(
+    mut env: jni::EnvUnowned<'local>, _: jni::objects::JObject<'local>, fd: jni::sys::jint,
+    key: jni::objects::JString<'local>, name: jni::objects::JString<'local>,
+) -> jni::objects::JString<'local> {
     use std::os::fd::FromRawFd;
-    let result = (|| -> Result<(), String> {
-        if fd < 0 { return Err("No document descriptor".into()); }
-        let source = unsafe { std::fs::File::from_raw_fd(fd) };
-        let key: String = env.get_string(&key).map_err(|e| e.to_string())?.into();
-        let name: String = env.get_string(&name).map_err(|e| e.to_string())?.into();
-        if key.len() != 16 || !key.bytes().all(|b| b.is_ascii_hexdigit()) { return Err("Invalid game identity".into()); }
-        let _document = pocket_ui::platform::android_content::DirectGame::new(source, &data_dir().join("direct-content").join(key), &name).map_err(|e| e.to_string())?;
-        Ok(())
-    })();
-    env.new_string(result.err().unwrap_or_default()).map(|s| s.into_raw()).unwrap_or(std::ptr::null_mut())
+    env.with_env(|env| -> jni::errors::Result<_> {
+        let result = (|| -> Result<(), String> {
+            if fd < 0 { return Err("No document descriptor".into()); }
+            let source = unsafe { std::fs::File::from_raw_fd(fd) };
+            let key = key.try_to_string(env).map_err(|e| e.to_string())?;
+            let name = name.try_to_string(env).map_err(|e| e.to_string())?;
+            if key.len() != 16 || !key.bytes().all(|b| b.is_ascii_hexdigit()) { return Err("Invalid game identity".into()); }
+            let _document = pocket_ui::platform::android_content::DirectGame::new(source, &data_dir().join("direct-content").join(key), &name).map_err(|e| e.to_string())?;
+            Ok(())
+        })();
+        env.new_string(result.err().unwrap_or_default())
+    })
+    .resolve::<jni::errors::LogErrorAndDefault>()
 }
 
 /// pocket-ui's own core for a system (`pocket_ui::play_route`, the handheld view's too).
 fn bundled_core(system: &str) -> Option<&'static str> {
     pocket_ui::play_route::bundled_core(system)
+}
+/// armGBA's library is in this APK (`corePath`; the insert rehearsal has no libraries), asked once: the default never names a
+/// core the phone hasn't (`play_route::own_core_here`), it stays mGBA and never sends a Game Boy Advance game to a download.
+fn armgba_here() -> bool {
+    static HERE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *HERE.get_or_init(|| !bridge("corePath", &[pocket_ui::armgba::CORE]).is_empty() || bridge("insertRehearsal", &[]) == "true")
 }
 /// The core of our own player that would start this game; None when another app would (no moment of ours: never frozen).
 /// Another app starts it when Settings → Plays with says so for its system (and the app is on the phone), and for the
@@ -85,8 +94,7 @@ fn player_core(game: &Game, ui: &ui::Ui) -> Option<&'static str> {
         None
     } else {
         if pocket_ui::platform::android::string("externalPlayer")=="true" {return None;}
-        pocket_ui::play_route::selected_own_core(game.system_id,ui.prefs.gameboy_gambatte,
-            ui.prefs.plays_with_game.get(&game.key).map(String::as_str),ui.prefs.plays_with.get(game.system_id).map(String::as_str))
+        ui.own_core_of(game)
     }
 }
 /// `player_core` without Settings → Plays with (the Game check asks it for every game, whatever app would start it).
@@ -231,7 +239,7 @@ struct App {
     copy_started: bool,
     copy_restore_due: bool,
     /// A copy was left because its game was playing: the restore looks again from then on, every half minute while the
-    /// shelf is shown, until no game holds one back (recheck 03.12.2026).
+    /// shelf is shown, until no game holds one back.
     copy_restore_retry: Option<Instant>,
     /// The notes' newest time when the folder last failed: nothing is tried again until a newer game note or a new choice.
     copy_blocked: Option<std::time::SystemTime>,
@@ -1434,7 +1442,7 @@ impl App {
         let mut c = Canvas::new(&mut self.pixels, lw, lh);
         self.ui.paint(&mut c, &mut self.text, self.cover.as_ref());
         // Same size (the phone layout, sized in dp): no scaling pass, `paint` takes the canvas itself. It ran a full
-        // two-pass filter at 1:1 on every frame, about a quarter of the view's time (Air emulator, 02.12.2026).
+        // two-pass filter at 1:1 on every frame, about a quarter of the view's time (Android emulator, 02.12.2026).
         if (lw, lh) != (w, h) {
             self.scaled.resize((w * h) as usize, 0);
             self.scaler.downscale(&self.pixels, (lw, lh), &mut self.scaled, (w, h));
@@ -1531,7 +1539,7 @@ impl ApplicationHandler<BridgeEvent> for App {
             WindowEvent::RedrawRequested => {
                 if let Err(e) = self.paint() {
                     // A buffer the window wasn't ready to hand over (just resized or resumed): the next frame is asked
-                    // for, else an idle page could keep the old picture (review 02.12.2026).
+                    // for, else an idle page could keep the old picture.
                     log::error!("paint: {e}");
                     self.redraw();
                 }
@@ -2207,8 +2215,8 @@ impl App {
 }
 
 /// An F-key (F1 to F12) as the pause menu presses it for another emulator (Android extras, `TargetKey.java`): on Android 13
-/// such a press can land in pocket-ui's own window instead (docs/ANDROID-EXTRAS.md), and here it must do nothing at all
-/// (a recheck of b203531cf). Kept the same in android/src/lib.rs and android/handheld/app_android.rs
+/// such a press can land in pocket-ui's own window instead (docs/ANDROID-EXTRAS.md), and here it must do nothing at all.
+/// Kept the same in android/src/lib.rs and android/handheld/app_android.rs
 /// (`android_extras` tests).
 fn emulator_f_key(key: &PhysicalKey) -> bool {
     matches!(

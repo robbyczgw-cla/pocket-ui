@@ -139,6 +139,20 @@ pub fn list(ctx: &Ctx) -> Response {
     album_items.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
     shot_items.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
 
+    // The year's posters (`year_shelf`), newest first: the kind and the time of each, served by `/api/shot?poster=`.
+    let mut posters: Vec<(String, &str, u64)> = Vec::new();
+    for kind in ["story", "square"] {
+        let Some(name) = crate::gallery::year_poster_name(kind) else { continue };
+        for e in screenshot::list(&ctx.roots.screenshots, crate::gallery::YEAR_FOLDER, name) {
+            let Some(path) = screenshot::find(&ctx.roots.screenshots, crate::gallery::YEAR_FOLDER, name, &e.at) else { continue };
+            let Some(meta) = std::fs::symlink_metadata(&path).ok().filter(|m| m.is_file()) else { continue };
+            posters.push((e.at, kind, meta.len()));
+        }
+    }
+    posters.sort_by(|a, b| shot_sort_key(&b.0).cmp(&shot_sort_key(&a.0)).then(a.1.cmp(b.1)));
+    let posters_total = posters.len();
+    let posters: Vec<Value> = posters.into_iter().take(SHELF_MAX).map(|(at, kind, bytes)| json!({ "poster": kind, "at": at, "bytes": bytes })).collect();
+
     let shelf_raw = screenshot::list(&ctx.roots.screenshots, share_shelf::FOLDER, share_shelf::NAME);
     let shelf_total = shelf_raw.len();
     let shelf: Vec<Value> = shelf_raw
@@ -163,6 +177,8 @@ pub fn list(ctx: &Ctx) -> Response {
             "albumTotal": album_total,
             "shotsTotal": shots_total,
             "shelfTotal": shelf_total,
+            "postersTotal": posters_total,
+            "posters": posters,
             "album": album_json,
             "shots": shots_json,
             "shelf": shelf,
@@ -224,8 +240,11 @@ pub fn delete_photo(ctx: &Ctx, req: &Request, body: &mut impl Read) -> Result<Re
 pub fn delete_shot(ctx: &Ctx, req: &Request, body: &mut impl Read) -> Result<Response, Response> {
     let v = api::json_body(req, body)?;
     let at = v.get("at").and_then(Value::as_str).filter(|a| screenshot::valid_at(a)).ok_or_else(|| Response::error(400, "Which screenshot?"))?;
+    let poster = v.get("poster").and_then(Value::as_str).and_then(crate::gallery::year_poster_name);
     let (system, game) = if v.get("shelf").and_then(Value::as_bool) == Some(true) {
         (share_shelf::FOLDER.to_string(), share_shelf::NAME.to_string())
+    } else if let Some(name) = poster {
+        (crate::gallery::YEAR_FOLDER.to_string(), name.to_string())
     } else {
         let id = v.get("id").and_then(Value::as_str).unwrap_or("");
         let lib = ctx.library();
@@ -329,6 +348,13 @@ pub fn zip(ctx: &Ctx, req: &Request) -> Result<Response, Response> {
             let Some(path) = screenshot::find(&ctx.roots.screenshots, share_shelf::FOLDER, share_shelf::NAME, &e.at) else { continue };
             let fname = format!("{} {}.png", share_shelf::NAME, e.at);
             let _ = push_file(format!("shelf/{fname}"), path, SHOT_MAX, b"\x89PNG")?;
+        }
+        for kind in ["story", "square"] {
+            let Some(name) = crate::gallery::year_poster_name(kind) else { continue };
+            for e in screenshot::list(&ctx.roots.screenshots, crate::gallery::YEAR_FOLDER, name) {
+                let Some(path) = screenshot::find(&ctx.roots.screenshots, crate::gallery::YEAR_FOLDER, name, &e.at) else { continue };
+                let _ = push_file(format!("year/{name} {}.png", e.at), path, SHOT_MAX, b"\x89PNG")?;
+            }
         }
     }
 

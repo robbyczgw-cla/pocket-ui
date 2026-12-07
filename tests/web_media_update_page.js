@@ -108,7 +108,7 @@ const UP_TO_DATE = { current: "0.6.0", available: null, state: "up_to_date", che
   p = run({ "/api/album": EMPTY_ALBUM });
   await p.mod.photosView();
   text = p.shown.main.text;
-  for (const want of ["Photo album & screenshots", "Settings › Screen & sound › Photos of big moments", "No screenshots yet. Press HOME + A during a game to take one."]) {
+  for (const want of ["Photo album & screenshots", "Settings › Games › Photos of big moments", "No screenshots yet. Press HOME + A during a game to take one."]) {
     assert.ok(text.includes(want), want + " in " + text);
   }
 

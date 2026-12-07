@@ -17,7 +17,7 @@ use std::path::Path;
 /// Largest ROM we unpack into memory.
 pub(crate) const MAX_ROM: usize = 64 << 20;
 /// Largest zip read into memory to unpack it: the ROM inside is at most [`MAX_ROM`]; this leaves room for a manual or
-/// pictures beside it. Checked by size before a byte is read (security review M5: a 9 GB "zip" was read whole first).
+/// pictures beside it. Checked by size before a byte is read (a 9 GB "zip" was read whole first).
 pub const MAX_ZIP: u64 = 128 << 20;
 /// Largest game file a core that takes the game in memory gets (the largest cartridges, a Nintendo DS card, are 512 MB);
 /// also checked before reading. Cores that read the file themselves (`need_fullpath`: discs) are not bounded here.
@@ -744,7 +744,7 @@ pub fn listing(path: &Path, wanted: impl Fn(&str) -> bool) -> Result<Option<List
 mod bounded_tests {
     use super::*;
 
-    /// Security review M5: a huge file is refused by its size, before it is read into memory.
+    /// A huge file is refused by its size, before it is read into memory.
     #[test]
     fn a_huge_zip_or_rom_is_refused_before_it_is_read() {
         let dir = tempfile::tempdir().unwrap();

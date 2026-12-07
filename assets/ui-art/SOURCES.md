@@ -24,7 +24,7 @@ used included, with its seed: `pixellab-assets.json`.
 | `empty-offline.png` | a small wooden radio with its antenna pushed down and a little moon and stars above it, sleeping | 44 | 160x120 |
 | `empty-hotel.png` | a shiny brass service bell on a small wooden reception desk with an hourglass beside it | 53 | 160x120 |
 | `empty-screenshots.png` | a retro instant camera with a blank photo lying in front of it | 63 | 160x120 |
-| `empty-search.png` | a magnifying glass next to a small empty open cardboard box | 72 | 160x120 |
+| `empty-search.png` | redone 2026-12-05 (the first one was flat and lineless): a brass magnifying glass with a dark wooden handle and a pale blue glass lens with a white glint, leaning against a small open cardboard box (single color black outline; alpha < 200 cleared, cropped to 89x93) | 9 | 160x120 |
 | `empty-store.png` | a small closed shop stall with an awning and empty shelves | 81 | 160x120 |
 | `empty-nothing-played.png` | a retro handheld game console resting on a cushion with a small blanket, sleeping | 91 | 160x120 |
 | `logo.png` | pocket-ui's mark (2026-10-30): "app icon: one retro video game cartridge seen straight from the front, warm grey plastic shell, rounded beveled top shoulders, vertical grip ridges along both sides, a large recessed cream paper label with rounded corners in the upper middle, the bottom edge is narrower and stepped with a row of shiny gold contact pins peeking out, small embossed arrow pointing down below the label, simple bold shapes, centered" (no common ending; 64x64, then cut to 50x52; the request is logged with the logo pack, not in `pixellab-assets.json`); finished by hand: greys turned warm, the label's four stripes and a lowercase "p" painted in, gold contacts in the three windows | 31 | 50x52 |
@@ -35,7 +35,7 @@ used included, with its seed: `pixellab-assets.json`.
 | `sticker-came-back.png` | a small bird returning to its birdhouse | 242 | 96x96 |
 | `emblem-curator.png` | a tidy little wooden crate holding a row of plain coloured game cartridges, a small brass label holder on its front | 304 | 160x120 |
 | `emblem-streaming.png` | a small desktop computer monitor with a game controller resting in front of it | 321 | 160x120 |
-| `emblem-sticker.png` | a few round colourful paper stickers on a peeled sticker sheet | 331 | 160x120 |
+| `emblem-sticker.png` | redone 2026-12-05 (the first one read as a dotted card): one small cream paper sticker sheet lying slightly tilted, with four big glossy stickers on it: a gold star, a red heart, a green clover and a blue ribbon rosette, white die-cut borders, the bottom right corner of the sheet peeling up (PixelLab drew the stickers without the sheet; alpha < 200 cleared, cropped to 78x45) | 12 | 160x120 |
 | `logo.png` | pocket-ui's mark (2026-10-30): "app icon: one retro video game cartridge seen straight from the front, warm grey plastic shell, rounded beveled top shoulders, vertical grip ridges along both sides, a large recessed cream paper label with rounded corners in the upper middle, the bottom edge is narrower and stepped with a row of shiny gold contact pins peeking out, small embossed arrow pointing down below the label, simple bold shapes, centered" (no common ending; 64x64, then cut to 50x52; the request is logged with the logo pack, not in `pixellab-assets.json`); finished by hand: greys turned warm, the label's four stripes and a lowercase "p" painted in, gold contacts in the three windows | 31 | 50x52 |
 
 What was changed (`tools/finalize.py`): cut to the picture with a 1 px margin, transparency made on/off (solid from
@@ -88,3 +88,98 @@ the D-pad, face buttons, sticks and small buttons sit), in the style of `assets/
 three or four tones a material, a light rim where the shell is dark. No photo was traced; the screens show
 pocket-ui's own shelf; there are no logos and no letters on the buttons (the Controls page writes them on). Licence:
 GPL-2.0-or-later, like pocket-ui. No PixelLab generations were spent on them.
+
+## New milestone stickers (2026-12-03, for 0.9; not wired into the code yet)
+
+Same endpoint and settings as the stickers above (`create-image-pixflux`, 96x96, single color black outline, medium
+shading, medium detail, `view` side), prompt + ", die-cut vinyl sticker with a thick white border, cute, warm muted
+colours, single object, centered, no text, no letters, no numbers". Two seeds each, reviewed against the existing ones.
+Finish: `tools/milestones_09.py` (cut, palette <= 48; fixes after review at its end).
+
+| File | Meant for | Prompt start | Seed | After |
+|---|---|---|---|---|
+| `sticker-explorer.png` | every system played | a small globe on a stand with a tiny paper airplane | 2 | blue specks in the border whitened, 1-px dark outline outside the border |
+| `sticker-marathon.png` | a long session | a small steaming coffee mug next to a tiny game controller | 1 | black steam lines to warm grey, outer outline |
+| `sticker-night-owl.png` | playing late | a small sleepy owl sitting on a crescent moon | 1 | 2-px white die-cut border + 1-px dark outline added (the generator left it out) |
+| `sticker-year.png` | the year in review | a small wrapped gift box with a ribbon and a tiny star | 2 | border added as night-owl, dark brown inner outline where the box meets it, cream warmed |
+
+## New shelf emblems (2026-12-04, for 0.9; not wired into the code yet)
+
+For the boxes on the shelf that today borrow an empty page's vignette or have none (`app_cabinet::emblem`): same
+endpoint, settings and common prompt ending as the `emblem-*` pictures above, 160x120, two seeds each, reviewed.
+Finish `tools/emblems_09.py` (cut, palette <= 48; after review a dark 1-px outline on series and review).
+
+| File | Meant for | Prompt (before the common ending) | Seed |
+|---|---|---|---|
+| `emblem-collection.png` | a smart shelf (e.g. Racing) | a small stack of three plain game cartridges tied together with a red ribbon bow | 1 |
+| `emblem-series.png` | a series | three matching game boxes standing in a row with identical coloured spines and a bookmark ribbon | 1 |
+| `emblem-review.png` | the year in review | a small desk calendar with a gold star sticker on its page | 1 |
+| `emblem-rediscover.png` | rediscover | a small open wooden treasure chest with a plain game cartridge inside and a little sparkle | 1 |
+| `emblem-recent.png` | recently played | a plain game cartridge leaning against a small round alarm clock | 2 |
+
+Dropped: a pocket watch beside a cartridge for History (two loose pieces, and the same idea as recent; History keeps
+the notebook).
+
+## More empty-page vignettes and milestone stickers (2026-12-04, for 0.9; not wired in yet)
+
+Same settings as above (vignettes 160x120 with the vignette ending, stickers 96x96 with the sticker ending), two seeds
+each; `tools/ui_round2_09.py` (cut, palette; a sticker without a mostly white outer ring gets the 2-px white border and
+1-px dark outline, the others a 1-px dark outline).
+
+| File | Meant for | Prompt (before the common ending) | Seed |
+|---|---|---|---|
+| `empty-achievements.png` | no achievements yet | a small empty wooden display shelf with one little dusty bronze plaque waiting | 2 |
+| `empty-manual.png` | no manual for this game | a closed thin instruction booklet with a red bookmark ribbon and a small magnifying glass resting on it | 2 |
+| `empty-series.png` | no series yet | a pair of wooden bookends standing with an empty gap between them | 2 |
+| `sticker-anniversary.png` | a year with pocket-ui | a small slice of birthday cake with one candle | 2 |
+| `sticker-earlybird.png` | playing early in the morning | a small bird singing on a branch in front of a rising sun (border added) | 1 |
+| `sticker-rainyday.png` | a rainy-day session | a small open umbrella with a few raindrops (border added) | 1 |
+
+Dropped: a sync vignette (two tiny unclear clouds), a holiday snowflake sticker (empty face, smudged rim).
+
+## Empty-page vignettes for the pages without a picture (2026-12-04, for 0.9; not wired in yet)
+
+Rule: every view shows something visible and understandable when data is missing. The list comes from the
+code (pages that draw only words when empty, or borrow an unrelated vignette): `backup_page` (no saves or states),
+`app_storage` (no games on the SD card, no hidden games), `app_test_buttons`/`app_controllers` (no controller),
+`app_bluetooth` (no devices found), `app_tools` (no tools), `app_ports` (no ports). Same settings and vignette ending
+as above, 160x120, two seeds each (a second round for saves and the SD card); `tools/empty_vignettes_09.py`, fixes in
+`tools/empty_vignettes_fix_09.py` (dark parts lifted so they read on the black page).
+
+| File | For | Prompt (before the common ending) | Seed |
+|---|---|---|---|
+| `empty-saves.png` | no saves or states | a small grey plastic game memory card standing upright with a ribbed grip at the top and an empty paper label | 3 |
+| `empty-sdcard.png` | no games on the SD card | a large blue SD memory card standing upright next to an empty open cardboard box | 3 |
+| `empty-controller.png` | no controller | a game controller lying on its own with its unplugged cable curled loosely beside it (lifted, the cable light grey) | 1 |
+| `empty-bluetooth.png` | no Bluetooth devices found | a pair of wireless headphones resting next to a small magnifying glass (lifted) | 1 |
+| `empty-tools.png` | no tools | an open empty wooden toolbox | 2 |
+| `empty-hidden.png` | no hidden games | a small closed red curtain hanging in front of a little wooden shelf | 2 |
+| `empty-ports.png` | no ports | a small open cardboard box with a floppy disk and a little wrench inside | 1 |
+
+Not kept: no covers (four tries: a blank notepad, then twice a well-known handheld), a game console without games (a
+well-known handheld), an empty sieve for "nothing matches these filters" (unclear).
+
+## Milestone stickers for the History cards without one (2026-12-04)
+
+`history_page::card_art` gives no sticker to the top game, genres, first game, longest session and "you might like
+next" cards. Sticker settings as above, 96x96, two seeds; `tools/milestones2_09.py`. For the longest session the
+`sticker-marathon.png` already on main fits.
+
+| File | Card | Prompt (before the common ending) | Seed |
+|---|---|---|---|
+| `sticker-topgame.png` | top game | a small golden crown with three little gems | 3 |
+| `sticker-genres.png` | genres | a small wooden painter's palette with a few round dabs of different colours (border added) | 4 |
+| `sticker-first.png` | first game | a tiny green sprout with two round leaves growing from a small terracotta pot, dark outline | 3 |
+| `sticker-next.png` | you might like next | a small wooden signpost with two blank arrow-shaped signs pointing right (border added) | 4 |
+
+## Your year's new stickers (2026-12-05)
+
+PixelLab v2 `create-image-pixflux` as the props of `assets/media/props/SOURCES.md` ("Your year"), 80x80, seed 7113, then
+cropped. The year's other stickers (`sticker-first`, `-topgame`, `-night-owl`, `-earlybird`, `-marathon`, `-genres`) are
+the ones above, now painted by the year's cards.
+
+| File | Prompt start |
+|---|---|
+| `sticker-rosette.png` | Cute die cut sticker with thick white sticker border and black outer outline, warm tangerine and gold pleated award rosette ribbon with a star in the center, warm cocoa palette |
+| `sticker-sleep.png` | Cute die cut sticker with thick white sticker border and black outer outline, glowing warm amber crescent moon resting on a small cream pillow, warm cocoa palette |
+| `sticker-weekend.png` | Cute die cut sticker with thick white sticker border and black outer outline, cozy terracotta armchair cushion with a small steaming cream teacup beside it, warm cocoa palette |

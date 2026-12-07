@@ -18,11 +18,11 @@ import java.util.regex.Pattern;
  * `app_process -Djava.class.path=<our APK> /system/bin xyz.pocketui.app.TargetKey <nonce> <token> <uid> <key code> <deadline>
  * <wait ms> <pattern> <dir>…`. `<token>` is a file in our app's own shared folder (`Extras.pressToken`): the app deletes it
  * when the press goes stale (a new menu or window, a new game start), even before this program runs, and the program presses
- * only while it is still there, looked at right before the down (a recheck of f7df20bc8).
+ * only while it is still there, looked at right before the down.
  *
  * Android 14 and newer (`ATOMIC_SDK`): `IInputManager.injectInputEventToTarget(event, WAIT_FOR_RESULT, uid)`. Android's input
  * dispatcher checks, at the moment it hands the key to a window, that the focused window belongs to `uid`; if not, it drops
- * the key and the call throws (TARGET_MISMATCH). The key reaches the emulator or nothing (a review of 6aaab4b7c).
+ * the key and the call throws (TARGET_MISMATCH). The key reaches the emulator or nothing.
  *
  * Android 13 (`SDK`): the same call exists, but its InputManagerService answers a mismatch by injecting the key once more into
  * every window when the caller may inject (the shell and root may: AOSP android13-release, b/228161340; seen on the RG556 on
@@ -97,7 +97,7 @@ public final class TargetKey {
             long deadline = Long.parseLong(args[4]), waitMs = Long.parseLong(args[5]);
             String[] dirs = new String[args.length - 7];
             System.arraycopy(args, 7, dirs, 0, dirs.length);
-            // This program never outlives its job (a review: a hung binder or su must not leave it behind).
+            // This program never outlives its job (a hung binder or su must not leave it behind).
             final long life = Math.max(0, deadline - uptime()) + waitMs + 5000;
             Thread guard = new Thread(() -> { sleepQuietly(life); Runtime.getRuntime().halt(3); }, "targetkey-life");
             guard.setDaemon(true);
@@ -164,7 +164,7 @@ public final class TargetKey {
         }
         // Android 13: the focus moved during the down, so the dispatcher's fallback may have sent it elsewhere.
         if (focus != null && focus.uid() != uid) return "unsure";
-        // false: a timeout or a failure inside Android; the key may still arrive (a review): not "missed".
+        // false: a timeout or a failure inside Android; the key may still arrive: not "missed".
         if (!down) return "unsure";
         clock.sleep(HOLD_MS);
         String up = "";
@@ -178,7 +178,7 @@ public final class TargetKey {
         if (!before.complete) return "sent" + up + " snapshot-incomplete";
         long end = clock.now() + waitMs;
         // A changed file counts once it looked the same in STABLE_LOOKS complete scans in a row; an incomplete scan (a folder
-        // unreadable, the budget used up) starts the count over (a recheck: no candidate across a gap).
+        // unreadable, the budget used up) starts the count over (no candidate across a gap).
         Map<String, long[]> last = new HashMap<>();
         Map<String, Integer> same = new HashMap<>();
         while (true) {
@@ -258,7 +258,7 @@ public final class TargetKey {
 
     /**
      * The owner uid of the input dispatcher's focused window, from its dump (`dumpsys input`), or -1 whenever anything is not
-     * clear (a recheck of 058919942: a window's name holds its title, which the app sets, and AOSP prints it unescaped
+     * clear (a window's name holds its title, which the app sets, and AOSP prints it unescaped
      * before the real fields). The focused display's `FocusedWindows:` entry must be exactly `displayId=N, name='…'` with a
      * name of `SAFE_NAME` (no quote, comma, `=` or line break: nothing that could pose as a field or a line); exactly one
      * window line of that display carries that name; its owner is read from the fixed field run after the name (`OWNER`),

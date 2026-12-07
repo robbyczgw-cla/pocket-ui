@@ -115,6 +115,19 @@ pub fn write(path: &Path, raw: &[u8]) -> io::Result<()> {
     }
 }
 
+/// [`write`] confirmed by the card (`fsutil::write_verified`: the temporary file synced and read back before it replaces
+/// the old one): the exit and sleep saves' moment, which pocket-core confirms to pocket-ui (`exit_receipt`). A read-back
+/// that differs (Err(InvalidData)) or fails leaves the file before it as it was.
+pub fn write_checked(path: &Path, raw: &[u8]) -> io::Result<()> {
+    if legacy_path(path).is_some() {
+        let encoded = encode(raw)?;
+        crate::trace::step("save: state compressed");
+        crate::fsutil::write_verified(path, &encoded)
+    } else {
+        crate::fsutil::write_verified(path, raw)
+    }
+}
+
 /// Moves a moment, converting when it crosses the raw/compressed namespace (Android's set-aside slots, old Auto).
 /// A failed conversion leaves the source intact. Preserve its capture time, including for battery-save protection.
 pub fn move_file(from: &Path, to: &Path) -> io::Result<()> {
@@ -135,6 +148,33 @@ pub fn move_file(from: &Path, to: &Path) -> io::Result<()> {
 mod tests {
     use super::*;
     use crate::testutil::TestDir;
+
+    /// The exit save's moment is read back from the card before it replaces the one before (`exit_receipt`): what was
+    /// written passes, compressed or raw; a temporary file found cut short is an error and the moment before stays whole
+    /// under the name (a read-back after the rename left a bad file as the only Continue).
+    #[test]
+    fn a_checked_write_reads_the_moment_back_and_keeps_the_one_before() {
+        let d = TestDir::new("state-checked-write");
+        let raw = (0..400_000).map(|i| (i % 173) as u8).collect::<Vec<_>>();
+        let older = (0..300_000).map(|i| (i % 7) as u8).collect::<Vec<_>>();
+        for name in ["Game.pstate.auto.z", "Game.pstate"] {
+            let path = d.join(name);
+            write_checked(&path, &older).unwrap();
+            assert_eq!(read(&path).unwrap(), older, "{name}");
+            crate::fsutil::spoil_next_verified_write();
+            assert_eq!(write_checked(&path, &raw).unwrap_err().kind(), io::ErrorKind::InvalidData, "{name}");
+            assert_eq!(read(&path).unwrap(), older, "{name}: the moment before is untouched");
+            write_checked(&path, &raw).unwrap();
+            assert_eq!(read(&path).unwrap(), raw, "{name}");
+        }
+        assert_eq!(std::fs::read_dir(&*d).unwrap().count(), 2, "no temporary file left");
+        // In place, but the folder's sync fails (EIO): no confirmed save, and the caller is told the new one is in place.
+        crate::fsutil::dir_syncs_fail(true);
+        let e = write_checked(&d.join("Game.pstate.auto.z"), &older).unwrap_err();
+        crate::fsutil::dir_syncs_fail(false);
+        assert!(crate::fsutil::is_after_rename(&e), "{e}");
+        assert_eq!(read(&d.join("Game.pstate.auto.z")).unwrap(), older);
+    }
 
     #[test]
     fn automatic_moment_round_trips_and_old_raw_states_still_load() {

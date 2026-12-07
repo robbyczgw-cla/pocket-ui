@@ -8,6 +8,9 @@ pub enum Quit {
     SkipResume,
     /// Save, then announce the handoff result: the existing `quit handoff` command.
     ForSwitch,
+    /// The power off's quit (`quit confirm`): as `Save`, but a save that isn't confirmed on the card keeps the game, paused,
+    /// and says so in its receipt (`exit_receipt`); `quit` afterwards ends it anyway.
+    Confirm,
 }
 
 impl Quit {
@@ -16,6 +19,7 @@ impl Quit {
             ["quit"] => Some(Self::Save),
             ["quit", "nosave"] => Some(Self::SkipResume),
             ["quit", "handoff"] => Some(Self::ForSwitch),
+            ["quit", "confirm"] => Some(Self::Confirm),
             _ => None,
         }
     }
@@ -25,7 +29,10 @@ impl Quit {
 pub enum Load<'a> { Slot(Option<usize>), Named(&'a str), Earlier(&'a str, Option<u64>) }
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Command<'a> {
-    Unknown, AudioStats, Pause, Resume, Sleep, ScreenOff, Wake, Autosave,
+    Unknown, AudioStats, Pause, Resume, Sleep, ScreenOff, Wake,
+    /// `autosave [token]`: the sleep save; its receipt carries the token (`exit_receipt`), so a late answer to an earlier
+    /// request is never taken for this one's.
+    Autosave(Option<u64>),
     PixelPath(u32), Shot(u32), Preview(u32, u32, u32), Save(Option<usize>), Load(Load<'a>),
     Restart, Slot(usize), Reload, Players, Cheats, Look(i8, i8, u16, u8), Note(&'a str), Osd(&'a str),
     Disc(&'a str), Press(u16, u64), AchievementDemo, Peek(usize), Axis(crate::pad::Axis, f32),
@@ -45,7 +52,8 @@ impl<'a> Command<'a> {
         match words.as_slice() {
             ["audio", "stats"] => Self::AudioStats,
             ["pause"] => Self::Pause, ["resume"] => Self::Resume, ["sleep"] => Self::Sleep,
-            ["screen", "off"] => Self::ScreenOff, ["wake"] => Self::Wake, ["autosave"] => Self::Autosave,
+            ["screen", "off"] => Self::ScreenOff, ["wake"] => Self::Wake, ["autosave"] => Self::Autosave(None),
+            ["autosave", token] => token.parse().map(|t| Self::Autosave(Some(t))).unwrap_or(Self::Unknown),
             ["pixelpath", seq] => Self::PixelPath(seq.parse().unwrap_or(0)),
             ["shot", seq] => Self::Shot(seq.parse().unwrap_or(0)),
             ["preview", ..] => {
@@ -107,7 +115,7 @@ mod tests {
     #[test]
     fn core_command_existing_control_words_and_timeline_names() {
         for (line, want) in [("pause", Command::Pause), ("resume",Command::Resume), ("sleep",Command::Sleep),
-            ("screen off",Command::ScreenOff), ("wake",Command::Wake), ("autosave",Command::Autosave),
+            ("screen off",Command::ScreenOff), ("wake",Command::Wake), ("autosave",Command::Autosave(None)), ("autosave 42",Command::Autosave(Some(42))),
             ("reload",Command::Reload), ("restart",Command::Restart), (crate::players::COMMAND,Command::Players),
             ("cheats",Command::Cheats), ("audio\tstats",Command::AudioStats), ("disc next",Command::Disc("next")),
             ("disc bad",Command::Disc("bad")), ("pixelpath 7",Command::PixelPath(7)),
@@ -134,11 +142,11 @@ mod tests {
     }
     #[test]
     fn core_command_quit_and_test_inputs_are_strict() {
-        for (line, quit) in [("quit", Quit::Save),("quit\tnosave",Quit::SkipResume),("quit handoff",Quit::ForSwitch)] {
+        for (line, quit) in [("quit", Quit::Save),("quit\tnosave",Quit::SkipResume),("quit handoff",Quit::ForSwitch),("quit confirm",Quit::Confirm)] {
             assert_eq!(Command::parse(line,false), Command::Quit(quit));
             assert!(Command::parse(line,false).urgent());
         }
-        for line in ["quit extra", "quit nosave extra", "pause extra", "press A 25", "peek 0x10", "achievement-demo", "axis lx 1"] {
+        for line in ["quit extra", "quit nosave extra", "quit confirm extra", "pause extra", "press A 25", "peek 0x10", "achievement-demo", "axis lx 1"] {
             assert_eq!(Command::parse(line,false),Command::Unknown, "{line}");
         }
         assert_eq!(Command::parse("press a bad",true),Command::Press(256,100));

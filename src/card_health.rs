@@ -71,7 +71,8 @@ pub fn mount_of(mounts: &str, path: &Path) -> Option<(String, bool)> {
         if !path.starts_with(&point) || !dev.starts_with('/') {
             continue;
         }
-        if best.as_ref().is_none_or(|(len, ..)| point.len() > *len) {
+        // The same point mounted twice (a card put back over a gone one): the later line is the one on top.
+        if best.as_ref().is_none_or(|(len, ..)| point.len() >= *len) {
             best = Some((point.len(), dev.to_string(), opts.split(',').any(|o| o == "ro")));
         }
     }
@@ -194,6 +195,16 @@ pub fn read_at(root: &Path, path: &Path, log: Option<&str>) -> Health {
     })
 }
 
+/// Whether any of `paths` lies on a mount that is read-only now (`/proc/mounts`): ext4 remounts itself so after a serious
+/// error, and from then on no save reaches the card. Only mounts of a device count (`mount_of`).
+pub fn read_only_now(mounts: &str, paths: &[&Path]) -> bool {
+    paths.iter().any(|p| mount_of(mounts, p).is_some_and(|(_, ro)| ro))
+}
+
+/// The shelf's card, once a run, when pocket-ui's own folder or the games' is read-only (`App::storage_check`): what it
+/// means, that the saves are still there, and (A, `notice::Go::Web`) the way to copy them off first.
+pub const READ_ONLY_NOTICE: &str = "The SD card can't save new progress right now. Your existing saves are still safe on it.";
+
 /// The real card (call it from a thread): `dmesg` has three seconds.
 pub fn read(path: &Path) -> Health {
     let log = crate::proc::run_with_timeout(&mut std::process::Command::new("dmesg"), Duration::from_secs(3))
@@ -210,6 +221,24 @@ mod tests {
 
     const MOUNTS: &str = "proc /proc proc rw,nosuid 0 0\n/dev/mmcblk0p1 /flash vfat rw,relatime 0 0\n/dev/mmcblk0p2 /storage ext4 rw,noatime 0 0\n";
     const MOUNTS_RO: &str = "/dev/mmcblk0p2 /storage ext4 ro,noatime,errors=remount-ro 0 0\n";
+
+    /// 0.9 (#9): the folder pocket-ui writes to is on a mount that went read-only; the system's own read-only image
+    /// and the other mounts don't count.
+    #[test]
+    fn a_card_that_went_read_only_is_seen_by_the_mount_of_the_folders_written_to() {
+        let data = Path::new("/storage/.config/pocket-ui");
+        let roms = Path::new("/storage/roms");
+        let root_ro = "/dev/loop0 / squashfs ro 0 0\n";
+        assert!(!read_only_now(&format!("{root_ro}{MOUNTS}"), &[data, roms]), "the system image is read-only by design");
+        assert!(read_only_now(&format!("{root_ro}{MOUNTS_RO}"), &[data, roms]));
+        let games_ro = format!("{MOUNTS}/dev/mmcblk1p1 /storage/roms exfat ro,relatime 0 0\n");
+        assert!(read_only_now(&games_ro, &[data, roms]), "the games card went read-only");
+        assert!(!read_only_now(&games_ro, &[data]), "only the folders asked about");
+        assert!(!read_only_now("", &[data]), "nothing readable: nothing said");
+        // A games card put back over the mount of the one that went: the one on top counts.
+        let stacked = format!("{MOUNTS}/dev/mmcblk1p1 /storage/roms exfat ro 0 0\n/dev/mmcblk1p1 /storage/roms exfat rw 0 0\n");
+        assert!(!read_only_now(&stacked, &[roms]));
+    }
 
     #[test]
     fn the_games_drive_is_an_exfat_partition_of_the_card_the_system_runs_from() {

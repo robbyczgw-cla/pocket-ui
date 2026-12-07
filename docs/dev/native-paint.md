@@ -131,7 +131,7 @@ guard (`design_passes` 0 on both looks' benches). The tools, all in `cabinet_art
 - `fade_cols` (where the row goes on past an end) mixes once per screen pixel with the mean share of its four design
   pixels: within a step of the old picture.
 - `blit` at `n` = 2 copies solid cells of a whole row from the half copy in one tight loop and blends identical
-  translucent cells once; mixed cells and the edges take the four design pixels (package 5: the Cabinet a fifth faster on the Air at 640x480 and 720x720).
+  translucent cells once; mixed cells and the edges take the four design pixels (package 5: the Cabinet a fifth faster on the aarch64 build machine at 640x480 and 720x720).
 - `rows_over`: `cells_over` for a band whose look depends on the row only (`dim`, `fade_band`, `fade_band_to`), worked out once
   per design row instead of once per design pixel; bit for bit the same.
 - `soft_shadow` at `n` = 2 multiplies the mean fall-off across by the mean down (exact for the product, within two

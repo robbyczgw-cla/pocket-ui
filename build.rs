@@ -3,7 +3,7 @@
 //! `cc` uses the host's compiler, and zig's under `cargo zigbuild` (it sets CC for the target).
 //!
 //! **Fresh by content, not by file time.** cargo decides whether to run this script by file times. Where one target
-//! folder serves several source trees at the same path (the Air's build wrapper puts every worktree at `/src`), a C file
+//! folder serves several source trees at the same path (the build wrapper puts every worktree at `/src`), a C file
 //! older than another tree's last build counted as built, and the library linked that tree's shim: a changed C
 //! signature then crashed (13.11.2026, `pocket_rc_award_request`). So:
 //! - the script also runs whenever a file of the library's Rust changes (the Rust that calls the C is rebuilt then
@@ -12,6 +12,10 @@
 //! - it hands the library the hash of the two shims it compiled (`POCKETUI_C_SHIMS`), and the library refuses to compile
 //!   when that isn't the hash of the shims it includes (`achievements::ffi`): a stale shim can't be linked silently.
 use std::path::{Path, PathBuf};
+
+/// The translation tables, deduplicated and zlib-packed into OUT_DIR (src/i18n.rs includes them); web/build.rs does the same.
+#[path = "build_i18n.rs"]
+mod i18n_tables;
 
 /// FNV-1a over `bytes`, continuing from `h` (the same function `achievements::ffi` runs at compile time).
 fn fnv(mut h: u64, bytes: &[u8]) -> u64 {
@@ -120,7 +124,7 @@ include!("src/screenscraper_mask.rs");
 /// environment (`POCKETUI_SCREENSCRAPER_DEVID`, `POCKETUI_SCREENSCRAPER_DEVPASSWORD`, optional `POCKETUI_SCREENSCRAPER_SOFTNAME`), never from the
 /// repository. Packed with [`screenscraper_mask`] into `$OUT_DIR/screenscraper_dev.txt`, which `screenscraper::dev` includes; without both
 /// values the file is empty and the feature is not in the build (no row, no request). Never printed: not even masked in
-/// a `cargo:` line, which cargo keeps in the build's output file and shows with `-vv` (review 26.11.2026).
+/// a `cargo:` line, which cargo keeps in the build's output file and shows with `-vv`.
 fn screenscraper_dev(root: &Path) {
     for var in ["POCKETUI_SCREENSCRAPER_DEVID", "POCKETUI_SCREENSCRAPER_DEVPASSWORD", "POCKETUI_SCREENSCRAPER_SOFTNAME"] {
         println!("cargo:rerun-if-env-changed={var}");
@@ -151,6 +155,7 @@ pub fn build(root: &Path) {
     let built = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
     println!("cargo:rustc-env=POCKETUI_BUILD_UNIX={built}");
     watch_library_rust(&at("src"), &at("src/bin"));
+    i18n_tables::pack(root);
     screenscraper_dev(root);
     // The Brick: pocket-core's own `eglGetProcAddress` (src/bin/pocket_core.rs) must be in its dynamic symbol table, so a core
     // linked against libEGL (PPSSPP's gl3stubInit) binds to it instead of the vendor's, which returns NULL for core GLES 3

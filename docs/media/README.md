@@ -31,6 +31,7 @@ Mini V2's 1240×1080 profile.
 | Picture | Screen |
 |---|---|
 | ![Hero](hero.webp) | The Cabinet look: Axelay's Super Nintendo box on the top board beside the console and the old TV, real box spines below |
+| ![Tour poster](tour-poster.webp) | Clickable 16:9 poster for the YouTube tour (800×450 frame from the tour with a subtle play button overlay) |
 | ![Real spines](readme-spines-snes.webp) | A Super Nintendo shelf in the Retro look with real box spines, Harvest Moon selected |
 | ![Real label](readme-label-snes.webp) | A Link to the Past: the cartridge with its real label on its way into the Super Nintendo |
 | ![Real box back](readme-back-pokemon.webp) | The real back of the Pokemon Crystal box with the progress line read from the save |

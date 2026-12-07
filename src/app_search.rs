@@ -271,13 +271,28 @@ impl App {
         }
     }
 
-    /// The group a row sorts under for the jump: its first letter, `letters::TOP` for Home's rows above the systems.
-    fn letter_group(&self, item: Item) -> char {
+    /// The group a row sorts under for the jump: its first letter, `letters::TOP` for Home's rows above the systems
+    /// and for favourites at the front of a console shelf when Favourites first is on.
+    fn letter_group_with(&self, item: Item, favs: Option<&std::collections::HashSet<&Path>>) -> char {
+        if let Some(set) = favs {
+            if let Item::Game(s, g) = item {
+                if set.contains(self.systems[s].games[g].path.as_path()) {
+                    return letters::TOP;
+                }
+            }
+        }
         match item {
             Item::Game(s, g) => letters::initial(&self.systems[s].games[g].name),
             Item::System(s) => letters::initial(&self.systems[s].fullname),
             _ => letters::TOP,
         }
+    }
+
+    fn letter_group(&self, item: Item) -> char {
+        if self.favourites_first && matches!(self.screen, Screen::Games(_)) && self.is_favorite(item) {
+            return letters::TOP;
+        }
+        self.letter_group_with(item, None)
     }
 
     /// L2 (`forward` false) or R2: to the previous or next first letter, with the letter shown large.
@@ -294,7 +309,8 @@ impl App {
         }
         // Home's Search row is not part of the alphabet.
         let first = Item::first_row(&self.items);
-        let groups: Vec<char> = self.items[first..].iter().map(|i| self.letter_group(*i)).collect();
+        let favs = (self.favourites_first && matches!(self.screen, Screen::Games(_))).then(|| self.favorites.path_set());
+        let groups: Vec<char> = self.items[first..].iter().map(|i| self.letter_group_with(*i, favs.as_ref())).collect();
         if let Some(to) = letters::jump(&groups, self.sel.saturating_sub(first), forward) {
             self.select(first + to);
             self.find.flash = Flash::new(groups[to], Instant::now());
@@ -401,8 +417,8 @@ impl App {
                 let Some((system, name, path)) = self.hit_game(hit) else { return };
                 let starred = self.favorites.toggle(&system, &name, &path);
                 self.toast = Some((if starred { "Added to Favourites" } else { "Removed from Favourites" }.to_string(), Instant::now()));
-                // Home's Favorites row comes or goes with it.
-                self.rebuild();
+                // Home's Favorites row comes or goes with it, and console shelves may reorder.
+                self.rebuild_after_favorites_change();
             }
             Action::Details(hit) => {
                 let Some((system, name, path)) = self.hit_game(hit) else { return };
@@ -428,7 +444,7 @@ impl App {
         self.close_search();
         let found = self.systems.iter().enumerate().find_map(|(s, sys)| sys.games.iter().position(|g| g.path == path).map(|g| (s, g)));
         let Some((s, g)) = found else { return };
-        // By series, a game on a series' shelf is not on its console's: B leads back to that series (review 01.12.2026).
+        // By series, a game on a series' shelf is not on its console's: B leads back to that series.
         let series = if self.on_console_shelf(path) { None } else { self.series.shelves.iter().position(|sh| sh.games.iter().any(|(at, p, _)| *at == (s, g) && p == path)) };
         match series {
             Some(i) => {
@@ -532,7 +548,7 @@ impl App {
             0
         } else {
             // A long query shows its end, where the typing is. What was typed is the player's own: painted as it is,
-            // never through the translation table ("unknown" stayed "unknown", not "unbekannt"; review 2026-10-30).
+            // never through the translation table ("unknown" stayed "unknown", not "unbekannt").
             let was = self.text.translating();
             self.text.set_translate(false);
             let shown = tail_fit(&mut self.text, &page.kb.text, room);

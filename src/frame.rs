@@ -1,4 +1,4 @@
-//! Putting a frame on screen without ever ending the program (the internal review, K5).
+//! Putting a frame on screen without ever ending the program.
 //! The compositor can fail a surface or a buffer for a moment (around suspend, when sway restarts an
 //! output); that costs one frame and a new surface, not the process.
 

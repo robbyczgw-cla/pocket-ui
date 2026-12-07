@@ -53,7 +53,7 @@ pub(crate) struct ManualsUi {
 }
 
 /// Pages decoding right now, in the whole program: at most [`pocket_ui::manual_view::KEEP`], also when B and A open
-/// the manual again while the last ones still decode (review 26.11.2026). Each thread gives its slot back when it ends.
+/// the manual again while the last ones still decode. Each thread gives its slot back when it ends.
 static DECODING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 /// The player's language as ScreenScraper's manuals are named (`screenscraper::manual::language_regions`).

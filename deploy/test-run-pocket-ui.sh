@@ -102,6 +102,10 @@ EOF
   # first picture as pocket-ui does (POCKETUI_FRAME_FILE), then exits with the planned code.
   cat >"$T/fake-pocket-ui" <<EOF
 #!$TEST_SH
+if [ "\$1" = --restore-second-screen ]; then
+  echo "restore-second-screen \$2" >>"$T/calls"
+  exit 0
+fi
 n=\$((\$(cat "$T/runs" 2>/dev/null || echo 0) + 1))
 echo \$n >"$T/runs"
 echo "pocket-ui run \$n \$(readlink current 2>/dev/null) \$*" >>"$T/calls"
@@ -116,6 +120,26 @@ if [ "\$code" = hang ]; then
   echo \$\$ >"$T/hung-pid"
   while :; do sleep 0.2; done
 fi
+# wait<s>: the boot picture while the game list is read (src/app_start_wait.rs), its beat every half second for <s>
+# seconds, then the shelf's picture; waitthen<s>: 3 s of beats, the shelf's picture, <s> seconds more, then the exit code;
+# beatonce: one beat, then hung.
+case \$flag in
+  waitthen*)
+    b=0
+    while [ \$b -lt 6 ]; do b=\$((b + 1)); echo \$b >"\$POCKETUI_FRAME_FILE.waiting"; sleep 0.5; done
+    rm -f "\$POCKETUI_FRAME_FILE.waiting"
+    : >"\$POCKETUI_FRAME_FILE"
+    sleep \${flag#waitthen}
+    exit \${code:-77} ;;
+  wait*)
+    b=0
+    while [ \$b -lt \$((\${flag#wait} * 2)) ]; do b=\$((b + 1)); echo \$b >"\$POCKETUI_FRAME_FILE.waiting"; sleep 0.5; done
+    rm -f "\$POCKETUI_FRAME_FILE.waiting" ;;
+  beatonce)
+    echo \$\$ >"$T/hung-pid"
+    echo 1 >"\$POCKETUI_FRAME_FILE.waiting"
+    while :; do sleep 0.2; done ;;
+esac
 [ "\$flag" = noframe ] || [ -z "\$POCKETUI_FRAME_FILE" ] || : >"\$POCKETUI_FRAME_FILE"
 case \$flag in [0-9]*) sleep "\$flag" ;; esac
 if [ \$n = 1 ] && [ -f "$T/with-game" ]; then
@@ -276,10 +300,11 @@ SETSID=; command -v setsid >/dev/null 2>&1 && SETSID=setsid
 # none of its own time limits allow (`bounded`), so that is a bug. The checks below then fail with their own message.
 launch() {
   env PATH="$T/bin:$PATH" POCKETUI_ROOT="$ROOT" POCKETUI_LOG="$T/log" POCKETUI_BACKLIGHT="$T/backlight" \
-    POCKETUI_DARK_FILE="$T/dark" POCKETUI_GAME_FILE="$T/game" POCKETUI_QUANTUM="$T/bin/quantum" \
+    POCKETUI_SECOND_RESTORE_FILE="$T/second.restore" POCKETUI_DARK_FILE="$T/dark" POCKETUI_GAME_FILE="$T/game" POCKETUI_QUANTUM="$T/bin/quantum" \
     POCKETUI_RESTART_DELAY="${DELAY:-0}" POCKETUI_RESTARTS="${RESTARTS:-3}" POCKETUI_GAME_GRACE=5 \
     POCKETUI_AS_ESSWAY="${ESSWAY:-}" POCKETUI_SWAY_WAIT="${SWAY_WAIT:-30}" POCKETUI_START_ES="$T/bin/start_es.sh" POCKETUI_ES_ONLY_FILE="$T/es-only" \
     POCKETUI_FRAME_FILE="$T/frame" POCKETUI_UI_PID_FILE="$T/ui.pid" POCKETUI_FIRST_FRAME_SECS="${FIRST_FRAME:-30}" \
+    POCKETUI_WAIT_SECS="${WAIT_SECS:-300}" POCKETUI_WAIT_BEAT_SECS="${WAIT_BEAT:-10}" \
     POCKETUI_STABLE_SECS="${STABLE:-120}" POCKETUI_CRASH_RESET_SECS="${CRASH_RESET:-600}" POCKETUI_SAFE_RESTARTS="${SAFE_RESTARTS:-2}" POCKETUI_HELPER_SECS="${HELPER:-10}" \
     POCKETUI_ROCKNIX_PROFILE="$T/rocknix/profile" POCKETUI_ROCKNIX_FUNCTIONS="$T/rocknix/001-functions" \
     POCKETUI_ES_SETTINGS="$T/rocknix/es_settings" POCKETUI_SYSTEM_CFG="$T/system.cfg" POCKETUI_TZ_CACHE="$T/cache" \
@@ -378,7 +403,10 @@ echo "# clean-up after a crash during a frozen game in light sleep"
 setup "139 77"
 touch "$T/with-game"
 echo 120 >"$T/dark"
+touch "$T/second.restore"
 launch
+check "both panels recover after a crash in sleep" 'grep -qx "restore-second-screen 120" "$T/calls" && [ ! -f "$T/second.restore" ]'
+check "dual-panel recovery follows emulator cleanup and precedes restart" '[ "$(at "restore-second-screen")" -lt "$(at "pocket-ui run 2")" ]'
 pg=$(cat "$T/game-pgid" 2>/dev/null || echo 0)
 check "the frozen emulator was continued and asked to end" '[ -f "$T/emulator-term" ]'
 check "runemu.sh was spared and ran its clean-up" 'grep -q "cleanup after exit 0" "$T/runemu-cleanup" 2>/dev/null'
@@ -636,6 +664,24 @@ check "counted as a crash, then the next run" 'grep -q "crashed (exit 143, no pi
 setup "0:4 77"
 FIRST_FRAME=2 launch
 check "a run with its picture is left alone after FIRST_FRAME" '[ "$(runs)" = 2 ] && ! grep -q "black screen" "$T/log" && ! grep -q crashed "$T/log"'
+echo "# the boot picture while the game list is read: its beat holds the guard off (src/app_start_wait.rs)"
+setup "0:wait4 77"
+FIRST_FRAME=2 launch
+check "a beating start is not ended at FIRST_FRAME, and says why" '[ "$(runs)" = 2 ] && ! grep -q "black screen" "$T/log" && ! grep -q crashed "$T/log" && grep -q "boot picture while it reads the game list" "$T/log"'
+setup "0:beatonce 77"
+FIRST_FRAME=2 WAIT_BEAT=2 launch
+check "a beat that stops is a hang: ended as a black screen" '! kill -0 "$(cat "$T/hung-pid")" 2>/dev/null && grep -q "black screen" "$T/log"'
+setup "0:wait8 77"
+FIRST_FRAME=2 WAIT_SECS=4 launch
+check "never longer than WAIT_SECS" 'grep -q "black screen" "$T/log"'
+setup "0:waitthen1 77"
+releases v1
+STABLE=2 launch
+check "after a long wait, a short run with the shelf is no known good version" '[ ! -e "$ROOT/known-good" ]'
+setup "0:waitthen4 77"
+releases v1
+STABLE=2 launch
+check "after a long wait, STABLE seconds with the shelf are" '[ "$(readlink "$ROOT/known-good")" = releases/v1 ]'
 
 echo "# a version that ran STABLE seconds with a picture is the known good one"
 setup "0:3 77"

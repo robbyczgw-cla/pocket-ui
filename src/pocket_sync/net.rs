@@ -206,6 +206,31 @@ pub struct Store {
     /// Set when Pocket Sync is switched off (`stop()`), so any already-running background sync
     /// thread stops immediately instead of racing with subsequent local restores.
     stopped: AtomicBool,
+    /// Games whose saves another sync owns on this Pocket (RomM's games while RomM save sync is on, `romm_saves`), by
+    /// [`owned_key`]: left out of the index and never written, so one save never has two syncs.
+    owned_elsewhere: Mutex<std::collections::HashSet<String>>,
+}
+
+/// The [`owned_key`]s of games given by their files (RomM's games, `romm_saves`): each below the roms folder (Android:
+/// below the ROMs folder it is in). A game outside them has no save Pocket Sync could see: no key.
+pub fn owned_keys<'a>(layout: &Layout, games: impl Iterator<Item = &'a Path>) -> std::collections::HashSet<String> {
+    let roots: Vec<PathBuf> = match layout.keyed() {
+        Some(k) => k.roots.clone(),
+        None => vec![layout.roms.clone()],
+    };
+    games
+        .filter_map(|g| roots.iter().find_map(|r| g.strip_prefix(r).ok()).and_then(|rel| rel.to_str()).map(owned_key))
+        .collect()
+}
+
+/// A save's game as [`Store::set_owned_elsewhere`] names it: `gba/sub/stem`, small letters, without the ending (so
+/// `.srm` and `.rtc` of one game are one).
+pub fn owned_key(rel: &str) -> String {
+    let no_ext = match rel.rsplit_once('.') {
+        Some((stem, ext)) if !ext.contains('/') => stem,
+        _ => rel,
+    };
+    no_ext.to_lowercase()
 }
 
 impl Store {
@@ -220,7 +245,26 @@ impl Store {
             on_received: Mutex::new(None),
             restore_blocked: AtomicBool::new(false),
             stopped: AtomicBool::new(false),
+            owned_elsewhere: Mutex::new(std::collections::HashSet::new()),
         }
+    }
+
+    /// The games another sync owns now (see `owned_elsewhere`), as [`owned_key`]s; an empty set gives them all back.
+    pub fn set_owned_elsewhere(&self, keys: std::collections::HashSet<String>) {
+        *self.owned_elsewhere.lock().unwrap_or_else(|e| e.into_inner()) = keys;
+    }
+
+    /// [`set_owned_elsewhere`](Store::set_owned_elsewhere) when `still` holds under its lock (the newest set only).
+    pub fn set_owned_elsewhere_if(&self, keys: std::collections::HashSet<String>, still: impl FnOnce() -> bool) {
+        let mut owned = self.owned_elsewhere.lock().unwrap_or_else(|e| e.into_inner());
+        if still() {
+            *owned = keys;
+        }
+    }
+
+    fn owned_by_another(&self, rel: &str) -> bool {
+        let owned = self.owned_elsewhere.lock().unwrap_or_else(|e| e.into_inner());
+        !owned.is_empty() && owned.contains(&owned_key(rel))
     }
 
     fn sync_blocked(&self) -> bool {
@@ -291,7 +335,9 @@ impl Store {
                 if self.sync_blocked() {
                     return Vec::new();
                 }
-                index(&self.me.id, &self.layout, v, &mut crcs)
+                let mut out = index(&self.me.id, &self.layout, v, &mut crcs);
+                out.retain(|e| !self.owned_by_another(&e.rel));
+                out
             })
             .unwrap_or_default();
         if crcs != before {
@@ -303,6 +349,10 @@ impl Store {
     /// The file of a save here (`Layout::file`: beside the game, on Android in the player's folder by the game's key).
     pub fn path(&self, rel: &str) -> Option<PathBuf> {
         safe_rel(rel)?;
+        // Another sync's game (RomM's): no place here for Pocket Sync, as for a game this Pocket lacks.
+        if self.owned_by_another(rel) {
+            return None;
+        }
         self.layout.file(rel)
     }
 
@@ -365,6 +415,10 @@ impl Store {
             return Ok(());
         }
         let name = conflict_name(rel, mtime, from);
+        // Another sync's game (RomM's): no copy beside its save either.
+        if self.owned_by_another(rel) {
+            return Err(std::io::Error::other("not a save path"));
+        }
         let dir = self.layout.dir_of(rel).ok_or_else(|| std::io::Error::other("not a save path"))?;
         let dest = dir.join(Path::new(&name).file_name().ok_or_else(|| std::io::Error::other("not a save path"))?);
         crate::fsutil::write_atomic(&unique(dest.clone()), bytes)?;
@@ -600,6 +654,10 @@ fn bookkeep_restore_paths(
 ) -> Result<(), String> {
     for p in paths {
         let Some(rel) = store.layout.rel_of(p) else { continue };
+        // A game whose saves another sync owns (RomM's): Pocket Sync keeps no record of it, nothing to book.
+        if store.owned_by_another(&rel) {
+            continue;
+        }
         let Some(disk_path) = store.path(&rel) else {
             if force_advance {
                 return Err(format!("pocket-sync could not resolve restored save {rel}"));

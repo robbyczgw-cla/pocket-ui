@@ -39,8 +39,10 @@ Good to know:
 - **Never eject the card while a game is running.** Quit the game and power off first. If a card is pulled mid-game,
   pocket-ui's own player warns that progress can't be saved and asks before quitting (ROCKNIX's emulators for
   N64 and Dreamcast on H700 cannot warn you). Unsaved progress since the last save is lost, while earlier saves
-  stay intact. The shelf lets you know the card was removed and reloads it when reinserted.
-- **One game as a cartridge:** with Settings → System → [Cartridge mode](settings-system.md#cartridge-mode) on, a
+  stay intact. The shelf lets you know the card was removed and reloads it when reinserted. A card that came out once
+  can slip out again, so when it is back the shelf offers to back up your saves right away: **A** opens Settings →
+  System → Backup & reset, whose backups go to the games card.
+- **One game as a cartridge:** with Settings → System → Advanced → [Cartridge mode](settings-system.md#cartridge-mode) on, a
   second card that holds exactly one game starts it when you power on, and quitting it powers off. Hold any pad button
   (not Power or volume) while the handheld starts to see your shelf instead.
 - Hidden metadata files left by macOS or Windows (`._Game.gba`, `.Spotlight-V100`, `.Trashes`, `.fseventsd`, `System

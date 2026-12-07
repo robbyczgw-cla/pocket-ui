@@ -57,20 +57,25 @@ pub enum Mode {
     /// Dark. The default.
     #[default]
     Off,
-    /// One colour on both sticks (`ledcontrol rgb`).
+    /// One colour on all lights (`ledcontrol rgb`).
     Colour,
     /// ROCKNIX's battery colours (`ledcontrol battery`): green, orange, red.
     Battery,
+    /// TrimUI Brick per-LED customisation (`Custom LEDs` sub-page); treated as Colour on other boards.
+    Custom,
 }
 
 impl Mode {
     pub const ALL: [Mode; 3] = [Mode::Off, Mode::Colour, Mode::Battery];
+    #[cfg(feature = "brick")]
+    pub const BRICK_ALL: [Mode; 4] = [Mode::Off, Mode::Colour, Mode::Battery, Mode::Custom];
 
     pub fn label(self) -> &'static str {
         match self {
             Mode::Off => "Off",
             Mode::Colour => "Colour",
             Mode::Battery => "Battery",
+            Mode::Custom => "Custom",
         }
     }
 
@@ -81,11 +86,12 @@ impl Mode {
                 Mode::Off => "The Brick's lights stay dark.",
                 Mode::Colour => "The grips, the middle and the F keys glow in the colour you pick.",
                 Mode::Battery => "Dark while all is well. Orange breathing while it charges, green when it is full, red breathing when it runs low.",
+                Mode::Custom => "Set each light's colour, effect and brightness on its own under Custom LEDs.",
             };
         }
         match self {
             Mode::Off => "The lights around the sticks stay dark.",
-            Mode::Colour => "Both sticks glow in the colour you pick.",
+            Mode::Colour | Mode::Custom => "Both sticks glow in the colour you pick.",
             Mode::Battery => "Green when charged, orange and then red as it runs low. Always at full brightness.",
         }
     }
@@ -158,6 +164,10 @@ pub fn raw_brightness(level: usize) -> u8 {
     (LEVELS[level.min(LEVELS.len() - 1)] as u32 * 255 / 100) as u8
 }
 
+/// Current `leds.json` schema version: v2 separates `Mode::Custom` from `Mode::Colour` on the Brick so an explicit
+/// `Colour` choice survives restarts even while custom per-LED zones remain saved in `brick-lights.json`.
+pub const VERSION: u8 = 2;
+
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Config {
     #[serde(default, deserialize_with = "lenient")]
@@ -167,6 +177,9 @@ pub struct Config {
     /// Index into `LEVELS`.
     #[serde(default = "default_level", deserialize_with = "lenient_level")]
     pub level: usize,
+    /// Config schema version (`0` for pre-Custom files).
+    #[serde(default, deserialize_with = "lenient_version")]
+    pub version: u8,
 }
 
 fn default_level() -> usize {
@@ -178,12 +191,18 @@ fn lenient_level<'de, D: serde::Deserializer<'de>>(d: D) -> Result<usize, D::Err
     Ok(v.as_u64().map_or(DEFAULT_LEVEL, |n| (n as usize).min(LEVELS.len() - 1)))
 }
 
+fn lenient_version<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u8, D::Error> {
+    let v = <serde_json::Value as serde::Deserialize>::deserialize(d)?;
+    Ok(v.as_u64().map_or(0, |n| n.min(u8::MAX as u64) as u8))
+}
+
 impl Default for Config {
     fn default() -> Self {
         Config {
             mode: Mode::Off,
             hue: Hue::default(),
             level: DEFAULT_LEVEL,
+            version: VERSION,
         }
     }
 }
@@ -200,13 +219,51 @@ impl Config {
     }
 
     pub fn save(&self, data_dir: &Path) {
-        if let Err(e) = fsutil::write_json(&data_dir.join(FILE), self) {
+        let mut to_save = *self;
+        to_save.version = to_save.version.max(VERSION);
+        if let Err(e) = fsutil::write_json(&data_dir.join(FILE), &to_save) {
             eprintln!("leds: can't save {FILE}: {e}");
         }
     }
 
+    /// Normalise a loaded config for the active board:
+    /// - On boards without per-LED Custom mode (non-Brick handhelds and Brick Pro), clamp `Mode::Custom` back to
+    ///   `Mode::Colour` so Custom never leaks into the UI or skews mode cycling.
+    /// - On boards with per-LED Custom mode, migrate legacy (`version < VERSION`) `Colour` configs with custom
+    ///   per-LED zones once to `Custom` and bump `version` so a later explicit `Colour` choice survives restarts
+    ///   without losing saved per-LED zones.
+    /// Returns true when a legacy config was promoted to `Custom` and should be persisted if loaded from disk.
+    pub fn normalize_for_board(&mut self, supports_custom: bool, has_custom_zones: bool) -> bool {
+        if !supports_custom {
+            if self.mode == Mode::Custom {
+                self.mode = Mode::Colour;
+            }
+            self.version = self.version.max(VERSION);
+            return false;
+        }
+        if self.version < VERSION {
+            self.version = VERSION;
+            if self.mode == Mode::Colour && has_custom_zones {
+                self.mode = Mode::Custom;
+                return true;
+            }
+        }
+        false
+    }
+
     pub fn step_mode(&mut self, delta: i32) {
-        self.mode = cycle(&Mode::ALL, self.mode, delta);
+        let cur = if self.mode == Mode::Custom { Mode::Colour } else { self.mode };
+        self.mode = cycle(&Mode::ALL, cur, delta);
+    }
+
+    #[cfg(feature = "brick")]
+    pub fn step_brick_mode(&mut self, delta: i32, has_custom: bool) {
+        let (modes, cur): (&[Mode], Mode) = if has_custom {
+            (&Mode::BRICK_ALL, self.mode)
+        } else {
+            (&Mode::ALL, if self.mode == Mode::Custom { Mode::Colour } else { self.mode })
+        };
+        self.mode = cycle(modes, cur, delta);
     }
 
     pub fn step_hue(&mut self, delta: i32) {
@@ -218,12 +275,13 @@ impl Config {
         self.level = (self.level as i32 + delta.signum()).clamp(0, LEVELS.len() as i32 - 1) as usize;
     }
 
-    /// The value of the Settings row: "Off", "Battery", or the colour.
+    /// The value of the Settings row: "Off", "Battery", "Custom", or the colour.
     pub fn summary(&self) -> &'static str {
         match self.mode {
             Mode::Off => "Off",
             Mode::Battery => "Battery",
             Mode::Colour => self.hue.label(),
+            Mode::Custom => "Custom",
         }
     }
 
@@ -286,7 +344,8 @@ pub fn brick_plan(c: &Config) -> Vec<Step> {
     let percent = LEVELS[c.level.min(LEVELS.len() - 1)];
     match c.mode {
         Mode::Off => vec![Step::Look(Look::OFF)],
-        Mode::Colour => vec![Step::Look(Look::of(Effect::Static(calm(c.hue.rgb())), percent).with_lights())],
+        Mode::Colour => vec![Step::Look(Look::of(Effect::Static(calm(c.hue.rgb())), percent))],
+        Mode::Custom => vec![Step::Look(Look::of(Effect::Static(calm(c.hue.rgb())), percent).with_lights())],
         Mode::Battery => vec![Step::BrickBattery { percent }],
     }
 }
@@ -300,7 +359,7 @@ pub fn plan(c: &Config) -> Vec<Step> {
     match c.mode {
         Mode::Off => vec![stop_battery_colours(), run(LEDCONTROL, &["off"])],
         // `ledcontrol rgb` reads `analogsticks.led` itself, so the boot applies the same.
-        Mode::Colour => vec![
+        Mode::Colour | Mode::Custom => vec![
             Step::Setting {
                 key: "analogsticks.led",
                 value: c.sticks_args().join(" "),
@@ -318,13 +377,23 @@ pub fn lights_plan(level: usize, rgb: (u8, u8, u8)) -> Vec<Step> {
     #[cfg(feature = "brick")]
     if crate::device::brick() {
         let percent = LEVELS[level.min(LEVELS.len() - 1)];
-        return vec![Step::Look(crate::brick_hw::Look::of(crate::brick_hw::Effect::Static(crate::brick_hw::calm(rgb)), percent).with_lights())];
+        return vec![Step::Look(crate::brick_hw::Look::of(crate::brick_hw::Effect::Static(crate::brick_hw::calm(rgb)), percent))];
     }
     vec![Step::Run {
         program: STICKS,
         args: sticks_args(level, rgb),
         needed: true,
     }]
+}
+
+/// Same as `lights_plan`, applying the Brick's per-LED custom zones (`Mode::Custom`).
+#[cfg(feature = "brick")]
+pub fn lights_plan_custom(level: usize, rgb: (u8, u8, u8)) -> Vec<Step> {
+    if crate::device::brick() {
+        let percent = LEVELS[level.min(LEVELS.len() - 1)];
+        return vec![Step::Look(crate::brick_hw::Look::of(crate::brick_hw::Effect::Static(crate::brick_hw::calm(rgb)), percent).with_lights())];
+    }
+    lights_plan(level, rgb)
 }
 
 /// The lights, through the scripts below `root`.
@@ -466,6 +535,9 @@ pub enum Job {
     Choice(Config),
     /// Colours straight to the sticks, nothing stored: a game's own colour when it starts, the menu colour when it ends.
     Direct(usize, (u8, u8, u8)),
+    /// Same as `Direct`, keeping the Brick's per-LED customisations (`Mode::Custom`).
+    #[cfg(feature = "brick")]
+    DirectCustom(usize, (u8, u8, u8)),
 }
 
 impl Job {
@@ -473,6 +545,8 @@ impl Job {
         match self {
             Job::Choice(c) => plan(&c),
             Job::Direct(level, rgb) => lights_plan(level, rgb),
+            #[cfg(feature = "brick")]
+            Job::DirectCustom(level, rgb) => lights_plan_custom(level, rgb),
         }
     }
 }
@@ -563,6 +637,7 @@ mod tests {
             mode: Mode::Colour,
             hue,
             level,
+            ..Config::default()
         }
     }
 
@@ -757,6 +832,7 @@ mod tests {
             mode: Mode::Colour,
             hue: Hue::Violet,
             level: 2,
+            ..Config::default()
         };
         c.save(&data);
         assert_eq!(Config::load(&data), Some(c));
@@ -771,13 +847,70 @@ mod tests {
             Some(Config {
                 mode: Mode::Colour,
                 hue: Hue::Blue,
-                level: 3
+                level: 3,
+                version: 0,
             })
         );
         std::fs::write(data.join(FILE), r#"{"mode":"disco"}"#).unwrap();
-        assert_eq!(Config::load(&data), Some(Config::default()), "a file that exists still counts as configured");
+        assert_eq!(
+            Config::load(&data),
+            Some(Config { version: 0, ..Config::default() }),
+            "a file that exists still counts as configured"
+        );
         std::fs::write(data.join(FILE), "{}").unwrap();
-        assert_eq!(Config::load(&data), Some(Config::default()));
+        assert_eq!(Config::load(&data), Some(Config { version: 0, ..Config::default() }));
+    }
+
+    #[test]
+    fn brick_legacy_colour_with_custom_zones_promotes_once_and_explicit_colour_survives_restart() {
+        let data = dir("migrate-brick");
+        // Legacy pre-v2 file (no version field) saved in Colour mode while brick-lights.json has custom zones.
+        std::fs::write(data.join(FILE), r#"{"mode":"colour","hue":"teal","level":2}"#).unwrap();
+        let mut cfg = Config::load(&data).unwrap();
+        assert_eq!(cfg.version, 0);
+        assert!(cfg.normalize_for_board(true, true), "legacy Colour with custom zones promotes once");
+        assert_eq!(cfg.mode, Mode::Custom);
+        assert_eq!(cfg.version, VERSION);
+        cfg.save(&data);
+
+        // Next boot: stays Custom.
+        let mut reboot1 = Config::load(&data).unwrap();
+        assert_eq!(reboot1.mode, Mode::Custom);
+        assert!(!reboot1.normalize_for_board(true, true));
+        assert_eq!(reboot1.mode, Mode::Custom);
+
+        // Player explicitly picks Colour (while keeping their saved per-LED zones in brick-lights.json).
+        reboot1.mode = Mode::Colour;
+        reboot1.save(&data);
+
+        // Next boot: explicit Colour survives restart, never re-promoted to Custom.
+        let mut reboot2 = Config::load(&data).unwrap();
+        assert_eq!(reboot2.version, VERSION);
+        assert!(!reboot2.normalize_for_board(true, true));
+        assert_eq!(reboot2.mode, Mode::Colour);
+    }
+
+    #[test]
+    fn boards_without_each_light_never_promote_and_normalize_custom_to_colour() {
+        let data = dir("migrate-non-custom");
+        // Legacy Colour + custom zones on Brick Pro or non-Brick: never promoted to Custom.
+        std::fs::write(data.join(FILE), r#"{"mode":"colour","hue":"warm","level":1}"#).unwrap();
+        let mut cfg = Config::load(&data).unwrap();
+        assert!(!cfg.normalize_for_board(false, true));
+        assert_eq!(cfg.mode, Mode::Colour);
+
+        // A Brick card with Mode::Custom loaded on a non-Brick handheld or Brick Pro normalises to Colour.
+        std::fs::write(data.join(FILE), r#"{"mode":"custom","hue":"rose","level":3,"version":2}"#).unwrap();
+        let mut loaded = Config::load(&data).unwrap();
+        assert_eq!(loaded.mode, Mode::Custom);
+        assert!(!loaded.normalize_for_board(false, false));
+        assert_eq!(loaded.mode, Mode::Colour);
+        assert_eq!(loaded.summary(), "Rose");
+
+        // Stepping mode from a raw Custom value on non-Brick steps from Colour -> Battery (not Off -> Colour).
+        let mut raw = Config { mode: Mode::Custom, ..Config::default() };
+        raw.step_mode(1);
+        assert_eq!(raw.mode, Mode::Battery);
     }
 
     #[cfg(unix)]

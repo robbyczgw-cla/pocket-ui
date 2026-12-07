@@ -143,14 +143,21 @@ pub fn hint_button(key: &str) -> Option<Button> {
         "Y" => Button::West,
         "SELECT" => Button::Select,
         "START" => Button::Start,
+        // "HOME Quick settings" on Home, the Cabinet and Easy (before 0.9: the pill was painted, a tap on it did nothing).
+        "HOME" => Button::Mode,
         "L1" => Button::L1,
         "R1" => Button::R1,
+        // "L2 Aa" (big text) on the first start's stages.
+        "L2" => Button::L2,
         // "R2 Theme" on Settings → Look → Layout.
         "R2" => Button::R2,
         // The cabinet's "UP Search" on its top shelf.
         "UP" => Button::Up,
-        // "RIGHT Another" on a card of Just Play.
+        // "DOWN Photos" on the front of a box with photos in its case.
+        "DOWN" => Button::Down,
+        // "RIGHT Another" on a card of Just Play, "LEFT Turn over" there.
         "RIGHT" => Button::Right,
+        "LEFT" => Button::Left,
         _ => return None,
     })
 }

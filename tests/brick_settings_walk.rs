@@ -185,10 +185,10 @@ fn fkeys_lights_help_explains_that_the_assignment_is_global() {
 fn the_bricks_pages_call_it_the_brick() {
     let card = Card::new();
     for lang in LANGS {
-        for state in ["tailscale", "sync:off", "sys:power-noboot", "settings:0:3"] {
+        for state in ["tailscale", "sync:off", "sys:power-noboot", "settings:advanced:1"] {
             let (shown, _) = card.shot(state, lang, "normal");
             // The German and Spanish line under Remote access names no device at all.
-            assert!(shown.contains("Brick") || (state == "settings:0:3" && lang != "en"), "{lang} {state}: {shown}");
+            assert!(shown.contains("Brick") || (state == "settings:advanced:1" && lang != "en"), "{lang} {state}: {shown}");
             // Pocket Sync is a feature's name and keeps its word there (75cd47ef4, `brick_words`); the handheld is a Brick.
             assert!(!shown.replace("Pocket Sync", "").contains("Pocket"), "{lang} {state}: {shown}");
         }
@@ -240,7 +240,7 @@ fn sleep_and_power_explains_each_row_in_full_on_the_brick() {
     let card = Card::new();
     for lang in LANGS {
         for font in ["barlow", "retro"] {
-            for size in ["normal", "medium", "large"] {
+            for size in ["normal", "large"] {
                 // sleep:3 is Short press (Sleep, the default), and with Right on it Screen off: both explanations whole (08.11.).
                 for state in ["sleep", "sleep:1", "sleep:2", "sleep:3", "sleep:3:keys=r"] {
                     let (shown, boxes) = card.shot_style(state, lang, size, font);
@@ -409,16 +409,18 @@ fn the_smart_pro_shows_its_sticks_and_none_of_the_bricks_keys() {
 /// scaled down, so this test never saw 720 lines): the 1280x960 handhelds' width with 240 lines less, a short screen like the
 /// Brick's 768 (`kit::short_screen`). On the pages a player reads first, in three languages, at Normal and Large text, in both
 /// styles, it shows no line cut short and no text running into text, the hints or the edge that neither the same page at
-/// 1280x960 (the Mini V1's layout, the one every 1280-wide page is made for) nor the Brick's 1024x768 (the other short screen)
+/// 1280x960 (the design's layout, the one every 1280-wide page is made for) nor the Brick's 1024x768 (the other short screen)
 /// shows too. What they share is the layout's own (a long Spanish explanation at Large, a long system name in a tile, About's
 /// help at Large on a short screen): not the Smart Pro's, and not fixed here.
 #[test]
 fn text_fits_on_the_smart_pros_1280x720() {
     let card = Card::smart_pro();
-    let wide = Card { device: ("mini", "1280x960"), ..Card::new() };
+    // The design's 1280x960 for no handheld in particular: the Mini V1's own type is its millimetres now
+    // (`type_scale::density_for`), which moves the layout's own cuts to other lines.
+    let wide = Card { device: ("", "1280x960"), ..Card::new() };
     let brick = Card::new();
     let states = ["home", "setup:first", "setup:first-games", "setup:first-look", "settings", "settings:0", "settings:1", "settings:2",
-        "settings:3", "settings:4", "settings:5", "settings:6", "settings:7", "about", "sleep", "sleep:1", "perf", "sync:off", "test-buttons", "updates:note", "leave"];
+        "settings:3", "settings:4", "settings:5", "settings:6", "settings:7", "settings:advanced", "about", "sleep", "sleep:1", "perf", "sync:off", "test-buttons", "updates:note", "leave"];
     let findings = |shown: &str, boxes: &str| -> Vec<String> {
         let cut = shown.lines().filter(|l| l.ends_with('…') || l.ends_with("...")).map(|l| format!("cut: {l}"));
         // A box line names its kind and the strings involved, no places: the same finding reads the same at both sizes.
@@ -492,7 +494,7 @@ fn brickpro_names_the_experiment_and_shows_only_its_proven_controls() {
     for present in ["Lights", "Colour", "Brightness"] {
         assert!(keys.lines().any(|l| l == present), "missing {present}: {keys}");
     }
-    for absent in ["Mute slider", "Each light", "Left grip"] {
+    for absent in ["Mute slider", "Custom LEDs", "Each light", "Left grip"] {
         assert!(!keys.lines().any(|l| l == absent), "unproven control {absent}: {keys}");
     }
     let (pad, _) = card.shot("test-buttons", "en", "normal");
@@ -601,6 +603,10 @@ fn the_darkos_port_lists_no_row_that_does_nothing_there() {
             lines.extend(seen.lines().map(|l| l.trim().to_string()));
         }
     }
+    for r in [0, 6, 99] {
+        let (seen, _) = card.shot(&format!("settings:advanced:{r}"), "en", "normal");
+        lines.extend(seen.lines().map(|l| l.trim().to_string()));
+    }
     let dead: Vec<&str> = ["Bluetooth", "Tailscale", "Remote access (SSH)", "Sync", "Time", "RomM", "Screen frames", "LEDs"]
         .into_iter().filter(|row| lines.contains(*row)).collect();
     assert!(dead.is_empty(), "rows that do nothing on dArkOS: {dead:?}\n{lines:#?}");
@@ -660,6 +666,9 @@ fn settings_rows(card: &Card) -> std::collections::BTreeSet<String> {
             lines.extend(card.shot(&format!("settings:{g}:{r}"), "en", "normal").0.lines().map(|l| l.trim().to_string()));
         }
     }
+    for r in [0, 6, 99] {
+        lines.extend(card.shot(&format!("settings:advanced:{r}"), "en", "normal").0.lines().map(|l| l.trim().to_string()));
+    }
     lines
 }
 
@@ -680,8 +689,9 @@ fn the_darkos_port_points_only_at_rows_it_has() {
         for state in states {
             let text = joined(&card.shot(state, "en", "normal").0);
             for (i, _) in text.match_indices("Settings › ") {
-                // "Settings › Category › Row …": the row is the start of what follows the second "›".
+                // "Settings › Category › Row …" (or "Settings › System › Advanced › Row …").
                 let Some(rest) = text[i..].splitn(3, " › ").nth(2) else { continue };
+                let rest = rest.strip_prefix("Advanced › ").unwrap_or(rest);
                 if !rows.iter().any(|r| r.len() >= 3 && rest.starts_with(r.as_str())) {
                     dead.push(format!("{state} (wifi={wifi}): …{}", text[i..].chars().take(60).collect::<String>()));
                 }

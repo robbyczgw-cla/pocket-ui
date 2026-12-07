@@ -10,7 +10,7 @@ import java.io.File;
  * and ends (docs/ANDROID-CONTINUE-WIDGET.md "A tap").
  *
  * - A game not on the list the view wrote (a stale shortcut, another app's intent): pocket-ui opens as its icon opens it, and
- *   whatever runs there stays (review 03.12.: going to HandheldActivity, singleTask, first closed the running player above it).
+ *   whatever runs there stays (going to HandheldActivity, singleTask, first closed the running player above it).
  * - The game that runs now in our player (its note `android-playing.json`, the player on top of the view's task): that task
  *   comes to the front, the game goes on where it is.
  * - Another listed game: HandheldActivity with it (`HandheldActivity.noteContinue`), which starts it as the shelf's Continue.

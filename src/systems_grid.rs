@@ -86,12 +86,17 @@ impl Grid {
 
 /// The name on a tile: the one people use where es_systems' full name is too long for it.
 pub fn short_name(info: &SysInfo) -> String {
-    match info.id.as_str() {
+    short_name_of(&info.id, &info.name)
+}
+
+/// [`short_name`] of a system by its id and its full name.
+pub fn short_name_of(id: &str, name: &str) -> String {
+    match id {
         "nes" => "NES".into(),
         "psx" => "PlayStation".into(),
         "psp" => "PSP".into(),
         "megadrive" => "Mega Drive".into(),
-        _ => info.name.clone(),
+        _ => name.to_string(),
     }
 }
 

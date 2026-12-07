@@ -35,6 +35,35 @@ pub trait Net: Send + Sync {
     /// Appends `url`'s bytes to `part` from its current length (a range request), calling `progress` with the part's
     /// length as it grows. `size`: what the whole file should be (0: unknown). Ends early when `stop` is set.
     fn fetch(&self, url: &str, token: &str, part: &Path, size: u64, stop: &AtomicBool, progress: &(dyn Fn(u64) + Sync)) -> Fetched;
+    /// Sends the file at `file` as the form field `field` named `name` (`multipart/form-data`, a POST), `token` as
+    /// `Authorization: Bearer`: how RomM takes a save (`romm_saves`). The answer as [`Net::call`]'s. A way to the server
+    /// that can't send files (the pictures' sources) answers nothing.
+    fn upload(&self, url: &str, token: &str, field: &str, name: &str, file: &Path) -> Answer {
+        let _ = (url, token, field, name, file);
+        Answer::none()
+    }
+}
+
+/// A file name as it goes into a form: what a header and curl's form syntax can carry (no quotes, `;`, `\\` or line
+/// breaks); RomM keeps it only as the save's name.
+pub fn form_name(name: &str) -> String {
+    let n: String = name.chars().map(|c| if c.is_control() || matches!(c, '"' | ';' | '\\' | '/' | ',') { '_' } else { c }).collect();
+    if n.trim().is_empty() { "save.srm".into() } else { n }
+}
+
+/// The multipart body of one file in the form field `field`: (the `Content-Type` value, the body).
+pub fn multipart(field: &str, name: &str, bytes: &[u8]) -> (String, Vec<u8>) {
+    // The boundary must not occur in the bytes: a fixed word plus the bytes' own MD5 can't (the MD5 would have to
+    // contain itself), and the check below makes sure.
+    let mut boundary = format!("pocket-ui-{}", crate::md5::hex(bytes));
+    while bytes.windows(boundary.len()).any(|w| w == boundary.as_bytes()) {
+        boundary.push('x');
+    }
+    let mut body = Vec::with_capacity(bytes.len() + 256);
+    body.extend_from_slice(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{}\"; filename=\"{}\"\r\nContent-Type: application/octet-stream\r\n\r\n", form_name(field), form_name(name)).as_bytes());
+    body.extend_from_slice(bytes);
+    body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+    (format!("multipart/form-data; boundary={boundary}"), body)
 }
 
 #[cfg(not(target_os = "android"))]
@@ -159,6 +188,36 @@ impl Net for Curl {
         Answer { status, body }
     }
 
+    fn upload(&self, url: &str, token: &str, field: &str, name: &str, file: &Path) -> Answer {
+        use std::process::{Command, Stdio};
+        let Some(cfg) = Self::upload_config(url, token, field, name, file) else { return Answer::none() };
+        let mut cmd = Command::new("curl");
+        // No redirects: curl would send the save on to another host too (the plain and Android ways follow a 307/308
+        // within the same host only).
+        cmd.args(["-sS", "--max-time"])
+            .arg(CALL_TIME.as_secs().to_string())
+            .arg("--connect-timeout")
+            .arg(CONNECT.as_secs().to_string())
+            .arg("--max-filesize")
+            .arg(MAX_ANSWER.to_string())
+            .arg("-A")
+            .arg(&self.user_agent)
+            .args(["-w", "\n%{http_code}", "-K", "-"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        let Ok(mut child) = cmd.spawn() else { return Answer::none() };
+        if let Some(mut stdin) = child.stdin.take() {
+            let _ = stdin.write_all(cfg.as_bytes());
+        }
+        let Ok(out) = child.wait_with_output() else { return Answer::none() };
+        let (body, status) = split_status(&out.stdout);
+        if !out.status.success() || status == 0 {
+            return Answer::none();
+        }
+        Answer { status, body }
+    }
+
     fn fetch(&self, url: &str, token: &str, part: &Path, size: u64, stop: &AtomicBool, progress: &(dyn Fn(u64) + Sync)) -> Fetched {
         use std::process::{Command, Stdio};
         let len = |p: &Path| std::fs::metadata(p).map_or(0, |m| m.len());
@@ -218,6 +277,20 @@ impl Net for Curl {
                 Err(_) => return Fetched::Broke,
             }
         }
+    }
+}
+
+impl Curl {
+    fn upload_config(url: &str, token: &str, field: &str, name: &str, file: &Path) -> Option<String> {
+        let path = file.to_str()?;
+        // curl's form syntax: `field=@path;filename=name`; a path with `;` or `"` can't be said in it (ours never has one).
+        if path.contains([';', '"', '\n', '\r']) {
+            return None;
+        }
+        let mut cfg = curl_config("POST", url, Some(token).filter(|t| !t.is_empty()), None);
+        // The path and name in quotes: a `,` or `;` in them is theirs, not curl's form syntax.
+        cfg.push_str(&format!("form = {}\n", quoted(&format!("{}=@\"{path}\";filename=\"{}\"", form_name(field), form_name(name)))));
+        Some(cfg)
     }
 }
 
@@ -314,6 +387,48 @@ impl Plain {
         let mut reader = BufReader::new(stream);
         let head = read_head(&mut reader)?;
         Ok((head, reader))
+    }
+
+    /// One POST of a multipart body; a 307/308 within the same plain-HTTP host is followed (the same POST again), as a
+    /// proxy in front of RomM may answer.
+    fn post_form(&self, url: &str, token: &str, content_type: &str, body: &[u8]) -> std::io::Result<Answer> {
+        let mut url = url.to_string();
+        for _ in 0..4 {
+            let (a, location) = self.post_form_once(&url, token, content_type, body)?;
+            match location.filter(|_| matches!(a.status, 307 | 308)).and_then(|l| join_location(&url, &l)) {
+                Some(n) if n.starts_with("http://") && same_host(&url, &n) => url = n,
+                _ => return Ok(a),
+            }
+        }
+        self.post_form_once(&url, token, content_type, body).map(|(a, _)| a)
+    }
+
+    fn post_form_once(&self, url: &str, token: &str, content_type: &str, body: &[u8]) -> std::io::Result<(Answer, Option<String>)> {
+        let bad = || std::io::Error::new(std::io::ErrorKind::InvalidInput, "not an http address");
+        let (host, port, path) = split_http(url).ok_or_else(bad)?;
+        if path.contains(['\r', '\n', ' ']) || content_type.contains(['\r', '\n']) {
+            return Err(bad());
+        }
+        let mut stream = Self::connect(&host, port)?;
+        let host_header = if host.contains(':') { format!("[{host}]") } else { host.clone() };
+        let host_header = if port == 80 { host_header } else { format!("{host_header}:{port}") };
+        let mut req = format!("POST {path} HTTP/1.1\r\nHost: {host_header}\r\nUser-Agent: {}\r\nAccept: application/json\r\nAccept-Encoding: identity\r\nConnection: close\r\n", self.user_agent);
+        if !token.is_empty() && token.chars().all(|c| c.is_ascii_graphic()) {
+            req.push_str(&format!("Authorization: Bearer {token}\r\n"));
+        }
+        req.push_str(&format!("Content-Type: {content_type}\r\nContent-Length: {}\r\n\r\n", body.len()));
+        stream.write_all(req.as_bytes())?;
+        stream.write_all(body)?;
+        let mut reader = BufReader::new(stream);
+        let head = read_head(&mut reader)?;
+        let started = Instant::now();
+        let mut answer = Vec::new();
+        let read = copy_body(&head, &mut reader, &mut answer, MAX_ANSWER, &mut |_| started.elapsed() < CALL_TIME);
+        // A refusal (409) whose body broke off is still a refusal; only a success needs its whole answer.
+        if read.is_err() && (200..300).contains(&head.status) {
+            return Err(read.unwrap_err());
+        }
+        Ok((Answer { status: head.status, body: answer }, head.location))
     }
 
     /// [`send`] with up to 4 redirects inside plain HTTP (a redirect elsewhere is the answer).
@@ -458,6 +573,12 @@ impl Net for Plain {
         Answer { status: head.status, body }
     }
 
+    fn upload(&self, url: &str, token: &str, field: &str, name: &str, file: &Path) -> Answer {
+        let Ok(bytes) = std::fs::read(file) else { return Answer::none() };
+        let (content_type, body) = multipart(field, name, &bytes);
+        self.post_form(url, token, &content_type, &body).unwrap_or_else(|_| Answer::none())
+    }
+
     fn fetch(&self, url: &str, token: &str, part: &Path, size: u64, stop: &AtomicBool, progress: &(dyn Fn(u64) + Sync)) -> Fetched {
         let have = std::fs::metadata(part).map_or(0, |m| m.len());
         progress(have);
@@ -540,6 +661,17 @@ impl Net for AndroidNet {
             return self.plain.call(method, url, token, json);
         }
         match crate::platform::android::strings("rommRequest", &[method, url, token.unwrap_or(""), json.unwrap_or(""), &self.plain.user_agent]) {
+            Ok(reply) => parse_bridge(&reply),
+            Err(_) => Answer::none(),
+        }
+    }
+
+    fn upload(&self, url: &str, token: &str, field: &str, name: &str, file: &Path) -> Answer {
+        if url.starts_with("http://") {
+            return self.plain.upload(url, token, field, name, file);
+        }
+        let Some(path) = file.to_str() else { return Answer::none() };
+        match crate::platform::android::strings("rommUpload", &[url, token, path, &form_name(field), &form_name(name), &self.plain.user_agent]) {
             Ok(reply) => parse_bridge(&reply),
             Err(_) => Answer::none(),
         }

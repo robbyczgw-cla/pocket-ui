@@ -15,7 +15,7 @@ for t in both file named none; do mkdir -p "$T/$t/pocket-ui/releases/$V"; : >"$T
 for t in both file; do
   C=$T/$t/pocket-ui/releases/$V/cores
   mkdir -p "$C/armgba"
-  : >"$C/armgba_libretro.so"; : >"$C/armgba/LICENSE"; : >"$C/armgba/source.tar.gz"; : >"$C/armgba/SOURCE.txt"
+  : >"$C/armgba_libretro.so"; : >"$C/armgba/LICENSE"; : >"$C/armgba/SOURCE-OFFER.txt"; : >"$C/armgba/SOURCE.txt"
   (cd "$C/armgba" && { find . -type f ! -name SHA256SUMS | LC_ALL=C sort | xargs sha256sum; sha256sum ../armgba_libretro.so; } >SHA256SUMS)
 done
 for t in both named; do printf 'binary naming cores/armgba_libretro.so\n' >"$T/$t/pocket-ui/releases/$V/pocket-ui"; done

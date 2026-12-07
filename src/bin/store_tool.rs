@@ -2,10 +2,10 @@
 //!   store-tool keygen <private-key-file>          new key pair; prints the public key for store.rs
 //!   store-tool sign <private-key-file> <catalog>  writes <catalog>.sig
 //!   store-tool hash <file>                        SHA-256 for a catalog entry
-//!   store-tool update <key> <update.json> app|os|sd_image|install_zip <version> <file> [url] [notes]
+//!   store-tool update <key> <update.json> app|hakux|os|sd_image|install_zip <version> <file> [url] [notes]
 //!                                                  adds a release to the update channel and signs it
-//!   store-tool mirror <key> <update.json> app|os|sd_image|install_zip <url> [url] [url]
-//!   store-tool prefer <key> <update.json> app|os|sd_image|install_zip <url> [url] [url]
+//!   store-tool mirror <key> <update.json> app|hakux|os|sd_image|install_zip <url> [url] [url]
+//!   store-tool prefer <key> <update.json> app|hakux|os|sd_image|install_zip <url> [url] [url]
 //!                                                  sets signed fallback/preferred URLs and signs again
 //!   store-tool list <update.json>                 one line per file it names: kind, version, size, sha256, url
 //!                                                  (tab-separated, urls resolved; scripts/release-channel.sh --check)
@@ -39,7 +39,7 @@ fn main() {
             println!("{}  {} bytes", pocket_ui::store::sha256_hex(&data), data.len());
         }
         // Puts a release into update.json and signs it again.
-        Some("update") if (7..=9).contains(&args.len()) && matches!(args[4].as_str(), "app" | "os" | "sd_image" | "install_zip") => {
+        Some("update") if (7..=9).contains(&args.len()) && matches!(args[4].as_str(), "app" | "hakux" | "os" | "sd_image" | "install_zip") => {
             let manifest_path = std::path::Path::new(&args[3]);
             let mut manifest: pocket_ui::update::Manifest = std::fs::read(manifest_path)
                 .ok()
@@ -59,6 +59,7 @@ fn main() {
             println!("{} {} {}  {} bytes", args[4], release.version, release.sha256, release.size);
             match args[4].as_str() {
                 "app" => manifest.app = Some(release),
+                "hakux" => manifest.hakux = Some(release),
                 "os" => manifest.os = Some(release),
                 "sd_image" => manifest.sd_image = Some(release),
                 _ => manifest.install_zip = Some(release),
@@ -72,6 +73,7 @@ fn main() {
             let mut manifest: pocket_ui::update::Manifest = serde_json::from_slice(&std::fs::read(path).expect("read manifest")).expect("parse manifest");
             let rel = match args[4].as_str() {
                 "app" => &mut manifest.app,
+                "hakux" => &mut manifest.hakux,
                 "os" => &mut manifest.os,
                 "sd_image" => &mut manifest.sd_image,
                 "install_zip" => &mut manifest.install_zip,
@@ -96,6 +98,7 @@ fn main() {
             let manifest: pocket_ui::update::Manifest = serde_json::from_slice(&std::fs::read(&args[2]).expect("read update.json")).expect("parse update.json");
             let entries = [
                 ("app", &manifest.app),
+                ("hakux", &manifest.hakux),
                 ("os", &manifest.os),
                 ("sd_image", &manifest.sd_image),
                 ("install_zip", &manifest.install_zip),
@@ -131,7 +134,7 @@ fn main() {
         _ => {
             eprintln!(
                 "usage: store-tool keygen <key> | sign <key> <catalog.json> | hash <file> | verify <file> [<key>] | list <update.json>\n       \
-                 store-tool update <key> <update.json> app|os|sd_image|install_zip <version> <file> [url] [notes]\n       store-tool mirror|prefer <key> <update.json> app|os|sd_image|install_zip <url> [url] [url]"
+                 store-tool update <key> <update.json> app|hakux|os|sd_image|install_zip <version> <file> [url] [notes]\n       store-tool mirror|prefer <key> <update.json> app|hakux|os|sd_image|install_zip <url> [url] [url]"
             );
             std::process::exit(2);
         }

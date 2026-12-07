@@ -5,7 +5,7 @@ or [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/), as listed for each
 48 kHz, high-passed at 30 Hz, low-passed gently at 10 kHz, faded in and out to exactly zero and levelled like the rest of the
 set by `scripts/ui-sounds/prep_media_sounds.py` (EXACT cut, its loudest 400 ms at -24.5 to -29.7 LUFS, true peak at most
 -1.5 dBTP; the TV's static on purpose about 5 dB quieter). Licences read from each Freesound page on
-2026-11-19, and on 2026-11-22 for the NES, motorized tray, jewel case and DVD case below.
+2026-11-19, on 2026-11-22 for the NES, motorized tray, jewel case and DVD case below, and on 2026-12-05 for the floppy disks.
 
 | File | What it is | Source | Author | Licence | Cut (ms of the source) |
 |---|---|---|---|---|---|
@@ -33,6 +33,9 @@ set by `scripts/ui-sounds/prep_media_sounds.py` (EXACT cut, its loudest 400 ms a
 | `tv-off.wav` | CRT TV (Panasonic PV-M2047) switches off | ["CRT TV turn on and off", Freesound 838726](https://freesound.org/s/838726/) | Sanderboah | CC0 1.0 | 9550-10250 |
 | `switch-on.wav` | sliding toggle switch on | ["Toggle switch On Off", Freesound 556636](https://freesound.org/s/556636/) | cookies+policy | CC0 1.0 | 40-280 |
 | `switch-off.wav` | sliding toggle switch off | ["Toggle switch On Off", Freesound 556636](https://freesound.org/s/556636/) | cookies+policy | CC0 1.0 | 420-620 |
+| `floppy-in.wav` | 3.5-inch floppy disk slid into a PC's drive, seats with a clack | ["Floppy Disk Insert", Freesound 795758](https://freesound.org/s/795758/) | JoBot__ | CC0 1.0 | 0-700 |
+| `floppy525-in.wav` | 5.25-inch floppy disk slid into its drive, the latch closed, the motor starting (the slide made 8 dB quieter before levelling, so the latch is the loudest moment) | ["Inserting floppy disk and closing drive latch", Freesound 636260](https://freesound.org/s/636260/) | micropolis | CC0 1.0 | 22-1200 |
+| `tape-in.wav` | cassette tape put into a deck, its door clicking shut | ["cassette tape action 2.wav", Freesound 98329](https://freesound.org/s/98329/) | cognito perceptu | CC0 1.0 | 150-700 |
 | `wrap-tear.wav` | plastic film torn off a case | ["sound saran plastic wrap unroll tear wrap put down - homemade.wav", Freesound 431217](https://freesound.org/s/431217/) | buzzatsea | CC0 1.0 | 7360-8000 |
 
 Still generated (ElevenLabs, paid plan with commercial use, see NOTICE.md): the menu sounds, `case-open`, `box-open`, `disc-in`, `disc-drop`, `seat`.

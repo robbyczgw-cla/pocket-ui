@@ -76,7 +76,7 @@ pub enum ClockSet {
     Mock,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum PowerAction {
     Sleep,
     PowerOff,
@@ -112,7 +112,7 @@ pub const STEP: u8 = 5;
 /// (dB = 60 log10(volume)); under 10 % (-60 dB and quieter) whole percents, 5 % (-78 dB) the last level before silence.
 const FINE_LEVELS: [u8; 30] = [5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 16, 18, 20, 22, 25, 28, 32, 36, 40, 45, 50, 55, 60, 65, 70, 75, 80, 85, 90, 95];
 
-/// The volume one press moves `v` to (`dir` +1 louder, -1 quieter). Normally 5 %. With `fine` (the RG556: Alex, 27.11.2026,
+/// The volume one press moves `v` to (`dir` +1 louder, -1 quieter). Normally 5 %. With `fine` (the RG556, 27.11.2026,
 /// "+/- jumps much too far"), the next of `FINE_LEVELS` (or 100 or silence): never more than about 3 dB a press. The curve
 /// itself stays PipeWire's one software volume on the sink with a fixed codec gain (as on H700, docs/H700-VOLUME.md);
 /// only the presses get finer where 5 % is a big jump in dB.
@@ -237,7 +237,7 @@ const SERVICE: Duration = Duration::from_secs(30);
 /// most 30 s together, never a minute and a half.
 const ZONE_STEP: Duration = Duration::from_secs(10);
 /// `rocknix-bluetooth enable|disable` (a worker): it waits for BlueZ and then starts the pairing agent, so a slow
-/// BlueZ start must not be cut before the agent (review 29.11.2026).
+/// BlueZ start must not be cut before the agent.
 const BLUETOOTH: Duration = Duration::from_secs(60);
 
 /// Runs a command under `timeout`, true if it started and exited with 0. Output is dropped. A helper that doesn't
@@ -461,7 +461,8 @@ impl RealHw {
         RealHw { root: root.into(), settle: std::time::Duration::from_secs(4), nm_radio: Mutex::new(None) }
     }
 
-    /// The first backlight by name.
+    /// The first backlight by name; on a handheld with two panels the upper one's (`second_screen::Panels`), whose
+    /// level the lower one follows.
     fn backlight(&self) -> Option<(PathBuf, u32)> {
         let mut dirs: Vec<PathBuf> = std::fs::read_dir(self.root.join("sys/class/backlight"))
             .ok()?
@@ -469,6 +470,9 @@ impl RealHw {
             .map(|e| e.path())
             .collect();
         dirs.sort();
+        if let Some(upper) = crate::second_screen::Panels::current().and_then(|p| crate::second_screen::light_dir(&self.root, &p.top_light)) {
+            dirs.insert(0, upper);
+        }
         dirs.into_iter().find_map(|d| {
             let max: u32 = read(&d.join("max_brightness"))?.parse().ok()?;
             (max > 0 && d.join("brightness").exists()).then_some((d, max))
@@ -642,6 +646,7 @@ impl Hw for RealHw {
         if let Some((dir, max)) = self.backlight() {
             let raw = pct.clamp(MIN_BRIGHTNESS, 100) as u32 * max / 100;
             let _ = std::fs::write(dir.join("brightness"), raw.to_string());
+            crate::second_screen::follow_light(&self.root, raw, max);
         }
     }
 
@@ -2098,19 +2103,31 @@ mod tests {
         write("battery/capacity", "2");
         write("battery/voltage_now", "3400000");
         let model = crate::device::identify("Retroid Pocket Mini V2", b"retroidpocket,rpminiv2\0").model;
-        let level = low_battery::read_for_guard(&dir, model);
-        let mut guard = low_battery::Guard::default();
-        assert_eq!(guard.observe_reading(level), Some(low_battery::Alert::Low(2)));
-        assert_eq!(guard.observe_reading(level), Some(low_battery::Alert::Critical(2)));
+        // Also with the USB-C port's contract left over (05.12.2026): the warning and the switch-off still come.
+        for port in ["0", "1"] {
+            write("tcpm-source-psy/online", port);
+            let level = low_battery::read_for_guard(&dir, model);
+            let mut guard = low_battery::Guard::default();
+            assert_eq!(guard.observe_reading(level), Some(low_battery::Alert::Low(2)), "port online {port}");
+            assert_eq!(guard.observe_reading(level), Some(low_battery::Alert::Critical(2)), "port online {port}");
+        }
+        write("tcpm-source-psy/online", "0");
 
         write("battery/capacity", "85");
-        for (source, online) in [("tcpm-source-psy", "1"), ("pm8150b-charger", "16")] {
-            write(&format!("{source}/online"), online);
+        // The USB-C port's contract alone, the charger off: still the battery (the Mini V2 on 05.12.2026, its level
+        // falling with "Charging" and `tcpm-source-psy` online 1).
+        write("tcpm-source-psy/online", "1");
+        assert_eq!(status_corner::read(&root.join("net"), &dir).battery.unwrap().label(), "85%");
+        assert_eq!(hw.battery().unwrap().label(), "85%");
+        assert!(!low_battery::read(&dir).unwrap().external_power);
+        write("tcpm-source-psy/online", "0");
+        for online in ["1", "16"] {
+            write("pm8150b-charger/online", online);
             assert_eq!(status_corner::read(&root.join("net"), &dir).battery.unwrap().label(), "85%, charging");
             assert_eq!(hw.battery().unwrap().label(), "85%, charging");
             assert!(battery::read(&dir, 1_000_000).unwrap().charging);
             assert!(low_battery::read(&dir).unwrap().external_power);
-            write(&format!("{source}/online"), "0");
+            write("pm8150b-charger/online", "0");
         }
     }
 
@@ -2203,7 +2220,7 @@ mod tests {
         assert!(hw.timezone_chosen());
     }
 
-    /// Review 01.12.2026 (review P1): a handheld set up before this fix, New York chosen on purpose and no note, must keep it
+    /// A handheld set up before this fix, New York chosen on purpose and no note, must keep it
     /// when the first start is run again from Settings: a set-up handheld notes the zone it has, once.
     #[test]
     fn a_set_up_handheld_keeps_the_zone_it_has() {

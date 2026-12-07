@@ -24,7 +24,8 @@ final class RommHttp {
         c.setRequestProperty("User-Agent", userAgent);
         c.setRequestProperty("Accept", "application/json");
         c.setRequestProperty("Accept-Encoding", "identity");
-        boolean sameHost = url.getHost().equalsIgnoreCase(first.getHost()) && url.getPort() == first.getPort();
+        int port = url.getPort() == -1 ? url.getDefaultPort() : url.getPort(), was = first.getPort() == -1 ? first.getDefaultPort() : first.getPort();
+        boolean sameHost = url.getHost().equalsIgnoreCase(first.getHost()) && port == was && url.getProtocol().equals(first.getProtocol());
         if (!token.isEmpty() && sameHost) c.setRequestProperty("Authorization", "Bearer " + token);
         return c;
     }
@@ -33,10 +34,13 @@ final class RommHttp {
     static String request(String method, String address, String token, String json, String userAgent) {
         try {
             URL first = new URL(address), url = first;
+            boolean resend = false;
             for (int hop = 0; hop < 4; hop++) {
-                HttpURLConnection c = open(url, hop == 0 ? method : "GET", token, userAgent, first);
+                // A 307/308 keeps the method and body (a label's PUT stays a PUT); other redirects go on as a GET.
+                boolean keep = hop == 0 || resend;
+                HttpURLConnection c = open(url, keep ? method : "GET", token, userAgent, first);
                 try {
-                    if (hop == 0 && !json.isEmpty()) {
+                    if (keep && !json.isEmpty()) {
                         c.setDoOutput(true);
                         c.setRequestProperty("Content-Type", "application/json");
                         byte[] body = json.getBytes("UTF-8");
@@ -46,6 +50,8 @@ final class RommHttp {
                     int status = c.getResponseCode();
                     if (status >= 300 && status < 400 && c.getHeaderField("Location") != null) {
                         url = new URL(url, c.getHeaderField("Location"));
+                        // Only a 307/308 to the request as sent keeps its method (after a 303's GET it stays a GET).
+                        resend = keep && (status == 307 || status == 308);
                         continue;
                     }
                     InputStream in = status >= 400 ? c.getErrorStream() : c.getInputStream();
@@ -117,6 +123,60 @@ final class RommHttp {
             return "ERR\nwrite";
         } catch (IOException | RuntimeException e) {
             return anything || file.length() > offset ? "ERR\nbroke" : "ERR\nunreachable";
+        }
+    }
+
+    /**
+     * Sends the file at `path` as the form field `field` named `fileName` (multipart/form-data, one POST; a 307/308 is followed):
+     * how RomM takes a save (`romm_saves`). "OK\n<status>\n<body>" when the server answered, else "ERR\n<why>".
+     * `field` and `fileName` come without quotes or line breaks (`romm_net::form_name`).
+     */
+    static String upload(String address, String token, String path, String field, String fileName, String userAgent) {
+        try {
+            File file = new File(path);
+            if (!file.isFile() || file.length() > 64L * 1024 * 1024) return "ERR\nfile";
+            byte[] data = new byte[(int) file.length()];
+            try (DataInputStream in = new DataInputStream(new FileInputStream(file))) { in.readFully(data); }
+            String boundary = "pocket-ui-" + Long.toHexString(System.nanoTime()) + Long.toHexString(data.length);
+            byte[] head = ("--" + boundary + "\r\nContent-Disposition: form-data; name=\"" + field + "\"; filename=\"" + fileName
+                + "\"\r\nContent-Type: application/octet-stream\r\n\r\n").getBytes("UTF-8");
+            byte[] tail = ("\r\n--" + boundary + "--\r\n").getBytes("UTF-8");
+            URL first = new URL(address), url = first;
+            for (int hop = 0; hop < 4; hop++) {
+                HttpURLConnection c = open(url, "POST", token, userAgent, first);
+                try {
+                    c.setDoOutput(true);
+                    c.setRequestProperty("Content-Type", "multipart/form-data; boundary=" + boundary);
+                    c.setFixedLengthStreamingMode(head.length + data.length + tail.length);
+                    try (OutputStream out = c.getOutputStream()) { out.write(head); out.write(data); out.write(tail); }
+                    int status = c.getResponseCode();
+                    // A proxy's 307/308 keeps the POST: sent again there (HTTPS only, the token only to the first host: `open`).
+                    if ((status == 307 || status == 308) && c.getHeaderField("Location") != null) {
+                        URL next = new URL(url, c.getHeaderField("Location"));
+                        // The save goes nowhere but the server it was meant for.
+                        int port = next.getPort() == -1 ? next.getDefaultPort() : next.getPort(), was = first.getPort() == -1 ? first.getDefaultPort() : first.getPort();
+                        if (!next.getHost().equalsIgnoreCase(first.getHost()) || port != was) return "OK\n" + status + "\n";
+                        url = next;
+                        continue;
+                    }
+                    InputStream in = status >= 400 ? c.getErrorStream() : c.getInputStream();
+                    ByteArrayOutputStream text = new ByteArrayOutputStream();
+                    if (in != null) {
+                        try (InputStream stream = in) {
+                            byte[] buffer = new byte[16384];
+                            int n;
+                            while ((n = stream.read(buffer)) != -1) {
+                                if (text.size() + n > ANSWER_LIMIT) return "ERR\nanswer too large";
+                                text.write(buffer, 0, n);
+                            }
+                        }
+                    }
+                    return "OK\n" + status + "\n" + text.toString("UTF-8");
+                } finally { c.disconnect(); }
+            }
+            return "ERR\ntoo many redirects";
+        } catch (IOException | RuntimeException e) {
+            return "ERR\nunreachable";
         }
     }
 }

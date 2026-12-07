@@ -48,7 +48,7 @@ impl App {
                 println!("update from the card: {}", look.message());
             }
             drop(pause);
-            let _ = proxy.send_event(UserEvent::Update(UpdateEvent::CardLooked { at_start: true, look }));
+            let _ = proxy.send_event(UserEvent::Update(UpdateEvent::CardLooked { at_start: true, offline: false, look }));
         });
     }
 
@@ -64,6 +64,7 @@ impl App {
         }
         if let Look::Offer(found) = &look {
             if !self.updates.is_busy() {
+                self.updates.hakux_repair_needed = found.manifest.app.as_ref().is_some_and(|a| a.version == update::shown_version());
                 self.updates.manifest = Some(found.manifest.clone());
                 self.updates.card = Some(found.clone());
             }
@@ -105,9 +106,12 @@ impl App {
     }
 
     /// "Look on the card" answered: an update is asked about (Install now / Later), anything else is said on the page.
-    pub(crate) fn card_update_looked(&mut self, look: Look) -> UpdateOutcome {
+    /// `offline`: a check found no network and looked here next; with nothing on the card, a handheld whose Wi-Fi
+    /// pocket-ui sets up says that it isn't connected, so the player knows the check never reached the internet (beginner journeys 05.12.2026).
+    pub(crate) fn card_update_looked(&mut self, look: Look, offline: bool) -> UpdateOutcome {
         match look {
             Look::Offer(found) => {
+                self.updates.hakux_repair_needed = found.manifest.app.as_ref().is_some_and(|a| a.version == update::shown_version());
                 self.updates.manifest = Some(found.manifest.clone());
                 self.updates.card = Some(found);
                 self.updates.message = None;
@@ -119,8 +123,11 @@ impl App {
             other => {
                 if self.updates.card.take().is_some() {
                     self.updates.manifest = None;
+                    self.updates.hakux_repair_needed = false;
                 }
-                self.updates.message = Some(other.message());
+                // `offline` is only set where pocket-ui sets Wi-Fi up (not dArkOS or a ConnMan card, `UpdateAction::Check`).
+                let nothing_offline = offline && matches!(other, Look::Nothing);
+                self.updates.message = Some(if nothing_offline { update::card::NOTHING_OFFLINE.to_string() } else { other.message() });
                 UpdateOutcome::Checked
             }
         }

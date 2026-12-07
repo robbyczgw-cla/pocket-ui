@@ -26,7 +26,7 @@ public final class ExtrasKeysTest {
         check(c.key(P2, PadChord.START, D, 0) == PadChord.PASS, "another pad's START with this pad's SELECT is the game's");
         check(c.key(P2, PadChord.START, U, 0) == PadChord.PASS, "(its release)");
         check(c.key(P1, PadChord.START, D, 0) == PadChord.OPEN, "SELECT held, START opens");
-        // The menu is open now: SELECT's release belongs to the emulator, which saw it go down (a review: it stayed held).
+        // The menu is open now: SELECT's release belongs to the emulator, which saw it go down (it stayed held).
         check(!c.menuKey(P1, PadChord.SELECT, U), "SELECT's release goes on to the game while the menu is open");
         check(c.menuKey(P1, PadChord.START, U), "START's release is the menu's");
         check(c.menuKey(P1, PadChord.BUTTON_A, D), "A is the menu's");
@@ -57,7 +57,7 @@ public final class ExtrasKeysTest {
         c.key(P1, PadChord.MODE, D, 0);
         check(!c.heldByGame(), "HOME/MODE: the focus at once");
 
-        // A delayed press goes out only into the same game in the same moment (a review of d69eadf3e).
+        // A delayed press goes out only into the same game in the same moment.
         PressGate g = new PressGate();
         g.window("org.ppsspp.ppsspp");
         int t = g.now();
@@ -122,7 +122,7 @@ public final class ExtrasKeysTest {
             "Emulator's own menu: BACK waits until our overlay is gone");
         check(PadMenu.waitMs(PadMenu.SHELF) == 0 && PadMenu.waitMs(PadMenu.CONTINUE) == 0, "Continue and the shelf: at once");
         check(PadMenu.waitMs(PadMenu.TEACH_SAVE) > PadMenu.waitMs(PadMenu.SAVE), "Teach waits for the mapping page");
-        // PadWatch itself (review 28.11.: the constant alone stays green if PadWatch went back to the BACK at once or dropped the
+        // PadWatch itself (the constant alone stays green if PadWatch went back to the BACK at once or dropped the
         // gate): its Emulator's own menu row waits `waitMs` and goes through the same checks as a key press before BACK.
         try {
             String w = new String(java.nio.file.Files.readAllBytes(java.nio.file.Paths.get("android/java/xyz/pocketui/app/PadWatch.java")), "UTF-8");
@@ -152,7 +152,7 @@ public final class ExtrasKeysTest {
         check(RunningGame.flags(start, RunningGame.after("", dol, gc, "-1"), dol, gc, "-1") == start, "no boot count: CLEAR_TOP stays");
         check(RunningGame.flags(start, RunningGame.after("", "com.retroarch.aarch64", gc, boot), "com.retroarch.aarch64", gc, boot) == start,
             "an app not checked on a device keeps CLEAR_TOP");
-        // review 29.11.: A runs, B is started (Dolphin ignores it), then B again and again: never taken for B running.
+        // A runs, B is started (Dolphin ignores it), then B again and again: never taken for B running.
         String n = a1;
         for (int i = 0; i < 3; i++) {
             check(RunningGame.flags(start, n, dol, melee, boot) == start, "B while A may run, start " + (i + 1) + ": CLEAR_TOP stays");
@@ -195,7 +195,7 @@ public final class ExtrasKeysTest {
         check(FileAccess.bootValue("/data/user/0/xyz.pocketui.app/files/A.chd", uri, true).equals(uri), "our own files: the URI");
         check(FileAccess.bootValue(null, uri, true).equals(uri), "no path: the URI");
         // Which apps get the path: NetherSX2 always; DuckStation for a game of several files, which it can't put together from a
-        // content URI (a .cue finds no .bin beside the URI's name; lead 03.12.2026). Single files keep the URI as before.
+        // content URI (a .cue finds no .bin beside the URI's name). Single files keep the URI as before.
         String ds = FileAccess.DUCKSTATION, cue = "/storage/emulated/0/ROMs/psx/Disc Game (USA).cue";
         check(FileAccess.wantsPath(ds, cue), "DuckStation + .cue: the path");
         check(FileAccess.wantsPath(ds, "/storage/emulated/0/ROMs/psx/Two Discs (USA).m3u"), "DuckStation + .m3u: the path");
@@ -207,6 +207,10 @@ public final class ExtrasKeysTest {
         check(FileAccess.wantsPath("xyz.aethersx2.android", "/storage/emulated/0/ROMs/ps2/A.chd"), "NetherSX2: the path for every game");
         check(!FileAccess.wantsPath("org.dolphinemu.dolphinemu", "/storage/emulated/0/ROMs/gc/A.m3u"), "Dolphin: the URI");
         check(!FileAccess.wantsPath(null, cue), "no app: the URI");
+        check(FileAccess.wantsPath("xyz.nethersx2.android", "/storage/emulated/0/ROMs/ps2/A.chd"), "NetherSX2's own package: the path");
+        check(FileAccess.shownName("xyz.aethersx2.android", "AetherSX2").equals("NetherSX2 / AetherSX2"), "the patched app's label names NetherSX2 too");
+        check(FileAccess.shownName("xyz.nethersx2.android", "NetherSX2").equals("NetherSX2"), "a label of its own stays");
+        check(FileAccess.shownName("com.armsx2", "ARMSX2").equals("ARMSX2"), "other apps keep theirs");
         check(FileAccess.readsPathsSurely(33, false, FileAccess.ALLOWED, false), "All files access: surely");
         check(FileAccess.readsPathsSurely(33, false, FileAccess.DEFAULT, true), "All files access by permission: surely");
         check(!FileAccess.readsPathsSurely(29, true, -1, false), "Android 10 legacy storage is a guess: not surely");
@@ -227,7 +231,7 @@ public final class ExtrasKeysTest {
         launchNoteAndSlot();
         switchJournal();
 
-        // A key meant for an emulator that lands in pocket-ui's own window instead does nothing there (lead, 27.11.2026).
+        // A key meant for an emulator that lands in pocket-ui's own window instead does nothing there.
         for (int code = EmulatorKeys.KEYCODE_F1; code <= EmulatorKeys.KEYCODE_F1 + 11; code++) {
             check(EmulatorKeys.strayEmulatorKey(code, -1), "an injected F" + (code - EmulatorKeys.KEYCODE_F1 + 1) + " is dropped");
             check(!EmulatorKeys.strayEmulatorKey(code, 4), "a real keyboard's F-key still works");
@@ -314,12 +318,12 @@ public final class ExtrasKeysTest {
             check(r.equals("unsure") && sent.size() == 1, "14: down false is unsure: " + r);
             r = TargetKey.run(a -> { if (a == 1) throw new IllegalStateException("up"); return true; }, null, EMU, new FakeClock(), 2000, 0, "-", none);
             check(r.equals("sent up-dropped"), "a refused up is told apart: " + r);
-            // The focus look itself took past the deadline (a slow dump): still no down (a recheck).
+            // The focus look itself took past the deadline (a slow dump): still no down.
             final FakeClock slow = new FakeClock();
             sent.clear();
             r = TargetKey.run(a -> { sent.add(a); return true; }, () -> { slow.t += 3000; return EMU; }, EMU, slow, 2000, 0, "-", none);
             check(r.equals("late") && sent.isEmpty(), "a focus look past the deadline: " + r);
-            // Documented rest risk on Android 13 (lead, 27.11.2026; ANDROID-EXTRAS.md): the focus goes A -> B -> A between the
+            // Documented rest risk on Android 13 (ANDROID-EXTRAS.md): the focus goes A -> B -> A between the
             // looks, Android's fallback hands the down to B, and both looks saw A. The program cannot tell; pocket-ui's own
             // windows drop such a key (strayEmulatorKey), other apps may not. Pinned here so a change of it is seen.
             final int[] looks = {0};
@@ -327,7 +331,7 @@ public final class ExtrasKeysTest {
             r = TargetKey.run(a -> { to.add(a == 0 ? SHELF : EMU); return true; }, () -> { looks[0]++; return EMU; }, EMU, new FakeClock(), 2000, 0, "-", none);
             check(r.equals("sent") && to.get(0) == SHELF && looks[0] >= 2, "A->B->A on Android 13 is not seen: " + r + " " + to);
             // The press went stale (a new menu, window or game start removed its token): nothing is injected, also when that
-            // happens only during the focus look right before the down (a recheck of f7df20bc8).
+            // happens only during the focus look right before the down.
             sent.clear();
             r = TargetKey.run(a -> { sent.add(a); return true; }, null, () -> false, EMU, new FakeClock(), 2000, 0, null);
             check(r.equals("cancelled") && sent.isEmpty(), "a removed token: " + r);
@@ -335,7 +339,7 @@ public final class ExtrasKeysTest {
             r = TargetKey.run(a -> { sent.add(a); return true; }, () -> { wanted[0] = false; return EMU; }, () -> wanted[0], EMU, new FakeClock(), 2000, 0, null);
             check(r.equals("cancelled") && sent.isEmpty(), "a token removed during the focus look: " + r);
             check(TargetKey.outcome("pocket-targetkey a1 cancelled\nexit=0", "a1").equals("missed"), "cancelled = nothing pressed");
-            // A slow token look that ends past the deadline: still no down (a recheck of 5a47a70b7).
+            // A slow token look that ends past the deadline: still no down.
             final FakeClock slowToken = new FakeClock();
             sent.clear();
             r = TargetKey.run(a -> { sent.add(a); return true; }, null, () -> { slowToken.t += 3000; return true; }, EMU, slowToken, 2000, 0, null);
@@ -448,8 +452,7 @@ public final class ExtrasKeysTest {
         check(TargetKey.outcome("pocket-targetkey a1b2 error IllegalStateException\nexit=0", nc).equals("unsure"), "an error: unsure");
         check(TargetKey.outcome("exit=-1 android.os.DeadObjectException", nc).equals("unsure"), "Shizuku died: unsure");
 
-        // The dispatcher's focus from its dump (format of the RG556, Android 13, 27.11.2026), read strictly (a recheck of
-        // 058919942: the window name is the app's title, printed unescaped before the real fields).
+        // The dispatcher's focus from its dump (format of the RG556, Android 13, 27.11.2026), read strictly (the window name is the app's title, printed unescaped before the real fields).
         String tail = ", inputConfig=0x0, alpha=1.00, frame=[0,0][1920,1080], globalScale=1.000000, applicationInfo.name=ActivityRecord{1 u0 x/.Y}, applicationInfo.token=<null>, touchableRegion=[0,0][1920,1080], ownerPid=%d, ownerUid=%d, dispatchingTimeout=5000ms, hasToken=true, touchOcclusionMode=BLOCK_UNTRUSTED\n";
         String emu = "814ed11 org.ppsspp.ppsspp/org.ppsspp.ppsspp.PpssppActivity";
         java.util.function.BiFunction<String, String, String> dumpOf = (focused, windows) ->
@@ -464,7 +467,7 @@ public final class ExtrasKeysTest {
         check(TargetKey.focusedUid(dump.replace("FocusedDisplayId: 0", "FocusedDisplayId: 2")) == -1, "another display in focus");
         check(TargetKey.focusedUid(dump.replace("ownerUid=10151", "owner=10151")) == -1, "no owner in the line");
         check(TargetKey.focusedUid("") == -1 && TargetKey.focusedUid(null) == -1, "no dump");
-        // A dump read only in part is no dump (a recheck): a read error after a good start, or more than the limit.
+        // A dump read only in part is no dump: a read error after a good start, or more than the limit.
         byte[] good = dump.getBytes(java.nio.charset.StandardCharsets.UTF_8);
         check(dump.equals(TargetKey.readWhole(new java.io.ByteArrayInputStream(good), TargetKey.DUMP_LIMIT)), "a whole dump is read");
         java.io.InputStream broken = new java.io.InputStream() {
@@ -526,13 +529,16 @@ public final class ExtrasKeysTest {
             check(EmulatorKeys.stateDirs(n[0], "/storage/emulated/0").length > 0, n[0] + " has state folders");
             for (String d : EmulatorKeys.stateDirs(n[0], "/storage/emulated/0")) check(d.startsWith("/storage/emulated/0/"), d);
         }
-        check(EmulatorKeys.statePattern("com.rfandango.haku_x").equals("-") && EmulatorKeys.stateDirs("com.rfandango.haku_x", "/s").length == 0,
-            "hakuX: folders unknown, so never \"Saved\"");
-        for (String app : EmulatorKeys.APPS) check(EmulatorKeys.stateDirs(app, "/s").length > 0 || app.equals("com.rfandango.haku_x"), "known: " + app);
+        // hakuX's states are kept where we don't know; Cemu has none (06.12.2026). Neither is ever "Saved".
+        java.util.List<String> unknown = java.util.Arrays.asList("com.rfandango.haku_x", "info.cemu.cemu", "info.cemu.Cemu");
+        for (String app : unknown) {
+            check(EmulatorKeys.statePattern(app).equals("-") && EmulatorKeys.stateDirs(app, "/s").length == 0, app + ": folders unknown, so never \"Saved\"");
+        }
+        for (String app : EmulatorKeys.APPS) check(EmulatorKeys.stateDirs(app, "/s").length > 0 || unknown.contains(app), "known: " + app);
     }
 
     /**
-     * The launch note and the press slot (a recheck of 38cfee80f): a launch id that could not be written leaves the presses
+     * The launch note and the press slot: a launch id that could not be written leaves the presses
      * locked, so a stale press can't match the old id; a press taken over ends with exactly its own token, never a newer one's.
      */
     private static void launchNoteAndSlot() {
@@ -561,7 +567,7 @@ public final class ExtrasKeysTest {
                 check(LaunchNote.publish(dir, shared, "org.ppsspp.ppsspp", "new5", w) == locked && LaunchNote.launch(dir).isEmpty(), "neither written: no id at all");
                 failing.clear();
                 check(LaunchNote.publish(dir, shared, "org.ppsspp.ppsspp", "old6", w) == ok, "back to normal");
-                // A recheck of 09f9f7f27: a read-only note folder takes neither the lock nor the removal of the old note.
+                // A read-only note folder takes neither the lock nor the removal of the old note.
                 check(dir.setWritable(false, false), "a read-only note folder");
                 if (!dir.canWrite()) {
                     check(LaunchNote.publish(dir, shared, "org.ppsspp.ppsspp", "new7", w) == locked, "the lock goes to the shared folder");
@@ -699,7 +705,7 @@ public final class ExtrasKeysTest {
         check(a.takeBack().isEmpty() && a.disk.isEmpty(), "the retry drops the entry Android already has: " + a.disk);
 
         // A partly refused Off of the player's own 0/0/0 keeps the refused scale pending: after the refusal is lifted, On and
-        // Off end all Off (a re-review of e799a56b4: 0/1/1 again).
+        // Off end all Off (0/1/1 again).
         String[] scales = {"window_animation_scale", "transition_animation_scale", "animator_duration_scale"};
         a = new Android();
         for (String k : scales) a.put(k, "0");
@@ -723,7 +729,7 @@ public final class ExtrasKeysTest {
         check(!"0".equals(a.get(anim[0])) || a.disk.containsKey("global/" + anim[0]),
             "no write over the player's change without a journal: " + a.global + " " + a.disk);
 
-        // Take back must not end the grant when a restore failed: the journal stays and the row says why (a review).
+        // Take back must not end the grant when a restore failed: the journal stays and the row says why.
         a = new Android();
         for (String k : anim) a.put(k, "1.0");
         check(a.set("animations", true).isEmpty(), "animations off");

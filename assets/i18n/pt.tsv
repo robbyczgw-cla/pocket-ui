@@ -183,6 +183,7 @@ Could not save: is this device full?	Não foi possível salvar: este dispositivo
 Curator	Curator
 Lens	Lens
 Echoes	Echoes
+More like this:	Parecidos com este:
 Pixel Path	Pixel Path
 Deleted “{s}”	“{s}” excluído
 Label deleted	Etiqueta excluída
@@ -237,7 +238,7 @@ Games not on this device in Echoes	Jogos que você não tem, no Echoes
 Echoes also names a few games you don't have, from the offline game list. Names only.	O Echoes também cita alguns jogos que você não tem, da lista de jogos offline. Só os nomes.
 Everything Curator knows comes with pocket-ui and stays on the Pocket: it works without a network.	Tudo o que o Curator sabe vem com o pocket-ui e fica no Pocket: funciona sem rede.
 Pixel Path in the pause menu	Pixel Path no menu de pausa
-How a game's picture and sound reach you, stage by stage, graded in colour, in the pause menu of every game. The line beside the picture is under Settings › Playing › Over the game.	Como a imagem e o som de um jogo chegam até você, etapa por etapa, com notas em cores, no menu de pausa de cada jogo. A linha ao lado da imagem fica em Configurações › Jogando › Sobreposição.
+How a game's picture and sound reach you, stage by stage, graded in colour, in the pause menu of every game. The line beside the picture is under Settings › System › Advanced › Over the game.	Como a imagem e o som de um jogo chegam até você, etapa por etapa, com notas em cores, no menu de pausa de cada jogo. A linha ao lado da imagem fica em Configurações › Sistema › Avançado › Sobreposição.
 Switch	Alternar
 Pixel Path over every game	Pixel Path sobre cada jogo
 Black	Preto
@@ -700,7 +701,7 @@ No battery found	Nenhuma bateria encontrada
 This device doesn't report a battery.	Este dispositivo não informa a bateria.
 At the current rate: under 1% an hour, measured over the last {n} min.	No ritmo atual: menos de 1% por hora, medido nos últimos {n} min.
 At the current rate: {n}% an hour, measured over the last {m} min.	No ritmo atual: {n}% por hora, medido nos últimos {m} min.
-Based on how this battery drains, measured over the last {n} min.	Com base em como esta bateria descarregou antes, medido nos últimos {n} min.
+Based on how this battery drains, measured over the last {n} min.	Com base no consumo desta bateria, medido nos últimos {n} min.
 At the current draw of {n} mA, averaged over the last {m} min.	Com o consumo atual de {n} mA, média dos últimos {m} min.
 The draw just changed. The time left follows once it is steady.	O consumo acabou de mudar. O tempo restante aparece quando ele se estabilizar.
 Full in {t}	Cheia em {t}
@@ -848,6 +849,7 @@ Timeline	Linha do tempo
 Discontinued	Descontinuado
 Sold	Vendidos
 On this Pocket	Neste Pocket
+On this device	Neste dispositivo
 {t} · last: {s}	{t} · último: {s}
 Your games	Seus jogos
 {s}, last {t}	{s}, último {t}
@@ -954,6 +956,7 @@ People	Pessoas
 Made by	Criado por
 Chips	Chips
 The same chips, in other consoles on this Pocket	Os mesmos chips, em outros consoles deste Pocket
+The same chips, in other consoles on this device	Outros consoles neste dispositivo com os mesmos chips
 Best-selling game	Jogo mais vendido
 Best-selling games	Jogos mais vendidos
 By the makers, in your library	Dos mesmos criadores, na sua biblioteca
@@ -1264,7 +1267,7 @@ Auto-disables if a game can't keep full speed.	Desliga sozinho onde um jogo não
 Which emulator plays this console's games.	Qual emulador roda os jogos deste console.
 Which emulator plays each console's games. For one game: X on it, then START.	Qual emulador roda os jogos de cada console. Para um só jogo: X nele, depois START.
 Pick a console to choose what plays all its games. For one game: X on the game, then START.	Escolha um console para decidir o que roda todos os jogos dele. Para um só jogo: X no jogo, depois START.
-No games yet, so no emulators to choose. Put games on the card: Settings › Games › Add games.	Ainda não há jogos, então não há emuladores para escolher. Coloque jogos no cartão: Configurações › Jogos › Adicionar jogos.
+No games yet, so no emulators to choose. Put games on the card: Settings › Games › Add games.	Ainda não há jogos, então não há emuladores para escolher. Coloque jogos no cartão SD: Configurações › Jogos › Adicionar jogos.
 No emulator on this handheld plays this console yet.	Ainda não há neste portátil nenhum emulador que rode este console.
 No games yet, so no emulators to choose. Settings › Games › Add games shows where they go.	Ainda não há jogos, então não há emuladores para escolher. Configurações › Jogos › Adicionar jogos mostra onde colocá-los.
 All default	Tudo padrão
@@ -1276,7 +1279,7 @@ Keep your change? · {s}	Manter sua mudança? · {s}
 Pause menu in emulator apps	Menu de pausa em apps de emulador
 First row: pocket-ui's pause menu over the emulator apps too. Then pick a console to choose what plays all its games.	Primeira linha: o menu de pausa do pocket-ui também sobre os apps de emulador. Depois escolha um console para decidir o que roda todos os jogos dele.
 On · no Save/Load	Ligado · sem Salvar/Carregar
-{n} chosen	{n} escolhidos
+{n} chosen	Escolhidos: {n}
 No emulator yet	Ainda sem emulador
 Save states don't carry over to another one.	Os save states não passam para outro.
 Achievement unlocked · {n} points	Conquista desbloqueada · {n} pontos
@@ -1303,7 +1306,7 @@ Multi-system games show once in mixed lists and launch your favourite version.	U
 Your own labels for games, such as Couch co-op. Pin one to see it on Home.	Suas próprias etiquetas para jogos, como Co-op no sofá. Fixe uma para vê-la na Home.
 In the pause menu: how a game's picture and sound reach you, stage by stage, graded in colour.	No menu de pausa: como a imagem e o som de um jogo chegam até você, etapa por etapa, com notas em cores.
 A clean live strip over the game: core, scale, FPS, latency and audio.	Uma linha discreta ao lado da imagem: emulador, escala, taxa de quadros, latência, som.
-Settings › Playing › Over the game	Configurações › Jogando › Sobreposição
+Settings › System › Advanced › Over the game	Configurações › Sistema › Avançado › Sobreposição
 Screen frames on every console	Molduras de tela em todos os consoles
 Adds matching screen frames to home consoles too, not just handhelds.	Auto coloca moldura na imagem também nos consoles de mesa, não só nos portáteis.
 Continue your last game	Continuar seu último jogo
@@ -1562,6 +1565,10 @@ When the screen turns off by itself, the Pocket stays awake until you press a bu
 Wait time after screen-off before deep sleep. Saves your game first; Power wakes it.	Quanto tempo a tela fica escura até o Pocket suspender. O jogo é salvo antes; o botão de energia o acorda.
 Saves your game and sleeps the Pocket. Press Power to wake.	Salva o jogo e suspende o Pocket. Aperte o botão de energia de novo para acordá-lo.
 Turns off only the screen; game and audio keep running. Press any button to wake.	Só a tela escurece: o jogo e o som continuam. Qualquer botão a liga de novo.
+Swivel closed	Tela fechada
+Rotate picture	Girar a imagem
+Turns the screen off and pauses your game when closed. Open it to wake.	Fechar a tela giratória a apaga e pausa o jogo. Abra para retomar.
+Only rotates the picture when closed; the screen stays on and your game keeps running.	Fechar a tela giratória só gira a imagem: a tela continua ligada e o jogo segue.
 Hold ~1 s for the power menu: Sleep, Restart, Power off, Restart pocket-ui.	Segure por cerca de um segundo: Suspender, Reiniciar, Desligar e Reiniciar pocket-ui.
 Holding Power also sleeps the Pocket. The power menu stays in Quick settings › Power…	Segurar também suspende o Pocket. O menu de energia continua nas configurações rápidas, em Energia….
 Saves your game and sleeps. Power button wakes it (~a few % battery/hr).	Salva o jogo. O botão de energia o acorda. Gasta uns poucos % de bateria por hora.
@@ -3144,13 +3151,13 @@ Default for games: {t}. {t2} keeps {t3}	Padrão para jogos: {t}. {t2} mantém {t
 Sleep, Restart, Power off. Note: booted from a PC, so Restart returns to Android.	Suspender, Reiniciar, Desligar. Cuidado: este ROCKNIX foi iniciado de um computador; ao reiniciar, volta para o Android.
 Auto: the system decides how fast the CPU runs.	Auto: o sistema decide a que velocidade a CPU roda.
 Max keeps the CPU at full speed for demanding games.	Máx. mantém a CPU em velocidade total para jogos pesados.
-What games use unless you save one here: Quick settings, or Settings › Playing › Performance & fan.	O que os jogos usam sem escolha salva aqui: Configurações rápidas, ou Configurações › Jogando › Desempenho e ventoinha.
+What games use unless you save one here: Quick settings, or Settings › System › Advanced › Performance & fan.	O que os jogos usam sem escolha salva aqui: Configurações rápidas, ou Configurações › Sistema › Avançado › Desempenho e ventoinha.
 Auto: scales CPU speed up and down to match each game.	Auto: o sistema decide; acelera e desacelera conforme o jogo precisa.
 Max: locked to full speed for heavy games. Runs warmer, uses more battery.	Máx.: velocidade total o tempo todo, para jogos pesados. Gasta mais bateria e esquenta mais.
 Fullscreen fills the display by stretching.	Tela cheia preenche a tela e estica os pixels.
 
 # --- A port's Performance & fan
-These apply to this port from its next start. What every port starts with is in Settings › Playing › Performance & fan.	Vale para este port a partir do próximo início. O padrão dos ports está em Configurações › Jogando › Desempenho e ventoinha.
+These apply to this port from its next start. What every port starts with is in Settings › System › Advanced › Performance & fan.	Vale para este port a partir do próximo início. O padrão dos ports está em Configurações › Sistema › Avançado › Desempenho e ventoinha.
 Loading…	Carregando…
 Still reading the ports' settings…	Ainda lendo as configurações dos ports…
 Use Battery for this port	Usar Bateria neste port
@@ -3160,7 +3167,7 @@ How fast the processor may run while this port plays. A change applies from the 
 Auto: the system decides; it speeds up and slows down as the port needs it.	Auto: o sistema decide; acelera e desacelera conforme o port precisa.
 Max: the big cores and the graphics run at full speed all the time. Uses more battery and gets warmer.	Máx.: os cores grandes e os gráficos rodam em velocidade total o tempo todo. Gasta mais bateria e esquenta mais.
 How early the fan starts while this port plays.	Quando a ventoinha liga enquanto este port roda.
-Forget this port's own choice: Settings › Playing › Performance & fan applies again.	Esquecer a escolha própria deste port: Configurações › Jogando › Desempenho e ventoinha volta a valer.
+Forget this port's own choice: Settings › System › Advanced › Performance & fan applies again.	Esquecer a escolha própria deste port: Configurações › Sistema › Avançado › Desempenho e ventoinha volta a valer.
 Measured the last time it ran: one thread at {n}% of a core while the rest of the Pocket used {m} cores.	Medido na última execução: uma thread a {n}% de um core enquanto o resto do Pocket usava {m} cores.
 
 # --- Battery per game (card and pause menu)
@@ -3533,7 +3540,7 @@ and more	e mais
 ≈{n} ms, {t} ahead	~{n} ms, {t} adiantado
 Bilinear textures (forced, not sprites)	Texturas bilineares (forçadas, sem sprites)
 Battery: the processor's top speeds are held at about half. Cooler, quieter, and the battery lasts longer; a demanding port may stutter.	Bateria: as velocidades máximas do processador ficam em cerca de metade. Mais frio, mais silencioso, e a bateria dura mais; um port pesado pode travar.
-Needs Smooth fan (Settings › Playing › Performance & fan). Without it, ports keep the system's own cooling.	Precisa de Ventoinha suave (Configurações › Jogando › Desempenho e ventoinha). Sem ela, os ports mantêm o resfriamento do próprio sistema.
+Needs Smooth fan (Settings › System › Advanced › Performance & fan). Without it, ports keep the system's own cooling.	Precisa de Ventoinha suave (Configurações › Sistema › Avançado › Desempenho e ventoinha). Sem ela, os ports mantêm o resfriamento do próprio sistema.
 There: Games: performance {t}, Games: fan {t2}.	Lá: Jogos: desempenho {t}, Jogos: ventoinha {t2}.
 Battery: ~half speed for longer battery life (plenty for GB and NES).	Bateria: cerca de metade da velocidade, o bastante para Game Boy e NES; a bateria dura mais.
 Max: locked to full speed. Runs warmer, uses more battery.	Máximo: velocidade total o tempo todo. Mais quente e gasta mais bateria.
@@ -3620,7 +3627,7 @@ A card-matching memory game.	Um jogo da memória de combinar cartas.
 You are the bell boy of a stressful office building and the elevator is broken. Keep the peace.	Você é o mensageiro de um prédio de escritórios estressante e o elevador quebrou. Mantenha a paz.
 Connect the pipe from the starting point to the end point.	Conecte o cano do ponto de partida ao ponto final.
 A chain-reaction game: take the others' atoms by blowing up yours. Up to four players, computer opponents included.	Um jogo de reação em cadeia: tome os átomos dos outros explodindo os seus. Até quatro jogadores, com adversários do computador incluídos.
-Fly over a 3D landscape and destroy every enemy pod before they bring you down.	Voe sobre uma paisagem 3D e destrua todas as cápsulas inimigas antes que derrubem você.
+Fly over a 3D landscape and destroy every enemy pod before they bring you down. No sound in this game.	Voe sobre uma paisagem 3D e destrua todas as cápsulas inimigas antes que derrubem você. Este jogo não tem som.
 Nothing to get here	Nada para baixar aqui
 No matching systems on this Pocket for the starter pack.	Este Pocket não tem nenhum dos sistemas dos jogos do pacote.
 A thin dark gap between the game's pixels, a fixed share of each pixel, so it grows with the scale: it looks like a handheld's screen. It adds to the picture rather than taking away.	Uma fina fresta escura entre os pixels do jogo, uma parte fixa de cada pixel, então ela cresce com a escala: parece a tela de um portátil. Acrescenta à imagem em vez de tirar.
@@ -3630,16 +3637,18 @@ A soft halo around the bright parts of the picture; the rest stays as clear as w
 Rounds one-pixel stair-steps on slanted edges; flat pixels and straight edges stay as sharp as they were. It changes the pixel art a little rather than only showing it bigger.	Arredonda os degraus de um pixel em bordas inclinadas; pixels chapados e bordas retas continuam tão nítidos quanto estavam. Muda um pouco o pixel art em vez de só mostrá-lo maior.
 LCD grid, GBA colours	Grade LCD, cores do GBA
 The colours are the Game Boy Advance screen's: darker and softer, as the games were made for.	As cores são as da tela do Game Boy Advance: mais escuras e suaves, como os jogos foram feitos para ser.
-{s} didn't start. The file may be damaged, or the system needs a BIOS file (Settings › Games › Add games).	{s} não iniciou. O arquivo pode estar danificado, ou o sistema precisa de um arquivo BIOS (Configurações › Jogos › Adicionar jogos).
+{s} didn't start. The file may be damaged, or the system needs a BIOS file.	{s} não iniciou. O arquivo pode estar danificado, ou o sistema precisa de um arquivo BIOS.
 {s} didn't start. It may need files or libraries that aren't installed: reinstall it in Ports, or check log.txt in its folder.	{s} não iniciou. Ele pode precisar de arquivos ou bibliotecas que não estão instalados: reinstale em Ports, ou veja o log.txt na pasta dele.
 {s} didn't start. {s2} needs a BIOS file in roms/bios: {s3} or {s4}. BIOS files come from your own console.	{s} não iniciou. {s2} precisa de um arquivo BIOS em roms/bios: {s3} ou {s4}. Arquivos BIOS vêm do seu próprio console.
 {s} didn't start. {s2} needs a BIOS file in roms/bios: {s3}. BIOS files come from your own console.	{s} não iniciou. {s2} precisa de um arquivo BIOS em roms/bios: {s3}. Arquivos BIOS vêm do seu próprio console.
 Couldn't save: the SD card is full. Free some space.	Não foi possível salvar: o cartão SD está cheio. Libere espaço.
-Couldn't save changes: SD card is full. Free some space or they'll be lost on restart.	Não foi possível salvar suas alterações: o cartão SD está cheio. Libere espaço ou elas serão perdidas na próxima inicialização.
-Couldn't save changes: SD card can't be written to. They won't survive a restart.	Não foi possível salvar suas alterações: não é possível gravar no cartão SD. Elas serão perdidas na próxima inicialização.
 Couldn't save to the SD card. Trying again.	Não foi possível salvar no cartão SD. Tentando de novo.
 SD card is full. Quitting now loses progress since your last good save (that save stays safe). Free some space first if you can.	O cartão SD está cheio. Se você sair agora, perde o que fez desde o último save que chegou ao cartão SD; esse save fica guardado. Libere espaço antes, se puder.
+SD card is full. Switching off now loses progress since your last good save (that save stays safe). Free some space first if you can.	O cartão SD está cheio. Se você desligar agora, perde o que fez desde o último save que chegou ao cartão SD; esse save fica guardado. Libere espaço antes, se puder.
+SD card is full. Restarting now loses progress since your last good save (that save stays safe). Free some space first if you can.	O cartão SD está cheio. Se você reiniciar agora, perde o que fez desde o último save que chegou ao cartão SD; esse save fica guardado. Libere espaço antes, se puder.
 SD card can't be written to. Quitting now loses progress since your last good save (that save stays safe).	Não é possível gravar no cartão SD. Se você sair agora, perde o que fez desde o último save que chegou ao cartão SD; esse save fica guardado.
+SD card can't be written to. Switching off now loses progress since your last good save (that save stays safe).	Não é possível gravar no cartão SD. Se você desligar agora, perde o que fez desde o último save que chegou ao cartão SD; esse save fica guardado.
+SD card can't be written to. Restarting now loses progress since your last good save (that save stays safe).	Não é possível gravar no cartão SD. Se você reiniciar agora, perde o que fez desde o último save que chegou ao cartão SD; esse save fica guardado.
 Couldn't save latest progress: SD card is full. Your previous save is safe.	Não foi possível salvar o último progresso do jogo: o cartão SD está cheio. O save anterior fica guardado.
 Couldn't save latest progress: SD card can't be written to. Your previous save is safe.	Não foi possível salvar o último progresso do jogo: não é possível gravar no cartão SD. O save anterior fica guardado.
 Couldn't read this game's save. It stays as it was.	Não foi possível ler o save deste jogo. Ele fica como estava.
@@ -3648,7 +3657,25 @@ Couldn't read your save from the SD card, so nothing overwrote it. It stays inta
 Couldn't save. Quit anyway?	Não foi possível salvar. Sair mesmo assim?
 Keep playing	Continuar jogando
 Quit anyway	Sair mesmo assim
-Return to the game. It keeps retrying; this banner clears once a save succeeds.	Voltar ao jogo. Ele continua tentando salvar; a linha some quando um save for concluído.
+Couldn't save. Switch off?	Não salvou. Desligar?
+Couldn't save. Restart?	Não salvou. Reiniciar?
+Game didn't quit. Switch off?	O jogo não fechou. Desligar?
+Game didn't quit. Restart?	O jogo não fechou. Reiniciar?
+Switch off anyway	Desligar mesmo assim
+Restart anyway	Reiniciar mesmo assim
+Back to the game. Nothing is lost: save in the game, then try again.	Voltar ao jogo. Nada se perde: salve no jogo e tente de novo.
+The save couldn't be confirmed on the SD card. Switching off now can lose progress since your last good save (that save stays safe).	Não foi possível confirmar o save no cartão SD. Se você desligar agora, pode perder o progresso desde o seu último save bom (ele continua seguro).
+The save couldn't be confirmed on the SD card. Restarting now can lose progress since your last good save (that save stays safe).	Não foi possível confirmar o save no cartão SD. Se você reiniciar agora, pode perder o progresso desde o seu último save bom (ele continua seguro).
+The game doesn't answer. Switching off now ends it and can lose progress since your last good save.	O jogo não responde. Se você desligar agora, ele é encerrado e você pode perder o progresso desde o seu último save bom.
+The game doesn't answer. Restarting now ends it and can lose progress since your last good save.	O jogo não responde. Se você reiniciar agora, ele é encerrado e você pode perder o progresso desde o seu último save bom.
+The game looked frozen, so this moment wasn't saved. Switching off now keeps your last good save.	O jogo parecia travado, então este momento não foi salvo. Se você desligar agora, o seu último save bom fica mantido.
+The game looked frozen, so this moment wasn't saved. Restarting now keeps your last good save.	O jogo parecia travado, então este momento não foi salvo. Se você reiniciar agora, o seu último save bom fica mantido.
+Stayed on: the game closed without a confirmed save. Switch off again to go on.	Continua ligado: o jogo fechou sem um save confirmado. Desligue de novo para continuar.
+Didn't restart: the game closed without a confirmed save. Restart again to go on.	Não reiniciou: o jogo fechou sem um save confirmado. Reinicie de novo para continuar.
+The game closed before its save was confirmed. Your last good save is safe.	O jogo fechou antes de o save ser confirmado. Seu último save bom está seguro.
+The SD card isn't answering. Nothing was changed.	O cartão SD não responde. Nada foi alterado.
+Return to the game. It keeps retrying; the warning clears once a save succeeds.	Voltar ao jogo. Ele continua tentando salvar; o aviso some quando um save for concluído.
+Return to the game. Nothing is written over your save on the SD card this session.	Voltar ao jogo. Nada será gravado por cima do seu save no cartão SD nesta sessão.
 # Saves with two versions (src/sync_conflicts.rs, sync_conflict_page.rs, app_sync_conflicts.rs)
 Two versions	Duas versões
 {n} versions	{n} versões
@@ -3672,10 +3699,10 @@ Saves changed on two devices before syncing. Pick which version to keep.	Os save
 Save conflict between devices. Pick which to keep.	Os saves mudaram em dois dispositivos. Escolha qual manter.
 Keeping…	Mantendo…
 Kept. The other version is in {s}.	Mantida. A outra versão está em {s}.
-Two save versions: {s} (+{n}). Pick in Settings › Connections › Sync	Um save tem duas versões: {s} e mais {n}. Escolha em Configurações › Conexões › Sincronizar
-Two memory card versions: {s} (+{n}). Pick in Settings › Connections › Sync	Um Memory Card tem duas versões: {s} e mais {n}. Escolha em Configurações › Conexões › Sincronizar
-Two save versions: {s}. Pick in Settings › Connections › Sync	Um save tem duas versões: {s}. Escolha em Configurações › Conexões › Sincronizar
-Two memory card versions: {s}. Pick in Settings › Connections › Sync	Um Memory Card tem duas versões: {s}. Escolha em Configurações › Conexões › Sincronizar
+Two save versions: {s} (+{n}). Pick in Settings › System › Advanced › Sync	Um save tem duas versões: {s} e mais {n}. Escolha em Configurações › Sistema › Avançado › Sincronizar
+Two memory card versions: {s} (+{n}). Pick in Settings › System › Advanced › Sync	Um Memory Card tem duas versões: {s} e mais {n}. Escolha em Configurações › Sistema › Avançado › Sincronizar
+Two save versions: {s}. Pick in Settings › System › Advanced › Sync	Um save tem duas versões: {s}. Escolha em Configurações › Sistema › Avançado › Sincronizar
+Two memory card versions: {s}. Pick in Settings › System › Advanced › Sync	Um Memory Card tem duas versões: {s}. Escolha em Configurações › Sistema › Avançado › Sincronizar
 Two save versions: {s}. Open the game's card to choose	Um save tem duas versões: {s}. Abra a ficha do jogo para escolher
 Two memory card versions: {s}. Open the game's card to choose	Um Memory Card tem duas versões: {s}. Abra a ficha do jogo para escolher
 Nothing waiting	Nada pendente
@@ -3761,7 +3788,6 @@ Add games over file sharing: Settings › Games › Add games.	Adicione jogos po
 Largest first. To delete a game, open its card (X on the game), then Delete from the card.	Maiores primeiro. Para excluir um jogo, abra a ficha dele (X no jogo) e escolha Excluir do cartão.
 Hidden games vanish from the shelf, lists, search, Curator and web companion.	Jogos que você oculta saem da estante, das listas, da busca, do Curator e do companheiro web.
 Press A to restore it to the shelf, lists, search, Curator and web companion.	A mostra o jogo de novo: na estante, nas listas, na busca, no Curator e no companheiro web.
-The SD card is nearly full: {s} left. Settings › System › Storage shows what takes up space.	O cartão SD está quase cheio: restam {s}. Configurações › Sistema › Armazenamento mostra o que ocupa espaço.
 This device is nearly full: {s} left. Android's storage settings show what takes up space.	Este dispositivo está quase cheio: restam {s}. As configurações de armazenamento do Android mostram o que ocupa espaço.
 {n} could not be deleted. Is the SD card read-only?	Não foi possível excluir {n}. O cartão SD é somente leitura?
 Hide from the shelf	Ocultar da estante
@@ -3805,7 +3831,6 @@ Output unknown	Saída desconhecida
 The clock looks wrong. Play history, the night light and the dates on saves follow it. Set it under Date and time, or wait for network time to set it over Wi-Fi.	O relógio parece errado. O histórico de jogo, a luz noturna e as datas dos saves dependem dele. Ajuste em Data e hora, ou espere a hora da rede acertar pelo Wi-Fi.
 The clock looks wrong. Play history, the night light and the dates on saves follow it. Set it under Date and time, or turn Wi-Fi on.	O relógio parece errado. O histórico de jogo, a luz noturna e as datas dos saves dependem dele. Ajuste em Data e hora, ou ligue o Wi-Fi.
 Wi-Fi is off, and no time server has set the clock since it started, so it may be a little off. Set it under Date and time, or turn Wi-Fi on.	O Wi-Fi está desligado e nenhum servidor de hora acertou o relógio desde que iniciou, então ele pode estar um pouco fora. Ajuste em Data e hora, ou ligue o Wi-Fi.
-The clock looks wrong. Play history and the dates on saves will be off until it is set. Set it in Settings › System › Time, or turn Wi-Fi on.	O relógio parece errado. O histórico de jogo e as datas dos saves ficarão errados até ele ser ajustado. Ajuste em Configurações › Sistema › Hora, ou ligue o Wi-Fi.
 # Settings › System › Time › Date and time (manual_time)
 Date and time	Data e hora
 Day	Dia
@@ -4057,7 +4082,7 @@ This game has its own settings.	Este jogo tem configurações próprias.
 Using this console's settings. Changing a row gives this game its own.	Usando as configurações deste console. Mudar uma linha dá ao jogo as dele.
 Using the defaults. Changing a row gives this game its own settings.	Usando os padrões. Mudar uma linha dá a este jogo configurações próprias.
 This game plays on another emulator now. These settings apply when it runs on pocket-core.	Este jogo agora roda em outro emulador. Estas configurações valem quando ele roda no pocket-core.
-This game plays on {s} now: the emulator's rows apply the next time the game starts, the others when it runs on pocket-core.	Este jogo agora roda no {s}: as linhas dele valem no próximo início do jogo, as outras quando ele roda no pocket-core.
+This game plays on {s} now: the emulator's rows apply the next time the game starts, the others when it runs on pocket-core.	Este jogo agora roda no {s}: as linhas do emulador valem no próximo início do jogo, as outras quando ele rodar no pocket-core.
 These settings apply the next time the game starts on {s}.	Estas configurações valem no próximo início do jogo no {s}.
 This game plays in another app now. These settings apply when pocket-ui's own player runs it.	Este jogo agora roda em outro app. Estas configurações valem quando o player do próprio pocket-ui o roda.
 This emulator has no picture settings here. Its own menu has them.	Este emulador não tem configurações de imagem aqui. O menu dele tem.
@@ -4182,6 +4207,16 @@ Cozy extras	Extras aconchegantes
 The cabinet's TV, stickers, playful cases, old-TV switch-on and more: each on or off.	A TV da vitrine, stickers, caixas divertidas, ligar de TV antiga e mais: cada um ligado ou desligado.
 Lived-in shelf	Estante com vida
 Shelf layout: some cases lean, a few lie on a small stack, like a shelf at home.	Layout Estante: algumas caixas se inclinam e outras ficam empilhadas, como na estante de casa.
+Seasons	Estações
+Seasons in your room	Estações no seu quarto
+decorations for the time of year	decoração para a época do ano
+Warm lights, a wreath and candles in winter: your room follows the seasons.	Luzes quentes, uma guirlanda e velas no inverno: seu quarto acompanha as estações.
+A wreath, candles and warm lights in winter. Lights only: just the string of lights.	No inverno, uma guirlanda, velas e luzes quentes. Só luzes: apenas o cordão de luzes.
+Lights only	Só luzes
+Soft lamp light	Luz de abajur suave
+A softer lamp light	Uma luz de abajur mais suave
+For the Cabinet look: Settings › Look › Cozy extras › Soft lamp light.	Para o visual Vitrine: Configurações › Visual › Extras aconchegantes › Luz de abajur suave.
+The cabinet's lamp lights its wall softly, in fine steps instead of rings.	O abajur da vitrine ilumina a parede com suavidade, em passos finos em vez de anéis.
 Case sounds	Sons de caixa
 Old-TV switch-on	Ligar de TV antiga
 TV on the cabinet	TV na vitrine
@@ -4217,7 +4252,7 @@ Cases spring and wiggle. Follows Animations: on with Cozy, off with Quick, until
 Shelf and Cabinet looks only.	Só nos visuais Estante e Vitrine.
 Cabinet look only.	Só no visual Vitrine.
 Silent now: Menu sounds is off (Screen & sound › Menu sounds).	Em silêncio agora: Sons de menu está desligado (Tela e som › Sons de menu).
-Not shown now: it needs Animations on Cozy (Playing) and Motion on Full (Look).	Não aparece agora: precisa de Animações em Aconchegante (Jogando) e Movimento em Completo (Visual).
+Not shown now: it needs Game start animation on Cozy and Motion on Full (Look).	Não aparece agora: precisa de Animação de início em Aconchegante e Movimento em Cheia (Visual).
 Not shown now: needs Motion on Full (Look).	Não aparece agora: precisa de Movimento em Completo (Visual).
 A slideshow of your games when the Deck sits idle.	Uma apresentação dos seus jogos quando o Deck fica parado.
 
@@ -4241,6 +4276,7 @@ Help & tools	Ajuda e ferramentas
 Shelf, Cabinet, Minimal, Cards or Split, with a live preview.	Estante, Vitrine, Minimalista, Fichas ou Dividido, com pré-visualização ao vivo.
 Dark, Light, or Automatic by the time of day.	Escuro, Claro ou Automático conforme a hora do dia.
 The colours of every page. Left/right: the next set.	As cores de cada página. Esq./Dir.: o próximo conjunto.
+Retro's own colours: Cocoa and Pea. The 80s, 90s and 2000s rooms come with the Barlow style.	As cores próprias do Retro: Cacau e Ervilha. As salas dos anos 80, 90 e 2000 estão disponíveis no estilo Barlow.
 Which systems are on Home. Their games stay either way.	Quais sistemas aparecem na Home. Os jogos deles ficam de qualquer jeito.
 Full: selections glide. Reduced: only fades. Off: nothing moves.	Completo: as seleções deslizam. Reduzido: só transições. Desligado: nada se move.
 Which button confirms, and how the buttons look in the hints.	Qual botão confirma e como os botões aparecem nas dicas.
@@ -4577,7 +4613,7 @@ Grown-ups: hold SELECT and START.	Adultos: segure SELECT e START.
 {n} of the picked games aren't on the card any more.	{n} dos jogos escolhidos não estão mais no cartão.
 1 game file can't be read. Settings › Games › Game check says why.	1 arquivo de jogo não pode ser lido. Configurações › Jogos › Verificação de jogos diz por quê.
 Some game files can't be read. Settings › Games › Game check says why.	Alguns arquivos de jogo não podem ser lidos. Configurações › Jogos › Verificação de jogos diz por quê.
-Some ROM files couldn't be read. See Settings › Games › Game check.	Alguns arquivos de jogo nas suas pastas de ROMs não podem ser lidos. Configurações › Jogos › Verificação de jogos diz por quê.
+Some game files couldn't be read. Press Y to see why in Game check.	Alguns arquivos de jogo não puderam ser lidos. Aperte Y para ver o motivo na Verificação de jogos.
 Still saving…	Ainda salvando…
 This one takes a while. Still saving, don't switch off.	Este demora um pouco. Ainda salvando, não desligue.
 Closing the game…	Fechando o jogo…
@@ -4631,6 +4667,9 @@ Where I quit	Onde parei
 # Pause menu: Quit that saves
 Save & quit	Salvar e sair
 Next time, A continues from this moment.	Da próxima vez, A continua deste momento.
+Saving fails right now. A asks before quitting.	Não dá para salvar agora. A pergunta antes de sair.
+Saving fails right now. A asks before powering off.	Não dá para salvar agora. A pergunta antes de desligar.
+Saving fails right now. A tries again and stays here if it fails.	Não dá para salvar agora. A tenta de novo e fica aqui se falhar.
 Speed, rumble, fan	Velocidade, vibração, ventoinha
 Speed & rumble	Velocidade e vibração
 Fast-forward, rewind, earlier states, the frame rate, rumble, performance and the fan.	Avanço rápido, rebobinar, estados anteriores, a taxa de quadros, vibração, desempenho e ventoinha.
@@ -4776,11 +4815,7 @@ Darken solar sensor	Sensor solar: menos luz
 
 Brighten Solar Sensor	Sensor solar: mais luz
 Darken Solar Sensor	Sensor solar: menos luz
-# Settings → System → Second screen (two screens: the RG DS Plus, src/second_screen.rs)
-Second screen	Segunda tela
 Game info	Info do jogo
-The lower screen: the selected game's box and info, or off. Off in games; DS games use it.	A tela de baixo: a caixa e as infos do jogo selecionado, ou desligada. Desligada nos jogos; jogos de DS a usam.
-Choose a game: its box shows here.	Escolha um jogo: a caixa dele aparece aqui.
 
 # Android 0.2
 Android gamepad / Touch controls: Console	Controle Android / Controles de toque: Console
@@ -4887,7 +4922,7 @@ Pea	Ervilha
 Pixel letters, chunky frames and little icons, like an old handheld's menu.	Letras de pixel, molduras grossas e ícones pequenos, como o menu de um portátil antigo.
 Retro	Retro
 
-Barlow, Pixel or Rounded type, or Retro: pixel letters, frames and icons everywhere.	Fonte Barlow, Pixel ou Arredondada, ou Retro: letras de pixel, molduras e ícones em toda parte.
+Barlow, or Retro: pixel letters, frames and icons everywhere.	Barlow, ou Retro: letras de pixel, molduras e ícones em toda parte.
 Cocoa: warm brown and cream, a tangerine selection.	Cacau: marrom quente e creme, uma seleção tangerina.
 Pea: the four greens of an old handheld's screen.	Ervilha: os quatro verdes da tela de um portátil antigo.
 
@@ -4995,10 +5030,10 @@ Not enough space on the SD card. Free some up.	Sem espaço no cartão. Libere es
 Invalid optional download description.	Descrição do download opcional inválida.
 Invalid download destination.	Destino do download inválido.
 There isn't enough free space on the SD card for PortMaster.	Não há espaço livre suficiente no cartão SD para o PortMaster.
-Forget this port's own choice: Settings › Playing › Performance applies again.	Esquecer a escolha própria deste port: Configurações › Jogando › Desempenho volta a valer.
+Forget this port's own choice: Settings › System › Advanced › Performance applies again.	Esquecer a escolha própria deste port: Configurações › Sistema › Avançado › Desempenho volta a valer.
 There: Games: performance {s}.	Lá: Jogos: desempenho {s}.
 Battery: the processor's top speeds are held at about half. Cooler, and the battery lasts longer; a demanding port may stutter.	Bateria: as velocidades máximas do processador ficam em cerca de metade. Mais frio, e a bateria dura mais; um port exigente pode engasgar.
-These apply to this port from its next start. What every port starts with is in Settings › Playing › Performance.	Estes valem para este port a partir do próximo início. O que todo port usa ao iniciar está em Configurações › Jogando › Desempenho.
+These apply to this port from its next start. What every port starts with is in Settings › System › Advanced › Performance.	Estes valem para este port a partir do próximo início. O que todo port usa ao iniciar está em Configurações › Sistema › Avançado › Desempenho.
 # --- Short optional runtime row statuses
 Downloading…	Baixando…
 Preparing…	Preparando…
@@ -5406,7 +5441,6 @@ This handheld has no Wi-Fi, so file sharing can't copy them. Copy them to the fo
 Brightness, volume, performance and power in one overlay, on Home or in-game.	Brilho, volume, desempenho e energia em um painel, sobre a estante e sobre um jogo.
 Drop games in each system's folder on the SD card. Add games lists the folders and BIOS files.	Os jogos vão na pasta de cada sistema no cartão SD. Adicionar jogos mostra as pastas e os arquivos BIOS.
 The clock looks wrong. Play history, the night light and the dates on saves follow it. Set it under Date and time.	O relógio parece errado. O histórico de jogo, a luz noturna e as datas dos saves dependem dele. Ajuste em Data e hora.
-The clock looks wrong. Play history and the dates on saves will be off until it is set. Set it in Settings › System › Time.	O relógio parece errado. O histórico de jogo e as datas dos saves ficarão errados até ele ser ajustado. Ajuste em Configurações › Sistema › Hora.
 Synced via network time. No manual setup needed.	A hora da rede acertou o relógio, então não há nada a ajustar à mão.
 Set date and time manually. Without Wi-Fi, your clock stays as set.	Ajuste a data e a hora à mão. Este aparelho não tem Wi-Fi, então o relógio guarda o que você definir.
 Connect to this Pocket over SSH from a PC.	Entre neste Pocket por SSH, de um computador.
@@ -5447,6 +5481,10 @@ Reading your apps…	Lendo seus apps…
 Android lists no other apps with a start icon. Install a game from your app store, then open this page again.	O Android não mostra outros apps com ícone de início. Instale um jogo pela sua loja de apps e abra esta página de novo.
 No Android games on the shelf yet. Press A on a game to put it on the Android shelf.	Ainda não há jogos Android na estante. Aperte A em um jogo para pô-lo na estante Android.
 A puts a game on the Android shelf or takes it off. They stand there beside your consoles.	A põe um jogo na estante Android ou o tira. Lá ele fica ao lado dos seus consoles.
+Your game apps and ports on a shelf of their own, beside your consoles.	Seus apps de jogos e ports numa estante só deles, ao lado dos seus consoles.
+Taken off	Retirado
+Nothing on the shelf yet. Press A on an app to put it on the shelf.	Ainda não há nada na estante. Aperte A em um app para pô-lo na estante.
+Installed games appear on the shelf by themselves. Press A to put an app on the shelf or take it off.	Os jogos instalados aparecem sozinhos na estante. Aperte A para pôr um app na estante ou tirá-lo.
 {s} didn't start. Android couldn't open the app. It may have been removed.	{s} não iniciou. O Android não conseguiu abrir o app. Talvez tenha sido removido.
 Stylus mode	Modo caneta
 D-pad mode	Modo direcional
@@ -5486,7 +5524,7 @@ The turning, tilting floors of Super Mario Kart, F-Zero and Pilotwings. HD draws
 {n} systems on the SD card	{n} sistemas no cartão SD
 1 system on the SD card	1 sistema no cartão SD
 Found on this device: {s}. They handle systems pocket-ui doesn't; changeable per system later.	Encontrados neste aparelho: {s}. Eles rodam o que o pocket-ui não roda; você pode mudar isso por sistema depois.
-{t} is set to {s}, which isn't installed. Change it on a game's Runs on page.	{t} está definido para {s}, que não está instalado. Mude na página "Roda em" de um jogo.
+{t} is set to {s}, which isn't installed. Change it on a game's Runs on page.	{t} está definido para {s}, que não está instalado. Mude na página “Roda em” de um jogo.
 Saturn needs a BIOS: put saturn_bios.bin, sega_101.bin or mpr-17933.bin in ROMs/bios.	O Saturn precisa de uma BIOS: coloque saturn_bios.bin, sega_101.bin ou mpr-17933.bin em ROMs/bios.
 Saturn needs a BIOS: put saturn_bios.bin, sega_101.bin or mpr-17933.bin in a folder named bios beside your games.	O Saturn precisa de uma BIOS: coloque saturn_bios.bin, sega_101.bin ou mpr-17933.bin em uma pasta chamada bios junto dos seus jogos.
 Dreamcast plays without a BIOS. For better compatibility, put dc_boot.bin and dc_flash.bin in ROMs/bios.	O Dreamcast roda sem BIOS. Para melhor compatibilidade, coloque dc_boot.bin e dc_flash.bin em ROMs/bios.
@@ -5551,9 +5589,9 @@ Unlinks this server. Games already downloaded stay on your SD card.	Este Pocket 
 The games on your own RomM server, on the shelf. Each downloads the first time you start it.	Os jogos do seu próprio servidor RomM, na estante. Cada um é baixado na primeira vez que você o inicia.
 Can't reach your RomM server. Check Wi-Fi and that the server is on.	Não deu para acessar seu servidor RomM. Veja o Wi-Fi e se o servidor está ligado.
 That address answers, but not as a RomM server. Check the address.	Esse endereço responde, mas não como um servidor RomM. Confira o endereço.
-RomM doesn't accept this Pocket any more. Pair it again in Settings › Games › RomM.	O RomM não aceita mais este Pocket. Pareie de novo em Configurações › Jogos › RomM.
+RomM doesn't accept this Pocket any more. Pair it again in Settings › System › Advanced › RomM.	O RomM não aceita mais este Pocket. Pareie de novo em Configurações › Sistema › Avançado › RomM.
 Your RomM account may not do this. Ask the server's owner for access.	Sua conta do RomM não tem permissão para isso. Peça acesso ao dono do servidor.
-RomM doesn't have this game any more. Refresh the list in Settings › Games › RomM.	O RomM não tem mais este jogo. Atualize a lista em Configurações › Jogos › RomM.
+RomM doesn't have this game any more. Refresh the list in Settings › System › Advanced › RomM.	O RomM não tem mais este jogo. Atualize a lista em Configurações › Sistema › Avançado › RomM.
 This RomM is older than 5.0 and can't pair by QR code. Choose Pair with a code.	Este RomM é anterior ao 5.0 e não pareia por QR code. Escolha Parear com um código.
 RomM didn't accept that code. Codes work once and for 5 minutes: make a new one.	O RomM não aceitou esse código. Cada código vale uma vez e por 5 minutos: gere um novo.
 The pairing was declined in RomM.	O pareamento foi recusado no RomM.
@@ -5692,7 +5730,7 @@ Badge {n}	Emblema {n}
 Agahnim beaten	Agahnim derrotado
 No photos yet. When your save shows a new badge, a boss beaten or a new level, a photo of that moment lands here.	Ainda não há fotos. Quando seu save mostrar um emblema novo, um chefe derrotado ou um nível novo, uma foto desse momento aparece aqui.
 No photos yet. pocket-ui takes them for games whose save it can read, and this one isn't among them yet.	Ainda não há fotos. O pocket-ui tira fotos em jogos cujo save ele consegue ler, e este ainda não é um deles.
-No photos yet. Photos of big moments are off: Settings › Screen & sound.	Ainda não há fotos. Fotos de grandes momentos está desligado: Configurações › Tela e som.
+No photos yet. Photos of big moments are off: Settings › Games.	Ainda não há fotos. Fotos de grandes momentos está desligado: Configurações › Jogos.
 No photos yet. They come from your saves, and Progress from saves is off: Settings › Look › Cozy extras.	Ainda não há fotos. Elas vêm dos seus saves, e Progresso dos saves está desligado: Configurações › Visual › Extras aconchegantes.
 New	Nova
 Also in play	Também ao jogar
@@ -5805,7 +5843,7 @@ A game is running	Um jogo está rodando
 The web companion waits until it ends, so the game has the Pocket to itself. This page carries on by itself.	O companheiro web espera ele terminar, para o jogo ter o Pocket só para ele. Esta página continua sozinha.
 Pairing…	Pareando…
 Pair this browser	Parear este navegador
-On the Pocket, open Settings › Connections › Web companion › Pair a browser, and type the six digits it shows.	No Pocket, abra Configurações › Conexões › Companheiro web › Parear um navegador e digite os seis dígitos que aparecem.
+On the Pocket, open Settings › System › Advanced › Web companion › Pair a browser, and type the six digits it shows.	No Pocket, abra Configurações › Sistema › Avançado › Companheiro web › Parear um navegador e digite os seis dígitos que aparecem.
 Your own devices on Tailscale open the companion without a code, unless that is switched off on the Pocket.	Seus próprios aparelhos no Tailscale abrem o companheiro sem código, a não ser que isso esteja desligado no Pocket.
 Forget this browser? You will need a new code from the Pocket.	Esquecer este navegador? Você vai precisar de um código novo do Pocket.
 Search all games	Buscar em todos os jogos
@@ -5919,7 +5957,7 @@ Download game ZIP	Baixar ZIP do jogo
 {n} album photos	{n} fotos do álbum
 Showing the newest {n} of {n2}.	Mostrando as {n} mais recentes de {n2}.
 No album photos yet. Big moments from your saves land here automatically.	Ainda não há fotos no álbum. Grandes momentos dos seus saves aparecem aqui automaticamente.
-No album photos yet. Photos of big moments is off on the Pocket (Settings › Screen & sound › Photos of big moments).	Ainda não há fotos no álbum. Fotos de grandes momentos está desligado no Pocket (Configurações › Tela e som › Fotos de grandes momentos).
+No album photos yet. Photos of big moments is off on the Pocket (Settings › Games › Photos of big moments).	Ainda não há fotos no álbum. Fotos de grandes momentos está desligado no Pocket (Configurações › Jogos › Fotos de grandes momentos).
 No album photos for this game yet.	Ainda não há fotos do álbum para este jogo.
 No screenshots yet. Press HOME + A during a game to take one.	Ainda não há capturas de tela. Aperte HOME + A durante um jogo para tirar uma.
 No screenshots for this game yet. Press HOME + A during a game to take one.	Ainda não há capturas de tela para este jogo. Aperte HOME + A durante um jogo para tirar uma.
@@ -5960,7 +5998,7 @@ Loads your last save state.	Volta ao último estado salvo.
 Turns fast-forward on and off.	Liga e desliga o avanço rápido.
 Hold HOME + L2	Segure HOME + L2
 Rewinds gameplay while held.	Joga de trás para frente enquanto você segura.
-A picture of the game, in Settings › Screen & sound › Screenshots.	Uma imagem do jogo, em Configurações › Tela e som › Capturas de tela.
+A picture of the game, in Settings › Games › Screenshots.	Uma imagem do jogo, em Configurações › Jogos › Capturas de tela.
 Shows RetroArch's frame rate in the corner, or hides it.	Mostra ou esconde os FPS do RetroArch no canto.
 RetroArch's menu	Menu do RetroArch
 RetroArch's own settings.	As configurações do próprio RetroArch.
@@ -6026,10 +6064,10 @@ Couldn't read that picture. Pick a PNG or JPEG.	Não foi possível ler essa imag
 That picture is too large. Pick a smaller resolution.	A resolução dessa imagem é alta demais. Escolha uma menor.
 
 hakuX is missing. Install a pocket-ui update to play Xbox games.	O hakuX está em falta. Instala uma atualização do pocket-ui para jogar jogos Xbox.
-Xbox games need a stronger handheld, like the Retroid Pocket 5 or Mini V2.	Os jogos Xbox precisam de uma consola portátil mais potente, como a Retroid Pocket 5 ou a Mini V2.
+Xbox games need a stronger handheld, like the Retroid Pocket 5 or Mini V2.	Os jogos de Xbox precisam de um portátil mais potente, como o Retroid Pocket 5 ou o Mini V2.
 {s} is missing. Update your system or choose another emulator under Runs on.	Falta {s}. Atualiza o sistema ou escolhe outro emulador em «Corre em».
-pocket-core doesn't open .{s} files, so this game plays with {s2}.	O pocket-core não abre ficheiros .{s}, por isso este jogo corre com {s2}.
-pocket-core doesn't open this file, so this game plays with {s}.	O pocket-core não abre este ficheiro, por isso este jogo corre com {s}.
+pocket-core doesn't open .{s} files, so this game plays with {s2}.	O pocket-core não abre arquivos .{s}, então este jogo roda com {s2}.
+pocket-core doesn't open this file, so this game plays with {s}.	O pocket-core não abre este arquivo, então este jogo roda com {s}.
 {s} isn't available here, so this game plays with {s2}.	{s} não está disponível aqui, por isso este jogo corre com {s2}.
 No Saturn BIOS in roms/bios, so this game plays with {s} and its built-in BIOS. With a Saturn BIOS there, it plays in pocket-core with the full pause menu.	Não há BIOS da Saturn em roms/bios, por isso este jogo corre com {s} e a sua BIOS integrada. Com uma BIOS da Saturn lá, ele corre no pocket-core com o menu de pausa completo.
 The official PICO-8 isn't in roms/pico-8, so this cart plays with FAKE-08.	O PICO-8 oficial não está em roms/pico-8, por isso este cartucho corre com FAKE-08.
@@ -6047,7 +6085,6 @@ Battery empty. Connect the charger.	Bateria esgotada. Conecte o carregador.
 Battery empty ({n}%). Connect the charger.	Bateria esgotada ({n}%). Conecte o carregador.
 Read your games	Ler seus jogos
 The Handheld view reads your games straight from the ROMs folder (for example ROMs/gba, ROMs/snes). For that, Android asks for access to all files. pocket-ui only reads games and pictures there.	A interface de handheld lê seus jogos direto da pasta ROMs (por exemplo ROMs/gba, ROMs/snes). Para isso, o Android pede acesso a todos os arquivos. O pocket-ui só lê jogos e imagens ali.
-Your saves live in the app's own folder; if the Mobile view has a games folder, a copy of them goes into its folder "pocket-ui saves" when a game ends.	Seus saves ficam na pasta do app; se o visual de celular tiver uma pasta de jogos, ao fim de cada jogo uma cópia deles vai para a pasta "pocket-ui saves".
 Without this access, use the Mobile view: there you pick a folder.	Sem esse acesso, use o visual de celular: lá você escolhe uma pasta.
 Allow access	Permitir acesso
 Mobile view	Visual de celular
@@ -6137,7 +6174,7 @@ Your handheld	Seu portátil
 Make pocket-ui part of your handheld.	Faça do pocket-ui parte do seu portátil.
 Start on the shelf	Começar na estante
 pocket-ui becomes your Home app: your handheld starts on the shelf, and Home in a game opens its pause menu. Android asks first.	O pocket-ui vira seu app de início: o portátil liga na estante, e Home num jogo abre o menu de pausa. O Android pergunta antes.
-More any time in Settings › System › Android extras: fewer pop-ups, and a pause menu in other emulator apps.	Mais a qualquer hora em Configurações › Sistema › Extras do Android: menos pop-ups e um menu de pausa em outros apps de emulador.
+More any time in Settings › System › Advanced › Android extras: fewer pop-ups, and a pause menu in other emulator apps.	Mais a qualquer hora em Configurações › Sistema › Avançado › Extras do Android: menos pop-ups e um menu de pausa em outros apps de emulador.
 Got a second Pocket? Settings › Connections › Pocket Sync keeps your saves the same on both.	Tem outro Pocket? Configurações › Conexões › Pocket Sync mantém seus saves iguais nos dois.
 
 
@@ -6321,8 +6358,8 @@ Restore an earlier in-game save	Restaurar um save anterior
 In-game save	Save do jogo
 There are two synced versions of this save. Choose one in Two versions first.	Há duas versões sincronizadas deste save. Escolha uma em Duas versões primeiro.
 Restoring…	Restaurando…
-Press A again to restore this save. Your current save is backed up here first, and the next start loads from this save.	Pressione A novamente para restaurar este save. Seu save atual é guardado aqui antes, e o próximo início carrega este save.
-Press A to restore the selected save. Your current save is kept here first.	Pressione A para restaurar o save selecionado. Seu save atual fica guardado aqui antes.
+Press A again to restore this save. Your current save is backed up here first, and the next start loads from this save.	Aperte A de novo para restaurar este save. Seu save atual é guardado aqui antes, e o próximo início carrega este save.
+Press A to restore the selected save. Your current save is kept here first.	Aperte A para restaurar o save selecionado. Seu save atual fica guardado aqui antes.
 Checking saved versions for this game.	Verificando versões salvas para este jogo.
 No older saves yet	Ainda não há saves anteriores
 Older in-game saves are kept here automatically when a game overwrites them.	Saves anteriores são guardados aqui automaticamente quando um jogo os sobrescreve.
@@ -6336,15 +6373,15 @@ Your current save could not be backed up first. Nothing was changed.	Não foi po
 Could not restore the save. Nothing was changed.	Não foi possível restaurar o save. Nada foi alterado.
 Automatic copies of older in-game saves: at most {s} in all, {n} per game. The oldest go first.	Cópias automáticas de saves anteriores: no máximo {s} no total, {n} por jogo. Os mais antigos saem primeiro.
 None yet. Kept automatically when a game overwrites its save.	Nenhum ainda. Guardados automaticamente quando um jogo sobrescreve seu save.
-Restore from a game's card: X on a game, then Older saves. Never deleted here.	Restaure pelo cartão do jogo: X em um jogo e depois Saves anteriores. Nunca é apagado aqui.
+Restore from a game's card: X on a game, then Older saves. Never deleted here.	Restaure pela ficha do jogo: X em um jogo e depois Saves anteriores. Nunca é apagado aqui.
 Not while a save restore is waiting.	Não enquanto houver uma restauração de save pendente.
-Another game has this file name and shares its saves or states. Rename one before restoring.	Outro jogo tem este nome de arquivo e compartilha seus saves ou estados. Renomeie um antes de restaurar.
+Another game has this file name and shares its saves or states. Rename one before restoring.	Outro jogo tem este nome de arquivo e compartilha seus saves ou save states. Renomeie um antes de restaurar.
 Another game has this file name. Rename one before restoring.	Outro jogo tem este nome de arquivo. Renomeie um antes de restaurar.
 {s} on its own, with its own saves and pocket-ui's Options. Save in the game before you quit: pocket-ui can't continue it.	{s} por conta própria, com seus próprios saves e as Opções do pocket-ui. Salve no jogo antes de sair: o pocket-ui não consegue continuá-lo.
 Internal resolution. 1x is the PSP's own 480x272; 2x and up look sharper but are harder to run and use more battery.	Resolução interna. 1x é a do próprio PSP, 480x272; 2x e acima ficam mais nítidas, mas pesam mais e gastam mais bateria.
 When slow: skips up to two frames when the game lags, to keep its speed. Skip 1 and Skip 2 always skip that many frames.	Se ficar lento: pula até dois quadros quando o jogo atrasa, para manter a velocidade. Pular 1 e Pular 2 sempre pulam essa quantidade de quadros.
 Aspect: as large as fits, in the PSP's wide shape.	Proporção: o maior tamanho que cabe, no formato largo do PSP.
-Integer: sharp whole-number steps, smaller, with borders.	Inteira: passos inteiros nítidos, menor, com bordas.
+Integer: sharp whole-number steps, smaller, with borders.	Inteiro: passos inteiros nítidos, menor, com bordas.
 The emulated PSP's CPU. Auto: as the game asks. 333 MHz can smooth out a game's own slowdowns, using more of this device's CPU and battery.	A CPU do PSP emulado. Auto: o que o jogo pedir. 333 MHz pode suavizar as lentidões do próprio jogo, usando mais CPU e bateria deste aparelho.
 Skip 1	Pular 1
 Skip 2	Pular 2
@@ -6365,8 +6402,8 @@ Normal: skips frames when the game slows down, to keep its speed. Max: skips mor
 Screen sizes	Tamanho das telas
 How big each DS screen is. The bottom one is the touch screen.	O tamanho de cada tela do DS. A de baixo é a tela de toque.
 Even	Iguais
-Top bigger	Cima maior
-Bottom bigger	Baixo maior
+Top bigger	De cima maior
+Bottom bigger	De baixo maior
 Bottom only	Só a de baixo
 Side by side	Lado a lado
 Hybrid	Híbrido
@@ -6408,11 +6445,11 @@ Fills the screen, stretching the picture. Off keeps the arcade's shape and lets 
 The emulated arcade CPU. Auto: the speed ROCKNIX set for this game. Lower: runs faster on this handheld, some games then stutter. Higher: fewer slowdowns inside the game, needs more of this device's CPU.	A CPU do fliperama emulado. Auto: a velocidade que o ROCKNIX definiu para este jogo. Mais baixa: roda mais rápido neste portátil, alguns jogos travam um pouco. Mais alta: menos lentidão dentro do jogo, exige mais CPU deste aparelho.
 
 # --- armGBA in Runs on: its own moments (src/armgba.rs), its line in the list (emu_choice::note)
-Your other saved moments of this game are for {s}: choose it in Runs on to load them. Your in-game save is shared.	Seus outros momentos salvos deste jogo são do {s}: escolha-o em Roda em para carregá-los. O progresso salvo dentro do jogo é compartilhado.
-Your other saved moments of this game are for another emulator: choose it in Runs on to load them. Your in-game save is shared.	Seus outros momentos salvos deste jogo são de outro emulador: escolha-o em Roda em para carregá-los. O progresso salvo dentro do jogo é compartilhado.
+Your other saved moments of this game are for {s}: choose it in Runs on to load them. Your in-game save is shared.	Seus outros momentos salvos deste jogo são do {s}: escolha-o em Roda em para carregá-los. Seu save do jogo é compartilhado.
+Your other saved moments of this game are for another emulator: choose it in Runs on to load them. Your in-game save is shared.	Seus outros momentos salvos deste jogo são de outro emulador: escolha-o em Roda em para carregá-los. Seu save do jogo é compartilhado.
 pocket-ui's own host with armGBA: continues where you left off, eight save slots, Options and achievements. Saved moments stay with the emulator that made them; in-game saves are shared.	O host próprio do pocket-ui com armGBA: continua de onde você parou, oito slots de save, Opções e conquistas. Os momentos salvos ficam com o emulador que os criou; os saves dentro do jogo são compartilhados.
 # --- armGBA on Android: Settings → Plays with (android/src/plays_with_page.rs)
-armGBA is an optional emulator for the Game Boys in pocket-ui's player. Saved moments stay with their emulator; in-game saves are shared.	armGBA é um emulador opcional para os Game Boy no player do pocket-ui. Os momentos salvos ficam com seu emulador; os saves dentro do jogo são compartilhados.
+armGBA plays Game Boy Advance in pocket-ui's player and is a choice for the Game Boys. Saved moments stay with their emulator; in-game saves are shared.	armGBA joga Game Boy Advance no player do pocket-ui e pode ser escolhido para os Game Boy. Os momentos salvos ficam com seu emulador; os saves dentro do jogo são compartilhados.
 # --- Android: the home screen's Continue asked for a game that can't start now (android/handheld/app_android.rs)
 {s} isn't on your shelf right now.	{s} não está na sua estante agora.
 {s} didn't start: NetherSX2 can't open games from your folders. Allow it All files access in Android's settings, or choose ARMSX2 on the game's Runs on page.	{s} não iniciou: o NetherSX2 não consegue abrir jogos das suas pastas. Dê a ele acesso a todos os arquivos nas configurações do Android ou escolha o ARMSX2 na página Roda em do jogo.
@@ -6422,7 +6459,7 @@ More actions	Mais ações
 Hold OK	Segure OK
 # SELECT + START's dialog in Android's handheld view and on the Brick's own card (src/rescue.rs `DialogKind::AndroidLeave`).
 Restart pocket-ui?	Reiniciar o pocket-ui?
-Restarts pocket-ui in seconds. Your games, saves and settings stay untouched.	Só o pocket-ui inicia de novo, em segundos. Seus jogos, saves e ajustes ficam como estão.
+Restarts pocket-ui in seconds. Your games, saves and settings stay untouched.	Só o pocket-ui inicia de novo, em segundos. Seus jogos, saves e configurações ficam como estão.
 Not enough room on this device for the backup's saves. Nothing was changed.	Não há espaço suficiente neste aparelho para os saves do backup. Nada foi alterado.
 Keep the saves here	Manter os saves daqui
 Back up your saves and save states to one file, or bring them back. Removing the app deletes them.	Faça backup dos seus saves e save states em um arquivo ou traga-os de volta. Remover o app apaga todos eles.
@@ -6434,4 +6471,290 @@ Keep those saves, or use the backup's? Games without saves here get the backup's
 1 game kept its existing saves.	1 jogo manteve os saves que já tinha.
 {n} games kept their existing saves.	{n} jogos mantiveram os saves que já tinham.
 Finish the save import first: Settings › System › Save backup.	Termine primeiro a importação dos saves: Configurações › Sistema › Backup dos saves.
-The game didn't quit. Save it, then switch off again.	O jogo não fechou. Salve e desligue de novo.
+Sync saves	Sincronizar saves
+Your saves now sync with RomM · {s}	Seus saves agora sincronizam com o RomM · {s}
+Save from RomM · {s} ({s2})	Save do RomM · {s} ({s2})
+Save from RomM · {s}	Save do RomM · {s}
+Save sent to RomM · {s}	Save enviado para o RomM · {s}
+Saves synced just now	Saves sincronizados agora há pouco
+Saves synced {n} min ago	Saves sincronizados há {n} min
+Saves synced {n} h ago	Saves sincronizados há {n} h
+Saves synced {n} days ago	Saves sincronizados há {n} dias
+Pair again by QR code to sync saves (RomM 5.0 and newer).	Pareie de novo pelo QR code para sincronizar saves (RomM 5.0 ou mais novo).
+Saves of RomM games sync with every Pocket paired with it.	Os saves dos jogos do RomM sincronizam com cada Pocket pareado.
+Off: your saves stay on this Pocket.	Desligado: seus saves ficam neste Pocket.
+Saves sync with RomM after you play. Switch it off above anytime.	Os saves sincronizam com o RomM depois de jogar. Desligue acima quando quiser.
+1 save will go to RomM with the next sync.	1 save vai para o RomM na próxima sincronização.
+{n} saves will go to RomM with the next sync.	{n} saves vão para o RomM na próxima sincronização.
+Can't sync saves · Pair again in Settings › System › Advanced › RomM	Não dá para sincronizar saves · Pareie de novo em Configurações › Sistema › Avançado › RomM
+Couldn't reach RomM · playing this Pocket's save	Não foi possível falar com o RomM · jogando com o save deste Pocket
+Couldn't reach RomM · {s} goes up with the next sync	Não foi possível falar com o RomM · {s} vai na próxima sincronização
+{s} couldn't sync · your save here stays as it is	{s} não sincronizou · seu save aqui fica como está
+RomM took too long · playing this Pocket's save	O RomM demorou demais · jogando com o save deste Pocket
+{s}: kept yours, RomM's is in Older saves	{s}: o seu ficou, o do RomM está em Saves anteriores
+{s}: kept yours, RomM's is in the backup folder	{s}: o seu ficou, o do RomM está na pasta de backup
+{s}: your Continue is newer, RomM's save is in Older saves	{s}: seu Continuar é mais novo, o save do RomM está em Saves anteriores
+{s}: your Continue is newer, RomM's save is in the backup folder	{s}: seu Continuar é mais novo, o save do RomM está na pasta de backup
+Couldn't get RomM's newer save · playing this Pocket's save	O save mais novo do RomM não chegou · jogando com o save deste Pocket
+Couldn't get RomM's newer save of {s} · it comes next time	O save mais novo de {s} não chegou do RomM · ele vem na próxima vez
+{s}: took RomM's save, yours is in Older saves	{s}: ficou o save do RomM, o seu está em Saves anteriores
+{s}: took RomM's save, yours is in the backup folder	{s}: ficou o save do RomM, o seu está na pasta de backup
+Not synced: the name isn't unique	Não sincronizado: o nome não é único
+By console now. Back: Settings › Look › Layout	Agora por console. Voltar: Configurações › Visual › Layout
+Save shelf	Salvar
+Press A to check it in Game check, SELECT for more, B to close.	Aperte A para ver na Verificação de jogos, SELECT para saber mais, B para fechar.
+Press A to check it in Game check, B to close.	Aperte A para ver na Verificação de jogos, B para fechar.
+Press A to set the clock, SELECT for more, B to close.	Aperte A para acertar o relógio, SELECT para saber mais, B para fechar.
+Press A to set the clock, B to close.	Aperte A para acertar o relógio, B para fechar.
+Press A to see what takes up space, SELECT for more, B to close.	Aperte A para ver o que ocupa espaço, SELECT para saber mais, B para fechar.
+Press A to see what takes up space, B to close.	Aperte A para ver o que ocupa espaço, B para fechar.
+Press A to back up your saves, SELECT for more, B to close.	Aperte A para fazer backup dos seus saves, SELECT para saber mais, B para fechar.
+Press A to back up your saves, B to close.	Aperte A para fazer backup dos seus saves, B para fechar.
+Press A to look for updates, SELECT for more, B to close.	Aperte A para procurar atualizações, SELECT para saber mais, B para fechar.
+Press A to look for updates, B to close.	Aperte A para procurar atualizações, B para fechar.
+Press A to set the clock, B to play anyway, SELECT for more.	Aperte A para acertar o relógio, B para jogar mesmo assim, SELECT para saber mais.
+Press A to set the clock, B to play anyway.	Aperte A para acertar o relógio, B para jogar mesmo assim.
+Loaded slot {n}. By mistake? Pause menu › Load › Before load takes you back.	Slot {n} carregado. Foi sem querer? Menu de pausa › Carregar › Antes te leva de volta.
+Battery low ({n}%). To save now, press HOME and choose Save.	Bateria fraca ({n}%). Para salvar agora, aperte HOME e escolha Salvar.
+The battery ran out, so the Pocket switched off. {s} was saved first, right where you were.	A bateria acabou e o Pocket desligou. {s} foi salvo antes, bem onde você estava.
+The battery ran out, so the Pocket switched off. Your saves are safe.	A bateria acabou e o Pocket desligou. Seus saves estão seguros.
+The battery ran out, so the Pocket switched off.	A bateria acabou e o Pocket desligou.
+Press SELECT for more, B to close.	Aperte SELECT para saber mais, B para fechar.
+Press A to copy saves to a computer, SELECT for more, B to close.	Aperte A para copiar os saves para um computador, SELECT para saber mais, B para fechar.
+Press A to copy saves to a computer, B to close.	Aperte A para copiar os saves para um computador, B para fechar.
+The SD card can't save new progress right now. Your existing saves are still safe on it.	O cartão SD não consegue salvar progresso novo agora. Seus saves de antes continuam seguros nele.
+Settings couldn't be saved because the SD card is full. Clear some space to keep new changes.	As configurações não foram salvas porque o cartão SD está cheio. Libere um pouco de espaço para manter as mudanças novas.
+Settings couldn't be saved because the SD card can't be written to. Your game saves are still safe on it.	As configurações não foram salvas porque o cartão SD não aceita gravação. Seus saves continuam seguros nele.
+The SD card is nearly full ({s} left). Saves need room too, so free a little space.	O cartão SD está quase cheio (restam {s}). Os saves também precisam de espaço, então libere um pouco.
+Your games card is back. Since it slipped out once, back up your saves just in case.	O cartão de jogos voltou. Como ele já saiu uma vez, faça backup dos seus saves por garantia.
+The clock isn't set yet. {s} uses it for day and night. Set it first?	O relógio ainda não está certo. {s} usa ele para o dia e a noite. Acertar primeiro?
+The clock looks wrong, so play history and save dates will be off. Connect to Wi-Fi or set it now.	O relógio parece errado, então o histórico de jogo e as datas dos saves vão ficar erradas. Conecte ao Wi-Fi ou acerte agora.
+The clock looks wrong, so play history and save dates will be off. Set it now.	O relógio parece errado, então o histórico de jogo e as datas dos saves vão ficar erradas. Acerte agora.
+{s} didn't start because {s2} needs a BIOS file from your own console.	{s} não iniciou porque {s2} precisa de um arquivo de BIOS do seu próprio console.
+Didn't start last time	Não iniciou da última vez
+It didn't start the last time you tried.	Ele não iniciou da última vez que você tentou.
+# A notice's own hint bar (src/notice.rs `Notice::keys`): A where it leads, SELECT the manual, B away.
+Check closely	Verificar de perto
+More about this	Saber mais
+Set the clock	Acertar o relógio
+See what takes space	Ver o que ocupa espaço
+Look for updates	Procurar atualizações
+Copy to a computer	Copiar para um computador
+Play anyway	Jogar mesmo assim
+Not connected to Wi-Fi, and no update file on the card. Connect in Settings › Connections › Wi-Fi, or put the update file from pocketui.xyz/install on the card.	Sem conexão Wi-Fi e nenhum arquivo de atualização no cartão SD. Conecte-se em Configurações › Conexões › Wi-Fi ou coloque o arquivo de atualização de pocketui.xyz/install no cartão.
+The console's own resolution, as it drew its 3D. Takes effect the next time the game starts.	A resolução do próprio console, como ele desenhava o 3D. Vale na próxima vez que o jogo iniciar.
+Sharper 3D that works the GPU harder. Takes effect the next time the game starts.	3D mais nítido que exige mais da GPU. Vale na próxima vez que o jogo iniciar.
+Turning floors as the console drew them, played with Snes9x. Takes effect the next time the game starts.	Pisos giratórios como o console os desenhava, jogado com Snes9x. Vale na próxima vez que o jogo iniciar.
+Turning floors as the console drew them. Takes effect the next time the game starts.	Pisos giratórios como o console os desenhava. Vale na próxima vez que o jogo iniciar.
+Sharper turning floors, played with bsnes-hd. Takes effect the next time the game starts.	Pisos giratórios mais nítidos, jogado com bsnes-hd. Vale na próxima vez que o jogo iniciar.
+Sharper turning floors. Takes effect the next time the game starts.	Pisos giratórios mais nítidos. Vale na próxima vez que o jogo iniciar.
+Sharper floors that also fill a wide screen's sides. Takes effect the next time the game starts.	Pisos mais nítidos que também preenchem as laterais de uma tela larga. Vale na próxima vez que o jogo iniciar.
+The game's own 4:3 picture. Takes effect the next time the game starts.	A imagem 4:3 original do jogo. Vale na próxima vez que o jogo iniciar.
+16:9 with a fix made for this game, if it has one. Takes effect the next time the game starts.	16:9 com um ajuste feito para este jogo, se ele tiver. Vale na próxima vez que o jogo iniciar.
+16:9 for every 3D game, but the sides can show gaps. Takes effect the next time the game starts.	16:9 para todo jogo 3D, mas as laterais podem mostrar falhas. Vale na próxima vez que o jogo iniciar.
+No frame: black around the game.	Sem moldura: preto em volta do jogo.
+The game's colours as it sends them, brighter than the real screen.	As cores como o jogo as envia, mais claras que a tela real.
+# --- Your year on pocket-ui (the review's cards, posters, the Home row)
+Your {n} on pocket-ui	Seu {n} no pocket-ui
+Your {n} on pocket-ui is ready: it's on Home	Seu {n} no pocket-ui está pronto: já está na Home
+Saved to Screenshots › year: a phone poster and a square one	Salvo em Screenshots › year: um pôster para celular e um quadrado
+Couldn't save the posters: is the card full?	Não foi possível salvar os pôsteres: cartão SD cheio?
+Save poster	Salvar pôster
+My first season on pocket-ui	Minha primeira temporada no pocket-ui
+My {n} on pocket-ui	Meu {n} no pocket-ui
+My {t} on pocket-ui	Meu {t} no pocket-ui
+Main console: {s}	Console principal: {s}
+Your first season, since {t}	Sua primeira temporada, desde {t}
+Your {n} on the shelf	Seu {n} na estante
+Your {t} on the shelf	Seu {t} na estante
+Just getting started: your shelf remembers every game from here on.	Só começando: sua estante guarda cada jogo daqui em diante.
+Brand new to you.	Novidade para você.
+{n} games were new to you.	{n} jogos eram novidade para você.
+First off the shelf	Primeiro da estante
+Your top pick of {n}	Seu favorito de {n}
+Your top pick of {t}	Seu favorito de {t}
+Your top stack	Sua pilha favorita
+The {n} games you played most	Os {n} jogos que você mais jogou
+Your main console	Seu console principal
+Night owl	Corujão
+{n}% of your sessions began after 21:00	{n}% das suas sessões começaram após as 21:00
+{n}% of your sessions began before 10:00	{n}% das suas sessões começaram antes das 10:00
+{n}% of your time was on weekends	{n}% do seu tempo foi nos fins de semana
+Most often around {n}:00	Quase sempre às {n}:00
+Early bird	Madrugador
+Weekend player	De fim de semana
+Your hour	Sua hora
+How you play	Como você joga
+Back in after sleep {n} times	Voltou depois de suspender {n} vezes
+Welcome back	Bom te ver de volta
+1 big moment saved	1 grande momento salvo
+{n} big moments saved	{n} grandes momentos salvos
+Pinned from your album	Fixado do seu álbum
+You finished {s}	Você zerou {s}
+You finished {n} games	Você zerou {n} jogos
+Trophy shelf	Estante de troféus
+{n} achievements in {m} of your games	{n} conquistas em {m} dos seus jogos
+Just getting started	Só começando
+Your first season on the shelf	Sua primeira temporada na estante
+That was your {n}	Assim foi seu {n}
+That was your {t}	Assim foi seu {t}
+{n} games are waiting on your shelf.	{n} jogos esperam na sua estante.
+Since {t}. Plenty of shelf space ahead.	Desde {t}. Muito espaço livre na estante.
+See you on the shelf in {n}.	Nos vemos na estante em {n}.
+The shelf is warm and ready	A estante está pronta
+1 game is waiting for its first turn.	1 jogo espera sua primeira vez.
+{n} games are waiting for their first turn.	{n} jogos esperam sua primeira vez.
+games	jogos
+game	jogo
+days	dias
+day	dia
+Your year poster	Pôster: seu ano
+Delete this poster?	Apagar este pôster?
+Poster deleted	Pôster apagado
+1 game was new to you.	1 jogo era novo pra você.
+This year on the shelf	Este ano na estante
+This month on the shelf	Este mês na estante
+Your shelf remembers every game from here on.	Sua estante lembra de cada jogo daqui pra frente.
+Your favourite hour	Sua hora favorita
+away, back on {t} · {s}	de pausa, de volta em {t} · {s}
+
+# Settings → Screen & sound → Lower screen and the console deck below the shelf (two screens: the RG DS Plus, src/app_console_deck.rs)
+Lower screen	Tela de baixo
+Below the shelf: the game's console and cartridge, or off. DS games use both screens.	Abaixo da estante: o console e o cartucho do jogo, ou desligada. Jogos de DS usam as duas telas.
+Choose a game: its console shows here.	Escolha um jogo: o console dele aparece aqui.
+{n} of {m} save slots	{n} de {m} espaços de save
+Game buttons	Botões nos jogos
+Where A sits in games: Xbox at the bottom, Nintendo on the right. Change it when A and B are swapped.	Onde fica o A nos jogos: Xbox embaixo, Nintendo à direita. Mude se A e B estiverem trocados.
+How the buttons look in the hints, and where A sits in games.	Como os botões aparecem nas dicas e onde fica o A nos jogos.
+{s} didn't start: pocket-ui can't read the game's file any more. Check that the storage it is on is still there, then try again.	{s} não iniciou: o pocket-ui já não consegue ler o arquivo do jogo. Verifique se o armazenamento onde ele está continua lá e tente de novo.
+{s} didn't start: the emulator app for it isn't on this device any more. Install it again, or choose another emulator on the game's Runs on page.	{s} não iniciou: o app do emulador já não está neste dispositivo. Instale-o de novo ou escolha outro emulador na página Roda em do jogo.
+Back from the emulator app after a few seconds. If the game didn't start there, open that app once and finish its setup (BIOS, games folder), or choose another emulator on the game's Runs on page.	De volta do app do emulador após alguns segundos. Se o jogo não iniciou lá, abra esse app uma vez e conclua a configuração (BIOS, pasta de jogos), ou escolha outro emulador na página Roda em do jogo.
+{s} didn't start: another game is still on its way to its emulator app. Try again in a moment.	{s} não iniciou: outro jogo ainda está a caminho do app do emulador. Tente de novo daqui a pouco.
+The TV fits your console	A TV combina com o seu console
+In the Cabinet look, 80s, 90s and 2000s games each get a TV of their time.	No visual Vitrine, jogos dos anos 80, 90 e 2000 ganham uma TV da sua época.
+Search from the top shelf	Buscar na prateleira de cima
+In the Cabinet look, press Up on the top shelf to search.	No visual Vitrine, aperte Cima na prateleira de cima para buscar.
+Home: Up on the top shelf	Home: Cima na prateleira de cima
+Aa  Large	Aa  Grande
+Bigger menus and game info, on every page.	Menus e informações dos jogos maiores, em todas as páginas.
+Bigger menus and game info. L2 on every page.	Menus e informações dos jogos maiores. L2 em qualquer página.
+Change it later in {t}.	Altere depois em {t}.
+Preview: {t}	Prévia: {t}
+Two more choices	Mais duas opções
+One more choice	Mais uma opção
+Also new	Também é novo
+Change any of it in Settings.	Dá para mudar tudo em Configurações.
+Your room stays as it is.	Seu quarto fica como está.
+Only the warm lights, no decorations.	Só as luzes quentes, sem enfeites.
+Lights, a wreath and candles for the season.	Luzes, uma guirlanda e velas para a estação.
+The size the menus were made for.	O tamanho para o qual os menus foram feitos.
+Bigger menus and game info, easier to read.	Menus e informações dos jogos maiores, mais fáceis de ler.
+larger text	texto maior
+Game Boy Advance runs lighter	Game Boy Advance mais leve
+A lighter emulator with the same picture and saves. Switch back in Settings › Games › Emulators.	Um emulador mais leve com a mesma imagem e os mesmos saves. Volte em Configurações › Jogos › Emuladores.
+Settings › Look › Text size	Configurações › Visual › Tamanho do texto
+Settings › Look › Layout › Cabinet	Configurações › Visual › Layout › Vitrine
+Settings › Games › Emulators › Game Boy Advance	Configurações › Jogos › Emuladores › Game Boy Advance
+Old computer games start on disk	Computadores antigos usam disquete
+DOS, Amiga and C64 floppies go into the drive, ZX Spectrum tapes into the deck.	Em DOS, Amiga e C64 o disquete entra no drive; no ZX Spectrum, a fita vai no deck.
+Settings › Look › Game start animation	Configurações › Visual › Animação de início
+Text now reads the same size on every handheld. Pick the size you like.	Agora o texto tem o mesmo tamanho em todo portátil. Escolha o tamanho que preferir.
+Your saves live in the app's own folder. Settings › System › Save backup puts them into one file you can keep.	Seus saves ficam na pasta do próprio app. Configurações › Sistema › Backup dos saves coloca todos num arquivo que você pode guardar.
+Back to pocket-ui's default emulator and settings for this console and this game.	Volta ao emulador e às configurações padrão do pocket-ui para este console e este jogo.
+Copy them into the bios folder in your ROMs folder (ROMs/bios).	Copie-os para a pasta bios dentro da sua pasta ROMs (ROMs/bios).
+Could not save: is the storage full?	Não foi possível salvar: o armazenamento está cheio?
+Stays in its folder. Storage brings it back	Fica na pasta dele. Armazenamento traz de volta
+# --- Settings 0.9: System › Advanced and Quick settings Night light
+Advanced	Avançado
+Network services, overlays, hardware tools and extra options.	Serviços de rede, sobreposições, ferramentas de hardware e mais opções.
+Boot screens, shelf space, RomM, Android extras and background running.	Telas de início, espaço na prateleira, RomM, Extras do Android e segundo plano.
+Off: normal screen colours. Press A or Left/Right for On or Scheduled.	Desligado: cores normais da tela. A ou Esquerda/Direita para Ligado ou Agendada.
+On: warmer, low-blue tint in menus and games. Strength: Settings › Screen & sound › Night light.	Ligado: tom mais quente e com menos azul em menus e jogos. Intensidade: Configurações › Tela e som › Luz noturna.
+Scheduled: warmer colours each evening. Hours and strength: Settings › Screen & sound › Night light.	Agendada: cores mais quentes toda noite. Horário e intensidade: Configurações › Tela e som › Luz noturna.
+Full​	Cheia
+On: warmer, low-blue tint in menus and pocket-core games. Strength: Settings › Screen & sound › Night light.	Ligado: tom mais quente e com menos azul em menus e jogos do pocket-core. Intensidade: Configurações › Tela e som › Luz noturna.
+Couldn't save Night light.	Não foi possível salvar Luz noturna.
+Boot screens, shelf space, RomM and Android extras.	Telas de início, espaço na prateleira, RomM e Extras do Android.
+Screen colour, controllers, boot screens, shelf space and RomM.	Cor da tela, controles, telas de início, espaço na prateleira e RomM.
+Sleep is off for testing.	Suspensão desativada para testes.
+Your year on pocket-ui	Seu ano no pocket-ui
+Your year in review as cards on your own shelf, with posters to share. In Curator.	Sua retrospectiva do ano como cartas na sua própria estante, com pôsteres para compartilhar. No Curator.
+pocket-ui's licence and each emulator's, with where its source is.	A licença do pocket-ui e a de cada emulador, com onde está o código-fonte.
+80s	Anos 80
+90s	Anos 90
+2000s	Anos 2000
+An 80s den: teak panels, a warm lamp, records.	Sala dos anos 80: painéis de teca, abajur de luz quente, discos de vinil.
+A 90s late evening: slate walls, a desk lamp, a hi-fi.	Noite dos anos 90: paredes cinza-ardósia, luminária de mesa, aparelho de som.
+A 2000s studio: sky-pearl walls, brushed aluminium, a lava lamp.	Estúdio dos anos 2000: paredes azul-pérola, alumínio escovado, lâmpada de lava.
+The SD card is nearly full: {s} left. Settings › System › Storage shows what takes up space.	O cartão SD está quase cheio: restam {s}. Configurações › Sistema › Armazenamento mostra o que ocupa espaço.
+Your SD card is there, but no games folder was found on it. Put your games in a folder named ROMs on the card, one per system (ROMs/gba, ROMs/snes, ROMs/psx), then come back here.	Seu cartão SD está aí, mas nenhuma pasta de jogos foi encontrada nele. Coloque seus jogos numa pasta chamada ROMs no cartão, uma por sistema (ROMs/gba, ROMs/snes, ROMs/psx), e volte aqui.
+Trophies	Troféus
+Your RetroAchievements stand as cups: bronze for the first achievement, silver for half, gold for all of a game's set.	Suas conquistas do RetroAchievements viram taças: bronze pela primeira, prata pela metade, ouro por todas as de um jogo.
+Bronze · first achievement	Bronze · primeira conquista
+Silver · half of the achievements	Prata · metade das conquistas
+Gold · every achievement	Ouro · todas as conquistas
+Trophies on the shelf	Troféus na estante
+cups for your achievements	taças pelas suas conquistas
+Your RetroAchievements stand as bronze, silver and gold cups next to your games.	Suas conquistas do RetroAchievements viram taças de bronze, prata e ouro ao lado dos seus jogos.
+Settings › Look › Cozy extras › Trophies	Configurações › Visual › Extras aconchegantes › Troféus
+No cups yet: they come with your first achievement in a game.	Ainda sem taças: elas chegam com sua primeira conquista em um jogo.
+Shows once you sign in: Settings › Playing › RetroAchievements.	Aparece quando você entra: Configurações › Jogando › RetroAchievements.
+Wii U games play in Cemu's Android build, which isn't installed. Get it from github.com/SSimco/Cemu (Releases), open it once, then start the game again.	Os jogos de Wii U rodam na versão Android do Cemu, que não está instalada. Baixe-a em github.com/SSimco/Cemu (Releases), abra-a uma vez e inicie o jogo de novo.
+{s} (not installed)	{s} (não instalado)
+
+# This game groups, Brick custom LEDs, Tools filter, Core shortcuts
+Custom LEDs	LEDs personalizados
+Set each light's colour, effect and brightness on its own under Custom LEDs.	Ajuste cor, efeito e brilho de cada luz separadamente em LEDs personalizados.
+The essential buttons at a glance, on one page.	Os botões essenciais de relance, em uma página.
+Quick settings on the shelf; pause menu in a game.	Configurações rápidas na estante; menu de pausa em um jogo.
+Quick settings on the shelf; pause menu in a game (Back too).	Configurações rápidas na estante; menu de pausa em um jogo (também Voltar).
+Pause a game, or open quick settings on the shelf.	Pausar um jogo ou abrir as Configurações rápidas na estante.
+Pause a game, or open quick settings on the shelf. Back pauses too.	Pausar um jogo ou abrir as Configurações rápidas na estante. Voltar também pausa.
+Quick-save (R1) and quick-load (L1) in a game.	Salvamento rápido (R1) e carregamento rápido (L1) no jogo.
+Change brightness on the shelf and in a game.	Ajuste o brilho na estante e no jogo.
+Recent games: hop straight between games.	Recentes: alterne direto entre jogos.
+Star or unstar a game for Favourites.	Marque ou desmarque um jogo nos Favoritos.
+Game card and details, or a console's page on Home.	Cartão e detalhes do jogo, ou página do console na tela inicial.
+Jump by starting letter.	Pule pela letra inicial.
+Picture · {s}	Imagem · {s}
+Speed & shortcuts	Velocidade e atalhos
+Speed & shortcuts · {s}	Velocidade e atalhos · {s}
+Fast-forward, rewind, earlier states, rumble, performance, run-ahead and button shortcuts.	Avanço rápido, retrocesso, estados anteriores, vibração, desempenho, run-ahead e atalhos.
+Fast-forward, rewind, earlier states, rumble, performance, fan, run-ahead and button shortcuts.	Avanço rápido, retrocesso, estados anteriores, vibração, desempenho, ventoinha, run-ahead e atalhos.
+Show all system tools	Mostrar todas as ferramentas
+Shows tools for your consoles and everyday fixes. Turn on for every ROCKNIX script, emulator menu and custom script.	Mostra ferramentas dos seus consoles e do dia a dia. Ative para ver todos os scripts do ROCKNIX, emuladores e scripts extras.
+Showing every tool on the handheld, including extra emulator menus, system scripts and unknown scripts.	Mostrando todas as ferramentas do portátil, incluindo menus extras de emuladores, scripts do sistema e scripts desconhecidos.
+
+# Mono audio downmix
+Mono audio	Áudio mono
+Mix left and right sound into one channel in games and menus.	Mistura o som esquerdo e direito em um único canal nos jogos e menus.
+# Favourites first per console shelf
+Favourites first	Favoritos primeiro
+Each console	Cada console
+Turn off	Desativar
+Which systems are on Home, and whether favourites sit first on each console.	Quais sistemas aparecem na tela inicial e se os favoritos ficam primeiro em cada console.
+Starred games sit first on each console's shelf, before the A to Z list.	Os jogos com estrela ficam primeiro na estante de cada console, antes da lista de A a Z.
+Getting warm. A short break helps it cool down.	Está aquecendo. Uma pausa curta ajuda a esfriar.
+Checking the card after an unexpected power-off…	Verificando o cartão depois de um desligamento inesperado…
+Reading your games…	Lendo seus jogos…
+About {n} s left	Restam cerca de {n} s
+Almost done…	Quase pronto…
+Last restart	Última reinicialização
+The code of the last unexpected restart, for a bug report or a support chat. Shown for 30 days.	O código da última reinicialização inesperada, para um relatório de erro ou o chat de suporte. Aparece por 30 dias.
+Last restart {s}: {t} on {s2} (version {s3}). Share this code when you report a problem or ask in chat.	Última reinicialização {s}: {t} em {s2} (versão {s3}). Compartilhe este código ao relatar um problema ou perguntar no chat.
+pocket-ui stopped unexpectedly	o pocket-ui parou de repente
+the device shut down unexpectedly	o dispositivo desligou de repente
+a game stopped unexpectedly	um jogo parou de repente
+Previewing. Confirm to keep, or restore.	Prévia. Confirme para aplicar ou restaure.
+Your 4 buttons	Seus 4 botões
+Everything you need to play and get around.	Tudo o que você precisa para jogar e navegar.
+Open, pick, or start a game.	Abrir, escolher ou iniciar um jogo.
+Go back or close a menu.	Voltar ou fechar um menu.
+Open Settings from the shelf.	Abrir Configurações a partir da estante.
+More shortcuts any time in Settings › Help & tools › Shortcuts.	Mais atalhos a qualquer momento em Configurações › Ajuda e ferramentas › Atalhos.
+Couldn't load where you quit. Load › Where I quit tries again.	Não foi possível carregar onde você parou. Carregar › Onde parei tenta de novo.
+Couldn't load where you quit, so the game started from its own save. That moment is kept: Load lists it.	Não foi possível carregar onde você parou, então o jogo começou pelo próprio save. Esse momento foi mantido: ele aparece em Carregar.
+Couldn't load where you quit, and the card is too full to keep that moment and save a new one. This session wasn't saved; your earlier moment is still there.	Não foi possível carregar onde você parou, e o cartão está cheio demais para manter esse momento e salvar um novo. Esta sessão não foi salva; seu momento anterior continua lá.
+Settings › Look › Seasons	Configurações › Visual › Estações
+Settings › Look › Cozy extras › Soft lamp light	Configurações › Visual › Extras aconchegantes › Luz de abajur suave
+Settings › Look › Cozy extras	Configurações › Visual › Extras aconchegantes

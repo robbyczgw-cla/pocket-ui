@@ -98,6 +98,16 @@ def main():
     if tarball is None:
         sys.exit(f"make-card-update: {name} ({app['size']} bytes, the signed SHA-256) is not in {a.channel}")
 
+    hakux_name, hakux_tar = None, None
+    if kind == "rocknix" and not listing.get("hakux"):
+        sys.exit("make-card-update: ROCKNIX update.json is missing the signed hakux companion entry")
+    if listing.get("hakux"):
+        hakux = listing["hakux"]
+        hakux_name = hakux["url"].rsplit("/", 1)[-1]
+        hakux_tar = find([a.channel] + a.assets, hakux["size"], hakux["sha256"].lower(), hakux_name)
+        if hakux_tar is None:
+            sys.exit(f"make-card-update: {hakux_name} ({hakux['size']} bytes, the signed SHA-256) is not in {a.channel} or --assets")
+
     packages, missing = [], []
     with tarfile.open(tarball, "r:gz") as t:
         member = next((m for m in t.getmembers() if m.name.lstrip("./") == "asset-packages.json"), None)
@@ -140,6 +150,8 @@ def main():
         put(z, "update.json", raw)
         put(z, "update.json.sig", sig)
         put(z, name, path=tarball)
+        if hakux_tar is not None:
+            put(z, hakux_name, path=hakux_tar)
         for p in sorted(packages, key=lambda p: p.name):
             put(z, f"assets/{p.name}", path=p)
         put(z, "README.txt", README.format(version=version, kind=kind).encode())

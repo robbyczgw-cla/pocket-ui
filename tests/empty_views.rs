@@ -50,6 +50,11 @@ impl Card {
     }
 
     fn screen_styled(&self, state: &str, size: &str, lang: &str, text_size: &str, font: &str) -> (String, String) {
+        self.screen_env(state, size, lang, text_size, font, &[])
+    }
+
+    /// `screen_styled` with more of the handheld's environment (`POCKETUI_DEVICE`, a core beside the programs).
+    fn screen_env(&self, state: &str, size: &str, lang: &str, text_size: &str, font: &str, env: &[(&str, &std::ffi::OsStr)]) -> (String, String) {
         let tmp: &Path = self.dir.path();
         let (png, words, boxes) = (tmp.join("shot.png"), tmp.join("words.tsv"), tmp.join("boxes.txt"));
         let _ = std::fs::remove_file(&words);
@@ -75,6 +80,7 @@ impl Card {
             .env("POCKETUI_TEXT_BOXES", &boxes)
             .env("POCKETUI_DATA", tmp.join("data"))
             .env("POCKETUI_ES_SYSTEMS", tmp.join("es_systems.cfg"))
+            .envs(env.iter().copied())
             .output()
             .unwrap();
         assert!(out.status.success() && png.exists(), "{state}: {}", String::from_utf8_lossy(&out.stderr));
@@ -171,7 +177,7 @@ fn the_reading_cards_path_to_the_settings_is_whole_and_clear_of_the_hint_bar_in_
         ("es", "Ajustes › Aspecto › Tamaño de texto, Ajustes › Aspecto › Movimiento"),
     ] {
         for size in ["640x480", "1024x768", "1240x1080"] {
-            for text in ["normal", "medium", "large"] {
+            for text in ["normal", "large"] {
                 let (words, boxes) = card.screen_in("tour:easy_to_read", size, lang, text);
                 let one_line = words.split_whitespace().collect::<Vec<_>>().join(" ");
                 assert!(one_line.contains(path), "{lang} {size} {text}: the path is cut or broken: {words}");
@@ -519,6 +525,31 @@ fn development_build_explains_why_it_does_not_offer_a_release_as_newer() {
     }
 }
 
+/// Decision of 05.12.2026: on the Brick armGBA is the Game Boy Advance default where it is on the card, and
+/// Settings › Games › Emulators says so; a Brick without it (gpSP), and a handheld that isn't a Brick (mGBA in this
+/// fixture), name their usual core as before. The Brick's build only: it alone knows the Brick (`device::brick`).
+#[cfg(feature = "brick")]
+#[test]
+fn settings_emulators_names_armgba_as_the_brick_s_gba_default() {
+    let card = Card::new();
+    let core = card.dir.path().join("armgba_libretro.so");
+    std::fs::write(&core, b"armGBA").unwrap();
+    let brick: [(&str, &std::ffi::OsStr); 3] = [("POCKETUI_DEVICE", "brick".as_ref()), ("POCKETUI_BRICK_STANDALONE", "1".as_ref()), ("POCKETUI_ARMGBA_CORE", core.as_os_str())];
+    // The row's name may be cut with "…" at a large text size ("Game Boy Advan…"), as the list does for long names.
+    let gba_row = |words: &str| words.lines().skip_while(|l| !l.starts_with("Game Boy Advan")).take(3).collect::<Vec<_>>().join(" ");
+    let (list, problems) = card.screen_env("emulators", "1024x768", "en", "", "", &brick);
+    assert!(gba_row(&list).contains("Default · armGBA on pocket-core"), "{list}");
+    assert!(problems.trim().is_empty(), "{problems}");
+    let (de, problems) = card.screen_env("emulators", "1024x768", "de", "large", "", &brick);
+    assert!(gba_row(&de).contains("Standard · armGBA"), "{de}");
+    assert!(problems.trim().is_empty(), "de large: {problems}");
+    std::fs::remove_file(&core).unwrap();
+    let (without, _) = card.screen_env("emulators", "1024x768", "en", "", "", &brick);
+    assert!(gba_row(&without).contains("Default · gpSP on pocket-core"), "a Brick without armGBA keeps its usual core: {without}");
+    let other = card.screen("emulators", "640x480");
+    assert!(gba_row(&other).contains("Default · mGBA on pocket-core"), "a handheld that isn't a Brick keeps its core: {other}");
+}
+
 /// Settings › Games › Emulators (02.12.2026: choosing the emulator was "extremely hidden"): every console with games is a
 /// row with what plays it ("Default · …" until chosen), whole or cut with "…" but never running into anything, in English and
 /// in German at Large; A opens that console's Runs on and B there comes back to the list. Without games the page says why
@@ -543,7 +574,7 @@ fn settings_emulators_names_what_plays_each_console_and_says_why_it_is_empty() {
     assert!(empty.contains("No games yet") && empty.contains("Add games"), "no games: a sentence, not an empty page: {empty}");
 }
 
-/// review 02.12.2026: a card with `megadrive` and `genesis` folders has one Mega Drive shelf (`region_pairs`), and the list
+/// A card with `megadrive` and `genesis` folders has one Mega Drive shelf (`region_pairs`), and the list
 /// had one row for it, the lead's: a `genesis` game plays with `genesis`'s own choice, which the list never offered. Each
 /// folder system with games is a row now, named with its folder, and A on `genesis` opens `genesis`'s Runs on. Red before:
 /// no "(genesis)" row.

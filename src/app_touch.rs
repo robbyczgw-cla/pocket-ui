@@ -51,6 +51,15 @@ impl App {
         if self.on_tv() {
             return self.touch_ignored(touch::Ignored::TvOutput);
         }
+        // Two screens: the touch screen lies on the lower one; a tap there never reaches the shelf, quick settings or a
+        // menu above. The console deck takes it (`second_touch`: the card, Continue), as a button would.
+        if pocket_ui::second_screen::Panels::current().is_some() || self.second.is_some() {
+            match self.second_touch(el, ev) {
+                Some(why) => self.touch_ignored(why),
+                None => self.ignore_log.accepted(),
+            }
+            return;
+        }
         // Quick settings and the power menu (also over a paused game) have their own map (`Sys::hits`).
         if self.sys.quick_open() || self.sys.power_menu_open() {
             self.ignore_log.accepted();
@@ -195,8 +204,11 @@ impl App {
         let phase = if pressed { touch::Phase::Down } else { touch::Phase::Up };
         if let Some(ev) = self.mouse_touch(phase, size) {
             // A click on a notice closes it, as a tap does (`close_notice_touch`): with the page's hint keys gone under
-            // it, a pointer has no other way past it (review 02.12.2026).
+            // it, a pointer has no other way past it.
             if self.close_notice_touch(&ev) {
+                if let Some(b) = self.notice_tap.take() {
+                    self.tap_button(el, b);
+                }
                 return;
             }
             self.touch_event(el, ev);

@@ -38,8 +38,11 @@ const CATALOG_FILE: &str = "catalog.json";
 const DEVICE_ID_FILE: &str = "device-id";
 /// Hidden folder in a system's folder where downloads grow before they are renamed into place.
 pub const PARTS_DIR: &str = ".pocket-ui-romm";
-/// What the Pocket asks RomM to allow: read the games, their platforms and files, and who it is signed in as.
-pub const SCOPES: &[&str] = &["me.read", "roms.read", "platforms.read", "assets.read"];
+/// What the Pocket asks RomM to allow: read the games, their platforms and files, and who it is signed in as; keep its
+/// saves (`assets.write`, with this Pocket named as their device: `devices.read`, `devices.write`; `romm_saves`).
+pub const SCOPES: &[&str] = &["me.read", "roms.read", "platforms.read", "assets.read", "assets.write", "devices.read", "devices.write"];
+/// What saves need of [`SCOPES`]: a pairing RomM gave less is one that only reads.
+pub const SAVE_SCOPES: &[&str] = &["assets.read", "assets.write", "devices.write"];
 /// Space left free on the card after a download: saves, states and screenshots still need room.
 pub const RESERVE: u64 = 64 << 20;
 /// Games asked for per request while the list is read.
@@ -106,9 +109,9 @@ impl Failure {
             // A handheld without Wi-Fi is never told to check it (tests/no_wifi_walk.rs): the line every network page says there.
             Failure::Unreachable => crate::device::wifi_or("Can't reach your RomM server. Check Wi-Fi and that the server is on.", crate::device::NEEDS_NETWORK).into(),
             Failure::NotRomm => "That address answers, but not as a RomM server. Check the address.".into(),
-            Failure::SignedOut => "RomM doesn't accept this Pocket any more. Pair it again in Settings › Games › RomM.".into(),
+            Failure::SignedOut => "RomM doesn't accept this Pocket any more. Pair it again in Settings › System › Advanced › RomM.".into(),
             Failure::NoAccess => "Your RomM account may not do this. Ask the server's owner for access.".into(),
-            Failure::Gone => "RomM doesn't have this game any more. Refresh the list in Settings › Games › RomM.".into(),
+            Failure::Gone => "RomM doesn't have this game any more. Refresh the list in Settings › System › Advanced › RomM.".into(),
             Failure::OldServer => "This RomM is older than 5.0 and can't pair by QR code. Choose Pair with a code.".into(),
             Failure::BadCode => "RomM didn't accept that code. Codes work once and for 5 minutes: make a new one.".into(),
             Failure::Denied => "The pairing was declined in RomM.".into(),
@@ -205,6 +208,10 @@ pub struct Account {
     /// RomM's id of this Pocket (the device flow registers one).
     #[serde(default)]
     pub device_id: Option<String>,
+    /// RomM lets this Pocket keep its saves there ([`SAVE_SCOPES`]): a pairing by QR code since 0.9. An older pairing,
+    /// or one by code, only reads (`romm_saves`: "Pair again").
+    #[serde(default)]
+    pub saves: bool,
 }
 
 pub fn dir(data_dir: &Path) -> PathBuf {
@@ -239,6 +246,7 @@ pub fn forget(data_dir: &Path) {
     for f in [TOKEN_FILE, ACCOUNT_FILE, CATALOG_FILE] {
         let _ = std::fs::remove_file(d.join(f));
     }
+    crate::romm_saves::forget(data_dir);
     clear_cache();
 }
 
@@ -349,7 +357,8 @@ pub enum Poll {
     Waiting,
     /// Asked too often: wait longer.
     SlowDown,
-    Approved { token: String, device_id: Option<String> },
+    /// `saves`: RomM allowed what saves need ([`SAVE_SCOPES`]).
+    Approved { token: String, device_id: Option<String>, saves: bool },
     Failed(Failure),
 }
 
@@ -358,6 +367,20 @@ struct TokenReply {
     access_token: String,
     #[serde(default)]
     device_id: Option<String>,
+    /// What RomM approved (None: a server that doesn't say; it approved what was asked).
+    #[serde(default)]
+    scopes: Option<serde_json::Value>,
+}
+
+/// Whether the approved scopes (a list, or one space-separated string) hold every one of [`SAVE_SCOPES`].
+fn allows_saves(scopes: Option<&serde_json::Value>) -> bool {
+    let list: Vec<String> = match scopes {
+        None | Some(serde_json::Value::Null) => return true,
+        Some(serde_json::Value::Array(a)) => a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect(),
+        Some(serde_json::Value::String(s)) => s.split_whitespace().map(str::to_string).collect(),
+        Some(_) => return false,
+    };
+    SAVE_SCOPES.iter().all(|w| list.iter().any(|s| s == w))
 }
 
 #[derive(Deserialize)]
@@ -372,7 +395,10 @@ pub fn device_poll(net: &dyn Net, server: &str, device_code: &str) -> Poll {
     let a = net.call("POST", &api(server, "/api/auth/device/token"), None, Some(&body));
     if a.status == 200 {
         return match serde_json::from_slice::<TokenReply>(&a.body) {
-            Ok(r) if valid_token(&r.access_token) => Poll::Approved { token: r.access_token, device_id: r.device_id },
+            Ok(r) if valid_token(&r.access_token) => {
+                let saves = allows_saves(r.scopes.as_ref());
+                Poll::Approved { token: r.access_token, device_id: r.device_id, saves }
+            }
             _ => Poll::Failed(Failure::NotRomm),
         };
     }
@@ -527,6 +553,10 @@ pub struct Catalog {
     /// The server had more than [`MAX_GAMES`].
     #[serde(default)]
     pub cut: bool,
+    /// RomM's MD5 of each file of a game (by file name), by game id: save sync takes a game on the card for RomM's only
+    /// when its files are RomM's (`romm_saves::is_romms_file`). Lists read before 0.9 have none.
+    #[serde(default, skip_serializing_if = "std::collections::HashMap::is_empty")]
+    pub md5s: HashMap<u64, Vec<(String, String)>>,
 }
 
 impl Catalog {
@@ -598,6 +628,8 @@ struct FileJson {
     file_path: String,
     #[serde(default)]
     file_size_bytes: u64,
+    #[serde(default)]
+    md5_hash: Option<String>,
 }
 
 /// Our system for a RomM platform, among the systems of this Pocket (`library::all_systems`).
@@ -687,8 +719,15 @@ pub fn fetch_catalog(net: &dyn Net, server: &str, token: &str, systems: &[crate:
             let page: RomPage = json_of(&net.call("GET", &url, Some(token), None))?;
             let n = page.items.len();
             for r in page.items {
+                // The MD5 of the file that starts the game (the only file, or the start file of a folder).
+                let md5s: Vec<(String, String)> = r.files.iter().filter_map(|f| f.md5_hash.clone().filter(|h| h.len() == 32 && h.bytes().all(|b| b.is_ascii_hexdigit())).map(|h| (f.file_name.clone(), h.to_ascii_lowercase()))).collect();
                 match entry_of(r, sys) {
-                    Some(e) if cat.games.len() < MAX_GAMES => cat.games.push(e),
+                    Some(e) if cat.games.len() < MAX_GAMES => {
+                        if !md5s.is_empty() {
+                            cat.md5s.insert(e.id, md5s);
+                        }
+                        cat.games.push(e)
+                    }
                     Some(_) => cat.cut = true,
                     None => cat.skipped += 1,
                 }

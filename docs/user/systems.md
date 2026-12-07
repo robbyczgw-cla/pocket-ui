@@ -22,7 +22,7 @@ Most consoles also have a [console page](console-pages.md) (press X on the syste
 |---|---|---|
 | Game Boy | `gb`, `gbh` | Gambatte; [armGBA](#armgba) to choose |
 | Game Boy Color | `gbc`, `gbch` | Gambatte; [armGBA](#armgba) to choose |
-| Game Boy Advance | `gba`, `gbah`, `gbav` | mGBA; gpSP on [H700 and RK3326](#game-boy-advance-on-h700) and TrimUI Brick/Smart Pro; [armGBA](#armgba) to choose |
+| Game Boy Advance | `gba`, `gbah`, `gbav` | [armGBA](#armgba) on TrimUI Brick/Smart Pro and pocket-ui for Android; gpSP on [H700 and RK3326](#game-boy-advance-on-h700); mGBA elsewhere |
 | NES / Famicom | `nes`, `famicom`, `nesh` | Nestopia |
 | Famicom Disk System | `fds` | Nestopia (needs a BIOS, see below) |
 | SNES / Super Famicom | `snes`, `sfc`, `snesh` | Snes9x |
@@ -101,7 +101,8 @@ or holds to cycle layouts, both remappable under Options → Controls.
 executables straight in or shows a launcher menu. Touchscreen acts like a laptop trackpad (drag to move, tap to click,
 two-finger tap to right-click). Press **L3** for DOSBox Pure's on-screen keyboard, menu and mapper; left stick maps to
 joystick/keys, right stick moves the mouse, output is classic 4:3, save states work, and disk writes save to
-`roms/pc/<game>.pure.zip` just like RetroArch.
+`roms/pc/<game>.pure.zip` just like RetroArch. In Shelf and Cabinet a DOS game starts with its 3.5-inch floppy disk
+going into the PC's drive ([Playing](playing.md#cozy-launch-animations)).
 
 **ScummVM:** lists games from ROCKNIX's "Scan ScummVM Games" (`/storage/.config/scummvm/games`) plus any subfolder
 inside `roms/scummvm`. Touch taps directly; A clicks, B right-clicks, L1 skips dialogue, Y = Escape, X = F5 (game menu),
@@ -187,7 +188,7 @@ until you close it with A. It shows for:
 - a saved [Mode 7](options.md#mode-7) HD choice without bsnes-hd (Snes9x)
 
 The planned defaults stay quiet: *Jeanne d'Arc* on standalone PPSSPP, the TrimUI Brick/Smart Pro cores in the table above,
-and GBA games kept on mGBA for their mGBA save states.
+and GBA games kept on gpSP or mGBA for the save states those cores made.
 
 ### Game Boy Advance on H700
 
@@ -200,10 +201,21 @@ on exit.
 ### armGBA
 
 **armGBA** is a fast Game Boy Advance, Game Boy and Game Boy Color core with a recompiler built for handheld chips.
-pocket-ui brings it along on pocket-ui OS, the TrimUI Brick and Smart Pro, dArkOS and pocket-ui for Android, and you can
-pick **pocket-core · armGBA** under [Runs on](options.md#runs-on) for a whole console or for one game (on Android's Handheld view it is **pocket-ui · armGBA**, in the Mobile view
-**armGBA** under Plays with in its Settings). The usual cores stay
-the default (gpSP or mGBA for Game Boy Advance, Gambatte for Game Boy and Game Boy Color).
+pocket-ui brings it along on pocket-ui OS, the TrimUI Brick and Smart Pro, dArkOS and pocket-ui for Android.
+
+**On the TrimUI Brick and Smart Pro and in pocket-ui for Android, armGBA is the Game Boy Advance default.** It shows the
+same picture as mGBA and writes the same saves, runs lighter, and plays games other cores stumble on, such as Boktai's
+sun sensor. Settings › Games › [Emulators](options.md#runs-on) shows **Default · armGBA on pocket-core** (on Android
+**Default · armGBA in pocket-ui**).
+
+- **Your saved moments keep their core.** A game whose newest Continue came from gpSP or mGBA (on Android: mGBA) keeps
+  starting on that core, so Continue picks up right where you were; a game without a Continue goes by its newest save
+  slot the same way. Every other game starts on armGBA.
+- **Want another core?** On the Brick and Smart Pro pick **pocket-core · gpSP** or **pocket-core · mGBA** under
+  [Runs on](options.md#runs-on) for a whole console or one game; on Android it is **pocket-ui · mGBA** in the Handheld
+  view and **mGBA** under Plays with in the Mobile view's Settings. A pick always wins, also over the rule above.
+- **Elsewhere you choose it:** on H700 and RK3326 handhelds gpSP stays the default for now, mGBA on the other handhelds,
+  and Gambatte for Game Boy and Game Boy Color everywhere; pick **pocket-core · armGBA** under Runs on.
 
 - **Everything in the pause menu works:** Continue, eight save slots with pictures, Earlier, screen frames, rumble,
   RetroAchievements, cheats, fast-forward and run-ahead.
@@ -305,13 +317,13 @@ Heavier systems without pocket-ui save-state hooks (including **Wii U (Cemu)**, 
 on Quit. Use in-game saves before quitting; Continue isn't available here.
 
 For **PlayStation Vita (Vita3K)**, drop official `.PUP` firmware files into `roms/bios/vita3k`, run **Start Vita3K**
-once under Settings → Help & tools → [Tools](extras.md#tools), then place games in `roms/psvita` (`.psvita`, `.pkg` +
+once under Settings → System → Advanced → [Tools](extras.md#tools), then place games in `roms/psvita` (`.psvita`, `.pkg` +
 key `.txt`, or `.zip`). They appear on your shelf in blue-topped Vita cases.
 
 Nintendo 64, PSP, Dreamcast, DS and Saturn (with BIOS) run in pocket-core on supported hardware after matching or
 beating stock ROCKNIX emulators ([HOST.md](../HOST.md)), with automatic fallback if a title won't start. On the smaller
-chips (Anbernic H700, RK3566 such as the RG353M and RG DS Plus, RK3326 such as the R36S), **Nintendo DS runs on DSperate
-in pocket-core** with pocket-ui's full pause menu, while N64 and Dreamcast stay on ROCKNIX's emulators (RetroArch
+chips (Anbernic H700, RK3566 such as the RG353M, RK3326 such as the R36S), **Nintendo DS runs on DSperate
+in pocket-core** with pocket-ui's full pause menu (the two-screen RG DS Plus plays DS in ROCKNIX's DraStic, on both screens), while N64 and Dreamcast stay on ROCKNIX's emulators (RetroArch
 Mupen64Plus-Next for N64, RetroArch Flycast 2021 for Dreamcast) with the D-pad automatically mapped to the left stick on
 stickless units ([Runs on › D-pad](options.md#runs-on)). **PSP runs on PPSSPP in pocket-core** on H700 and RK3566, and
 starts in standalone PPSSPP with pocket-ui's [Options](options.md) on RK3326 handhelds such as the R36S (except in Kids

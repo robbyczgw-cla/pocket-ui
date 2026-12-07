@@ -1,0 +1,13 @@
+{
+ "screen": [
+  10,
+  10,
+  47,
+  36
+ ],
+ "size": [
+  82,
+  72
+ ],
+ "notes": "screen = bounding rect of the #FF00FF pixels (the curved glass, rounded corners). Professional broadcast monitor: boxy dark grey case, knob column right, control strip under the screen; no logo."
+}

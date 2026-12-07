@@ -1,5 +1,5 @@
-//! Remote access over SSH, switched in Settings (docs/SECURITY-HARDENING.md, B2 in
-//! the internal review). Off unless the user turns it on; then root can log in with this
+//! Remote access over SSH, switched in Settings (docs/SECURITY-HARDENING.md).
+//! Off unless the user turns it on; then root can log in with this
 //! device's password (shown on screen, same kind as the file sharing password) or a key from
 //! /storage/.ssh/authorized_keys. It stays on until switched off, and is off after a restart. A developer device keeps SSH on for good with the `dev-ssh` marker file: pocket-ui starts sshd there
 //! whenever it finds it off (at start and on the page), and shows the real state.
@@ -212,7 +212,7 @@ mod tests {
         assert_eq!(mode(true, false, true), Mode::Dev);
     }
 
-    /// Alex's RG35XX Plus, 14.11.: after an empty battery and a restart sshd was off (port 22 refused), but the page said
+    /// An RG35XX Plus, 14.11.: after an empty battery and a restart sshd was off (port 22 refused), but the page said
     /// "Always on: this is a developer device" and the switch refused. The marker alone is not SSH: a developer device whose
     /// sshd is not running is `DevDown`, which pocket-ui starts and never shows as on.
     #[test]

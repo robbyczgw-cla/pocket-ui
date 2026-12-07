@@ -195,16 +195,22 @@ class RocknixOnly(unittest.TestCase):
 class RocknixBundle(unittest.TestCase):
     """Red before (25.11.2026, AUDIT-071): the real 0.7.1 install zip, card zip, OTA tarball and offline update had no hakuX
     and no bsnes-hd, and nothing said so; the check on them names both (the 0.7.2 ones: bsnes-hd). armGBA joined them on
-    01.12.2026: each of its three files missing is red in all four payloads (test_each_missing_part_is_red_in_every_package)."""
+    01.12.2026. 0.9: SOURCE-OFFER.txt replaces bundled source.tar.gz, and hakuX moves out of the base OTA tarball into its
+    own companion pocket-ui-hakux-*-aarch64.tar.gz archive (and inside the offline update zip alongside the base OTA)."""
     PARTS = [rel for rel, _ in complete.ROCKNIX_BUNDLE]
+    HAKUX_PARTS = [rel for rel, _ in complete.HAKUX_BUNDLE]
 
     def layouts(self, t, skip=None):
-        """The four ROCKNIX payloads with everything but `skip` (a ROCKNIX_BUNDLE path) in them."""
-        def files(home, hakux_home):
+        """The four ROCKNIX payloads with everything but `skip` in them."""
+        def files(home, hakux_home=None):
             names = {home + 'pocket-ui': b'x', home + 'pocket-core': b'x'}
             for rel in self.PARTS:
                 if rel != skip:
-                    names[(hakux_home if rel.startswith('hakux/') else home) + rel] = b'x'
+                    names[home + rel] = b'x'
+            if hakux_home is not None:
+                for rel in self.HAKUX_PARTS:
+                    if rel != skip:
+                        names[hakux_home + rel] = b'x'
             return names
 
         def tgz(names):
@@ -229,12 +235,15 @@ class RocknixBundle(unittest.TestCase):
             z.writestr('pocket-ui-seed.tar.gz', seed)
         out['card zip'] = card
         ota = Path(t) / 'pocket-ui-9.8.7-aarch64.tar.gz'
-        ota.write_bytes(tgz(files('', '')))
+        ota.write_bytes(tgz(files('', None)))
         out['OTA tarball'] = ota
+        hakux_tar = Path(t) / 'pocket-ui-hakux-0.38.0-aarch64.tar.gz'
+        hakux_tar.write_bytes(tgz({rel: b'x' for rel, _ in complete.HAKUX_COMPANION_REQUIRED if rel != skip}))
         offline = Path(t) / 'pocket-ui-update-9.8.7-rocknix.zip'
         with zipfile.ZipFile(offline, 'w') as z:
             z.writestr('update.json', '{}')
             z.writestr(ota.name, ota.read_bytes())
+            z.writestr(hakux_tar.name, hakux_tar.read_bytes())
         out['offline update'] = offline
         return out
 
@@ -247,18 +256,78 @@ class RocknixBundle(unittest.TestCase):
                     self.assertIn('hakuX, gpSP, DSperate, bsnes-hd and armGBA', out)
 
     def test_each_missing_part_is_red_in_every_package(self):
-        for skip, what in complete.ROCKNIX_BUNDLE:
+        for skip, what in complete.ROCKNIX_BUNDLE + complete.HAKUX_BUNDLE:
             with tempfile.TemporaryDirectory() as t:
                 for package, path in self.layouts(t, skip).items():
+                    if package == 'OTA tarball' and skip.startswith('hakux/'):
+                        continue
                     with self.subTest(missing=skip, package=package):
                         rc, out = run('rocknix', path)
                         self.assertEqual(rc, 1, out)
                         self.assertIn(f'MISSING {what}: ', out)
                         self.assertIn(skip, out)
 
+    def test_base_ota_rejects_hakux_and_packages_reject_source_tarballs(self):
+        with tempfile.TemporaryDirectory() as t:
+            # Base OTA must never carry hakux/
+            buf = io.BytesIO()
+            with tarfile.open(fileobj=buf, mode='w:gz') as tf:
+                for name in ['pocket-ui', 'pocket-core'] + self.PARTS + self.HAKUX_PARTS:
+                    info = tarfile.TarInfo('./' + name)
+                    info.size = 1
+                    tf.addfile(info, io.BytesIO(b'x'))
+            bad_ota = Path(t) / 'pocket-ui-9.8.7-aarch64.tar.gz'
+            bad_ota.write_bytes(buf.getvalue())
+            rc, out = run('rocknix', bad_ota)
+            self.assertEqual(rc, 1, out)
+            self.assertIn('base ROCKNIX OTA must not carry', out)
+            # Bundled source.tar.gz is forbidden in ROCKNIX, Brick, and dArkOS
+            tree(Path(t) / 'folder', ['pocket-ui', 'pocket-core'] + self.PARTS + self.HAKUX_PARTS + ['cores/gpsp/source.tar.gz'])
+            rc, out = run('rocknix', Path(t) / 'folder')
+            self.assertEqual(rc, 1, out)
+            self.assertIn('bundled GPL source tarball', out)
+            # Companion rocknix-hakux archive check
+            comp = Path(t) / 'pocket-ui-hakux-0.38.0-aarch64.tar.gz'
+            buf = io.BytesIO()
+            with tarfile.open(fileobj=buf, mode='w:gz') as tf:
+                for rel, _ in complete.HAKUX_COMPANION_REQUIRED:
+                    info = tarfile.TarInfo('./' + rel)
+                    info.size = 1
+                    tf.addfile(info, io.BytesIO(b'x'))
+            comp.write_bytes(buf.getvalue())
+            self.assertEqual(run('rocknix-hakux', comp)[0], 0)
+            buf2 = io.BytesIO()
+            with tarfile.open(fileobj=buf2, mode='w:gz') as tf:
+                for rel, _ in complete.HAKUX_COMPANION_REQUIRED[1:]:
+                    info = tarfile.TarInfo('./' + rel)
+                    info.size = 1
+                    tf.addfile(info, io.BytesIO(b'x'))
+            comp.write_bytes(buf2.getvalue())
+            self.assertEqual(run('rocknix-hakux', comp)[0], 1)
+            # Offline update ZIP with split/duplicate companion tars must fail
+            split_zip = Path(t) / 'pocket-ui-update-0.9.0-rocknix.zip'
+            app_buf = io.BytesIO()
+            with tarfile.open(fileobj=app_buf, mode='w:gz') as tf:
+                for rel in ['pocket-ui', 'pocket-core'] + self.PARTS:
+                    info = tarfile.TarInfo('./' + rel)
+                    info.size = 1
+                    tf.addfile(info, io.BytesIO(b'x'))
+            h1, h2 = io.BytesIO(), io.BytesIO()
+            with tarfile.open(fileobj=h1, mode='w:gz') as tf:
+                info = tarfile.TarInfo('./hakux/hakux_libretro.so'); info.size = 1; tf.addfile(info, io.BytesIO(b'x'))
+            with tarfile.open(fileobj=h2, mode='w:gz') as tf:
+                info = tarfile.TarInfo('./hakux/hakux_libretro.info'); info.size = 1; tf.addfile(info, io.BytesIO(b'x'))
+            with zipfile.ZipFile(split_zip, 'w') as z:
+                z.writestr('pocket-ui-0.9.0-aarch64.tar.gz', app_buf.getvalue())
+                z.writestr('pocket-ui-hakux-0.38.0-aarch64.tar.gz', h1.getvalue())
+                z.writestr('pocket-ui-hakux-0.39.0-aarch64.tar.gz', h2.getvalue())
+            rc, out = run('rocknix', split_zip)
+            self.assertEqual(rc, 1, out)
+            self.assertIn('expected exactly one companion', out)
+
     def test_an_empty_file_counts_as_missing_and_a_non_package_is_red(self):
         with tempfile.TemporaryDirectory() as t:
-            tree(t, ['pocket-ui', 'pocket-core'] + [rel for rel in self.PARTS if rel != 'cores/gpsp_libretro.so'])
+            tree(t, ['pocket-ui', 'pocket-core'] + [rel for rel in self.PARTS + self.HAKUX_PARTS if rel != 'cores/gpsp_libretro.so'])
             tree(t, ['cores/gpsp_libretro.so'], data=b'')
             rc, out = run('rocknix', t)
             self.assertEqual(rc, 1)

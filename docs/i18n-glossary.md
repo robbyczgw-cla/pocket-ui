@@ -73,11 +73,13 @@ They are names, not descriptions, and the manual (still English) uses them:
 | Save state | Spielstand | a moment saved by pocket-core or the emulator; the menu action is "Spielstand speichern" |
 | save, in-game save (`.srm`, memory card) | Spielspeicher | what the game itself writes |
 | saves and states | Spielspeicher und Spielstände | |
+| saves that are both (a backup, a copy, Sync of all files, "your games and saves stay") | Speicherdaten | the generic word: in-game saves and save states together ("Speicherdaten sichern", "Spiele und Speicherdaten bleiben"); Pocket Sync and RomM move only in-game saves: Spielspeicher (sweep 05.12.2026) |
 | Save / Load (pause menu) | Speichern / Laden | |
 | Slot | Platz | "Slot 3" → "Platz 3" |
 | Auto, Before load (the pause menu's saved moments) | Auto, Vorher | "Vorher" is short enough for the Load pill; in sentences "der Spielstand vor dem Laden" |
 | Earlier (the pause menu's rolling states), Earlier states (its setting) | Früher, Frühere Spielstände | "Früher" like "Vorher": short for the pill; a session start is "Sitzungsbeginn" |
 | Quit | Beenden | |
+| Save & quit, Save & power off (pause menu rows) | Sichern & Ende, Sichern & aus | kept short on purpose: the Retro pause menu sizes its row window to the longest name (`pause_page.rs`, `tests/text_size.rs`) |
 | Pause menu | Pausenmenü | |
 | Quick settings | Schnellmenü | |
 | Options (a game's) | Optionen | |

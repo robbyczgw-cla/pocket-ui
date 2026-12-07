@@ -131,7 +131,8 @@ pub fn not_started_notice_on(system: &str, name: &str, missing_bios: Option<&str
     match missing_bios {
         Some(bios) => format!("{name} didn't start. {bios}. BIOS files come from your own console."),
         None if NO_BIOS.contains(&system) => format!("{name} didn't start. The file may be damaged: copy the game to the card again."),
-        None => format!("{name} didn't start. The file may be damaged, or the system needs a BIOS file (Settings › Games › Add games)."),
+        // No path on a notice card (docs/DESIGN.md "Messages"): A leads to Game check, which names the files.
+        None => format!("{name} didn't start. The file may be damaged, or the system needs a BIOS file."),
     }
 }
 
@@ -286,8 +287,11 @@ mod tests {
         assert!(!never_started(false, 1, true), "Quit in the menu is not a failed start");
         assert_eq!(
             not_started_notice("Final Quest", None),
-            "Final Quest didn't start. The file may be damaged, or the system needs a BIOS file (Settings › Games › Add games)."
+            "Final Quest didn't start. The file may be damaged, or the system needs a BIOS file."
         );
+        // No path in a notice card (docs/DESIGN.md "Messages"); its A leads to Game check, and the
+        // path named Add games beside it.
+        assert!(!not_started_notice_on("psx", "Final Quest", None).contains('›'));
     }
 
     #[test]

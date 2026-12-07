@@ -40,7 +40,7 @@ impl NativeSurface {
 
     /// The buffers' size for a canvas of `size`: the canvas's own, or on a TV the whole window around a safe area's canvas.
     fn frame_for(&self, size: (u32, u32)) -> (u32, u32) {
-        // The window the App laid this page out for (`tv_mode::note_window`, also after an in-place resize; review).
+        // The window the App laid this page out for (`tv_mode::note_window`, also after an in-place resize).
         let full = crate::tv_mode::window().unwrap_or(self.full);
         if crate::tv_mode::on() && size != full && crate::tv_mode::safe_size(full.0, full.1) == size {
             full

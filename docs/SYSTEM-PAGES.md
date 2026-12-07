@@ -177,10 +177,11 @@ Settings → System → **Backup & reset** (`src/backup.rs`, `backup_page.rs`, `
   in the PSP memory stick's `PSP/SAVEDATA/<game>/` (`roms/psp`, or below any folder of games there: dArkOS's `ppsspp`, games with their own stick), Flycast's Dreamcast cards
   `bios/dc/<id>_vmu_save_A1.bin`, and dArkOS's `saves/<system>/` (`POCKET_CORE_SAVE_DIR`, its `psp` the memory stick). Never
   `bios` otherwise, `backup`, `backups`, `sync-backups` (also in `saves/`), hidden top folders, the rest of `3ds/azahar` and of
-  the memory stick. A file reached two ways (dArkOS's stick, read only in `roms/psp/ppsspp`, writable in `saves/psp`) goes in once,
+  the memory stick, and archives or game images a player parked in a PSP save's folder (`.zip`, `.7z`, `.rar`, `.iso`, `.cso`, `.chd`,
+  `.pbp` and the like: no game writes one there). A file reached two ways (dArkOS's stick, read only in `roms/psp/ppsspp`, writable in `saves/psp`) goes in once,
   under the writable name (same device and inode). No links are followed. A list edited over the share reaches nothing else.
-- **Where:** `/storage/roms/backup/pocket-ui-saves/<YYYY-MM-DD_HHMM>`: `files/` and `saves.json` (place, stored name, size, time per file; what
-  could not be read). Its own folder and list name, so `backup::list` and Storage's clean-up of old backups never see it; Storage counts it
+- **Where:** `/storage/roms/backup/pocket-ui-saves/<YYYY-MM-DD_HHMM>`: `files/` and `saves.json` (place, stored name, size, time and SHA-256 per file,
+  the digest taken during the copy; what could not be read; lists made before 0.9 have no digest). Its own folder and list name, so `backup::list` and Storage's clean-up of old backups never see it; Storage counts it
   under Backups. Sync's saves folder ignores `/backup`, or every copy of a save would go to every device.
 - **File systems:** `/storage/roms` is ext4, or exFAT on a second card (`games_card`, the page then says flashing leaves it alone). FAT
   names (`:`, `?`, case) get another stored name, the list keeps the real one. Times closer than 2 s count as equal and the list's time
@@ -191,10 +192,11 @@ Settings → System → **Backup & reset** (`src/backup.rs`, `backup_page.rs`, `
   whole or not at all. A flush the card answers with an error (`syncfs`, a writeback error) ends it like a failed write. B stops it between two files. A file that can't be read is left out and named, so a dying card gives what it can;
   a write error ends it and removes the hidden folder. A hidden folder a power cut left goes with the next backup.
 - **Restore:** A compares on a thread, then says what would change. Missing: comes back. Older on the card: copied to a `Before restore`
-  folder, then replaced. Newer on the card, or the same time and different bytes: stays, and the backup keeps its copy. Same size and
-  time, or same bytes: nothing. A file goes in under a temporary name, synced, and is renamed (its folder synced after). One whose
-  copy has another size than the list gives (changed since the comparison), or that fails, or whose folder sync fails (EIO), is
-  named, the rest go on. A PSP save's slot folder goes back as one: when one of its files stays (newer on the card, at the
+  folder, then replaced. Newer on the card, or the same time and different bytes: stays, and the backup keeps its copy. Same size and time
+  (a PSP save slot's files: always by their bytes), or same size and the list's digest (a list without one: the same
+  bytes): nothing. A file goes in under a temporary name, synced, and
+  is renamed (its folder synced after). One whose copy has another size or digest than the list gives (changed since the comparison,
+  also to the same size), or that fails, or whose folder sync fails (EIO), is named, the rest go on. A PSP save's slot folder goes back as one: when one of its files stays (newer on the card, at the
   comparison or at the restore) the whole slot stays; else all its files are copied and checked before the first is renamed, and B
   stops between slots, never inside one. A rename that fails inside a slot can still leave it half (named as failed). No restart: nothing
   in memory holds them.

@@ -1,6 +1,11 @@
 //! GLES compositor for the Android player; native game pixels and a separately cached touch overlay.
 use glow::HasContext;
-use pocket_ui::{image::Image, touch::Area};
+use pocket_ui::{
+    image::Image,
+    libretro::{Frame, PIXEL_0RGB1555, PIXEL_XRGB8888},
+    touch::Area,
+};
+use std::time::{Duration, Instant};
 #[cfg(target_os = "android")]
 #[link(name = "EGL")]
 extern "C" { fn eglGetProcAddress(name: *const std::ffi::c_char) -> *const std::ffi::c_void; }
@@ -8,6 +13,8 @@ extern "C" { fn eglGetProcAddress(name: *const std::ffi::c_char) -> *const std::
 #[cfg_attr(test, allow(dead_code))]
 pub(super) enum GamePicture<'a> {
     Software(&'a Image),
+    /// Raw libretro frame uploaded directly as RGB565 or RGBA8 (zero per-frame RGB/Image copies) only when `seq` changes.
+    Raw { frame: &'a Frame, seq: u64 },
     Shared { texture: glow::Texture, size: (u32, u32), texture_size: (u32, u32), bottom_left: bool },
 }
 
@@ -15,6 +22,7 @@ impl GamePicture<'_> {
     fn size(self) -> (u32, u32) {
         match self {
             Self::Software(image) => (image.w, image.h),
+            Self::Raw { frame, .. } => (frame.width, frame.height),
             Self::Shared { size, .. } => size,
         }
     }
@@ -24,11 +32,20 @@ pub(super) struct Graphics {
     gl: glow::Context,
     program: glow::Program,
     solid_program: glow::Program,
+    overlay_loc: Option<glow::UniformLocation>,
+    tint_loc: Option<glow::UniformLocation>,
     texture: glow::Texture,
     vao: glow::VertexArray,
     size: (i32, i32),
-    game_texture: glow::Texture,
-    game_size: (i32, i32),
+    /// Double-buffered game textures so uploading a fresh frame never stalls Mali on the previous frame's sample.
+    game_textures: [glow::Texture; 2],
+    game_sizes: [(i32, i32, u32); 2],
+    game_slot: usize,
+    game_seq: u64,
+    game_bgr: bool,
+    rgb565_scratch: Vec<u8>,
+    /// Idle (non-CPU) time spent blocked inside `glClear` on the last frame (Mali deferred `dequeueBuffer` vsync wait).
+    last_clear_idle: Duration,
     // 0xRRGGBB behind the picture and in the system-bar insets: the touch pause sheet's page colour, else black.
     pub(super) backdrop: u32,
     /// The Look as Linux's shader variant (`pause_options::look_variant`): the picture pass is pocket-core's
@@ -39,9 +56,9 @@ pub(super) struct Graphics {
     pub(super) system: String,
     pub(super) upscaled_3d: bool,
     picture_programs: pocket_ui::video_program::Programs,
-    /// The game texture's filters as last set, and that it changed since its mipmaps were made (`prepare_texture`).
-    game_filters: Option<(u32, u32)>,
-    game_mips_dirty: bool,
+    /// The game textures' filters as last set, and whether each slot changed since its mipmaps were made (`prepare_texture`).
+    game_filters: [Option<(u32, u32)>; 2],
+    game_mips_dirty: [bool; 2],
     shared_sampler: Option<glow::Sampler>,
     shared_filters: Option<(u32, u32)>,
     shared_mips_dirty: bool,
@@ -96,18 +113,25 @@ impl Graphics {
             if !gl.get_program_link_status(solid_program) {
                 return Err(gl.get_program_info_log(solid_program));
             }
+            let overlay_loc = gl.get_uniform_location(program, "overlay");
+            let tint_loc = gl.get_uniform_location(solid_program, "tint");
             let texture = gl.create_texture()?;
             gl.bind_texture(glow::TEXTURE_2D, Some(texture));
             gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MIN_FILTER, glow::NEAREST as i32);
             gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAG_FILTER, glow::NEAREST as i32);
             gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE as i32);
             gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE as i32);
-            let game_texture = gl.create_texture()?;
-            gl.bind_texture(glow::TEXTURE_2D, Some(game_texture));
-            gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MIN_FILTER, glow::NEAREST as i32);
-            gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAG_FILTER, glow::NEAREST as i32);
-            gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE as i32);
-            gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE as i32);
+            let mut game_textures = Vec::with_capacity(2);
+            for _ in 0..2 {
+                let t = gl.create_texture()?;
+                gl.bind_texture(glow::TEXTURE_2D, Some(t));
+                gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MIN_FILTER, glow::NEAREST as i32);
+                gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAG_FILTER, glow::NEAREST as i32);
+                gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE as i32);
+                gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE as i32);
+                game_textures.push(t);
+            }
+            let game_textures = [game_textures[0], game_textures[1]];
             let shared_sampler = shared.then(|| gl.create_sampler().ok()).flatten();
             if let Some(sampler) = shared_sampler {
                 gl.sampler_parameter_i32(sampler, glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE as i32);
@@ -125,18 +149,25 @@ impl Graphics {
                 gl,
                 program,
                 solid_program,
+                overlay_loc,
+                tint_loc,
                 texture,
                 vao,
                 size: (0, 0),
-                game_texture,
-                game_size: (0, 0),
+                game_textures,
+                game_sizes: [(0, 0, u32::MAX); 2],
+                game_slot: 0,
+                game_seq: 0,
+                game_bgr: true,
+                rgb565_scratch: Vec::new(),
+                last_clear_idle: Duration::ZERO,
                 backdrop: 0,
                 variant: pocket_ui::video_program::PLAIN,
                 system: String::new(),
                 upscaled_3d: false,
                 picture_programs,
-                game_filters: None,
-                game_mips_dirty: true,
+                game_filters: [None; 2],
+                game_mips_dirty: [true; 2],
                 shared_sampler,
                 shared_filters: None,
                 shared_mips_dirty: true,
@@ -160,6 +191,81 @@ impl Graphics {
     pub(super) fn frame_in_background(&mut self, on: bool) {
         self.frame.set_async(on);
     }
+    /// Non-CPU idle time blocked inside `glClear` on the last `present_frame` (e.g. Mali deferred `dequeueBuffer` wait).
+    #[cfg_attr(test, allow(dead_code))]
+    pub(super) fn last_clear_idle(&self) -> Duration {
+        self.last_clear_idle
+    }
+
+    unsafe fn upload_raw(
+        gl: &glow::Context,
+        frame: &Frame,
+        previous: &mut (i32, i32, u32),
+        scratch: &mut Vec<u8>,
+    ) -> bool {
+        let (w, h) = (frame.width as i32, frame.height as i32);
+        if w <= 0 || h <= 0 {
+            return false;
+        }
+        let (bpp, internal, format, kind, bgr) = match frame.format {
+            PIXEL_XRGB8888 => (4usize, glow::RGBA8, glow::RGBA, glow::UNSIGNED_BYTE, true),
+            _ => (2usize, glow::RGB565, glow::RGB, glow::UNSIGNED_SHORT_5_6_5, false),
+        };
+        let (data, row_len): (&[u8], i32) = if frame.format == PIXEL_0RGB1555 {
+            let row_bytes = frame.width as usize * 2;
+            scratch.clear();
+            scratch.resize(row_bytes * frame.height as usize, 0);
+            let copy_bytes = row_bytes.min(frame.pitch) & !1;
+            for y in 0..frame.height as usize {
+                let start = y * frame.pitch;
+                let avail = frame.data.len().saturating_sub(start).min(copy_bytes) & !1;
+                if avail == 0 {
+                    continue;
+                }
+                let dst = &mut scratch[y * row_bytes..y * row_bytes + avail];
+                for (d, px) in dst.chunks_exact_mut(2).zip(frame.data[start..start + avail].chunks_exact(2)) {
+                    let v = u16::from_le_bytes([px[0], px[1]]);
+                    let (r, g, b) = ((v >> 10) & 0x1f, (v >> 5) & 0x1f, v & 0x1f);
+                    d.copy_from_slice(&(r << 11 | (g << 1 | g >> 4) << 5 | b).to_le_bytes());
+                }
+            }
+            (scratch.as_slice(), w)
+        } else {
+            let need = frame.height.saturating_sub(1) as usize * frame.pitch + frame.width as usize * bpp;
+            if frame.pitch < frame.width as usize * bpp || frame.pitch % bpp != 0 || frame.data.len() < need {
+                // Malformed or unaligned pitch: clamp each row to `pitch.min(row_bytes)` so row `y` never reads into row `y + 1`.
+                let row_bytes = frame.width as usize * bpp;
+                let copy_bytes = row_bytes.min(frame.pitch);
+                scratch.clear();
+                scratch.resize(row_bytes * frame.height as usize, 0);
+                for y in 0..frame.height as usize {
+                    let start = y * frame.pitch;
+                    let avail = frame.data.len().saturating_sub(start).min(copy_bytes);
+                    if avail > 0 {
+                        scratch[y * row_bytes..y * row_bytes + avail].copy_from_slice(&frame.data[start..start + avail]);
+                    }
+                }
+                (scratch.as_slice(), w)
+            } else {
+                (&frame.data, (frame.pitch / bpp) as i32)
+            }
+        };
+        unsafe {
+            gl.pixel_store_i32(glow::UNPACK_ROW_LENGTH, if row_len == w { 0 } else { row_len });
+            gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, if bpp == 4 { 4 } else { 2 });
+            let key = (w, h, internal);
+            if *previous != key {
+                gl.tex_image_2d(glow::TEXTURE_2D, 0, internal as i32, w, h, 0, format, kind, Some(data));
+                *previous = key;
+            } else {
+                gl.tex_sub_image_2d(glow::TEXTURE_2D, 0, 0, 0, w, h, format, kind, glow::PixelUnpackData::Slice(data));
+            }
+            gl.pixel_store_i32(glow::UNPACK_ROW_LENGTH, 0);
+            gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 4);
+        }
+        bgr
+    }
+
     unsafe fn upload(gl: &glow::Context, pixels: &[u32], size: (i32, i32), previous: &mut (i32, i32)) {
         // SAFETY: tightly packed u32 pixels cover exactly this texture; GLES consumes the slice synchronously.
         let bytes = unsafe { std::slice::from_raw_parts(pixels.as_ptr().cast::<u8>(), pixels.len() * 4) };
@@ -235,9 +341,16 @@ impl Graphics {
     ) {
         let backdrop = self.backdrop;
         self.draw_picture(backdrop, game, crt, frame, picture);
+        if upload == Upload::Empty && game.is_some() {
+            return;
+        }
         unsafe {
             let gl = &self.gl;
-            let overlay = gl.get_uniform_location(self.program, "overlay");
+            gl.enable(glow::BLEND);
+            gl.blend_func(glow::SRC_ALPHA, glow::ONE_MINUS_SRC_ALPHA);
+            gl.use_program(Some(self.program));
+            gl.bind_vertex_array(Some(self.vao));
+            gl.active_texture(glow::TEXTURE0);
             gl.bind_texture(glow::TEXTURE_2D, Some(self.texture));
             match upload {
                 Upload::Rows(y0, y1) if self.size == size && 0 <= y0 && y0 < y1 && y1 <= size.1 => {
@@ -247,10 +360,10 @@ impl Graphics {
                     let bytes = std::slice::from_raw_parts(rows.as_ptr().cast::<u8>(), rows.len() * 4);
                     gl.tex_sub_image_2d(glow::TEXTURE_2D, 0, 0, y0, size.0, y1 - y0, glow::RGBA, glow::UNSIGNED_BYTE, glow::PixelUnpackData::Slice(bytes));
                 }
-                Upload::None if self.size == size => {}
+                Upload::None | Upload::Empty if self.size == size => {}
                 _ => Self::upload(gl, pixels, size, &mut self.size),
             }
-            gl.uniform_1_i32(overlay.as_ref(), i32::from(game.is_some()));
+            gl.uniform_1_i32(self.overlay_loc.as_ref(), i32::from(game.is_some()));
             gl.viewport(view.0, view.1, view.2, view.3);
             gl.draw_arrays(glow::TRIANGLES, 0, 3);
         }
@@ -272,15 +385,19 @@ impl Graphics {
             let gl = &self.gl;
             let channel = |shift: u32| ((backdrop >> shift) & 0xff) as f32 / 255.0;
             gl.clear_color(channel(16), channel(8), channel(0), 1.0);
+            let clear_wall0 = Instant::now();
+            let clear_cpu0 = pocket_ui::run_ahead::thread_cpu_ms();
             gl.clear(glow::COLOR_BUFFER_BIT);
-            gl.enable(glow::BLEND);
-            gl.blend_func(glow::SRC_ALPHA, glow::ONE_MINUS_SRC_ALPHA);
-            gl.use_program(Some(self.program));
+            let clear_wall = clear_wall0.elapsed();
+            let clear_cpu = Duration::from_secs_f64((pocket_ui::run_ahead::thread_cpu_ms() - clear_cpu0).max(0.0) / 1000.0);
+            self.last_clear_idle = clear_wall.saturating_sub(clear_cpu);
             gl.bind_vertex_array(Some(self.vao));
             gl.active_texture(glow::TEXTURE0);
             // The frame first, on the cleared screen: it draws only the bands around the picture, never a pixel of it, and
             // never outside its room, which lies inside `view` (the system bars' insets stay clear).
             if let Some(f) = frame {
+                gl.enable(glow::BLEND);
+                gl.blend_func(glow::SRC_ALPHA, glow::ONE_MINUS_SRC_ALPHA);
                 let (x, y, w, h) = f.room;
                 gl.viewport(pic_view.0 + x, pic_view.1 + y, w as i32, h as i32);
                 self.frame.set_origin(pic_view.0 + x, pic_view.1 + y);
@@ -291,17 +408,43 @@ impl Graphics {
                     #[cfg(target_os = "android")]
                     log::info!("player frame: drawn={drawn} style={:?} room={:?} hole={:?} px={:.2} gl_error={:#x} shader_error={:?}", f.style, f.room, f.hole, f.px, gl.get_error(), self.frame.shader_error);
                 }
-                gl.use_program(Some(self.program));
                 gl.active_texture(glow::TEXTURE0);
             }
             if let Some((image, rect)) = game {
+                // Opaque game picture: disabling blend avoids tile-buffer readback on Mali GPUs.
+                gl.disable(glow::BLEND);
                 let mut variant = self.variant;
                 let (bgr, flip_y, active_uv) = match image {
+                    GamePicture::Raw { frame, seq } => {
+                        if seq != self.game_seq || self.game_sizes[self.game_slot].0 == 0 {
+                            self.game_slot ^= 1;
+                            let slot = self.game_slot;
+                            gl.bind_texture(glow::TEXTURE_2D, Some(self.game_textures[slot]));
+                            self.game_bgr = Self::upload_raw(gl, frame, &mut self.game_sizes[slot], &mut self.rgb565_scratch);
+                            self.game_seq = seq;
+                            self.game_mips_dirty[slot] = true;
+                        } else {
+                            gl.bind_texture(glow::TEXTURE_2D, Some(self.game_textures[self.game_slot]));
+                        }
+                        let slot = self.game_slot;
+                        pocket_ui::video_program::prepare_texture(gl, self.variant, &mut self.game_filters[slot], &mut self.game_mips_dirty[slot]);
+                        (self.game_bgr, false, (1.0, 1.0))
+                    }
                     GamePicture::Software(image) => {
-                        gl.bind_texture(glow::TEXTURE_2D, Some(self.game_texture));
-                        Self::upload(gl, &image.px, (image.w as i32, image.h as i32), &mut self.game_size);
-                        self.game_mips_dirty = true;
-                        pocket_ui::video_program::prepare_texture(gl, self.variant, &mut self.game_filters, &mut self.game_mips_dirty);
+                        self.game_slot ^= 1;
+                        let slot = self.game_slot;
+                        gl.bind_texture(glow::TEXTURE_2D, Some(self.game_textures[slot]));
+                        let mut prev = if self.game_sizes[slot].2 == glow::RGBA8 {
+                            (self.game_sizes[slot].0, self.game_sizes[slot].1)
+                        } else {
+                            (0, 0)
+                        };
+                        Self::upload(gl, &image.px, (image.w as i32, image.h as i32), &mut prev);
+                        self.game_sizes[slot] = (prev.0, prev.1, glow::RGBA8);
+                        self.game_seq = 0;
+                        self.game_bgr = true;
+                        self.game_mips_dirty[slot] = true;
+                        pocket_ui::video_program::prepare_texture(gl, self.variant, &mut self.game_filters[slot], &mut self.game_mips_dirty[slot]);
                         (true, false, (1.0, 1.0))
                     }
                     GamePicture::Shared { texture, size, texture_size, bottom_left } => {
@@ -345,19 +488,20 @@ impl Graphics {
                 if matches!(image, GamePicture::Shared { .. }) {
                     gl.bind_sampler(0, None);
                 }
-                gl.use_program(Some(self.program));
             }
             // A frame's inlay (the DS frame's hinge in the gap between its screens) goes over the picture, as on Linux.
             if let Some(f) = frame {
+                gl.enable(glow::BLEND);
+                gl.blend_func(glow::SRC_ALPHA, glow::ONE_MINUS_SRC_ALPHA);
                 let (x, y, w, h) = f.room;
                 gl.viewport(pic_view.0 + x, pic_view.1 + y, w as i32, h as i32);
                 self.frame.draw_inlay(gl, w, h, f.hole);
-                gl.use_program(Some(self.program));
             }
             // Shared CRT geometry over the game only; GPU quads keep the normal native-size upload path.
             if !crt.is_empty() {
+                gl.enable(glow::BLEND);
+                gl.blend_func(glow::SRC_ALPHA, glow::ONE_MINUS_SRC_ALPHA);
                 gl.use_program(Some(self.solid_program));
-                let tint = gl.get_uniform_location(self.solid_program, "tint");
                 for quad in crt {
                     let (x, y, w, h) = quad.rect;
                     let (sx, sy) = (pic_view.2 as f32 / pic_size.0 as f32, pic_view.3 as f32 / pic_size.1 as f32);
@@ -367,10 +511,9 @@ impl Graphics {
                     let y1 = ((y + h) * sy).ceil() as i32;
                     gl.viewport(pic_view.0 + x0, pic_view.1 + pic_view.3 - y1, x1 - x0, y1 - y0);
                     let [r, g, b] = quad.rgb_f32();
-                    gl.uniform_4_f32(tint.as_ref(), r, g, b, quad.alpha);
+                    gl.uniform_4_f32(self.tint_loc.as_ref(), r, g, b, quad.alpha);
                     gl.draw_arrays(glow::TRIANGLES, 0, 3);
                 }
-                gl.use_program(Some(self.program));
             }
         }
         frame_drawn
@@ -428,7 +571,9 @@ impl Drop for Graphics {
     fn drop(&mut self) {
         unsafe {
             self.gl.delete_texture(self.texture);
-            self.gl.delete_texture(self.game_texture);
+            for t in self.game_textures {
+                self.gl.delete_texture(t);
+            }
             if let Some(sampler) = self.shared_sampler { self.gl.delete_sampler(sampler); }
             self.gl.delete_program(self.program);
             self.gl.delete_program(self.solid_program);
@@ -440,6 +585,8 @@ impl Drop for Graphics {
 /// What of the overlay goes to the GPU again for a frame (`present_frame`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Upload {
+    /// The overlay has no visible content: skip both upload and the full-screen blended draw call.
+    Empty,
     /// The cached overlay as it is.
     None,
     All,

@@ -26,19 +26,23 @@ pub(crate) const CONTROLLERS_NAME: &str = "Controller setup";
 enum Row {
     Layout,
     Symbols,
+    /// Android: where the handheld's own pad has its A in games (`pad::android::GameButtons`).
+    Games,
 }
 
 const ROWS: [Row; 2] = [Row::Layout, Row::Symbols];
+const ANDROID_ROWS: [Row; 2] = [Row::Symbols, Row::Games];
 
 /// The rows shown. Android's Handheld view has no Button layout: Android's A confirms there and the handheld's own
-/// setting (the Odin's Controller style) decides which button that is (`button_layout::effective_on`).
+/// setting (the Odin's Controller style) decides which button that is (`button_layout::effective_on`). It has Game
+/// buttons instead: in games a button keeps its place on the pad, and which place Android's A has is not known there.
 fn rows() -> &'static [Row] {
     rows_on(pocket_ui::device::android_profile())
 }
 
 fn rows_on(android: bool) -> &'static [Row] {
     if android {
-        &ROWS[1..]
+        &ANDROID_ROWS
     } else {
         &ROWS
     }
@@ -49,6 +53,7 @@ impl Row {
         match self {
             Row::Layout => "Button layout",
             Row::Symbols => "Button symbols",
+            Row::Games => "Game buttons",
         }
     }
 }
@@ -58,6 +63,7 @@ fn desc(row: Row, layout: ButtonLayout) -> String {
     let what = match row {
         Row::Layout => "Which button confirms in the menus. Games keep their own buttons.",
         Row::Symbols => "How the buttons look in the hints: letters, Xbox colours or PlayStation shapes.",
+        Row::Games => "Where A sits in games: Xbox at the bottom, Nintendo on the right. Change it when A and B are swapped.",
     };
     let now = match layout {
         ButtonLayout::Nintendo => "The right button confirms, the bottom one goes back.",
@@ -91,6 +97,11 @@ impl App {
                     button_prompts::set(button_prompts::get().step(b != Button::Left));
                     self.save_settings();
                 }
+                Row::Games => {
+                    use pocket_ui::pad::android::{game_buttons, set_game_buttons};
+                    set_game_buttons(game_buttons().step(b != Button::Left));
+                    self.save_settings();
+                }
             }
         }
         Some(SettingsPage::Buttons(sel))
@@ -101,7 +112,10 @@ impl App {
     pub(crate) fn buttons_list_value(&self) -> String {
         let (layout, symbols) = (self.button_layout.label(), button_prompts::get().label());
         if pocket_ui::device::android_profile() {
-            symbols.to_string()
+            match pocket_ui::pad::android::game_buttons() {
+                pocket_ui::pad::android::GameButtons::Auto => symbols.to_string(),
+                games => format!("{symbols} · {}", games.label()),
+            }
         } else if layout == symbols {
             layout.to_string()
         } else {
@@ -122,6 +136,7 @@ impl App {
             let v = match r {
                 Row::Layout => self.button_layout.label(),
                 Row::Symbols => button_prompts::get().label(),
+                Row::Games => pocket_ui::pad::android::game_buttons().label(),
             };
             let shown = if i == sel { format!("‹ {v} ›") } else { v.to_string() };
             let vw = self.text.width(Face::Body, font, &shown);
@@ -214,8 +229,9 @@ mod tests {
 
     #[test]
     fn android_has_no_button_layout_row() {
-        // Android's own setting (the Odin's Controller style) decides there; a row would change nothing.
-        assert_eq!(rows_on(true), &[Row::Symbols]);
+        // Android's own setting (the Odin's Controller style) decides there; a row would change nothing. Game buttons
+        // (where the pad's A sits in games) is Android's only: pocket-core reads Linux pads by place.
+        assert_eq!(rows_on(true), &[Row::Symbols, Row::Games]);
         assert_eq!(rows_on(false), &ROWS);
     }
 

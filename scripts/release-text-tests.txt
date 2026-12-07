@@ -1,4 +1,4 @@
-# The text and settings checks of the release (#[ignore = "release check: ..."]). One name per line, libtest filters.
+# The text and settings checks of the release (mostly #[ignore = "release check: ..."]; every_path_in_settings_… runs in the gate too). One name per line, libtest filters.
 # scripts/release-check.sh and scripts/pre-release.sh both run exactly this list (with --lib --bins --test i18n_snapshots),
 # so the release check finds nothing the pre-release step did not (docs/dev/release.md).
 every_string_in_the_source_has_a_german_line_or_is_listed

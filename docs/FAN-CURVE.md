@@ -10,7 +10,7 @@
 
 ## The problem
 
-The owner, playing the Deltarune PortMaster port: "it plays quietly, then the fan is super loud for 10 seconds". Measured on the
+Playing the Deltarune PortMaster port: "you play quietly, then the fan is very loud for 10 seconds". Measured on the
 device: gmloader keeps the prime core (cpu7) at 2.84 GHz busy-waiting, cpu7 at about 58 °C, the whole CPU at about 4 %,
 the GPU idle, ROCKNIX's `cooling.profile=quiet`. The fan goes off, then on for a few seconds, then off again.
 
@@ -145,7 +145,7 @@ device test below should confirm it before a release.
 
 ## Very quiet (2026-10-28)
 
-The owner wants a quieter device over maximum performance: with Quiet the fan starts at 52 °C and turns ~4500 rpm at its
+The goal is a quieter device over maximum performance: with Quiet the fan starts at 52 °C and turns ~4500 rpm at its
 minimum during a demanding game while charging. **Very quiet** (German "Sehr leise", `Fan::VeryQuiet`, value
 `veryquiet`, `Shape::VeryQuiet`) keeps the fan **off until 60 °C** (smoothed) and **off again below 55 °C** (45 s hold,
 as for every shape), so a wobble of ±3 °C around 60 does not toggle it. Points: 60→40, 66→44, 71→60, 74→100, 76.5→160,

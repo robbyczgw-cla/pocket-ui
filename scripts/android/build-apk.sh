@@ -49,8 +49,8 @@ for tool in cargo javac keytool zip; do command -v "$tool" >/dev/null || { echo 
 for tool in d8 aapt zipalign apksigner; do test -x "$BT/$tool" || { echo "Missing $BT/$tool" >&2; exit 1; }; done
 test -f "$JAR" && test -d "$ANDROID_NDK_HOME" || { echo 'Install Android SDK 35 and NDK 27.2.12479018' >&2; exit 1; }
 # Only generated directories below this fixed output root are reset.
-rm -rf "$OUT/classes" "$OUT/apk" "$OUT/dex"
-mkdir -p "$OUT/classes" "$OUT/apk/lib/arm64-v8a" "$OUT/dex"
+rm -rf "$OUT/classes" "$OUT/apk" "$OUT/dex" "$OUT/ndk-lib"
+mkdir -p "$OUT/classes" "$OUT/apk/lib/arm64-v8a" "$OUT/dex" "$OUT/ndk-lib"
 # An explicit prebuilt cache is read-only and checked against the complete lock by package-cores.py.
 if [ -z "${ANDROID_CORE_CACHE:-}" ]; then
   ANDROID_RELEASE_SOURCES=1 scripts/android/build-cores.sh
@@ -103,10 +103,17 @@ REMAP_ROOT=$(pwd -P) . scripts/release-rustflags.sh
 . scripts/screenscraper-env.sh
 # 16 KB memory pages (Android 15+ devices): align our own libraries' segments like the cores' (build-cores.py). Checked by release-check.sh.
 export RUSTFLAGS="$RUSTFLAGS -C link-arg=-Wl,-z,max-page-size=16384"
-cargo ndk -t arm64-v8a --platform 26 -o "$OUT/apk/lib" build --locked --release --manifest-path android/Cargo.toml
-cargo ndk -t arm64-v8a --platform 26 -o "$OUT/apk/lib" build --locked --release --manifest-path android/player/Cargo.toml
+# Stage cargo-ndk's output outside apk/lib so stray dependency cdylibs (e.g. libsevenz_rust2-*.so) are never packaged.
+cargo ndk -t arm64-v8a --platform 26 -o "$OUT/ndk-lib" build --locked --release --manifest-path android/Cargo.toml
+cargo ndk -t arm64-v8a --platform 26 -o "$OUT/ndk-lib" build --locked --release --manifest-path android/player/Cargo.toml
+cp "$OUT/ndk-lib/arm64-v8a/libpocket_android.so" "$OUT/ndk-lib/arm64-v8a/libpocket_core_android.so" "$OUT/apk/lib/arm64-v8a/"
 # The handheld view (android/handheld): the Linux app as the third library. An example of its manifest, so it is copied by hand.
-cargo ndk -t arm64-v8a --platform 26 build --locked --release --manifest-path android/handheld/Cargo.toml --example pocket_handheld
+# It reports pocket-ui's own release version (the root Cargo.toml's, as the Linux binaries' POCKETUI_VERSION), not its
+# manifest's: the update tour shows what is new since the version last seen (`update::app_version`;
+# built as 0.2.0, an APK never showed news of 0.3 and later).
+# A public preview or QA build named by ANDROID_VERSION / ANDROID_QA_VERSION is that release (as the manifest above).
+APP_VERSION=${ANDROID_VERSION:-${ANDROID_QA_VERSION:-$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -1)}}
+POCKETUI_VERSION="$APP_VERSION" cargo ndk -t arm64-v8a --platform 26 build --locked --release --manifest-path android/handheld/Cargo.toml --example pocket_handheld
 cp "${CARGO_TARGET_DIR:-$PWD/android/handheld/target}/aarch64-linux-android/release/examples/libpocket_handheld.so" "$OUT/apk/lib/arm64-v8a/"
 # Every packaged native library: our own and the cores.
 sh scripts/check-binary-paths.sh "$OUT"/apk/lib/arm64-v8a/*.so || { echo 'build-apk: the native libraries carry build paths' >&2; exit 1; }

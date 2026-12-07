@@ -114,7 +114,7 @@ subtitle ("Smart shelf, on Home. It updates itself · most played first"). Store
 
 ### Echoes
 
-Every game card's **Echoes** row previews the three closest matches in your library. Press A to open the full top-12
+Every game card's **Echoes** row previews the three closest matches in your library ("More like this: …"). Press A to open the full top-12
 list with box art and a crisp reason for each:
 
 - "Same series · crash takedowns"
@@ -156,7 +156,7 @@ Cozy extras → **Rediscover**.
 
 pocket-ui keeps a private play diary with start/end times, console, emulator and duration across all games, ports and big
 emulators (excluding PC streaming and tools). Everything stays locally in `/storage/.config/pocket-ui/play-log.bin` and
-never leaves your device unless you enable [Library data](sync.md#library-data) under Settings → Connections → Sync
+never leaves your device unless you enable [Library data](sync.md#library-data) under Settings → System → Advanced → Sync
 (excluded from backups too).
 
 Once you've played a game, **History** appears inside Curator (or directly on Home when Lens is off) showing this week's
@@ -189,15 +189,28 @@ How time is counted honestly:
 - If a power cut damages `play-log.bin`, History flags unreadable entries (**Not counted**) or archives a broken file as
   `play-log.bin.damaged` ("Counted since …: an older history file could not be read") and keeps recording cleanly.
 
-### Year in review
+### Your year on pocket-ui
 
-Open **Year in review** in Curator (or press Y on a month/year in History) to flip through clean recap cards: yearly
-totals, top game and console, your genre taste, first game of the year, longest session, comeback pick, completed games,
-longest streak and (with Echoes on) a suggestion for what to play next. Cards only appear when there's real data, and
-milestones earn a sticker.
+Open **Your 2026** in Curator (or press Y on a month or year in History) and walk along your own shelf, one card at a
+time. Your real boxes and spines stand on a wooden board under a warm lamp: the hours you played, the first game off the
+shelf, your top pick (its box comes off the shelf and turns to its front), your top stack, your main console (its TV warms
+up with your game on it), how you play (night owl, early bird or weekend player, your longest streak, how often you
+jumped right back in after sleep), your longest session and the game you came back to, your photos of big moments,
+the games you finished with your RetroAchievements tally, and a finale with the whole shelf.
 
-Flip cards with Left/Right, open a game card with A, change years with L1/R1, exit with B. It never pops up uninvited
-(in January, the Curator row opens the year that just wrapped).
+Cards only appear when there's real data. With just a few sessions you get a short version (where it began, and what's
+waiting on your shelf); with nothing played yet, a warm "ready" card with your own games on it. Play history began in
+late October 2026, so for 2026 the cards say "Your first season, since …" instead of counting a whole year.
+
+On the last card, press **Y** to save two posters to share: a tall one for phones and stories (1080 x 1920) and a square
+one for feeds (1080 x 1080). They go to **Screenshots › year** on your card, where the gallery and the
+[web companion](web-companion.md) find them. Everything stays on your Pocket; nothing is sent anywhere.
+
+From 15 December to 15 January, **Your 2026** also stands on Home, and a short note says so once. The rest of the year it
+never pops up uninvited (in January, the row opens the year that just wrapped).
+
+Flip cards with Left/Right, open a game card with A, change years with L1/R1, exit with B. With Motion off in Settings the
+cards appear without their animations.
 
 Toggle Settings → Games → Curator → **Play history** Off anytime to hide History and reviews and pause recording. Your
 saved log stays intact if you turn it back on later.

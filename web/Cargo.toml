@@ -47,9 +47,13 @@ softbuffer = { path = "shims/softbuffer" }
 
 [build-dependencies]
 cc = "1"
+# Packs the translation tables (../build_i18n.rs).
+miniz_oxide = "0.8"
 
 [features]
 brick = []
+# Android's handheld view (android/handheld/Cargo.toml): never on in the browser demo; declared so `cfg(feature = "handheld")` is known.
+handheld = []
 
 [profile.release]
 opt-level = 3

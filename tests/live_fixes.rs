@@ -83,6 +83,9 @@ fn controller_setup_says_which_pad_to_press_and_always_lets_go() {
     let waiting = card.screen("controllers:7:capture", "en");
     assert!(waiting.contains("Press a button on 8BitDo SN30 Pro"), "{waiting}");
     assert!(waiting.contains("HOME on any pad cancels"), "{waiting}");
+    // Found in the 0.9 hint-bar check: the bar said B Back and A Change while B and A were the buttons being bound.
+    assert!(waiting.contains("Cancel") && !waiting.contains("Change"), "{waiting}");
+    let _ = card.screen("controllers:7:sideways", "en");
     // The Pocket's B ends the capture, and a capture nobody answers ends by itself without a change (asserted in
     // the program); the page says so.
     let after = card.screen("controllers:7:capture-escape", "en");

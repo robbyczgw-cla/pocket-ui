@@ -11,7 +11,7 @@
 
 # --- RetroAchievements
 Couldn't reach RetroAchievements. Is the Pocket online?	无法连接 RetroAchievements。Pocket 已联网吗？
-Connect to Wi-Fi first to sign in (Settings › Connections › Wi-Fi).	请先连接 Wi-Fi 再登录（设置 › 网络连接 › Wi-Fi）。
+Connect to Wi-Fi first to sign in (Settings › Connections › Wi-Fi).	请先连接 Wi-Fi 再登录（设置 › 连接 › Wi-Fi）。
 Achievements: {n} of {m}	成就：{n}/{m}
 Every achievement of this game unlocked	本游戏所有成就已全部解锁
 RetroAchievements: sign in again in Settings	RetroAchievements：请在设置中重新登录
@@ -181,13 +181,14 @@ No facts for this game	暂无此游戏资料
 Now: {t}	当前：{t}
 None of these	都不是
 Could not save: is the SD card full?	无法保存：SD 卡满了吗？
-Could not save: is this device full?	无法保存：本设备满了吗？
+Could not save: is this device full?	无法保存：设备存储空间是否已满？
 
 # --- Curator
 # pocket-ui's own names keep their word (docs/i18n-glossary.md); as lines, so a list of them is translated whole.
 Curator	Curator
 Lens	Lens
 Echoes	Echoes
+More like this:	类似推荐：
 Pixel Path	Pixel Path
 Deleted “{s}”	已删除“{s}”
 Label deleted	标签已删除
@@ -242,7 +243,7 @@ Games not on this device in Echoes	在 Echoes 中显示未收录的游戏
 Echoes also names a few games you don't have, from the offline game list. Names only.	Echoes 还会从离线资料库中列出几款你尚未拥有的游戏，仅显示名称。
 Everything Curator knows comes with pocket-ui and stays on the Pocket: it works without a network.	Curator 的所有资料均内置在 pocket-ui 中，完全离线运行。
 Pixel Path in the pause menu	暂停菜单中的 Pixel Path
-How a game's picture and sound reach you, stage by stage, graded in colour, in the pause menu of every game. The line beside the picture is under Settings › Playing › Over the game.	在每个游戏的暂停菜单中，逐级展示画面和声音的处理链路并用颜色评级。画面旁的实时信息可在设置 › 游玩 › 画面叠加层中开启。
+How a game's picture and sound reach you, stage by stage, graded in colour, in the pause menu of every game. The line beside the picture is under Settings › System › Advanced › Over the game.	在每个游戏的暂停菜单中，逐级展示画面和声音的处理链路并用颜色评级。画面旁的实时信息可在设置 › 系统 › 高级 › 游戏内覆盖层中开启。
 Switch	切换
 Pixel Path over every game	游戏画面叠加 Pixel Path
 Black	纯黑
@@ -538,7 +539,7 @@ Switch it on, then sign in with a QR code. It stays on after a restart.	开启�
 Sign in to Tailscale	登录 Tailscale
 No network yet	尚未联网
 No network yet >	尚未联网 >
-Tailscale connects once you're online. Connect to Wi-Fi or a hotspot in Settings › Connections.	联网后 Tailscale 会自动连接。请在设置 › 网络连接中连接 Wi-Fi 或热点。
+Tailscale connects once you're online. Connect to Wi-Fi or a hotspot in Settings › Connections.	联网后 Tailscale 会自动连接。请在设置 › 连接中连接 Wi-Fi 或热点。
 Connect to Wi-Fi first to sign in.	请先连接 Wi-Fi 再登录。
 Connect to Wi-Fi first to log out.	请先连接 Wi-Fi 再退出登录。
 Needs a network first.	需要先联网。
@@ -707,7 +708,7 @@ This device doesn't report a battery.	此设备未上报电池信息。
 At the current rate: under 1% an hour, measured over the last {n} min.	按当前耗电速度：每小时低于 1%，基于最近 {n} 分钟测得。
 At the current rate: {n}% an hour, measured over the last {m} min.	按当前耗电速度：每小时 {n}%，基于最近 {m} 分钟测得。
 Based on how this battery drains, measured over the last {n} min.	根据此电池的既往放电表现，基于最近 {n} 分钟测得。
-At the current draw of {n} mA, averaged over the last {m} min.	按当前 {n} mA 的耗电，基于最近 {m} 分钟的平均值。
+At the current draw of {n} mA, averaged over the last {m} min.	按当前耗电 {n} mA 计算（最近 {m} 分钟的平均值）。
 The draw just changed. The time left follows once it is steady.	耗电刚刚变化。稳定后会显示剩余时间。
 Full in {t}	约 {t} 后充满
 On the charger, about {n}% an hour at the moment.	正在充电，当前约每小时 {n}%。
@@ -854,6 +855,7 @@ Timeline	时间线
 Discontinued	停产
 Sold	销量
 On this Pocket	在这台 Pocket 上
+On this device	在此设备上
 {t} · last: {s}	{t} · 上次：{s}
 Your games	你的游戏
 {s}, last {t}	{s}，上次：{t}
@@ -953,6 +955,7 @@ People	人物
 Made by	制造商
 Chips	芯片
 The same chips, in other consoles on this Pocket	这台 Pocket 上使用相同芯片的其他主机
+The same chips, in other consoles on this device	此设备上使用相同芯片的其他主机
 Best-selling game	最畅销游戏
 Best-selling games	最畅销游戏
 By the makers, in your library	你游戏库中同厂商的作品
@@ -1274,7 +1277,7 @@ Your change goes: games start with what was saved before.	你的更改将被丢�
 Keep your change? · {s}	保留你的更改？ · {s}
 Pause menu in emulator apps	模拟器应用中的暂停菜单
 First row: pocket-ui's pause menu over the emulator apps too. Then pick a console to choose what plays all its games.	第一行：在模拟器应用上也使用 pocket-ui 的暂停菜单。然后选择一个主机，决定其所有游戏用什么运行。
-On · no Save/Load	开 · 无存档/读档
+On · no Save/Load	开 · 无保存/读取
 {n} chosen	已选 {n} 个
 No emulator yet	暂无模拟器
 Save states don't carry over to another one.	不同模拟器之间的即时存档不互通。
@@ -1302,7 +1305,7 @@ Multi-system games show once in mixed lists and launch your favourite version.	�
 Your own labels for games, such as Couch co-op. Pin one to see it on Home.	为游戏添加自定义标签，例如“本地合作”。固定后即可显示在主页上。
 In the pause menu: how a game's picture and sound reach you, stage by stage, graded in colour.	在暂停菜单中逐级展示画面与声音的链路，并以颜色标示评级。
 A clean live strip over the game: core, scale, FPS, latency and audio.	游戏画面旁的简洁实时信息条：核心、缩放、FPS、延迟和音频。
-Settings › Playing › Over the game	设置 › 游玩 › 游戏内覆盖层
+Settings › System › Advanced › Over the game	设置 › 系统 › 高级 › 游戏内覆盖层
 Screen frames on every console	所有主机启用屏幕边框
 Adds matching screen frames to home consoles too, not just handhelds.	不仅掌机，家用主机也会自动匹配相应的屏幕边框。
 Continue your last game	继续上次的游戏
@@ -1562,6 +1565,10 @@ When the screen turns off by itself, the Pocket stays awake until you press a bu
 Wait time after screen-off before deep sleep. Saves your game first; Power wakes it.	息屏后等待多久进入深度休眠。休眠前会保存游戏，按电源键唤醒。
 Saves your game and sleeps the Pocket. Press Power to wake.	保存游戏并让 Pocket 进入休眠。按电源键唤醒。
 Turns off only the screen; game and audio keep running. Press any button to wake.	仅关闭屏幕，游戏和声音继续运行。按任意键唤醒。
+Swivel closed	旋转屏合上时
+Rotate picture	旋转画面
+Turns the screen off and pauses your game when closed. Open it to wake.	合上旋转屏会关闭屏幕并暂停游戏。打开即可唤醒。
+Only rotates the picture when closed; the screen stays on and your game keeps running.	合上旋转屏只会旋转画面；屏幕保持点亮，游戏继续运行。
 Hold ~1 s for the power menu: Sleep, Restart, Power off, Restart pocket-ui.	长按约 1 秒打开电源菜单：休眠、重启、关机、重启 pocket-ui。
 Holding Power also sleeps the Pocket. The power menu stays in Quick settings › Power…	长按电源键也会让 Pocket 进入休眠。电源菜单仍可在“快捷设置 › 电源…”中找到。
 Saves your game and sleeps. Power button wakes it (~a few % battery/hr).	保存游戏并休眠。按电源键唤醒（每小时约耗电百分之几）。
@@ -2071,7 +2078,7 @@ Put {t} there.	将{t}放到那里。
 Switching file sharing{s}	正在切换文件共享{s}
 File sharing needs Wi-Fi. Connect first, then turn it on.	文件共享需要 Wi-Fi。请先连接网络再开启。
 File sharing is off. Press X to turn it on.	文件共享已关闭。按 X 开启。
-File sharing is off. Turn it on in Settings, Add games (X).	文件共享已关闭。请在“设置 › 添加游戏”中按 X 开启。
+File sharing is off. Turn it on in Settings, Add games (X).	文件共享已关闭。请在“设置 › 游戏 › 添加游戏”中按 X 开启。
 Then put {t} into games-roms\{s}.	然后将{t}放入 games-roms\{s}。
 PortMaster says	PortMaster 提示
 
@@ -2501,7 +2508,7 @@ Installing {s}	正在安装 {s}
 Updating {s}	正在更新 {s}
 Removing {s}	正在移除 {s}
 Running {s}	正在运行 {s}
-Small helpers, started from the Store or from Tools in Settings.	实用小工具，可从商店或“设置 › 工具”中启动。
+Small helpers, started from the Store or from Tools in Settings.	实用小工具，可从商店或“设置 › 系统 › 高级 › 工具”中启动。
 Loading the store…	正在加载商店…
 Nothing in the store yet.	商店里暂时没有内容。
 Nothing here yet.	这里暂时没有内容。
@@ -2652,7 +2659,7 @@ File manager	文件管理器
 Browse, copy and move files, including on a USB stick.	浏览、复制和移动文件，也支持访问 U 盘。
 Terminal	终端
 A Linux terminal, as root. Needs a USB keyboard; an on-screen keyboard comes up too.	以 root 身份打开 Linux 终端。建议接 USB 键盘，也会弹出屏幕键盘。
-PortMaster's own app: install and update ports. Extras in Settings does the same in pocket-ui.	PortMaster 自带应用：安装与更新移植游戏。在 pocket-ui 的“设置 › 扩展功能”中也能完成相同操作。
+PortMaster's own app: install and update ports. Extras in Settings does the same in pocket-ui.	PortMaster 自带应用：安装与更新移植游戏。在 pocket-ui 的“设置 › 游戏 › 封面与下载”中也能完成相同操作。
 Scan ScummVM games	扫描 ScummVM 游戏
 Adds the games in roms/scummvm to the shelf. pocket-ui starts again afterwards, as ROCKNIX's script asks.	将 roms/scummvm 中的游戏添加到书架。按 ROCKNIX 脚本要求，完成后 pocket-ui 会重启。
 Scan id Tech games	扫描 id Tech 游戏
@@ -2690,7 +2697,7 @@ From the Store, version {s}.	来自商店，版本 {s}。
 Couldn't start the tool: {s}	无法启动该工具：{s}
 Done.	完成。
 The tool stopped with an error.	工具因错误而停止。
-{s} ended at once with an error. The log has the details (where it is: Settings, About).	{s} 刚启动便因错误退出，详情请查看日志（路径见“设置 › 关于”）。
+{s} ended at once with an error. The log has the details (where it is: Settings, About).	{s} 刚启动便因错误退出，详情请查看日志（路径见“设置 › 帮助与工具 › 关于”）。
 Hello script	示例脚本
 Says hello.	输出一句问候语。
 To leave: its own Quit, L1 + SELECT + START, or hold HOME for a second.	退出方式：使用工具自带的退出功能、按 L1 + SELECT + START，或长按 HOME 1 秒。
@@ -3146,13 +3153,13 @@ Default for games: {t}. {t2} keeps {t3}	游戏默认：{t}。{t2}保持 {t3}
 Sleep, Restart, Power off. Note: booted from a PC, so Restart returns to Android.	休眠、重启、关机。注意：当前从电脑启动，重启会返回 Android。
 Auto: the system decides how fast the CPU runs.	自动：由系统决定 CPU 运行速度。
 Max keeps the CPU at full speed for demanding games.	最高：让 CPU 保持全速，适合高负载游戏。
-What games use unless you save one here: Quick settings, or Settings › Playing › Performance & fan.	若此处未单独保存，游戏将使用快捷设置或“设置 › 游玩 › 性能与风扇”中的配置。
+What games use unless you save one here: Quick settings, or Settings › System › Advanced › Performance & fan.	若此处未单独保存，游戏将使用快捷设置或“设置 › 系统 › 高级 › 性能与风扇”中的配置。
 Auto: scales CPU speed up and down to match each game.	自动：根据每款游戏的负载自动升降 CPU 频率。
 Max: locked to full speed for heavy games. Runs warmer, uses more battery.	最高：锁定全速以应对重度游戏，更热且更耗电。
 Fullscreen fills the display by stretching.	“全屏”通过拉伸画面铺满屏幕。
 
 # --- A port's Performance & fan
-These apply to this port from its next start. What every port starts with is in Settings › Playing › Performance & fan.	这些设置将从该移植游戏下次启动时生效。所有移植游戏的默认配置位于“设置 › 游玩 › 性能与风扇”。
+These apply to this port from its next start. What every port starts with is in Settings › System › Advanced › Performance & fan.	这些设置将从该移植游戏下次启动时生效。所有移植游戏的默认配置位于“设置 › 系统 › 高级 › 性能与风扇”。
 Loading…	正在加载…
 Still reading the ports' settings…	仍在读取移植游戏设置…
 Use Battery for this port	此移植游戏改用省电模式
@@ -3162,7 +3169,7 @@ How fast the processor may run while this port plays. A change applies from the 
 Auto: the system decides; it speeds up and slows down as the port needs it.	自动：由系统决定，按该移植游戏需求自动升降频。
 Max: the big cores and the graphics run at full speed all the time. Uses more battery and gets warmer.	最高：大核与 GPU 始终全速运行，更耗电且更热。
 How early the fan starts while this port plays.	运行此移植游戏时风扇的启转时机。
-Forget this port's own choice: Settings › Playing › Performance & fan applies again.	清除此移植游戏的单独设置，恢复使用“设置 › 游玩 › 性能与风扇”。
+Forget this port's own choice: Settings › System › Advanced › Performance & fan applies again.	清除此移植游戏的单独设置，恢复使用“设置 › 系统 › 高级 › 性能与风扇”。
 Measured the last time it ran: one thread at {n}% of a core while the rest of the Pocket used {m} cores.	上次运行测得：单个线程占单核 {n}%，其余部分共占用 {m} 个核心。
 
 # --- Battery per game (card and pause menu)
@@ -3536,7 +3543,7 @@ and more	以及更多
 ≈{n} ms, {t} ahead	约 {n} ms，提前 {t}
 Bilinear textures (forced, not sprites)	双线性纹理（强制，不含精灵图）
 Battery: the processor's top speeds are held at about half. Cooler, quieter, and the battery lasts longer; a demanding port may stutter.	省电：处理器最高频率限制在约一半。更凉爽、安静且省电，但高负载移植游戏可能会卡顿。
-Needs Smooth fan (Settings › Playing › Performance & fan). Without it, ports keep the system's own cooling.	需要开启“平滑风扇”（设置 › 游玩 › 性能与风扇）。未开启时，移植游戏保持系统默认散热。
+Needs Smooth fan (Settings › System › Advanced › Performance & fan). Without it, ports keep the system's own cooling.	需要开启“平滑风扇”（设置 › 系统 › 高级 › 性能与风扇）。未开启时，移植游戏保持系统默认散热。
 There: Games: performance {t}, Games: fan {t2}.	当前全局设置：游戏性能{t}，游戏风扇{t2}。
 Battery: ~half speed for longer battery life (plenty for GB and NES).	省电：约半速运行以延长续航（游玩 GB 和 NES 足够）。
 Max: locked to full speed. Runs warmer, uses more battery.	最高：锁定全速运行，更热且更耗电。
@@ -3623,7 +3630,7 @@ A card-matching memory game.	一款翻牌配对记忆游戏。
 You are the bell boy of a stressful office building and the elevator is broken. Keep the peace.	你是繁忙写字楼里的服务员，电梯坏了，想办法稳住局面。
 Connect the pipe from the starting point to the end point.	将管道从起点顺利接通到终点。
 A chain-reaction game: take the others' atoms by blowing up yours. Up to four players, computer opponents included.	一款连锁反应对战游戏：引爆自己的原子占领对手的领地，支持最多 4 人同玩或对战电脑。
-Fly over a 3D landscape and destroy every enemy pod before they bring you down.	飞越 3D 地貌，在被击落前摧毁所有敌方机舱。
+Fly over a 3D landscape and destroy every enemy pod before they bring you down. No sound in this game.	飞越 3D 地貌，在被击落前摧毁所有敌方机舱。本游戏没有声音。
 Nothing to get here	此处暂无可获取内容
 No matching systems on this Pocket for the starter pack.	这台 Pocket 上没有匹配新手游戏包的系统。
 A thin dark gap between the game's pixels, a fixed share of each pixel, so it grows with the scale: it looks like a handheld's screen. It adds to the picture rather than taking away.	在游戏像素之间加入按固定比例随缩放增长的暗色细缝，呈现经典掌机屏幕质感，属于画质增色而非损耗。
@@ -3633,16 +3640,18 @@ A soft halo around the bright parts of the picture; the rest stays as clear as w
 Rounds one-pixel stair-steps on slanted edges; flat pixels and straight edges stay as sharp as they were. It changes the pixel art a little rather than only showing it bigger.	柔化斜向边缘的单像素阶梯锯齿，平直像素与直线边缘依然锐利。这会对像素画做轻微润色，而非单纯放大。
 LCD grid, GBA colours	LCD 网格，GBA 色彩
 The colours are the Game Boy Advance screen's: darker and softer, as the games were made for.	采用 Game Boy Advance 实机屏幕色彩：偏深沉、更柔和，贴合游戏原设计。
-{s} didn't start. The file may be damaged, or the system needs a BIOS file (Settings › Games › Add games).	{s} 未能启动。文件可能已损坏，或该系统需要 BIOS 文件（设置 › 游戏 › 添加游戏）。
+{s} didn't start. The file may be damaged, or the system needs a BIOS file.	{s} 未能启动。文件可能已损坏，或该系统需要 BIOS 文件。
 {s} didn't start. It may need files or libraries that aren't installed: reinstall it in Ports, or check log.txt in its folder.	{s} 未能启动。可能缺少所需文件或运行库：请在 Ports 中重新安装，或查看其文件夹中的 log.txt。
 {s} didn't start. {s2} needs a BIOS file in roms/bios: {s3} or {s4}. BIOS files come from your own console.	{s} 未能启动。{s2} 需要在 roms/bios 中放置 BIOS 文件：{s3} 或 {s4}。BIOS 文件请从你自己的主机提取。
 {s} didn't start. {s2} needs a BIOS file in roms/bios: {s3}. BIOS files come from your own console.	{s} 未能启动。{s2} 需要在 roms/bios 中放置 BIOS 文件：{s3}。BIOS 文件请从你自己的主机提取。
 Couldn't save: the SD card is full. Free some space.	无法保存：SD 卡已满，请清理空间。
-Couldn't save changes: SD card is full. Free some space or they'll be lost on restart.	无法保存更改：SD 卡已满。请清理空间，否则重启后会丢失。
-Couldn't save changes: SD card can't be written to. They won't survive a restart.	无法保存更改：SD 卡无法写入，重启后会丢失。
 Couldn't save to the SD card. Trying again.	无法保存到 SD 卡，正在重试。
 SD card is full. Quitting now loses progress since your last good save (that save stays safe). Free some space first if you can.	SD 卡已满。现在退出将丢失自上次成功保存以来的进度（原存档不会受损）。如方便请先清理空间。
+SD card is full. Switching off now loses progress since your last good save (that save stays safe). Free some space first if you can.	SD 卡已满。现在关机将丢失自上次成功保存以来的进度（原存档不会受损）。如方便请先清理空间。
+SD card is full. Restarting now loses progress since your last good save (that save stays safe). Free some space first if you can.	SD 卡已满。现在重启将丢失自上次成功保存以来的进度（原存档不会受损）。如方便请先清理空间。
 SD card can't be written to. Quitting now loses progress since your last good save (that save stays safe).	SD 卡无法写入。现在退出将丢失自上次成功保存以来的进度（原存档不会受损）。
+SD card can't be written to. Switching off now loses progress since your last good save (that save stays safe).	SD 卡无法写入。现在关机将丢失自上次成功保存以来的进度（原存档不会受损）。
+SD card can't be written to. Restarting now loses progress since your last good save (that save stays safe).	SD 卡无法写入。现在重启将丢失自上次成功保存以来的进度（原存档不会受损）。
 Couldn't save latest progress: SD card is full. Your previous save is safe.	无法保存最新进度：SD 卡已满。你之前的存档依然安全。
 Couldn't save latest progress: SD card can't be written to. Your previous save is safe.	无法保存最新进度：SD 卡无法写入。你之前的存档依然安全。
 Couldn't read this game's save. It stays as it was.	无法读取此游戏的存档，原文件保持不变。
@@ -3651,7 +3660,25 @@ Couldn't read your save from the SD card, so nothing overwrote it. It stays inta
 Couldn't save. Quit anyway?	无法保存，仍要退出吗？
 Keep playing	继续游玩
 Quit anyway	仍然退出
-Return to the game. It keeps retrying; this banner clears once a save succeeds.	返回游戏。系统会持续重试，保存成功后此提示会自动消失。
+Couldn't save. Switch off?	无法保存。要关机吗？
+Couldn't save. Restart?	无法保存。要重启吗？
+Game didn't quit. Switch off?	游戏未退出。要关机吗？
+Game didn't quit. Restart?	游戏未退出。要重启吗？
+Switch off anyway	仍然关机
+Restart anyway	仍然重启
+Back to the game. Nothing is lost: save in the game, then try again.	返回游戏。不会丢失任何内容：请在游戏中保存后再试一次。
+The save couldn't be confirmed on the SD card. Switching off now can lose progress since your last good save (that save stays safe).	无法在 SD 卡上确认存档。现在关机可能会丢失上次正常存档之后的进度（该存档仍然安全）。
+The save couldn't be confirmed on the SD card. Restarting now can lose progress since your last good save (that save stays safe).	无法在 SD 卡上确认存档。现在重启可能会丢失上次正常存档之后的进度（该存档仍然安全）。
+The game doesn't answer. Switching off now ends it and can lose progress since your last good save.	游戏没有响应。现在关机会结束游戏，并可能丢失上次正常存档之后的进度。
+The game doesn't answer. Restarting now ends it and can lose progress since your last good save.	游戏没有响应。现在重启会结束游戏，并可能丢失上次正常存档之后的进度。
+The game looked frozen, so this moment wasn't saved. Switching off now keeps your last good save.	游戏似乎卡住了，因此这一刻没有保存。现在关机会保留你上次的正常存档。
+The game looked frozen, so this moment wasn't saved. Restarting now keeps your last good save.	游戏似乎卡住了，因此这一刻没有保存。现在重启会保留你上次的正常存档。
+Stayed on: the game closed without a confirmed save. Switch off again to go on.	未关机：游戏在存档确认前已关闭。再次关机即可继续。
+Didn't restart: the game closed without a confirmed save. Restart again to go on.	未重启：游戏在存档确认前已关闭。再次重启即可继续。
+The game closed before its save was confirmed. Your last good save is safe.	游戏在存档确认前已关闭。你上次的正常存档是安全的。
+The SD card isn't answering. Nothing was changed.	SD 卡没有响应。没有任何更改。
+Return to the game. It keeps retrying; the warning clears once a save succeeds.	返回游戏。系统会持续重试，保存成功后警告会自动消失。
+Return to the game. Nothing is written over your save on the SD card this session.	返回游戏。本次游玩不会覆盖 SD 卡上的存档。
 # Saves with two versions (src/sync_conflicts.rs, sync_conflict_page.rs, app_sync_conflicts.rs)
 Two versions	两个版本
 {n} versions	{n} 个版本
@@ -3675,10 +3702,10 @@ Saves changed on two devices before syncing. Pick which version to keep.	这些�
 Save conflict between devices. Pick which to keep.	设备间存在存档冲突，请选择要保留的版本。
 Keeping…	正在保留…
 Kept. The other version is in {s}.	已保留。另一版本已存放在 {s}。
-Two save versions: {s} (+{n}). Pick in Settings › Connections › Sync	存在两个存档版本：{s}（另有 {n} 项）。请在“设置 › 连接 › 同步”中选择
-Two memory card versions: {s} (+{n}). Pick in Settings › Connections › Sync	存在两个记忆卡版本：{s}（另有 {n} 项）。请在“设置 › 连接 › 同步”中选择
-Two save versions: {s}. Pick in Settings › Connections › Sync	存在两个存档版本：{s}。请在“设置 › 连接 › 同步”中选择
-Two memory card versions: {s}. Pick in Settings › Connections › Sync	存在两个记忆卡版本：{s}。请在“设置 › 连接 › 同步”中选择
+Two save versions: {s} (+{n}). Pick in Settings › System › Advanced › Sync	存在两个存档版本：{s}（另有 {n} 项）。请在“设置 › 系统 › 高级 › 同步”中选择
+Two memory card versions: {s} (+{n}). Pick in Settings › System › Advanced › Sync	存在两个记忆卡版本：{s}（另有 {n} 项）。请在“设置 › 系统 › 高级 › 同步”中选择
+Two save versions: {s}. Pick in Settings › System › Advanced › Sync	存在两个存档版本：{s}。请在“设置 › 系统 › 高级 › 同步”中选择
+Two memory card versions: {s}. Pick in Settings › System › Advanced › Sync	存在两个记忆卡版本：{s}。请在“设置 › 系统 › 高级 › 同步”中选择
 Two save versions: {s}. Open the game's card to choose	存在两个存档版本：{s}。请打开该游戏卡片选择
 Two memory card versions: {s}. Open the game's card to choose	存在两个记忆卡版本：{s}。请打开该游戏卡片选择
 Nothing waiting	无冲突
@@ -3764,7 +3791,6 @@ Add games over file sharing: Settings › Games › Add games.	可通过文件�
 Largest first. To delete a game, open its card (X on the game), then Delete from the card.	按体积从大到小排列。要删除游戏，请打开其卡片（按 X）并选择“从存储卡删除”。
 Hidden games vanish from the shelf, lists, search, Curator and web companion.	隐藏的游戏不会出现在书架、列表、搜索、Curator 和网页助手中。
 Press A to restore it to the shelf, lists, search, Curator and web companion.	按 A 将其恢复显示到书架、列表、搜索、Curator 和网页助手。
-The SD card is nearly full: {s} left. Settings › System › Storage shows what takes up space.	SD 卡即将写满，仅剩 {s}。请在“设置 › 系统 › 存储空间”中查看占用情况。
 This device is nearly full: {s} left. Android's storage settings show what takes up space.	本设备即将写满，仅剩 {s}。请在 Android 的存储设置中查看占用情况。
 {n} could not be deleted. Is the SD card read-only?	有 {n} 项无法删除，请检查 SD 卡是否处于只读状态。
 Hide from the shelf	从书架隐藏
@@ -3808,7 +3834,6 @@ Output unknown	输出未知
 The clock looks wrong. Play history, the night light and the dates on saves follow it. Set it under Date and time, or wait for network time to set it over Wi-Fi.	系统时钟似乎不正确，游玩记录、护眼模式和存档日期都会受其影响。请在“日期与时间”中调整，或等待 Wi-Fi 网络自动对时。
 The clock looks wrong. Play history, the night light and the dates on saves follow it. Set it under Date and time, or turn Wi-Fi on.	系统时钟似乎不正确，游玩记录、护眼模式和存档日期都会受其影响。请在“日期与时间”中调整，或开启 Wi-Fi。
 Wi-Fi is off, and no time server has set the clock since it started, so it may be a little off. Set it under Date and time, or turn Wi-Fi on.	Wi-Fi 已关闭且本次开机后未进行过网络对时，时间可能略有偏差。请在“日期与时间”中设置，或开启 Wi-Fi。
-The clock looks wrong. Play history and the dates on saves will be off until it is set. Set it in Settings › System › Time, or turn Wi-Fi on.	系统时钟似乎不正确，调整前游玩记录与存档日期将不准确。请在“设置 › 系统 › 时间”中设置，或开启 Wi-Fi。
 # Settings › System › Time › Date and time (manual_time)
 Date and time	日期与时间
 Day	日
@@ -4185,6 +4210,16 @@ Cozy extras	舒适细节
 The cabinet's TV, stickers, playful cases, old-TV switch-on and more: each on or off.	陈列柜小电视、贴纸、灵动游戏盒、老电视开关机效果等，可逐项开关。
 Lived-in shelf	生活感书架
 Shelf layout: some cases lean, a few lie on a small stack, like a shelf at home.	书架布局：部分游戏盒倾斜倚靠，少数叠放成小摞，宛如家里的真实书架。
+Seasons	季节
+Seasons in your room	房间里的季节
+decorations for the time of year	应季装饰
+Warm lights, a wreath and candles in winter: your room follows the seasons.	冬天有温暖的灯光、花环和蜡烛：你的房间随季节变化。
+A wreath, candles and warm lights in winter. Lights only: just the string of lights.	冬天有花环、蜡烛和温暖的灯光。仅灯光：只保留灯串。
+Lights only	仅灯光
+Soft lamp light	柔和的台灯光
+A softer lamp light	更柔和的台灯光
+For the Cabinet look: Settings › Look › Cozy extras › Soft lamp light.	用于陈列柜外观：设置 › 外观 › 舒适细节 › 柔和的台灯光。
+The cabinet's lamp lights its wall softly, in fine steps instead of rings.	陈列柜里的台灯以细腻的层次柔和地照亮后壁，而不是一圈圈的光环。
 Case sounds	开盒音效
 Old-TV switch-on	老电视开机效果
 TV on the cabinet	陈列柜上的小电视
@@ -4224,7 +4259,7 @@ Cases spring and wiggle. Follows Animations: on with Cozy, off with Quick, until
 Shelf and Cabinet looks only.	仅限“书架”与“陈列柜”外观。
 Cabinet look only.	仅限“陈列柜”外观。
 Silent now: Menu sounds is off (Screen & sound › Menu sounds).	当前静音：“菜单音效”已关闭（屏幕与声音 › 菜单音效）。
-Not shown now: it needs Animations on Cozy (Playing) and Motion on Full (Look).	当前未显示：需要将“动画效果”设为舒适（游玩）且“动效”设为完整（外观）。
+Not shown now: it needs Game start animation on Cozy and Motion on Full (Look).	当前未显示：需要将“游戏启动动画”设为舒适，“动效”设为完整（外观）。
 Not shown now: needs Motion on Full (Look).	当前未显示：需要将“动效”设为完整（外观）。
 A slideshow of your games when the Deck sits idle.	Deck 闲置时自动播放你的游戏幻灯片。
 
@@ -4248,6 +4283,7 @@ Help & tools	帮助与工具
 Shelf, Cabinet, Minimal, Cards or Split, with a live preview.	书架、陈列柜、极简、卡片或分栏，支持实时预览。
 Dark, Light, or Automatic by the time of day.	深色、浅色，或按时间自动切换。
 The colours of every page. Left/right: the next set.	全局界面配色，左右键切换方案。
+Retro's own colours: Cocoa and Pea. The 80s, 90s and 2000s rooms come with the Barlow style.	Retro 专属配色：可可和青豆。切换到 Barlow 风格即可选择 80 年代、90 年代和 2000 年代的房间。
 Which systems are on Home. Their games stay either way.	选择显示在主页的系统，隐藏不会删除游戏。
 Full: selections glide. Reduced: only fades. Off: nothing moves.	完整：顺滑移动；精简：仅淡入淡出；关闭：无任何动效。
 Which button confirms, and how the buttons look in the hints.	设置确认键位置及提示栏中的按键样式。
@@ -4605,7 +4641,7 @@ Grown-ups: hold SELECT and START.	家长请同时按住 SELECT 和 START。
 {n} of the picked games aren't on the card any more.	已选游戏中有 {n} 款已不在存储卡上。
 1 game file can't be read. Settings › Games › Game check says why.	有 1 个游戏文件无法读取，请在“设置 › 游戏 › 游戏检查”中查看原因。
 Some game files can't be read. Settings › Games › Game check says why.	部分游戏文件无法读取，请在“设置 › 游戏 › 游戏检查”中查看原因。
-Some ROM files couldn't be read. See Settings › Games › Game check.	部分 ROM 文件无法读取，请查看“设置 › 游戏 › 游戏检查”。
+Some game files couldn't be read. Press Y to see why in Game check.	部分游戏文件无法读取。按 Y 在“游戏检查”中查看原因。
 Still saving…	仍在保存…
 This one takes a while. Still saving, don't switch off.	此次保存耗时较长，仍在写入中，请勿关机。
 Closing the game…	正在关闭游戏…
@@ -4659,6 +4695,9 @@ Where I quit	上次退出处
 # Pause menu: Quit that saves
 Save & quit	存档并退出
 Next time, A continues from this moment.	下次按 A 将从此进度继续。
+Saving fails right now. A asks before quitting.	现在无法保存。按 A 会在退出前询问。
+Saving fails right now. A asks before powering off.	现在无法保存。按 A 会在关机前询问。
+Saving fails right now. A tries again and stays here if it fails.	现在无法保存。按 A 会重试，若失败则留在此处。
 Speed, rumble, fan	速度、震动、风扇
 Speed & rumble	速度与震动
 Fast-forward, rewind, earlier states, the frame rate, rumble, performance and the fan.	快进、倒带、早期存档、帧率、震动、性能与风扇。
@@ -4804,11 +4843,8 @@ Darken solar sensor	调暗太阳传感器
 
 Brighten Solar Sensor	调亮太阳传感器
 Darken Solar Sensor	调暗太阳传感器
-Choose a game: its box shows here.	选择一款游戏，此处将显示其游戏盒。
 # Settings → System → Second screen (two screens: the RG DS Plus, src/second_screen.rs)
-Second screen	副屏
 Game info	游戏信息
-The lower screen: the selected game's box and info, or off. Off in games; DS games use it.	下屏显示当前选中游戏的盒子与信息，或关闭。游戏内自动关闭，DS 游戏会正常使用下屏。
 
 # Android 0.2
 Android gamepad / Touch controls: Console	Android 手柄 / 触控：主机按键
@@ -4915,7 +4951,7 @@ Pea	青豆
 Pixel letters, chunky frames and little icons, like an old handheld's menu.	像素字体、厚实边框与迷你图标，仿佛经典老掌机菜单。
 Retro	Retro
 
-Barlow, Pixel or Rounded type, or Retro: pixel letters, frames and icons everywhere.	可选 Barlow、像素或圆润字体，或开启 Retro 风格：全局像素字体、边框与图标。
+Barlow, or Retro: pixel letters, frames and icons everywhere.	Barlow 字体，或 Retro 风格：全局像素字体、边框与图标。
 Cocoa: warm brown and cream, a tangerine selection.	可可：暖棕配奶油白，搭配橘色选中框。
 Pea: the four greens of an old handheld's screen.	青豆：还原经典老掌机屏幕的四阶绿色。
 
@@ -5023,10 +5059,10 @@ Not enough space on the SD card. Free some up.	SD 卡空间不足，请清理空
 Invalid optional download description.	可选下载项描述无效。
 Invalid download destination.	下载目标路径无效。
 There isn't enough free space on the SD card for PortMaster.	SD 卡剩余空间不足以安装 PortMaster。
-Forget this port's own choice: Settings › Playing › Performance applies again.	清除此移植游戏的单独设置，恢复使用“设置 › 游玩 › 性能”。
+Forget this port's own choice: Settings › System › Advanced › Performance applies again.	清除此移植游戏的单独设置，恢复使用“设置 › 系统 › 高级 › 性能”。
 There: Games: performance {s}.	当前全局设置：游戏性能 {s}。
 Battery: the processor's top speeds are held at about half. Cooler, and the battery lasts longer; a demanding port may stutter.	省电：处理器最高频率限制在约一半。更凉爽省电，但高负载移植游戏可能会卡顿。
-These apply to this port from its next start. What every port starts with is in Settings › Playing › Performance.	这些设置将从该移植游戏下次启动时生效。所有移植游戏的默认配置位于“设置 › 游玩 › 性能”。
+These apply to this port from its next start. What every port starts with is in Settings › System › Advanced › Performance.	这些设置将从该移植游戏下次启动时生效。所有移植游戏的默认配置位于“设置 › 系统 › 高级 › 性能”。
 
 # --- Short optional runtime row statuses
 Downloading…	正在下载…
@@ -5417,7 +5453,6 @@ This handheld has no Wi-Fi, so file sharing can't copy them. Copy them to the fo
 Brightness, volume, performance and power in one overlay, on Home or in-game.	无论在主页还是游戏中，一个浮层即可调节亮度、音量、性能与电源。
 Drop games in each system's folder on the SD card. Add games lists the folders and BIOS files.	将游戏放入 SD 卡对应的系统文件夹。“添加游戏”会列出目录与 BIOS 需求。
 The clock looks wrong. Play history, the night light and the dates on saves follow it. Set it under Date and time.	系统时钟似乎不正确，游玩记录、护眼模式与存档日期都会受影响，请在“日期与时间”中调整。
-The clock looks wrong. Play history and the dates on saves will be off until it is set. Set it in Settings › System › Time.	系统时钟似乎不正确，调整前游玩记录与存档日期将不准确，请在“设置 › 系统 › 时间”中设置。
 Synced via network time. No manual setup needed.	已通过网络时间同步，无需手动设置。
 Set date and time manually. Without Wi-Fi, your clock stays as set.	手动设置日期与时间。在无 Wi-Fi 的情况下，时钟将保持你的设定。
 Connect to this Pocket over SSH from a PC.	从电脑通过 SSH 连接到这台 Pocket。
@@ -5458,6 +5493,10 @@ Reading your apps…	正在读取你的应用…
 Android lists no other apps with a start icon. Install a game from your app store, then open this page again.	Android 未列出其他带启动图标的应用。请先从应用商店安装游戏，然后重新打开此页。
 No Android games on the shelf yet. Press A on a game to put it on the Android shelf.	书架上还没有 Android 游戏。选中游戏按 A 即可放入 Android 书架。
 A puts a game on the Android shelf or takes it off. They stand there beside your consoles.	按 A 将游戏放入或移出 Android 书架，它们会与各主机并列展示。
+Your game apps and ports on a shelf of their own, beside your consoles.	将游戏应用和移植版放到专属书架上，与各主机并列展示。
+Taken off	已移出
+Nothing on the shelf yet. Press A on an app to put it on the shelf.	书架上还没有内容。选中应用按 A 即可放上书架。
+Installed games appear on the shelf by themselves. Press A to put an app on the shelf or take it off.	已安装的游戏会自动出现在书架上。按 A 将应用放上或移出书架。
 {s} didn't start. Android couldn't open the app. It may have been removed.	{s} 未能启动，Android 无法打开该应用，可能已被卸载。
 Stylus mode	触控笔模式
 D-pad mode	十字键模式
@@ -5564,9 +5603,9 @@ Unlinks this server. Games already downloaded stay on your SD card.	取消与此
 The games on your own RomM server, on the shelf. Each downloads the first time you start it.	在你书架上展示自建 RomM 服务器中的游戏，每款游戏在首次启动时下载。
 Can't reach your RomM server. Check Wi-Fi and that the server is on.	无法连接你的 RomM 服务器，请检查 Wi-Fi 并确认服务器已启动。
 That address answers, but not as a RomM server. Check the address.	该地址有响应，但并非 RomM 服务器，请检查地址是否正确。
-RomM doesn't accept this Pocket any more. Pair it again in Settings › Games › RomM.	RomM 已不再接受此 Pocket，请在“设置 › 游戏 › RomM”中重新配对。
+RomM doesn't accept this Pocket any more. Pair it again in Settings › System › Advanced › RomM.	RomM 已不再接受此 Pocket，请在“设置 › 系统 › 高级 › RomM”中重新配对。
 Your RomM account may not do this. Ask the server's owner for access.	你的 RomM 账号没有此操作权限，请联系服务器管理员授权。
-RomM doesn't have this game any more. Refresh the list in Settings › Games › RomM.	RomM 上已找不到此游戏，请在“设置 › 游戏 › RomM”中刷新列表。
+RomM doesn't have this game any more. Refresh the list in Settings › System › Advanced › RomM.	RomM 上已找不到此游戏，请在“设置 › 系统 › 高级 › RomM”中刷新列表。
 This RomM is older than 5.0 and can't pair by QR code. Choose Pair with a code.	此 RomM 版本低于 5.0，不支持扫码配对，请改用“配对码配对”。
 RomM didn't accept that code. Codes work once and for 5 minutes: make a new one.	RomM 未接受该配对码。配对码仅一次有效且限时 5 分钟，请重新生成。
 The pairing was declined in RomM.	配对请求已在 RomM 中被拒绝。
@@ -5705,7 +5744,7 @@ Badge {n}	第 {n} 枚徽章
 Agahnim beaten	击败 Agahnim
 No photos yet. When your save shows a new badge, a boss beaten or a new level, a photo of that moment lands here.	还没有照片。当你的存档记录到新徽章、击败 Boss 或升级时，该瞬间的照片会自动保存在这里。
 No photos yet. pocket-ui takes them for games whose save it can read, and this one isn't among them yet.	还没有照片。pocket-ui 仅为支持解析存档的游戏拍摄瞬间照片，此游戏暂未支持。
-No photos yet. Photos of big moments are off: Settings › Screen & sound.	还没有照片。“精彩瞬间照片”已关闭（设置 › 屏幕与声音）。
+No photos yet. Photos of big moments are off: Settings › Games.	还没有照片。“精彩瞬间照片”已关闭（设置 › 游戏）。
 No photos yet. They come from your saves, and Progress from saves is off: Settings › Look › Cozy extras.	还没有照片。该功能依赖存档进度，但“从存档读取进度”已关闭（设置 › 外观 › 舒适细节）。
 New	新
 Also in play	游玩时同步展示
@@ -5720,21 +5759,21 @@ GameCube and Wii games play in the Dolphin app. Set it up once, there:	GameCube 
 3. Picture: Screen Orientation During Emulation: Landscape, and Graphics Settings, Aspect Ratio: Auto.	3. 画面：将 Screen Orientation During Emulation 设为 Landscape，Graphics Settings 中的 Aspect Ratio 设为 Auto。
 4. Back to the shelf: hold Back, or press Back and choose Exit Emulation.	4. 返回书架：长按返回键，或按返回键后选择 Exit Emulation。
 Setting up NetherSX2	设置 NetherSX2
-PS2 games play in the NetherSX2 app. Set it up once, there:	PS2 游戏在 NetherSX2 应用里玩。在那里设置一次即可:
-1. Pad: in a game, press Back, then the controller icon › Port 1 › Automatic Mapping, and choose your pad.	1. 手柄:游戏中按返回,再点手柄图标 › Port 1 › Automatic Mapping,选你的手柄。
-2. Touch buttons off: on the same page, Touchscreen, and turn on Hide With External Controller.	2. 关闭触屏按键:同一页的 Touchscreen,打开 Hide With External Controller。
-3. Picture: the gear icon › General › Emulation Screen Orientation: Landscape.	3. 画面:齿轮图标 › General › Emulation Screen Orientation:Landscape。
-4. Back to the shelf: press Back and choose Exit Game.	4. 回到书架:按返回,选 Exit Game。
+PS2 games play in the NetherSX2 app. Set it up once, there:	PS2 游戏在 NetherSX2 应用里玩。在那里设置一次即可：
+1. Pad: in a game, press Back, then the controller icon › Port 1 › Automatic Mapping, and choose your pad.	1. 手柄：游戏中按返回，再点手柄图标 › Port 1 › Automatic Mapping，选你的手柄。
+2. Touch buttons off: on the same page, Touchscreen, and turn on Hide With External Controller.	2. 关闭触屏按键：同一页的 Touchscreen，打开 Hide With External Controller。
+3. Picture: the gear icon › General › Emulation Screen Orientation: Landscape.	3. 画面：齿轮图标 › General › Emulation Screen Orientation: Landscape。
+4. Back to the shelf: press Back and choose Exit Game.	4. 回到书架：按返回，选 Exit Game。
 Setting up DuckStation	设置 DuckStation
-PlayStation games play in the DuckStation app. Set it up once, there:	PlayStation 游戏在 DuckStation 应用里玩。在那里设置一次即可:
-1. Pad: in a game, press Back, then the controller icon › Port 1, and let it map your pad automatically.	1. 手柄:游戏中按返回,再点手柄图标 › Port 1,让它自动映射你的手柄。
-2. Touch buttons off: on the same page, Touchscreen, and turn on Auto-Hide Touchscreen Controller.	2. 关闭触屏按键:同一页的 Touchscreen,打开 Auto-Hide Touchscreen Controller。
+PlayStation games play in the DuckStation app. Set it up once, there:	PlayStation 游戏在 DuckStation 应用里玩。在那里设置一次即可：
+1. Pad: in a game, press Back, then the controller icon › Port 1, and let it map your pad automatically.	1. 手柄：游戏中按返回，再点手柄图标 › Port 1，让它自动映射你的手柄。
+2. Touch buttons off: on the same page, Touchscreen, and turn on Auto-Hide Touchscreen Controller.	2. 关闭触屏按键：同一页的 Touchscreen，打开 Auto-Hide Touchscreen Controller。
 Setting up Azahar	设置 Azahar
-3DS games play in the Azahar app. Open it once to choose its folder, then set it up there:	3DS 游戏在 Azahar 应用里玩。先打开一次选好文件夹,再在那里设置:
-1. Pad: Settings, Gamepad › Auto-Map Controller, then press each button it asks for.	1. 手柄:Settings,Gamepad › Auto-Map Controller,然后按它要求的每个键。
-2. Touch buttons off: in a game, press Back, then Overlay Options and turn off Show Controller Overlay.	2. 关闭触屏按键:游戏中按返回,再进 Overlay Options,关闭 Show Controller Overlay。
-3. Picture: Settings, Layout › Screen Orientation: Landscape.	3. 画面:Settings,Layout › Screen Orientation:Landscape。
-4. Back to the shelf: press Back and choose Close Game.	4. 回到书架:按返回,选 Close Game。
+3DS games play in the Azahar app. Open it once to choose its folder, then set it up there:	3DS 游戏在 Azahar 应用里玩。先打开一次选好文件夹，再在那里设置：
+1. Pad: Settings, Gamepad › Auto-Map Controller, then press each button it asks for.	1. 手柄：Settings，Gamepad › Auto-Map Controller，然后按它要求的每个键。
+2. Touch buttons off: in a game, press Back, then Overlay Options and turn off Show Controller Overlay.	2. 关闭触屏按键：游戏中按返回，再进 Overlay Options，关闭 Show Controller Overlay。
+3. Picture: Settings, Layout › Screen Orientation: Landscape.	3. 画面：Settings，Layout › Screen Orientation: Landscape。
+4. Back to the shelf: press Back and choose Close Game.	4. 回到书架：按返回，选 Close Game。
 Start the game	开始游戏
 # --- Web companion: saves and Pocket Sync (src/web/page/saves.js)
 Cartridge clock	卡带时钟
@@ -5818,7 +5857,7 @@ A game is running	游戏正在运行
 The web companion waits until it ends, so the game has the Pocket to itself. This page carries on by itself.	网页助手将暂停等待游戏结束，把设备性能留给游戏。退出后此页面会自动恢复。
 Pairing…	正在配对…
 Pair this browser	配对此浏览器
-On the Pocket, open Settings › Connections › Web companion › Pair a browser, and type the six digits it shows.	请在 Pocket 上打开“设置 › 连接 › 网页助手 › 配对浏览器”，并输入显示的六位数字。
+On the Pocket, open Settings › System › Advanced › Web companion › Pair a browser, and type the six digits it shows.	请在 Pocket 上打开“设置 › 系统 › 高级 › 网页助手 › 配对浏览器”，并输入显示的六位数字。
 Your own devices on Tailscale open the companion without a code, unless that is switched off on the Pocket.	你在 Tailscale 上的自有设备可直接免码打开网页助手，除非在 Pocket 上关闭了此权限。
 Forget this browser? You will need a new code from the Pocket.	要忘记此浏览器吗？下次访问需要从 Pocket 获取新的配对码。
 Search all games	搜索全部游戏
@@ -5932,7 +5971,7 @@ Download game ZIP	下载此游戏打包（ZIP）
 {n} album photos	{n} 张相册照片
 Showing the newest {n} of {n2}.	当前显示最新的 {n} / {n2} 张。
 No album photos yet. Big moments from your saves land here automatically.	还没有相册照片，存档中的精彩瞬间会自动收录到这里。
-No album photos yet. Photos of big moments is off on the Pocket (Settings › Screen & sound › Photos of big moments).	还没有相册照片。Pocket 上已关闭“精彩瞬间照片”（设置 › 屏幕与声音 › 精彩瞬间照片）。
+No album photos yet. Photos of big moments is off on the Pocket (Settings › Games › Photos of big moments).	还没有相册照片。Pocket 上已关闭“精彩瞬间照片”（设置 › 游戏 › 精彩瞬间照片）。
 No album photos for this game yet.	这款游戏还没有相册照片。
 No screenshots yet. Press HOME + A during a game to take one.	还没有截图，游玩时按 HOME + A 即可截屏。
 No screenshots for this game yet. Press HOME + A during a game to take one.	这款游戏还没有截图，游玩时按 HOME + A 即可截屏。
@@ -5973,7 +6012,7 @@ Loads your last save state.	读取你最近的即时存档。
 Turns fast-forward on and off.	开启或关闭快进。
 Hold HOME + L2	按住 HOME + L2
 Rewinds gameplay while held.	按住期间倒带回放游戏画面。
-A picture of the game, in Settings › Screen & sound › Screenshots.	截取当前游戏画面，保存在“设置 › 屏幕与声音 › 截图”。
+A picture of the game, in Settings › Games › Screenshots.	截取当前游戏画面，保存在“设置 › 游戏 › 截图”。
 Shows RetroArch's frame rate in the corner, or hides it.	在角落显示或隐藏 RetroArch 的帧率。
 RetroArch's menu	RetroArch 菜单
 RetroArch's own settings.	RetroArch 自带设置界面。
@@ -6058,10 +6097,8 @@ Battery empty. Saving…	电量耗尽。正在保存…
 Battery empty	电量耗尽
 Battery empty. Connect the charger.	电量耗尽。请连接充电器。
 Battery empty ({n}%). Connect the charger.	电量耗尽（{n}%）。请连接充电器。
-The game didn't quit. Save it, then switch off again.	游戏未退出。请先保存，再重新关机。
 Read your games	读取你的游戏
 The Handheld view reads your games straight from the ROMs folder (for example ROMs/gba, ROMs/snes). For that, Android asks for access to all files. pocket-ui only reads games and pictures there.	掌机视图直接从 ROMs 文件夹读取游戏（例如 ROMs/gba、ROMs/snes）。为此 Android 需要访问所有文件的权限。pocket-ui 在那里只读取游戏和图片。
-Your saves live in the app's own folder; if the Mobile view has a games folder, a copy of them goes into its folder "pocket-ui saves" when a game ends.	存档保存在应用自己的文件夹中；如果手机视图有游戏文件夹，每次游戏结束时会把一份副本放进它的“pocket-ui saves”文件夹。
 Without this access, use the Mobile view: there you pick a folder.	没有此权限时，请使用手机视图：在那里选择一个文件夹。
 Allow access	允许访问
 Mobile view	手机视图
@@ -6151,7 +6188,7 @@ Your handheld	你的掌机
 Make pocket-ui part of your handheld.	让 pocket-ui 成为掌机的一部分。
 Start on the shelf	开机进入书架
 pocket-ui becomes your Home app: your handheld starts on the shelf, and Home in a game opens its pause menu. Android asks first.	pocket-ui 将成为你的主屏幕应用：掌机开机即进入书架，游戏中按 Home 会打开暂停菜单。Android 会先询问你。
-More any time in Settings › System › Android extras: fewer pop-ups, and a pause menu in other emulator apps.	更多功能随时可在“设置 › 系统 › Android 扩展功能”中开启：更少弹窗，并在其他模拟器应用中使用暂停菜单。
+More any time in Settings › System › Advanced › Android extras: fewer pop-ups, and a pause menu in other emulator apps.	更多功能随时可在“设置 › 系统 › 高级 › Android 扩展功能”中开启：更少弹窗，并在其他模拟器应用中使用暂停菜单。
 Got a second Pocket? Settings › Connections › Pocket Sync keeps your saves the same on both.	还有一台 Pocket？“设置 › 连接 › Pocket Sync”可让两台设备上的存档保持一致。
 
 
@@ -6416,19 +6453,19 @@ Starting…	正在启动…
 Hold Power to start	按住电源键启动
 Legacy	传统
 With backgrounds	含背景
-Legacy (default): faster, fine for most games. New: more accurate 3D, harder to run.	传统(默认):更快,适合大多数游戏。新:3D 更准确,负担更大。
-Shows more of the 3D world at the sides on a wide screen. With backgrounds: the 2D backgrounds widen too. Menus and the HUD keep the arcade shape.	在宽屏上显示更多两侧的 3D 画面。含背景:2D 背景也随之变宽。菜单和界面保持街机比例。
+Legacy (default): faster, fine for most games. New: more accurate 3D, harder to run.	传统（默认）：更快，适合大多数游戏。新：3D 更准确，但负载更高。
+Shows more of the 3D world at the sides on a wide screen. With backgrounds: the 2D backgrounds widen too. Menus and the HUD keep the arcade shape.	在宽屏上显示更多两侧的 3D 画面。含背景：2D 背景也随之变宽。菜单和界面保持街机比例。
 Fills the screen, stretching the picture. Off keeps the arcade's shape and lets Widescreen show more.	拉伸画面填满屏幕。关则保持街机比例，宽屏可显示更多。
-The emulated arcade CPU. Auto: the speed ROCKNIX set for this game. Lower: runs faster on this handheld, some games then stutter. Higher: fewer slowdowns inside the game, needs more of this device's CPU.	模拟的街机 CPU。自动:ROCKNIX 为这款游戏设定的速度。更低:在这台掌机上跑得更快,部分游戏会卡顿。更高:游戏内减速更少,更吃本机 CPU。
+The emulated arcade CPU. Auto: the speed ROCKNIX set for this game. Lower: runs faster on this handheld, some games then stutter. Higher: fewer slowdowns inside the game, needs more of this device's CPU.	模拟的街机 CPU。自动：ROCKNIX 为这款游戏设定的速度。更低：在这台掌机上跑得更快，部分游戏会卡顿。更高：游戏内减速更少，更吃本机 CPU。
 
 # --- armGBA in Runs on: its own moments (src/armgba.rs), its line in the list (emu_choice::note)
 Your other saved moments of this game are for {s}: choose it in Runs on to load them. Your in-game save is shared.	这个游戏的其他即时存档属于 {s}：请在“运行核心”中选择它以读取。游戏内存档是共用的。
 Your other saved moments of this game are for another emulator: choose it in Runs on to load them. Your in-game save is shared.	这个游戏的其他即时存档属于另一个模拟器：请在“运行核心”中选择它以读取。游戏内存档是共用的。
 pocket-ui's own host with armGBA: continues where you left off, eight save slots, Options and achievements. Saved moments stay with the emulator that made them; in-game saves are shared.	使用 armGBA 的 pocket-ui 自带运行核心：可从上次进度继续，支持 8 个即时存档槽位、选项和成就。即时存档仅与创建它的模拟器兼容；游戏内存档是共用的。
 # --- armGBA on Android: Settings → Plays with (android/src/plays_with_page.rs)
-armGBA is an optional emulator for the Game Boys in pocket-ui's player. Saved moments stay with their emulator; in-game saves are shared.	armGBA 是 pocket-ui 播放器中可选的 Game Boy 模拟器。即时存档各自独立，游戏内存档共用。
+armGBA plays Game Boy Advance in pocket-ui's player and is a choice for the Game Boys. Saved moments stay with their emulator; in-game saves are shared.	armGBA 在 pocket-ui 内置播放器中运行 Game Boy Advance，也可用于 Game Boy。即时存档各自独立，游戏内存档共用。
 # --- Android: the home screen's Continue asked for a game that can't start now (android/handheld/app_android.rs)
-{s} isn't on your shelf right now.	{s} 现在不在你的游戏架上。
+{s} isn't on your shelf right now.	{s} 现在不在你的书架上。
 {s} didn't start: NetherSX2 can't open games from your folders. Allow it All files access in Android's settings, or choose ARMSX2 on the game's Runs on page.	{s} 未能启动：NetherSX2 无法打开你文件夹中的游戏。请在 Android 设置中允许它访问所有文件，或在游戏的“运行核心”页面选择 ARMSX2。
 {s} didn't start: DuckStation can't open games made of several files (.cue, .m3u) from your folders. Allow it All files access in Android's settings, or choose another emulator on the game's Runs on page.	{s} 未能启动：DuckStation 无法打开你文件夹中由多个文件组成的游戏（.cue、.m3u）。请在 Android 设置中允许它访问所有文件，或在游戏的“运行核心”页面选择其他模拟器。
 # TV mode (src/tv_mode.rs, src/app_tv.rs): the sheet behind a held OK on a TV remote.
@@ -6448,3 +6485,290 @@ Keep those saves, or use the backup's? Games without saves here get the backup's
 1 game kept its existing saves.	1 款游戏保留了已有存档。
 {n} games kept their existing saves.	{n} 款游戏保留了已有存档。
 Finish the save import first: Settings › System › Save backup.	请先完成存档导入：设置 › 系统 › 存档备份。
+Sync saves	同步存档
+Your saves now sync with RomM · {s}	你的存档现在会与 RomM 同步 · {s}
+Save from RomM · {s} ({s2})	来自 RomM 的存档 · {s}（{s2}）
+Save from RomM · {s}	来自 RomM 的存档 · {s}
+Save sent to RomM · {s}	存档已发送到 RomM · {s}
+Saves synced just now	刚刚同步了存档
+Saves synced {n} min ago	{n} 分钟前同步了存档
+Saves synced {n} h ago	{n} 小时前同步了存档
+Saves synced {n} days ago	{n} 天前同步了存档
+Pair again by QR code to sync saves (RomM 5.0 and newer).	请扫码重新配对以同步存档（需要 RomM 5.0 及以上）。
+Saves of RomM games sync with every Pocket paired with it.	RomM 游戏的存档会与所有已配对的 Pocket 同步。
+Off: your saves stay on this Pocket.	关闭：存档只保留在这台 Pocket 上。
+Saves sync with RomM after you play. Switch it off above anytime.	游玩后存档会与 RomM 同步。可随时在上方关闭。
+1 save will go to RomM with the next sync.	下次同步时会将 1 个存档上传到 RomM。
+{n} saves will go to RomM with the next sync.	下次同步时会将 {n} 个存档上传到 RomM。
+Can't sync saves · Pair again in Settings › System › Advanced › RomM	无法同步存档 · 请在“设置 › 系统 › 高级 › RomM”中重新配对
+Couldn't reach RomM · playing this Pocket's save	无法连接 RomM · 正在使用这台 Pocket 的存档
+Couldn't reach RomM · {s} goes up with the next sync	无法连接 RomM · {s} 将在下次同步时上传
+{s} couldn't sync · your save here stays as it is	{s} 同步失败 · 本机存档保持不变
+RomM took too long · playing this Pocket's save	RomM 响应超时 · 正在使用这台 Pocket 的存档
+{s}: kept yours, RomM's is in Older saves	{s}：已保留你的存档，RomM 的存档在“旧存档”中
+{s}: kept yours, RomM's is in the backup folder	{s}：已保留你的存档，RomM 的存档在备份文件夹中
+{s}: your Continue is newer, RomM's save is in Older saves	{s}：你的继续进度更新，RomM 的存档在“旧存档”中
+{s}: your Continue is newer, RomM's save is in the backup folder	{s}：你的继续进度更新，RomM 的存档在备份文件夹中
+Couldn't get RomM's newer save · playing this Pocket's save	无法获取 RomM 上较新的存档 · 正在使用这台 Pocket 的存档
+Couldn't get RomM's newer save of {s} · it comes next time	无法获取 {s} 在 RomM 上较新的存档 · 下次再获取
+{s}: took RomM's save, yours is in Older saves	{s}：已采用 RomM 的存档，你的存档在“旧存档”中
+{s}: took RomM's save, yours is in the backup folder	{s}：已采用 RomM 的存档，你的存档在备份文件夹中
+Not synced: the name isn't unique	未同步：名称重复
+By console now. Back: Settings › Look › Layout	现在按主机排列。改回：设置 › 外观 › 布局
+Save shelf	保存
+Press A to check it in Game check, SELECT for more, B to close.	按 A 在游戏检查中查看，按 SELECT 了解更多，按 B 关闭。
+Press A to check it in Game check, B to close.	按 A 在游戏检查中查看，按 B 关闭。
+Press A to set the clock, SELECT for more, B to close.	按 A 设置时钟，按 SELECT 了解更多，按 B 关闭。
+Press A to set the clock, B to close.	按 A 设置时钟，按 B 关闭。
+Press A to see what takes up space, SELECT for more, B to close.	按 A 查看占用空间的内容，按 SELECT 了解更多，按 B 关闭。
+Press A to see what takes up space, B to close.	按 A 查看占用空间的内容，按 B 关闭。
+Press A to back up your saves, SELECT for more, B to close.	按 A 备份存档，按 SELECT 了解更多，按 B 关闭。
+Press A to back up your saves, B to close.	按 A 备份存档，按 B 关闭。
+Press A to look for updates, SELECT for more, B to close.	按 A 检查更新，按 SELECT 了解更多，按 B 关闭。
+Press A to look for updates, B to close.	按 A 检查更新，按 B 关闭。
+Press A to set the clock, B to play anyway, SELECT for more.	按 A 设置时钟，按 B 直接开始游戏，按 SELECT 了解更多。
+Press A to set the clock, B to play anyway.	按 A 设置时钟，按 B 直接开始游戏。
+Loaded slot {n}. By mistake? Pause menu › Load › Before load takes you back.	已读取槽位 {n}。误操作？暂停菜单 › 读取 › 读档前 可以回到之前。
+Battery low ({n}%). To save now, press HOME and choose Save.	电量低（{n}%）。要现在保存，请按 HOME 并选择保存。
+The battery ran out, so the Pocket switched off. {s} was saved first, right where you were.	电量耗尽，Pocket 已关机。{s} 已提前保存在你玩到的地方。
+The battery ran out, so the Pocket switched off. Your saves are safe.	电量耗尽，Pocket 已关机。你的存档都还在。
+The battery ran out, so the Pocket switched off.	电量耗尽，Pocket 已关机。
+Press SELECT for more, B to close.	按 SELECT 了解更多，按 B 关闭。
+Press A to copy saves to a computer, SELECT for more, B to close.	按 A 把存档复制到电脑，按 SELECT 了解更多，按 B 关闭。
+Press A to copy saves to a computer, B to close.	按 A 把存档复制到电脑，按 B 关闭。
+The SD card can't save new progress right now. Your existing saves are still safe on it.	SD 卡现在无法保存新的进度。已有的存档仍安全地保存在卡上。
+Settings couldn't be saved because the SD card is full. Clear some space to keep new changes.	SD 卡已满，设置未能保存。请清理一些空间以保留新的更改。
+Settings couldn't be saved because the SD card can't be written to. Your game saves are still safe on it.	SD 卡无法写入，设置未能保存。你的游戏存档仍安全地保存在卡上。
+The SD card is nearly full ({s} left). Saves need room too, so free a little space.	SD 卡快满了（剩余 {s}）。存档也需要空间，请清理一些。
+Your games card is back. Since it slipped out once, back up your saves just in case.	游戏卡已插回。它掉出来过一次，以防万一，备份一下存档吧。
+The clock isn't set yet. {s} uses it for day and night. Set it first?	时钟还没有设置。{s} 用它来区分白天和黑夜。先设置时钟吗？
+The clock looks wrong, so play history and save dates will be off. Connect to Wi-Fi or set it now.	时钟似乎不对，游戏记录和存档日期会有偏差。请连接 Wi-Fi 或现在设置时钟。
+The clock looks wrong, so play history and save dates will be off. Set it now.	时钟似乎不对，游戏记录和存档日期会有偏差。请现在设置时钟。
+{s} didn't start because {s2} needs a BIOS file from your own console.	{s} 未能启动，因为 {s2} 需要来自你自己主机的 BIOS 文件。
+Didn't start last time	上次未能启动
+It didn't start the last time you tried.	上次尝试时未能启动。
+# A notice's own hint bar (src/notice.rs `Notice::keys`): A where it leads, SELECT the manual, B away.
+Check closely	仔细检查
+More about this	了解更多
+Set the clock	设置时钟
+See what takes space	查看占用空间
+Look for updates	检查更新
+Copy to a computer	复制到电脑
+Play anyway	直接开始游戏
+Not connected to Wi-Fi, and no update file on the card. Connect in Settings › Connections › Wi-Fi, or put the update file from pocketui.xyz/install on the card.	未连接 Wi-Fi，存储卡上也没有更新文件。请在 设置 › 连接 › Wi-Fi 中连接，或从 pocketui.xyz/install 下载更新文件放到卡上。
+The console's own resolution, as it drew its 3D. Takes effect the next time the game starts.	与实机相同的 3D 分辨率。下次启动游戏时生效。
+Sharper 3D that works the GPU harder. Takes effect the next time the game starts.	3D 更清晰，但会加重 GPU 负载。下次启动游戏时生效。
+Turning floors as the console drew them, played with Snes9x. Takes effect the next time the game starts.	旋转地面按实机方式绘制，使用 Snes9x 运行。下次启动游戏时生效。
+Turning floors as the console drew them. Takes effect the next time the game starts.	旋转地面按实机方式绘制。下次启动游戏时生效。
+Sharper turning floors, played with bsnes-hd. Takes effect the next time the game starts.	旋转地面更清晰，使用 bsnes-hd 运行。下次启动游戏时生效。
+Sharper turning floors. Takes effect the next time the game starts.	旋转地面更清晰。下次启动游戏时生效。
+Sharper floors that also fill a wide screen's sides. Takes effect the next time the game starts.	地面更清晰，并填满宽屏两侧。下次启动游戏时生效。
+The game's own 4:3 picture. Takes effect the next time the game starts.	游戏原本的 4:3 画面。下次启动游戏时生效。
+16:9 with a fix made for this game, if it has one. Takes effect the next time the game starts.	使用为该游戏制作的修改（如有）显示 16:9。下次启动游戏时生效。
+16:9 for every 3D game, but the sides can show gaps. Takes effect the next time the game starts.	所有 3D 游戏都显示 16:9，但两侧可能出现空缺。下次启动游戏时生效。
+No frame: black around the game.	无边框：游戏周围为黑色。
+The game's colours as it sends them, brighter than the real screen.	按游戏输出的原样显示颜色，比实机屏幕更亮。
+# --- Your year on pocket-ui (the review's cards, posters, the Home row)
+Your {n} on pocket-ui	你在 pocket-ui 的{n}年
+Your {n} on pocket-ui is ready: it's on Home	你在 pocket-ui 的{n}年已就绪：就在主页
+Saved to Screenshots › year: a phone poster and a square one	已保存到 Screenshots › year：一张手机海报和一张方形海报
+Couldn't save the posters: is the card full?	无法保存海报：SD 卡满了吗？
+Save poster	保存海报
+My first season on pocket-ui	我在 pocket-ui 的第一季
+My {n} on pocket-ui	我在 pocket-ui 的{n}年
+My {t} on pocket-ui	我在 pocket-ui 的{t}
+Main console: {s}	主力主机：{s}
+Your first season, since {t}	你的第一季，自{t}起
+Your {n} on the shelf	书架上的{n}年
+Your {t} on the shelf	书架上的{t}
+Just getting started: your shelf remembers every game from here on.	才刚刚开始：从今往后，书架会记住你玩过的每一款游戏。
+Brand new to you.	对你来说是全新的。
+{n} games were new to you.	有{n}款游戏对你来说是全新的。
+First off the shelf	最先取下的游戏
+Your top pick of {n}	{n}年最爱游戏
+Your top pick of {t}	{t}最爱游戏
+Your top stack	最常玩的一摞
+The {n} games you played most	你玩得最多的{n}款游戏
+Your main console	你的主力主机
+Night owl	夜猫子
+{n}% of your sessions began after 21:00	{n}%的游玩始于21:00之后
+{n}% of your sessions began before 10:00	{n}%的游玩始于10:00之前
+{n}% of your time was on weekends	{n}%的游玩时间在周末
+Most often around {n}:00	最常在{n}:00左右
+Early bird	早起玩家
+Weekend player	周末玩家
+Your hour	你的常玩时段
+How you play	你的游玩习惯
+Back in after sleep {n} times	休眠后立刻续玩{n}次
+Welcome back	欢迎回归
+1 big moment saved	珍藏了1个精彩瞬间
+{n} big moments saved	珍藏了{n}个精彩瞬间
+Pinned from your album	钉自你的相册
+You finished {s}	你通关了{s}
+You finished {n} games	你通关了{n}款游戏
+Trophy shelf	奖杯书架
+{n} achievements in {m} of your games	{m}款游戏共解锁{n}项成就
+Just getting started	才刚刚开始
+Your first season on the shelf	你在书架上的第一季
+That was your {n}	这就是你的{n}年
+That was your {t}	这就是你的{t}
+{n} games are waiting on your shelf.	书架上还有{n}款游戏在等你。
+Since {t}. Plenty of shelf space ahead.	自{t}起，书架还有很大空间。
+See you on the shelf in {n}.	{n}年书架再见。
+The shelf is warm and ready	书架已温暖备好
+1 game is waiting for its first turn.	1款游戏正等着初次登场。
+{n} games are waiting for their first turn.	{n}款游戏正等着初次登场。
+games	款游戏
+game	款游戏
+days	天
+day	天
+Your year poster	海报：你的一年
+Delete this poster?	删除这张海报？
+Poster deleted	海报已删除
+1 game was new to you.	有1款游戏是你第一次玩。
+This year on the shelf	今年的架子
+This month on the shelf	本月的架子
+Your shelf remembers every game from here on.	从现在起，你的架子会记住每一款游戏。
+Your favourite hour	你最爱的时段
+away, back on {t} · {s}	后回归：{t} · {s}
+
+# Settings → Screen & sound → Lower screen and the console deck (two screens: the RG DS Plus, src/app_console_deck.rs)
+Lower screen	下屏
+Below the shelf: the game's console and cartridge, or off. DS games use both screens.	书架下方：游戏的主机和卡带，或关闭。DS 游戏使用两个屏幕。
+Choose a game: its console shows here.	选择一个游戏：它的主机会显示在这里。
+{n} of {m} save slots	{n}/{m} 个存档位
+Game buttons	游戏按键
+Where A sits in games: Xbox at the bottom, Nintendo on the right. Change it when A and B are swapped.	游戏中 A 键的位置：Xbox 在下方，Nintendo 在右侧。A 和 B 反了时请更改。
+How the buttons look in the hints, and where A sits in games.	提示中按键的样子，以及游戏中 A 键的位置。
+{s} didn't start: pocket-ui can't read the game's file any more. Check that the storage it is on is still there, then try again.	{s} 未能启动：pocket-ui 无法再读取该游戏的文件。请确认它所在的存储仍然存在，然后重试。
+{s} didn't start: the emulator app for it isn't on this device any more. Install it again, or choose another emulator on the game's Runs on page.	{s} 未能启动：此设备上已没有对应的模拟器应用。请重新安装，或在游戏的“运行核心”页面选择其他模拟器。
+Back from the emulator app after a few seconds. If the game didn't start there, open that app once and finish its setup (BIOS, games folder), or choose another emulator on the game's Runs on page.	几秒后从模拟器应用返回。如果游戏没有在那里启动，请打开该应用一次并完成设置（BIOS、游戏文件夹），或在游戏的“运行核心”页面选择其他模拟器。
+{s} didn't start: another game is still on its way to its emulator app. Try again in a moment.	{s} 未能启动：另一个游戏仍在交给它的模拟器应用的途中。请稍后再试。
+The TV fits your console	电视配合你的主机
+In the Cabinet look, 80s, 90s and 2000s games each get a TV of their time.	在陈列柜外观中，80、90 和 2000 年代的游戏各配一台那个年代的电视。
+Search from the top shelf	从最上层搜索
+In the Cabinet look, press Up on the top shelf to search.	在陈列柜外观中，在最上层按上即可搜索。
+Home: Up on the top shelf	主页：在最上层按上
+Aa  Large	Aa  大
+Bigger menus and game info, on every page.	更大的菜单和游戏信息，每一页都是。
+Bigger menus and game info. L2 on every page.	更大的菜单和游戏信息。任何页面都可按 L2。
+Change it later in {t}.	稍后可在 {t} 中更改。
+Preview: {t}	预览：{t}
+Two more choices	另外两个选择
+One more choice	另一个选择
+Also new	还有新内容
+Change any of it in Settings.	所有这些都可在设置中更改。
+Your room stays as it is.	你的房间保持原样。
+Only the warm lights, no decorations.	只有温暖的灯光，没有装饰。
+Lights, a wreath and candles for the season.	应季的灯光、花环和蜡烛。
+The size the menus were made for.	菜单设计时的大小。
+Bigger menus and game info, easier to read.	更大的菜单和游戏信息，更易阅读。
+larger text	更大的字
+Game Boy Advance runs lighter	Game Boy Advance 更轻快
+A lighter emulator with the same picture and saves. Switch back in Settings › Games › Emulators.	更轻量的模拟器，画面和存档不变。可在 设置 › 游戏 › 模拟器 中改回。
+Settings › Look › Text size	设置 › 外观 › 字体大小
+Settings › Look › Layout › Cabinet	设置 › 外观 › 布局 › 陈列柜
+Settings › Games › Emulators › Game Boy Advance	设置 › 游戏 › 模拟器 › Game Boy Advance
+Old computer games start on disk	老电脑游戏从软盘启动
+DOS, Amiga and C64 floppies go into the drive, ZX Spectrum tapes into the deck.	DOS、Amiga 和 C64 软盘插入软驱，ZX Spectrum 磁带放入磁带仓。
+Settings › Look › Game start animation	设置 › 外观 › 游戏启动动画
+Text now reads the same size on every handheld. Pick the size you like.	现在每台掌机上的文字大小都一样。选你喜欢的大小。
+Your saves live in the app's own folder. Settings › System › Save backup puts them into one file you can keep.	你的存档保存在应用自己的文件夹中。“设置 › 系统 › 存档备份”可将它们打包成一个可保存的文件。
+Back to pocket-ui's default emulator and settings for this console and this game.	将此主机和此游戏恢复为 pocket-ui 的默认模拟器和设置。
+Copy them into the bios folder in your ROMs folder (ROMs/bios).	请将它们复制到 ROMs 文件夹中的 bios 文件夹（ROMs/bios）。
+Could not save: is the storage full?	无法保存：存储空间是否已满？
+Stays in its folder. Storage brings it back	保留在其文件夹中，可在“存储空间”中恢复显示
+# --- Settings 0.9: System › Advanced and Quick settings Night light
+Advanced	高级
+Network services, overlays, hardware tools and extra options.	网络服务、画面覆盖层、硬件工具及其他选项。
+Boot screens, shelf space, RomM, Android extras and background running.	开机画面、书架空间、RomM、Android 扩展功能与后台运行。
+Off: normal screen colours. Press A or Left/Right for On or Scheduled.	关：正常屏幕色彩。按 A 或左右键切换为开或定时开启。
+On: warmer, low-blue tint in menus and games. Strength: Settings › Screen & sound › Night light.	开：菜单与游戏中启用暖色低蓝光滤镜。强度：设置 › 屏幕与声音 › 护眼模式。
+Scheduled: warmer colours each evening. Hours and strength: Settings › Screen & sound › Night light.	定时开启：每晚自动切换暖色画面。时段与强度：设置 › 屏幕与声音 › 护眼模式。
+Full​	完整
+On: warmer, low-blue tint in menus and pocket-core games. Strength: Settings › Screen & sound › Night light.	开：菜单与 pocket-core 游戏中启用暖色低蓝光滤镜。强度：设置 › 屏幕与声音 › 护眼模式。
+Couldn't save Night light.	无法保存护眼模式。
+Boot screens, shelf space, RomM and Android extras.	开机画面、书架空间、RomM 与 Android 扩展功能。
+Screen colour, controllers, boot screens, shelf space and RomM.	屏幕色温、手柄、开机画面、书架空间与 RomM。
+Sleep is off for testing.	为测试已关闭休眠。
+Your year on pocket-ui	你在pocket-ui的一年
+Your year in review as cards on your own shelf, with posters to share. In Curator.	在你自己的架子上用卡片回顾这一年，还有可分享的海报。在Curator中。
+pocket-ui's licence and each emulator's, with where its source is.	pocket-ui 和各模拟器的许可证，以及源代码的位置。
+80s	80年代
+90s	90年代
+2000s	2000年代
+An 80s den: teak panels, a warm lamp, records.	80年代的小客厅：柚木护墙板、暖光台灯、黑胶唱片。
+A 90s late evening: slate walls, a desk lamp, a hi-fi.	90年代的深夜：石板灰墙面、台灯、组合音响。
+A 2000s studio: sky-pearl walls, brushed aluminium, a lava lamp.	2000年代的工作室：珍珠蓝墙面、拉丝铝、熔岩灯。
+The SD card is nearly full: {s} left. Settings › System › Storage shows what takes up space.	SD 卡快满了：还剩 {s}。在“设置 › 系统 › 存储空间”中可查看占用情况。
+Your SD card is there, but no games folder was found on it. Put your games in a folder named ROMs on the card, one per system (ROMs/gba, ROMs/snes, ROMs/psx), then come back here.	已检测到 SD 卡，但卡上没有找到游戏文件夹。请在卡上建一个名为 ROMs 的文件夹，按系统分别放入游戏（ROMs/gba、ROMs/snes、ROMs/psx），然后回到这里。
+Trophies	奖杯
+Your RetroAchievements stand as cups: bronze for the first achievement, silver for half, gold for all of a game's set.	你的 RetroAchievements 成就会变成奖杯：首个成就得铜杯，完成一半得银杯，全部解锁得金杯。
+Bronze · first achievement	铜杯 · 首个成就
+Silver · half of the achievements	银杯 · 完成一半成就
+Gold · every achievement	金杯 · 全部成就
+Trophies on the shelf	书架上的奖杯
+cups for your achievements	为你的成就颁发奖杯
+Your RetroAchievements stand as bronze, silver and gold cups next to your games.	你的 RetroAchievements 成就会变成铜、银、金奖杯，摆在你的游戏旁边。
+Settings › Look › Cozy extras › Trophies	设置 › 外观 › 舒适细节 › 奖杯
+No cups yet: they come with your first achievement in a game.	还没有奖杯：在游戏中解锁第一个成就后就会出现。
+Shows once you sign in: Settings › Playing › RetroAchievements.	登录后显示：设置 › 游玩 › RetroAchievements。
+Wii U games play in Cemu's Android build, which isn't installed. Get it from github.com/SSimco/Cemu (Releases), open it once, then start the game again.	Wii U 游戏在 Android 版 Cemu 中运行，但它尚未安装。请从 github.com/SSimco/Cemu（Releases）获取，打开一次后再重新启动游戏。
+{s} (not installed)	{s}(未安装)
+
+# This game groups, Brick custom LEDs, Tools filter, Core shortcuts
+Custom LEDs	自定义灯光
+Set each light's colour, effect and brightness on its own under Custom LEDs.	在自定义灯光中单独设置每盏灯的颜色、效果和亮度。
+The essential buttons at a glance, on one page.	一页速览最常用的核心按键。
+Quick settings on the shelf; pause menu in a game.	在书架打开快捷设置；在游戏内打开暂停菜单。
+Quick settings on the shelf; pause menu in a game (Back too).	在书架打开快捷设置；在游戏内打开暂停菜单（返回键也可）。
+Pause a game, or open quick settings on the shelf.	暂停游戏，或在书架打开快捷设置。
+Pause a game, or open quick settings on the shelf. Back pauses too.	暂停游戏，或在书架打开快捷设置。返回键也能暂停。
+Quick-save (R1) and quick-load (L1) in a game.	游戏内快速存档 (R1) 和快速读档 (L1)。
+Change brightness on the shelf and in a game.	在书架和游戏内调节屏幕亮度。
+Recent games: hop straight between games.	最近游玩：在游戏之间快速切换。
+Star or unstar a game for Favourites.	将游戏加入或移出收藏。
+Game card and details, or a console's page on Home.	打开游戏卡片和详情，或在主页打开主机页面。
+Jump by starting letter.	按首字母快速跳转。
+Picture · {s}	画面 · {s}
+Speed & shortcuts	速度与快捷键
+Speed & shortcuts · {s}	速度与快捷键 · {s}
+Fast-forward, rewind, earlier states, rumble, performance, run-ahead and button shortcuts.	快进、倒带、早期存档、震动、性能、提前运行与按键快捷键。
+Fast-forward, rewind, earlier states, rumble, performance, fan, run-ahead and button shortcuts.	快进、倒带、早期存档、震动、性能、风扇、提前运行与按键快捷键。
+Show all system tools	显示全部系统工具
+Shows tools for your consoles and everyday fixes. Turn on for every ROCKNIX script, emulator menu and custom script.	默认仅显示常用工具与已有主机对应工具。开启后显示全部 ROCKNIX 脚本、模拟器菜单和自定义脚本。
+Showing every tool on the handheld, including extra emulator menus, system scripts and unknown scripts.	正在显示掌机上的全部工具，包括额外模拟器菜单、系统脚本和未知脚本。
+
+# Mono audio downmix
+Mono audio	单声道音频
+Mix left and right sound into one channel in games and menus.	将游戏和菜单中的左右声道合并为一个声道。
+# Favourites first per console shelf
+Favourites first	收藏优先
+Each console	各主机
+Turn off	关闭
+Which systems are on Home, and whether favourites sit first on each console.	选择主页显示哪些主机，以及各主机书架是否优先显示收藏。
+Starred games sit first on each console's shelf, before the A to Z list.	标星游戏排在每台主机书架的最前面，之后按字母顺序排列。
+Getting warm. A short break helps it cool down.	机身正在变热。稍作休息有助于散热。
+Checking the card after an unexpected power-off…	意外断电后正在检查存储卡…
+Reading your games…	正在读取你的游戏…
+About {n} s left	大约剩余 {n} 秒
+Almost done…	马上就好…
+Last restart	上次重启
+The code of the last unexpected restart, for a bug report or a support chat. Shown for 30 days.	上次意外重启的代码，可用于错误报告或支持聊天。显示 30 天。
+Last restart {s}: {t} on {s2} (version {s3}). Share this code when you report a problem or ask in chat.	上次重启 {s}：{s2} {t}（版本 {s3}）。报告问题或在聊天中提问时，请附上这个代码。
+pocket-ui stopped unexpectedly	pocket-ui 意外停止
+the device shut down unexpectedly	设备意外关机
+a game stopped unexpectedly	游戏意外停止
+Previewing. Confirm to keep, or restore.	预览中。确认以应用，或恢复原语言。
+Your 4 buttons	常用的 4 个按键
+Everything you need to play and get around.	游玩和浏览菜单所需的一切。
+Open, pick, or start a game.	打开、选择或开始游戏。
+Go back or close a menu.	返回上一页或关闭菜单。
+Open Settings from the shelf.	在书架打开设置。
+More shortcuts any time in Settings › Help & tools › Shortcuts.	更多快捷键可随时在 设置 › 帮助与工具 › 快捷键 查看。
+Couldn't load where you quit. Load › Where I quit tries again.	无法读取你上次退出的位置。读取 › 上次退出处 可再试一次。
+Couldn't load where you quit, so the game started from its own save. That moment is kept: Load lists it.	无法读取你上次退出的位置，游戏已从它自己的存档开始。那个进度已保留：在“读取”中可以找到。
+Couldn't load where you quit, and the card is too full to keep that moment and save a new one. This session wasn't saved; your earlier moment is still there.	无法读取你上次退出的位置，而且存储卡空间不足，无法既保留那个进度又保存新的进度。本次游玩未保存；你之前的进度仍在。
+Settings › Look › Seasons	设置 › 外观 › 季节
+Settings › Look › Cozy extras › Soft lamp light	设置 › 外观 › 舒适细节 › 柔和的台灯光
+Settings › Look › Cozy extras	设置 › 外观 › 舒适细节

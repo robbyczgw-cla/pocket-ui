@@ -6,8 +6,8 @@ and they stream onto the SD card. User guide: [user/phone-upload.md](user/phone-
 Code: `src/phone_upload.rs` (server), `src/phone_upload_page.rs` (the Pocket's page), `assets/phone-upload/` (the
 phone's page), `src/setup.rs` (`Step::Phone`).
 
-> **Status** (ledger: [STATUS.md](STATUS.md)): merged and shipped in 0.1.10. The security review's findings (M1 to M6,
-> L1 to L3, the recheck's M6 bypass, N1, N2) are fixed, each with a test. On an RG35XX Plus with curl over the Wi-Fi
+> **Status** (ledger: [STATUS.md](STATUS.md)): merged and shipped in 0.1.10. The security findings are
+> fixed, each with a test. On an RG35XX Plus with curl over the Wi-Fi
 > (2026-10-31, `examples/phone_upload_dev.rs`): 403 without the code, with a wrong Host and a foreign Origin; routing;
 > `.doom`, an outside-pointing cue, oversize refused without making folders; connections without the code capped;
 > 100 MB at a flat 3.4 MB RSS; the port closed afterwards. Still open: the Pocket's page itself, closing on sleep and a
@@ -56,7 +56,7 @@ the page); more get `503`.
 
 ## Files
 
-- **Which systems and types** (`ALLOWED`, security review M1): only systems whose games are plain data an emulator
+- **Which systems and types** (`ALLOWED`): only systems whose games are plain data an emulator
   reads, and per system only the game file types that are both there and in es_systems.cfg: cartridges (Game Boy to
   N64, `.zip` of them), the DS, arcade sets (`.zip`, `.7z`), disc systems (`.iso .chd .cue .bin .gdi .cdi .m3u .rvz`
   …), the 3DS. Never: DOOM (`.doom` hands its launcher files, folders and options), Daphne (`.singe` is a Lua script),
@@ -69,11 +69,11 @@ the page); more get `503`.
   with "choose one" (the phone's page asks first). Never through a link out of `roms`.
 - **Disc folders**: `dir` (one cleaned name, no leading `_` or `.`) is kept only for disc files: `roms/psx/<dir>/<name>`,
   one level, which is what the library reads. A cartridge picked in a folder goes straight into the system's folder.
-- **Disc sheets** (`.cue`, `.gdi`, `.m3u`; security review M6): at most 64 KB, read whole before anything is kept;
+- **Disc sheets** (`.cue`, `.gdi`, `.m3u`): at most 64 KB, read whole before anything is kept;
   every file they name (`FILE` and `CDTEXTFILE` in a cue, every field of a gdi that isn't a number, also on its first
   line, each line of an m3u) must be a plain name beside the sheet: no `/` or `\\`, no `..`, no drive, nothing hidden,
   not a link that is already there; a playlist may not name another playlist or a `.exe`. Otherwise refused, nothing kept.
-- **Marker endings** (review recheck M6): PCSX-ReARMed treats any path containing `.m3u` as a playlist and any
+- **Marker endings**: PCSX-ReARMed treats any path containing `.m3u` as a playlist and any
   containing `.exe` as a PS-EXE (`strcasestr`), and looks for `.cue`/`.toc`/`.ccd`/`.mds`/`.sbi` beside a game. So a file
   or disc-folder name holding `.m3u .cue .gdi .ccd .toc .mds .sbi .cbn .pbp .exe` anywhere (any case) is refused,
   except as the file's own last ending where it is a type this page takes and checks (`Alias.m3u.bin`, a folder
@@ -81,22 +81,22 @@ the page); more get `503`.
   compare the real last ending; checked by grep of their sources, not against the cores on a device.
 - **Refused**: saves (`.srm .sav .rtc .state* .mcr .eep .fla .sra`), BIOS files (hostsys's list and the usual
   `scph*.bin`, `gba_bios.bin`, `bios7.bin`, …), a file that starts like a Linux program.
-- **Size** (security review M5): per system: cartridges and their zips 64 MB (the most pocket-core unpacks into
+- **Size**: per system: cartridges and their zips 64 MB (the most pocket-core unpacks into
   memory), the DS 512 MB, arcade sets 1 GB, discs 9 GB (`files::MAX_ROM`), 3DS 4 GB. The loader is bounded too, for
   every game however it got onto the card: `archive::extract_rom` refuses a zip over 128 MB by its size before reading
   it, and a game handed to a core in memory is refused over 512 MB (`archive::read_bounded`). **What remains:** cores
   that read the file themselves (discs, arcade sets: `need_fullpath`) and standalone emulators decide alone how much
   they read; a large disc image is normal there.
-- **Space** (security review M4): nothing is made on the card before the code, the type, the size, the free bytes (the
+- **Space**: nothing is made on the card before the code, the type, the size, the free bytes (the
   card's free space less `files::RESERVE`, 256 MB, with uploads under way reserved first), the free file entries
   (`INODE_RESERVE`, 20 000, where the file system counts them) and this page's own count (`MAX_NEW_ENTRIES`, 2000 files
   and folders) are through. A refused or cut upload removes the folders it made, but only where no other upload under way uses them (each upload
-  claims its folders under one lock, review recheck N1).
+  claims its folders under one lock).
 - **Writing**: a temporary file in `roms/.pocket-ui-uploads` (`.<name>.<pid>-<n>.upload`, created exclusively, no link
   followed; the folder is pocket-ui's own and nothing else writes there), 256 KB at a time, synced, then
   `renameat2(RENAME_NOREPLACE)` into place. An existing file is never replaced (there is no overwrite here, unlike the
   companion): the phone says it is there. A temporary file an earlier run left behind is swept from that folder, and
-  only from there (security review L3): a file of the same pattern in a game folder is never touched.
+  only from there: a file of the same pattern in a game folder is never touched.
 - **Memory**: one 256 KB buffer and a 64 KB reader per request, at most eight requests: a 4 GB image costs no more RAM
   than a 4 MB one (the RG35XX family has 1 GB and no swap).
 - **Pieces** (25.11.2026): Chrome on Android sends a large file from the file picker straight from Android's file
@@ -115,7 +115,7 @@ shelf.
 Who can reach it: anyone on the same Wi-Fi, for as long as the page is open, who has the code. The code is 8
 characters from a 31-letter alphabet (≈40 bits) read from `/dev/urandom`, new per opening; 30 wrong tries close the
 page. The connection is plain HTTP: someone on the same Wi-Fi can read the code and the files on their way, and could
-change them. Both pages say so in plain words (security review L2).
+change them. Both pages say so in plain words.
 
 | Threat | Answer |
 |---|---|

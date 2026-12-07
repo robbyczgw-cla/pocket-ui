@@ -110,7 +110,7 @@ fn server() -> Fake {
 
 fn paired(dir: &TestDir) -> PathBuf {
     let data = dir.join("data");
-    save_account(&data, &Account { server: S.into(), user: "sam".into(), device_id: Some("d-1".into()) }, "example_token_0123456789abcdef").unwrap();
+    save_account(&data, &Account { server: S.into(), user: "sam".into(), device_id: Some("d-1".into()), saves: false }, "example_token_0123456789abcdef").unwrap();
     data
 }
 
@@ -176,7 +176,10 @@ fn pairing_by_qr_code_follows_romms_device_flow() {
     let body: serde_json::Value = serde_json::from_str(&body.unwrap()).unwrap();
     assert_eq!(body["client"], "pocket-ui");
     assert_eq!(body["requested_scopes"].as_array().unwrap().len(), SCOPES.len());
-    assert!(!SCOPES.iter().any(|s| s.ends_with(".write")), "the Pocket asks to read only");
+    // It reads, and writes nothing but its saves (and itself as their device): no games, platforms or users.
+    let writes: Vec<&str> = SCOPES.iter().copied().filter(|s| s.ends_with(".write")).collect();
+    assert_eq!(writes, ["assets.write", "devices.write"], "the Pocket writes only its saves");
+    assert!(SAVE_SCOPES.iter().all(|s| SCOPES.contains(s)));
 
     let poll = |status: u16, body: &str| device_poll(&Fake::default().answer("POST", &format!("{S}/api/auth/device/token"), status, body), S, "dc");
     assert_eq!(poll(400, r#"{"detail":"authorization_pending"}"#), Poll::Waiting);
@@ -186,7 +189,18 @@ fn pairing_by_qr_code_follows_romms_device_flow() {
     assert_eq!(poll(400, r#"{"detail":"expired_token"}"#), Poll::Failed(Failure::Expired));
     assert_eq!(
         poll(200, r#"{"access_token":"example_token_0123456789abcdef","device_id":"d-1","scopes":["roms.read"],"expires_at":null}"#),
-        Poll::Approved { token: "example_token_0123456789abcdef".into(), device_id: Some("d-1".into()) }
+        Poll::Approved { token: "example_token_0123456789abcdef".into(), device_id: Some("d-1".into()), saves: false },
+        "approved to read only: the games come, saves don't sync"
+    );
+    let all = serde_json::to_string(SCOPES).unwrap();
+    assert_eq!(
+        poll(200, &format!(r#"{{"access_token":"example_token_0123456789abcdef","device_id":"d-1","scopes":{all}}}"#)),
+        Poll::Approved { token: "example_token_0123456789abcdef".into(), device_id: Some("d-1".into()), saves: true }
+    );
+    assert_eq!(
+        poll(200, r#"{"access_token":"example_token_0123456789abcdef","scopes":"me.read assets.read assets.write devices.write"}"#),
+        Poll::Approved { token: "example_token_0123456789abcdef".into(), device_id: None, saves: true },
+        "scopes as one string"
     );
     assert_eq!(poll(200, r#"{"access_token":"x y","device_id":null}"#), Poll::Failed(Failure::NotRomm), "a token with a space is none");
     assert_eq!(device_poll(&Fake { offline: true, ..Fake::default() }, S, "dc"), Poll::Waiting, "a dropped question is asked again");

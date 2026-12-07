@@ -349,21 +349,39 @@ def payload_from(bundle, kind, path, version):
             note_hakux(name, data)
         p.add_archive(members, "/storage")
     elif kind in ("rocknix-ota", "rocknix-update"):
+        hakux_members = []
         if kind == "rocknix-update":
             with zipfile.ZipFile(path) as z:
-                inner = [n for n in z.namelist() if n.endswith("-aarch64.tar.gz")]
+                inner = [n for n in z.namelist() if n.endswith("-aarch64.tar.gz") and not n.startswith("pocket-ui-hakux-")]
                 if len(inner) != 1:
                     die(f"{path}: expected one pocket-ui-*-aarch64.tar.gz inside, found {inner}")
                 data = z.read(inner[0])
+                htars = [n for n in z.namelist() if n.startswith("pocket-ui-hakux-") and n.endswith("-aarch64.tar.gz")]
+                if len(htars) > 1:
+                    die(f"{path}: expected at most one pocket-ui-hakux-*-aarch64.tar.gz inside, found {htars}")
+                if htars:
+                    hdata = z.read(htars[0])
+                    p.hakux_sha256 = hashlib.sha256(hdata).hexdigest()
+                    with tarfile.open(fileobj=io.BytesIO(hdata)) as ht:
+                        hakux_members = list(tar_members(ht))
             p.inner_sha256 = hashlib.sha256(data).hexdigest()
             tf = tarfile.open(fileobj=io.BytesIO(data))
         else:
             tf = tarfile.open(path)
         with tf as t:
             members = list(tar_members(t))
+        if any("/hakux/" in "/" + name or name.lstrip("./") == "hakux" for name, _, _, _ in members):
+            p.ota_has_hakux = True
+            p.notes.append("base ROCKNIX OTA tarball carries hakux/ (must ship as companion archive)")
+        for name, _, data, _ in members + hakux_members:
+            note_hakux(name, data)
+        build_rocknix(p, version, members + hakux_members)
+    elif kind == "rocknix-hakux":
+        with tarfile.open(path) as t:
+            members = list(tar_members(t))
         for name, _, data, _ in members:
             note_hakux(name, data)
-        build_rocknix(p, version, members)
+        p.add_archive(members, f"/storage/pocket-ui/releases/{version}")
     elif kind == "brick-card":
         with zipfile.ZipFile(path) as z:
             p.add_archive(zip_members(z), "/mnt/SDCARD")
@@ -410,6 +428,10 @@ def payload_from(bundle, kind, path, version):
         d["seed"] = p.seed
     if getattr(p, "inner_sha256", None):
         d["inner_sha256"] = p.inner_sha256
+    if getattr(p, "hakux_sha256", None):
+        d["hakux_sha256"] = p.hakux_sha256
+    if getattr(p, "ota_has_hakux", False):
+        d["ota_has_hakux"] = True
     return d
 
 
@@ -468,7 +490,7 @@ def cmd_bundle(a):
             # A pocket-ui without the probe would start its whole UI instead of answering (0.7.1 and older).
             if b"--emulator-routes" not in b.blob_bytes(e[4]):
                 die(f"{kind}: {e[0]} has no --emulator-routes probe (older than the route check): check a newer build")
-        if not progs:
+        if not progs and kind != "rocknix-hakux":
             die(f"{kind}: no pocket-ui program in the payload")
     os.makedirs(os.path.join(a.out, "payloads"), exist_ok=True)
     for kind, d in payloads.items():
@@ -973,15 +995,38 @@ def check_tree_in(bundle, fam_name, fam, kind, base, routes, exceptions, payload
     # (h700_gba::bundled_path, ds::bundled_path), so that one link stands in for it.
     tree.link("/proc/self/exe", tree.resolve(exe))
     for device in fam["devices"]:
+        is_hakux_dev = device in fam.get("hakux_devices", [])
         seed = payload.get("seed")
+        if kind == "rocknix-ota":
+            # Base ROCKNIX OTA must NEVER bundle hakux/ inside the app archive; capable devices
+            # fetch the companion rocknix-hakux archive separately.
+            if seed is not None:
+                problems.append(f"{fam_name}/{device}/{kind}: base ROCKNIX OTA must not contain a bundled hakux/ seed")
+            if is_hakux_dev and "rocknix-hakux" in payloads:
+                companion = payloads["rocknix-hakux"]
+                lay_payload(tree, bundle, companion)
+                seed = companion.get("seed")
         hakux_dir = tree.host("/storage/pocket-ui/hakux")
-        if os.path.isdir(hakux_dir):
-            shutil.rmtree(hakux_dir)
         seeded = set()
-        if seed and seed["ok"] and device in fam.get("hakux_devices", []):
-            shutil.copytree(tree.host(seed["from"]), hakux_dir, symlinks=True)
-            for d, _, names in os.walk(hakux_dir):
-                seeded.update("/" + os.path.relpath(os.path.join(d, n), tree.root) for n in names)
+        seeded_here = False
+        if is_hakux_dev:
+            if not seed or not seed["ok"]:
+                problems.append(f"{fam_name}/{device}/{kind}: missing or invalid hakuX core for Xbox-capable device")
+            else:
+                shutil.copytree(tree.host(seed["from"]), hakux_dir, symlinks=True)
+                seeded_here = True
+                for d, _, names in os.walk(hakux_dir):
+                    seeded.update("/" + os.path.relpath(os.path.join(d, n), tree.root) for n in names)
+        else:
+            if os.path.exists(hakux_dir):
+                problems.append(f"{fam_name}/{device}/{kind}: /storage/pocket-ui/hakux must not exist on non-Xbox device")
+            # For multi-device archives (rocknix-install, rocknix-card), install.sh / mount-storage.sh
+            # omit or strip the versioned hakux/ folder on non-Xbox hardware; mirror that here so the
+            # probe runs against the exact post-install tree.
+            if seed and kind in ("rocknix-install", "rocknix-card"):
+                v_hakux = tree.host(seed["from"])
+                if os.path.isdir(v_hakux):
+                    shutil.rmtree(v_hakux)
         variants = dict(fam.get("variants", {}))
         variants.update({v: EXPECTED["variants"][v] for v in fam.get("use_variants", [])})
         for variant, extra in [("default", {})] + list(variants.items()):
@@ -1029,6 +1074,8 @@ def check_tree_in(bundle, fam_name, fam, kind, base, routes, exceptions, payload
                 if system in why_ok:
                     row["exception"] = why_ok[system]
                 rows.append(row)
+        if seeded_here and os.path.isdir(hakux_dir):
+            shutil.rmtree(hakux_dir)
     print(f"{fam_name}/{kind}: tree and {len(fam['devices'])} device(s) in {time.time() - t1:.1f} s", flush=True)
     return rows, problems
 
@@ -1051,9 +1098,16 @@ def cmd_run(a):
     for kind, p in payloads.items():
         for n in p.get("notes", []):
             notes.append(f"{kind}: {n}")
+    if "rocknix-ota" in payloads and payloads["rocknix-ota"].get("ota_has_hakux"):
+        problems.append("rocknix-ota: base OTA tarball must not carry hakux/ (ships as companion archive)")
+    if "rocknix-update" in payloads and payloads["rocknix-update"].get("ota_has_hakux"):
+        problems.append("rocknix-update: inner app tarball must not carry hakux/ (ships as companion archive)")
     if "rocknix-update" in payloads and "rocknix-ota" in payloads:
         if payloads["rocknix-update"].get("inner_sha256") != payloads["rocknix-ota"]["sha256"]:
             problems.append("rocknix-update: its tarball is not the OTA tarball byte for byte")
+    if "rocknix-update" in payloads and "rocknix-hakux" in payloads:
+        if payloads["rocknix-update"].get("hakux_sha256") != payloads["rocknix-hakux"]["sha256"]:
+            problems.append("rocknix-update: its companion hakuX tarball is not rocknix-hakux byte for byte")
     for fam_name, fam in EXPECTED["families"].items():
         wanted = [k for k in fam["payloads"] if k in payloads]
         missing = [k for k in fam["payloads"] if k not in payloads]

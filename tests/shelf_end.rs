@@ -181,7 +181,7 @@ fn the_shelf_stops_at_the_ends_of_its_list_at_every_size() {
 /// the left margin to the right one, so it shows as many spines as the screen holds. In the column (Linux's wide-screen
 /// rule) it stopped at three quarters of the width with black bands both sides (Odin, ANDROID-READINESS 13.11.). The
 /// 4:3 and square screens (the Mini V1's 1280x960, the CubeXX's 720x720) and the Mini V2's 1240x1080 are painted pixel
-/// for pixel as on Linux. `SHELF_SHOTS=<dir>` keeps the Android pictures.
+/// for pixel as on Linux (the last entry's shelf: its facts may name an app Android lacks). `SHELF_SHOTS=<dir>` keeps the Android pictures.
 #[test]
 fn android_shelf_uses_the_whole_width_of_a_wide_screen_and_keeps_4_3_and_square() {
     let _tmp_guard = tempfile::tempdir().unwrap();
@@ -207,8 +207,23 @@ fn android_shelf_uses_the_whole_width_of_a_wide_screen_and_keeps_4_3_and_square(
     for size in ["1280x960", "1240x1080", "720x720"] {
         for state in ["home:0", "home"] {
             let (linux, android) = (shot_on(&tmp, &stub, "dark", size, state, false), shot_on(&tmp, &stub, "dark", size, state, true));
-            if linux != android {
-                wrong.push(format!("{state} at {size}: Android's picture is not Linux's"));
+            if state == "home:0" {
+                if linux != android {
+                    wrong.push(format!("{state} at {size}: Android's picture is not Linux's"));
+                }
+                continue;
+            }
+            // The last entry is the made-up library's Xbox: Android names its missing app ("Runs on hakuX (not installed)",
+            // 06.12.2026) where Linux leaves the line out. The shelf, from its spines' tops down, is the same pixel for pixel.
+            let (w, h, _) = linux;
+            let (_, _, y) = shelf_line_on(w, h, false);
+            let mut top = y;
+            while top > 0 && !runs(&linux, top - 1).is_empty() {
+                top -= 1;
+            }
+            let row = |pic: &(i32, i32, Vec<u8>), r: i32| pic.2[(r * w * 3) as usize..((r + 1) * w * 3) as usize].to_vec();
+            if android.0 != w || android.1 != h || (top..h).any(|r| row(&linux, r) != row(&android, r)) {
+                wrong.push(format!("{state} at {size}: Android's shelf (from y {top} down) is not Linux's"));
             }
         }
     }

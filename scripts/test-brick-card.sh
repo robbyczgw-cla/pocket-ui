@@ -629,7 +629,7 @@ for SH in dash "busybox ash"; do
   check "gpu: without brick-egl the card still starts, on the CPU copy" "! grep -q -- '--gl' $WORK/log && grep -q 'GL: no bin/brick-egl' $C/pocket-ui/logs/boot.log && grep -q '^pocket-fb --wayland' $WORK/log"
 done
 
-# review #5: once the bridge's sockets were there, the launcher waited for pocket-ui for ever: one that never showed a
+# Once the bridge's sockets were there, the launcher waited for pocket-ui for ever: one that never showed a
 # picture kept the Brick on a black screen (no crash count, no Safe mode) and still became the known good version after
 # STABLE_SECS; a bridge that ignored TERM held every restart. The fixtures' pocket-ui and bridge always ended, so no test saw it.
 for SH in dash bash "busybox ash"; do
@@ -690,6 +690,7 @@ mkdir -p "$CZ/cores/licences/snes9x" "$CZ/cores/licences/picodrive" "$CZ/cores/l
 echo "Snes9x is freeware" >"$CZ/cores/licences/snes9x/LICENSE"; echo "may not be sold" >"$CZ/cores/licences/picodrive/COPYING"
 echo "Please see the license here" >"$CZ/cores/licences/fbneo/LICENSE.md"; echo " - You may not sell, lease, rent" >"$CZ/fbsrc/src/license.txt"
 mkdir -p "$CZ/cores/licences/picodrive/._pico_cd_libchdr"; echo bsd >"$CZ/cores/licences/picodrive/._pico_cd_libchdr/LICENSE.txt"   # an older core build's hidden name
+mkdir -p "$CZ/cores/licences/ppsspp/build_CMakeFiles_Common.dir_Common_UI"; echo obj >"$CZ/cores/licences/ppsspp/build_CMakeFiles_Common.dir_Common_UI/Notice.cpp.o"; echo stray >"$CZ/cores/licences/ppsspp/build_CMakeFiles_Common.dir_Common_UI/CMakeLists.txt"; echo obj >"$CZ/cores/licences/ppsspp/Notice.o"   # an older core build's object files & flattened build dir
 tar czf "$CZ/cores/sources/fbneo-abc123.tar.gz" -C "$CZ/fbsrc" src
 printf '#!/bin/sh\nmkdir -p "$1"; echo x >"$1/LICENSE"\n' >"$CZ/lic.sh"; chmod +x "$CZ/lic.sh"   # the real one needs cargo
 # The network parts as scripts/brick-remote-parts.sh lays them out.
@@ -736,12 +737,14 @@ PY
   check "unpacked: pocket-ui/start.sh is boot.sh, the program's start.sh is start.sh" "cmp -s $U/pocket-ui/start.sh $ROOT/deploy/brick/boot.sh && cmp -s $U/pocket-ui/app/start.sh $ROOT/deploy/brick/start.sh"
   check "unpacked: FBNeo's licence is there word for word (from its source), next to snes9x's and PicoDrive's" "grep -q 'You may not sell' $U/pocket-ui/app/licences/cores/fbneo/license.txt && [ -s $U/pocket-ui/app/licences/cores/snes9x/LICENSE ] && [ -s $U/pocket-ui/app/licences/cores/picodrive/COPYING ] && grep -q SOURCES.txt $U/pocket-ui/app/licences/README.txt && [ -s $U/pocket-ui/app/licences/SOURCES.txt ]"
   check "unpacked: no hidden ._ licence folders (macOS drops them), the files under visible names" "[ -z \"\$(find $U/pocket-ui/app/licences -name '._*')\" ] && [ -s $U/pocket-ui/app/licences/cores/picodrive/pico_cd_libchdr/LICENSE.txt ]"
+  check "unpacked: no compiled object files in core licences (e.g. PPSSPP Notice.cpp.o)" "[ -z \"\$(find $U/pocket-ui/app/licences/cores -name '*.o')\" ] && [ ! -d $U/pocket-ui/app/licences/cores/ppsspp/build_CMakeFiles_Common.dir_Common_UI ]"
   check "unpacked (beta card): the cores' source is on the card" "[ -s $U/pocket-ui/sources/cores/fbneo-abc123.tar.gz ]"
   # The public card: no update-url (it asks update::BRICK_DEFAULT_URL), the source in its own zip next to it.
   echo src >"$CZ/pocket-ui-src.tar.gz"
+  echo net-src >"$CZ/parts/sources/dropbear-test.tar.bz2"
   if BRICK_PARTS=$CZ/parts BRICK_LICENCE_FILES=$CZ/lic.sh BRICK_SOURCES_APART=1 BRICK_POCKETUI_SOURCE=$CZ/pocket-ui-src.tar.gz \
      "$ROOT/scripts/brick-make-card.sh" "$CZ/pub" "$CZ/bins" "$CZ/libs" "$CZ/cores" 0.2.1 >"$CZ/pub.log" 2>&1; then
-    check "public card: no update-url, no cores' source in the card zip, both in the sources zip with pocket-ui's" "! unzip -l $CZ/pub/pocket-ui-trimui-card-0.2.1.zip | grep -q -e update-url -e 'sources/cores/' && unzip -l $CZ/pub/pocket-ui-trimui-sources-0.2.1.zip | grep -q 'sources/cores/fbneo-abc123.tar.gz' && unzip -l $CZ/pub/pocket-ui-trimui-sources-0.2.1.zip | grep -q 'sources/pocket-ui-src.tar.gz' && unzip -l $CZ/pub/pocket-ui-trimui-sources-0.2.1.zip | grep -q 'sources/network/SOURCES.txt' && unzip -p $CZ/pub/pocket-ui-trimui-card-0.2.1.zip pocket-ui/app/licences/SOURCES.txt | grep -q 'pocket-ui-trimui-sources-0.2.1.zip'"
+    check "public card: no update-url, no cores' or network source tarballs in card zip, SOURCE-OFFER.txt in card, archives in sources zip" "! unzip -l $CZ/pub/pocket-ui-trimui-card-0.2.1.zip | grep -q -e update-url -e 'sources/cores/' -e 'sources/network/.*\.tar\.' && unzip -l $CZ/pub/pocket-ui-trimui-card-0.2.1.zip | grep -q 'sources/network/SOURCE-OFFER.txt' && unzip -l $CZ/pub/pocket-ui-trimui-sources-0.2.1.zip | grep -q 'sources/cores/fbneo-abc123.tar.gz' && unzip -l $CZ/pub/pocket-ui-trimui-sources-0.2.1.zip | grep -q 'sources/network/dropbear-test.tar.bz2' && unzip -l $CZ/pub/pocket-ui-trimui-sources-0.2.1.zip | grep -q 'sources/pocket-ui-src.tar.gz' && unzip -l $CZ/pub/pocket-ui-trimui-sources-0.2.1.zip | grep -q 'sources/network/SOURCES.txt' && unzip -p $CZ/pub/pocket-ui-trimui-card-0.2.1.zip pocket-ui/app/licences/SOURCES.txt | grep -q 'pocket-ui-trimui-sources-0.2.1.zip'"
   else
     bad "brick-make-card failed for the public card: $(tail -3 "$CZ/pub.log" | tr '\n' ' ')"
   fi
@@ -910,6 +913,8 @@ if [ -n "$ST" ] && [ -f "$ROOT/scripts/brick-publish.sh" ]; then
     for b in brick-hw tailscale tailscaled curl dropbearmulti syncthing; do echo x >"$PB/app/bin/$b"; done
     cp "$ROOT/deploy/brick/start.sh" "$PB/app/start.sh"; echo png >"$PB/app/msg/starting.png"
     cp "$ROOT"/deploy/brick/hwroot/usr/bin/* "$PB/app/hwroot/usr/bin/"; echo "$1" >"$PB/app/RELEASE"
+    mkdir -p "$PB/app/fonts"
+    for f in $(sh "$ROOT/scripts/shipped-fonts.sh" --list); do echo font >"$PB/app/fonts/$f"; done
   }
   pub() { STORE_TOOL=$ST POCKETUI_SIGNING_KEY=$PB/key BRICK_PUBLISH_VERIFY_KEY=$PB/key BRICK_CHANNEL_BASE=file://$PB/web "$ROOT/scripts/brick-publish.sh" "$PB/app" --web "$PB/web" --channel test "$@"; }
   CH=$PB/web/brick-updates/test

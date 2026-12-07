@@ -253,6 +253,8 @@ const ALIASES: &[(&str, &str)] = &[
     ("daphne", "arcade"),
     ("amigacd32", "amiga"),
     ("amiga500", "amiga"),
+    // A DOS folder by its other name: the DOS PC (0.9).
+    ("dos", "pc"),
     ("amiga1200", "amiga"),
 ];
 
@@ -280,6 +282,22 @@ pub fn get(system: &str) -> Option<&'static Sprite> {
         return c.decoded.get_or_init(|| decode(c.art)).as_ref();
     }
     DECODED[i].get_or_init(|| decode(ART[i].1)).as_ref()
+}
+
+/// Pictures the start shows in place of a system's own (`insert_scene`, `assets/systems/scene`): the machine with what its
+/// games go into beside it, the C64 with its 1541 floppy drive. Its card, its shelf and its TV keep the system's own
+/// picture.
+const SCENE_ART: &[(&str, &[u8])] = &[("c64", include_bytes!("../assets/systems/scene/c64.png"))];
+
+/// The picture `system`'s start shows: its scene picture (`SCENE_ART`) while the console is in its original colour, else
+/// its own (`get`).
+pub fn scene_get(system: &str) -> Option<&'static Sprite> {
+    static DECODED: [std::sync::OnceLock<Option<Sprite>>; SCENE_ART.len()] = [const { std::sync::OnceLock::new() }; SCENE_ART.len()];
+    let id = picture_id(system);
+    match SCENE_ART.iter().position(|(name, _)| *name == id) {
+        Some(i) if colour(system).is_none() => DECODED[i].get_or_init(|| decode(SCENE_ART[i].1)).as_ref(),
+        _ => get(system),
+    }
 }
 
 /// The insert scene's base picture of a system's chosen colour, if it has one other than the original, and the layers of
@@ -512,6 +530,29 @@ mod tests {
                 "{s}: background cut out, console kept ({clear} clear, {solid} solid)"
             );
         }
+    }
+
+    /// 0.9: the C64's start shows its floppy drive beside it (`scene_get`), the C64 itself the very picture its card shows;
+    /// every other system starts in its own picture.
+    #[test]
+    fn the_c64s_start_shows_its_own_picture_with_its_floppy_drive_beside_it() {
+        let (own, scene) = (get("c64").unwrap(), scene_get("c64").unwrap());
+        assert!(scene.w > own.w * 3 / 2 && scene.h >= own.h, "{}x{} against {}x{}", scene.w, scene.h, own.w, own.h);
+        assert!(scene.px.iter().all(|p| *p >> 24 == 0 || *p >> 24 == 0xff), "only fully clear or fully solid pixels");
+        let dy = scene.h - own.h;
+        for y in 0..own.h {
+            for x in 0..own.w {
+                let p = own.px[(y * own.w + x) as usize];
+                if p >> 24 == 0xff {
+                    assert_eq!(scene.px[((y + dy) * scene.w + x) as usize], p, "the C64 at {x},{y}");
+                }
+            }
+        }
+        for s in ["snes", "pc", "amiga", "psx"] {
+            assert!(std::ptr::eq(scene_get(s).unwrap(), get(s).unwrap()), "{s}");
+        }
+        // A DOS folder by its other name starts in the same PC (it fell back to the crate).
+        assert!(std::ptr::eq(scene_get("dos").unwrap(), get("pc").unwrap()));
     }
 
     /// Luminance 0..255 of an opaque 0xAARRGGBB pixel.

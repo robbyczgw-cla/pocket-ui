@@ -9,6 +9,7 @@ to bottom:
 |---|---|
 | **Brightness** | Left/Right change it. Below 5% it goes on to **Extra dim 1**, **2** and **3** for playing in the dark ([Extra dim](#extra-dim)) |
 | **Volume** | Left/Right change it. Muted sound says so: "5%, muted". The small text beside it says where the sound goes: Speaker, or Bluetooth and the headphones' name ([Where the sound goes](#where-the-sound-goes)) |
+| **Night light**, on the Brick’s own card | Left/Right or A: Off, On or Scheduled (warmer colours in the evening; schedule and strength in Settings → Screen & sound → Night light) |
 | **Wi-Fi**, on the Brick’s own card | A switches it on or off. The row says **Off** when the radio is off, and the same on Settings → Connections → Wi-Fi |
 | **Performance** | Left/Right: Battery, Auto, Max; A goes on to the next. What games run with ([Performance](performance.md)) |
 
@@ -40,11 +41,13 @@ Left/Right changes its action and saves it immediately. Choices are Quick save, 
 Recent games, Pause menu and Nothing. They are shortcuts for all games; the game-button setup is separate.
 Without a choice, F1 stays Quick save and F2 stays Quick load. A new game uses the saved choice.
 
-Lights are Off by default. Colour lights go out while the screen is dark and return with the same colour and brightness
-when it wakes. A deliberately chosen Battery & charging indication, including one under Each light, can stay on.
+Lights are Off by default. **Colour** sets one uniform colour and brightness across every light, while **Custom** adds a
+**Custom LEDs** row to tune each light's colour, effect and brightness on its own. Colour and Custom lights go out while
+the screen is dark and return with the same colour and brightness when it wakes. A deliberately chosen Battery &
+charging indication, including one under Custom LEDs, can stay on.
 
 On the TrimUI Brick Pro (experimental), **Lights** sets all its lights together (stick rings, shoulders, top bar, F1 and
-F2 keys): Off, Colour with **Colour** and **Brightness**, or Battery & charging. It has no **Each light** row and no mute
+F2 keys): Off, Colour with **Colour** and **Brightness**, or Battery & charging. It has no **Custom LEDs** row and no mute
 slider. The TrimUI Smart Pro (experimental) has no **Lights & buttons** page: its lights stay off.
 
 ## Sleep and power

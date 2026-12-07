@@ -8,8 +8,8 @@ pocket-ui never includes or downloads arcade ROMs or BIOS files; use only games 
 
 ## What plays them
 
-Arcade games run through **RetroArch** (ROCKNIX's libretro player). pocket-ui's own player (pocket-core) has FinalBurn
-Neo wired up in code but hasn't been hardware-verified yet, so arcade games stay on RetroArch for now. On RetroArch you
+Arcade games run through **RetroArch** (ROCKNIX's libretro player). pocket-ui's own player (pocket-core) includes FinalBurn
+Neo support, but it hasn't run on a handheld yet, so arcade games stay on RetroArch for now. On RetroArch you
 get auto-save on Quit and one state, without pocket-ui's eight manual slots or Options
 ([Systems](systems.md#on-retroarch)).
 

@@ -321,11 +321,21 @@ fn links(c: &mut Canvas, text: &mut Text, rows: &[LinkRow], first: usize, sel: O
     y - LINK_GAP + 40
 }
 
+/// The lines before the Chips' and the Family's links. Android says "this device", never the Linux handheld's "Pocket".
+pub fn lead_ins(android: bool) -> [&'static str; 2] {
+    if android {
+        ["The same chips, in other consoles on this device", crate::console_page::here_heading(true)]
+    } else {
+        ["The same chips, in other consoles on this Pocket", crate::console_page::here_heading(false)]
+    }
+}
+
 /// A line of Dust 21 at the baseline `y` before a group of links ("On this Pocket"); returns the top of the first.
 fn lead_in(c: &mut Canvas, text: &mut Text, y: i32, s: &str) -> i32 {
     let s = text.fit(Face::Body, 21, s, c.w - 2 * MARGIN);
     text.draw(c, Face::Body, 21, MARGIN, y, pal().dust, &s);
-    y + 18
+    // 18 under it at the design's size, more as its type grows (Large on the 720x720 square in Vietnamese).
+    y + crate::type_scale::line(21, -3)
 }
 
 /// The page under the headline, drawn at `y0` (negative when scrolled). Pushes the links' spans (relative to the
@@ -345,7 +355,7 @@ fn paint_body(c: &mut Canvas, text: &mut Text, d: &CreditsData, sel: Option<usiz
     let mut first = 0;
     if !cr.people.is_empty() {
         heading(c, text, x, y, "People");
-        y += 46;
+        y += crate::type_scale::line(37, 9);
         for p in &cr.people {
             y = row(c, text, x, KEY_W, w, y, &p.name, &p.role);
         }
@@ -353,7 +363,7 @@ fn paint_body(c: &mut Canvas, text: &mut Text, d: &CreditsData, sel: Option<usiz
     }
     if !cr.makers.is_empty() {
         heading(c, text, x, y, "Made by");
-        y += 46;
+        y += crate::type_scale::line(37, 9);
         for m in &cr.makers {
             y = row(c, text, x, KEY_W, w, y, &m.role, &m.name);
         }
@@ -361,12 +371,12 @@ fn paint_body(c: &mut Canvas, text: &mut Text, d: &CreditsData, sel: Option<usiz
     }
     if !cr.chips.is_empty() {
         heading(c, text, x, y, "Chips");
-        y += 46;
+        y += crate::type_scale::line(37, 9);
         for ch in &cr.chips {
             y = row(c, text, x, KEY_W, w, y, &ch.role, &ch.text());
         }
         if !d.same_chip.is_empty() {
-            y = lead_in(c, text, y + 6, "The same chips, in other consoles on this Pocket");
+            y = lead_in(c, text, y + 6, lead_ins(crate::device::android_profile())[0]);
             y = links(c, text, &d.same_chip, first, sel, y0, y, spans);
             first += d.same_chip.len();
         }
@@ -374,9 +384,9 @@ fn paint_body(c: &mut Canvas, text: &mut Text, d: &CreditsData, sel: Option<usiz
     }
     if !d.family_links.is_empty() || !d.family_text.is_empty() {
         heading(c, text, x, y, "Family");
-        y += 46;
+        y += crate::type_scale::line(37, 9);
         if !d.family_links.is_empty() {
-            y = lead_in(c, text, y - 10, "On this Pocket");
+            y = lead_in(c, text, y - 10, lead_ins(crate::device::android_profile())[1]);
             y = links(c, text, &d.family_links, first, sel, y0, y, spans) + 6;
         }
         first += d.family_links.len();
@@ -408,12 +418,12 @@ fn paint_body(c: &mut Canvas, text: &mut Text, d: &CreditsData, sel: Option<usiz
     }
     if !d.games_ready && !cr.game_makers.is_empty() {
         heading(c, text, x, y, "By the makers, in your library");
-        y += 46;
+        y += crate::type_scale::line(37, 9);
         text.draw(c, Face::Body, 21, x, y - 10, pal().dust, "Getting ready…");
         y += 52;
     } else if !d.games.is_empty() {
         heading(c, text, x, y, "By the makers, in your library");
-        y += 46;
+        y += crate::type_scale::line(37, 9);
         y = lead_in(c, text, y - 10, &format!("Games by {} you have", cr.makers_text()));
         y = links(c, text, &d.games, first, sel, y0, y, spans);
         if d.games_more > 0 {

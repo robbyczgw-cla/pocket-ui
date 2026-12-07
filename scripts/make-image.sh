@@ -3,13 +3,14 @@
 #   build/image/pocket-ui-<version>-rp-mini-v2.img.xz, its notes (.txt) and SHA256SUMS.
 #
 #   scripts/make-image.sh [--version V] [--bin-dir DIR] [--source TEXT] [--release-url URL] [--out DIR] [--keep-work] [--no-check]
-#     --model        rp-mini-v2 (default), rp5 or flip2; original panel only
+#     --model        rp-mini-v2 (default), rp5, flip2 (original screen), rp5-visionox or flip2-visionox (the 12 GB units' Visionox screen)
 #     --system-file  reuse a repacked SYSTEM only when it matches the pinned MD5
 #     --version      pocket-ui version (default: Cargo.toml); the binaries are built with POCKETUI_VERSION=V
 #     --bin-dir      take pocket-ui, pocket-core and pocket-splash from DIR instead of building them (must answer --version V)
 #     --ds-core      portable ARM64 DSperate build, including notices and corresponding source
 #     --gba-core     pinned ARM64 gpSP build folder, including licence and corresponding source
 #     --armgba       pinned ARM64 armGBA build (scripts/build-armgba.sh), with licences and corresponding source; needed when pocket-ui offers it
+#     --hakux        pinned hakuX Xbox core build folder (scripts/hakux-files.sh); required on SM8250 when pocket-ui supports Xbox
 #     --source       where the notes say pocket-ui's source is (default: "the pocket-ui repository, commit <HEAD>");
 #                    for a public image the public repository and its tag or commit
 #     --release-url  the release page of the source tarball, for the notes and SOURCE-OFFER.txt
@@ -44,6 +45,7 @@ BIN_DIR=
 GBA_CORE_DIR=
 ARMGBA_DIR=
 DS_CORE_DIR=
+HAKUX_DIR=
 SOURCE=
 RELEASE_URL=
 OUT=$ROOT/build/image
@@ -58,6 +60,7 @@ while [ $# -gt 0 ]; do
     --gba-core) GBA_CORE_DIR=$2; shift ;;
     --armgba) ARMGBA_DIR=$2; shift ;;
     --ds-core) DS_CORE_DIR=$2; shift ;;
+    --hakux) HAKUX_DIR=$2; shift ;;
     --source) SOURCE=$2; shift ;;
     --release-url) RELEASE_URL=$2; shift ;;
     --out) OUT=$2; shift ;;
@@ -163,6 +166,11 @@ fi
 if LC_ALL=C grep -a -q 'cores/armgba_libretro.so' "$W/bin/pocket-ui"; then
   sh "$ROOT/scripts/armgba-files.sh" --check "$W/bin/cores" || die "armGBA core, source and licences required: pass --armgba BUILD_DIR (scripts/build-armgba.sh)"
 fi
+# hakuX (Xbox, SM8250 is Xbox-capable): seed beside the release so fresh SM8250 cards have Xbox ready on first boot.
+[ -z "$HAKUX_DIR" ] || sh "$ROOT/scripts/hakux-files.sh" "$HAKUX_DIR" "$W/bin/hakux"
+if LC_ALL=C grep -a -q 'hakux_libretro.so' "$W/bin/pocket-ui"; then
+  sh "$ROOT/scripts/hakux-files.sh" --check "$W/bin/hakux" || die "hakuX bundle required on SM8250 image: pass --hakux DIR"
+fi
 
 say "notes and licences"
 rm -rf "$W/info"
@@ -185,8 +193,11 @@ s=s.replace('Retroid Pocket Mini V2', sys.argv[2]).replace('the Mini V2', 'the d
 s=s.replace('miniv2-noufs.dtb', sys.argv[3])
 s=s.replace('FAT partition "ROCKNIX" (readable on any computer):', 'FAT partition "ROCKNIX" (an EFI system partition: Linux shows it, Windows and macOS hide it):').replace('-rp-mini-v2.img.xz', '-'+sys.argv[4]+'.img.xz')
 a=s.index('These steps are for'); b=s.index('1. Write',a)
-s=s[:a]+('BETA: no boot on real hardware confirmed yet; testers wanted. Original screen only: 12 GB devices with the Visionox\n'
-'screen stay black, don\'t flash those. This image itself flashes no bootloader.\n'
+screen=('Visionox screen only (the 12 GB units): a unit with the original screen stays black with this card, don\'t\n'
+'flash it there.' if sys.argv[4].endswith('-visionox') else 'Original screen only: 12 GB units with the Visionox screen stay black\n'
+'with this card; they have a card of their own.')
+s=s[:a]+('BETA: no boot on real hardware confirmed yet; testers wanted. '+screen+'\n'
+'This image itself flashes no bootloader.\n'
 'Power off, hold Volume Down + Power. Menu shows "Loader"? Pick Boot mode: Loader, Start. Nothing gets flashed.\n'
 'Only Android and UEFI? Retroid\'s UEFI does not start this card; OpenABL is needed once. Risk: it overwrites abl_a and\n'
 'abl_b. An interrupted or bad flash can stop the device from starting and may require EDL recovery.\n'
@@ -241,7 +252,7 @@ in_tools sh /repo/scripts/image/build.sh assemble "$VERSION" "$EPOCH"
 
 say "compressing"
 rm -f "$OUT/$NAME.img.xz"
-in_tools nice -n 19 sh -c 'xz -T2 -6 -c /w/image.img >/w/out.img.xz'
+in_tools nice -n 19 sh -c 'xz -T"$1" -1 -c /w/image.img >/w/out.img.xz' _ "${XZ_THREADS:-2}"
 # Release raw working copies immediately, including with --keep-work.
 in_tools rm -f /w/image.img /w/base.img
 # What the containers wrote (KERNEL, the device tree, the image) back to the user running this: on Linux it is root's.

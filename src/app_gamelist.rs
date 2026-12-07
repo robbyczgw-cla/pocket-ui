@@ -39,6 +39,9 @@ pub(crate) struct GamelistUi {
     covers: std::cell::RefCell<HashMap<PathBuf, Option<PathBuf>>>,
     /// A read is running (on its thread).
     loading: Arc<AtomicBool>,
+    /// A read was asked for while one ran: the running one reads once more when it is through, so a folder written
+    /// meanwhile (Android's Ports & apps after the start's read had passed it) is in the result.
+    again: Arc<AtomicBool>,
     deferred: bool,
     page: Option<Page>,
     /// The Settings row's "N to add", worked out once (the row is painted often; this walks the shelf): forgotten when
@@ -55,30 +58,46 @@ impl App {
             return;
         }
         if self.gamelist.loading.swap(true, Ordering::SeqCst) {
-            return;
+            self.gamelist.again.store(true, Ordering::SeqCst);
+            // The running read covers a deferred one too: else every turn of the event loop asked again.
+            self.gamelist.deferred = false;
+            // It may have ended just now, before it saw the ask: then this read starts here.
+            if self.gamelist.loading.swap(true, Ordering::SeqCst) {
+                return;
+            }
         }
-        let busy = self.gamelist.loading.clone();
+        let (busy, again) = (self.gamelist.loading.clone(), self.gamelist.again.clone());
+        again.store(false, Ordering::SeqCst);
         self.gamelist.deferred = false;
         let (proxy, data_dir, es_systems, current) = (self.proxy.clone(), self.data_dir.clone(), self.es_systems.clone(), self.gamelist.index.clone());
         let first = !self.gamelist.read_once;
         let spawned = std::thread::Builder::new().name("gamelist".into()).spawn(move || {
-            let t0 = Instant::now();
-            // Folders of another card ("Game Boy Advance (GBA)") are a system's too: their gamelists and pictures count.
-            let Some(fresh) = pocket_ui::background_io::job(|| {
-                let sources = pocket_ui::library::read_sources(&es_systems);
-                Index::load(&data_dir, &Locations::device(), &sources)
-            }) else {
+            let (mut current, mut first) = (current, first);
+            loop {
+                let t0 = Instant::now();
+                // Folders of another card ("Game Boy Advance (GBA)") are a system's too: their gamelists and pictures count.
+                let Some(fresh) = pocket_ui::background_io::job(|| {
+                    let sources = pocket_ui::library::read_sources(&es_systems);
+                    Index::load(&data_dir, &Locations::device(), &sources)
+                }) else {
+                    busy.store(false, Ordering::SeqCst);
+                    let _ = proxy.send_event(UserEvent::GamelistDeferred);
+                    return;
+                };
+                let same = fresh.same_as(&current);
+                if !same || !fresh.is_empty() {
+                    println!("gamelist: {} files read ({why}) in {:?}{}", fresh.files(), t0.elapsed(), if same { ", nothing changed" } else { "" });
+                }
+                let fresh = Arc::new(fresh);
+                if !same || first {
+                    let _ = proxy.send_event(UserEvent::Gamelist(fresh.clone()));
+                }
                 busy.store(false, Ordering::SeqCst);
-                let _ = proxy.send_event(UserEvent::GamelistDeferred);
-                return;
-            };
-            let same = fresh.same_as(&current);
-            if !same || !fresh.is_empty() {
-                println!("gamelist: {} files read ({why}) in {:?}{}", fresh.files(), t0.elapsed(), if same { ", nothing changed" } else { "" });
-            }
-            busy.store(false, Ordering::SeqCst);
-            if !same || first {
-                let _ = proxy.send_event(UserEvent::Gamelist(Arc::new(fresh)));
+                // Asked for again meanwhile: once more, unless another read took over in between.
+                if !again.swap(false, Ordering::SeqCst) || busy.swap(true, Ordering::SeqCst) {
+                    return;
+                }
+                (current, first) = (fresh, false);
             }
         });
         if spawned.is_err() {
@@ -212,7 +231,7 @@ impl App {
     }
 
     pub(crate) fn gamelist_input(&mut self, b: Button) -> Option<SettingsPage> {
-        let back = Some(SettingsPage::List(super::settings_row(SETTINGS_NAME)));
+        let back = Some(super::settings_back(SETTINGS_NAME));
         let Some(page) = self.gamelist.page.as_mut() else { return back };
         match page.press(b, CONFIRM, CANCEL) {
             Action::Nothing => {}

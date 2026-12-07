@@ -69,7 +69,7 @@ impl App {
             if starred { "Added to Favourites" } else { "Removed from Favourites" }.to_string(),
             Instant::now(),
         ));
-        self.rebuild();
+        self.rebuild_after_favorites_change();
         // Unstarring the last favourite empties its shelf: back to Home.
         if self.screen == Screen::Favorites && self.items.is_empty() {
             self.screen = Screen::Home;
@@ -90,6 +90,7 @@ impl App {
             Screen::Games(s) => Some(self.systems[s].fullname.clone()),
             Screen::Favorites => Some("Favourites".to_string()),
             Screen::Crate => Some("Crate".to_string()),
+            Screen::Trophies => Some(pocket_ui::i18n::tr("Trophies")),
             screen => self.curator_screen_title(screen),
         }
     }
@@ -182,10 +183,13 @@ impl App {
         let (dir, system, rom) = (self.data_dir.clone(), run.system.clone(), run.path.clone());
         match screen {
             Some(screen) => {
+                let proxy = self.proxy.clone();
                 std::thread::spawn(move || {
                     if !lastframe::keep(&dir, &system, &rom, &screen) {
                         lastframe::forget(&dir, &system, &rom);
                     }
+                    // The TV may have read the game's picture before this was there.
+                    let _ = proxy.send_event(crate::UserEvent::KeptFrameWritten);
                 });
             }
             None => lastframe::forget(&dir, &system, &rom),
@@ -297,7 +301,7 @@ impl App {
                     e.favorite = starred;
                 }
                 if self.running.is_none() {
-                    self.rebuild();
+                    self.rebuild_after_favorites_change();
                 }
             }
         }

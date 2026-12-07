@@ -120,7 +120,7 @@ fn the_dpad_reaches_the_gba_choice_and_every_console_view_uses_the_saved_sp() {
         sp_views.push(sp);
     }
     // Right returns to the default; the same views return to their original hardware picture.
-    shot_in(tmp.path(), &lib, &data, &stub, "cozy:16::r", "en", "shelf");
+    shot_in(tmp.path(), &lib, &data, &stub, "cozy:0::uuuuur", "en", "shelf");
     for ((state, original), sp) in views.iter().zip(before).zip(sp_views) {
         let restored = pixels(shot_in(tmp.path(), &lib, &data, &stub, state, "en", "shelf"));
         if state.ends_with(":insert") {
@@ -146,8 +146,24 @@ fn the_dpad_reaches_the_gba_choice_and_every_console_view_uses_the_saved_sp() {
         let warm = pixels(shot_in(tmp.path(), &lib, &data, &stub, &format!("cozy:0::uuuuua:{look}"), "en", "shelf"));
         let cold = pixels(shot_in(tmp.path(), &lib, &data, &stub, &format!("shelf:gba:{look}"), "en", "shelf"));
         assert!(warm == cold, "{look}: choosing SP immediately replaces already-painted hardware, without a restart");
-        shot_in(tmp.path(), &lib, &data, &stub, "cozy:16::r", "en", "shelf");
+        shot_in(tmp.path(), &lib, &data, &stub, "cozy:0::uuuuur", "en", "shelf");
     }
+}
+
+#[test]
+fn lived_in_shelf_lives_under_cozy_extras_and_saves() {
+    let tmp = tempfile::tempdir().unwrap();
+    let stub = wayland(tmp.path());
+    let lib = library(tmp.path());
+    let data = lib.join("data");
+    // Up wraps past the 4 console names and GBA console (6 Ups from row 0) to Lived-in shelf.
+    shot_in(tmp.path(), &lib, &data, &stub, "cozy:0::uuuuuua", "en", "shelf");
+    let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(data.join("settings.json")).unwrap()).unwrap();
+    assert_eq!(saved["lived_in"], true, "A on Cozy extras › Lived-in shelf turns it on and saves it");
+    // Left turns it back off (omitted from settings.json, as before).
+    shot_in(tmp.path(), &lib, &data, &stub, "cozy:0::uuuuuul", "en", "shelf");
+    let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(data.join("settings.json")).unwrap()).unwrap();
+    assert!(saved.get("lived_in").is_none(), "Left on Cozy extras › Lived-in shelf turns it back off: {saved}");
 }
 
 #[test]

@@ -6,10 +6,9 @@
 //! History: the period's title with Week · Month · Year beside it (L1/R1), one line of numbers, a quiet bar chart
 //! of time per day (per week for a year), the most played games as spines (A opens a game's card) and, beside
 //! them, the facts the period has: systems, what you leaned into, streaks, comebacks, completed games.
-//! The review: full-screen cards, Left/Right between them, a dot per card; L1/R1 the review before or after.
+//! Full-screen cards, Left/Right between them, a dot per card; L1/R1 the review before or after.
 
 use crate::gfx::{mix, Canvas};
-use crate::image::Image;
 use crate::pad::Button;
 use crate::palette::{pal, MARGIN, STRIPE};
 use crate::play_history::{self as ph, Card, GameTime, Period, Review, Span, Summary};
@@ -21,11 +20,14 @@ const CONFIRM: Button = Button::East;
 const CANCEL: Button = Button::South;
 /// Games listed on the History page.
 pub const ROWS: usize = 5;
-const REVIEW_DOT_OFFSET: i32 = 150;
 
 /// The Brick paints this short 4:3 canvas natively. The Plus uses a taller logical canvas, even at 640x480.
 fn compact_history(c: &Canvas) -> bool {
-    (740..900).contains(&c.h) && c.w * 3 == c.h * 4
+    compact_history_wh(c.w, c.h)
+}
+
+fn compact_history_wh(w: i32, h: i32) -> bool {
+    (740..900).contains(&h) && w * 3 == h * 4
 }
 
 /// A touch target a page painted.
@@ -150,12 +152,22 @@ impl HistoryPage {
         if self.ready() && self.rows() > 0 {
             h.push(("A", "Details"));
         }
-        h.push(("L1 R1", "Week, month, year"));
-        if self.can_go_back() || self.can_go_on() {
-            h.push(("< >", "Earlier, later"));
-        }
+        // "Period": the tabs at the top name week, month and year; three words here pushed Earlier, later out of the
+        // Brick's bar.
+        h.push(("L1 R1", "Period"));
+        // Y Review before Earlier, later: it is the one way to the month's or year's review, while the title's period
+        // shows where Left and Right lead (before 0.9: last of five, a bar with four places never showed it).
         if self.period.span != Span::Week {
             h.push(("Y", "Review"));
+        }
+        if self.can_go_back() || self.can_go_on() {
+            // The span it steps by, one word: the Brick's English bar has room for it next to Y Review ("Earlier, later"
+            // never fitted there), and it says what Left and Right do ("Browse" read as the list's).
+            h.push(("< >", match self.period.span {
+                Span::Week => "Week",
+                Span::Month => "Month",
+                Span::Year => "Year",
+            }));
         }
         h.push(("B", "Back"));
         h
@@ -378,7 +390,11 @@ pub fn paint_history(c: &mut Canvas, text: &mut Text, page: &HistoryPage, names:
     }
     // The title is the period asked for at once; the numbers follow from the thread a moment later.
     let title = text.fit(Face::Title, 67, &period.label(page.today), tx - MARGIN - 24);
-    text.draw(c, Face::Title, 67, MARGIN, 160, p.chalk, &title);
+    // The line under it (208) is known now: the title stands higher by as much as their letters would meet (Large on the
+    // 720x720 square in Vietnamese, "Tuần này" over "Không chơi game nào tuần này.").
+    let under = page.summary.as_ref().map_or_else(|| "Counting…".to_string(), |s| text.fit(Face::Body, 28, &numbers(s, page.today), c.w - 2 * MARGIN));
+    let lift = text.lower_under((Face::Title, 67, &title), (Face::Body, 28, &under), 48);
+    text.draw(c, Face::Title, 67, MARGIN, 160 - lift, p.chalk, &title);
     // On a screen with fewer than 1080 lines (the Mini V1's 960) the chart gives up most of the difference, so the
     // five most played games still end above the hints (docs/DEVICES.md).
     // On 768 lines (the Brick, painted natively) and the Smart Pro's 720 the chart keeps the RG35XX Plus's share of the
@@ -427,8 +443,9 @@ pub fn paint_history(c: &mut Canvas, text: &mut Text, page: &HistoryPage, names:
         let (row, gap) = if on_768 { (row * 3 / 4, 6) } else { (row, gap) };
         // Under 768 lines (1280x720) the gaps are 4 px and a row may go down to 36: at 44 the fifth row ran under the bar.
         let (gap, least) = if c.h < 768 { (4, 36) } else { (gap, 44) };
-        // The five rows end over the hint bar, whatever the text size makes of a row.
-        let bottom = crate::kit::content_bottom(c.h) - if on_768 { 14 } else { 0 };
+        // The five rows end over the hint bar with a breath, whatever the text size makes of a row (the RG35XX Plus's
+        // rows, at the Brick's millimetres, shrank to end 11 px over it).
+        let bottom = crate::kit::content_bottom(c.h) - if on_768 { 14 } else { 6 };
         let row = row.min(((bottom - (top + 20) + gap) / ROWS as i32 - gap).max(least));
         for (i, g) in s.games.iter().take(ROWS).enumerate() {
             let y = top + 20 + i as i32 * (row + gap);
@@ -487,26 +504,68 @@ pub fn paint_history(c: &mut Canvas, text: &mut Text, page: &HistoryPage, names:
 
 /// The empty chart fits the notebook and its sentence together. On the Brick the empty chart can borrow space
 /// from the missing game rows, so the notebook stays whole even with large text.
-fn paint_empty_chart(c: &mut Canvas, text: &mut Text, msg: &str, (cx, cy, cw, ch): (i32, i32, i32, i32)) -> i32 {
+fn paint_empty_chart(c: &mut Canvas, text: &mut Text, msg: &str, chart: (i32, i32, i32, i32)) -> i32 {
     let p = pal();
+    let (cx, cy, cw, _) = chart;
+    let lw = text.width(Face::Body, 28, msg);
+    let l = empty_chart_layout(c.w, c.h, chart, lw);
+    if let Some((k, x, y)) = l.art {
+        crate::ui_art::paint(c, crate::ui_art::Art::History, x, y, k);
+    }
+    c.rect(cx, cy + l.ch, cw, 2, p.pick(0x26262a, 0xdcd6ca));
+    text.draw(c, Face::Body, 28, l.text_x, l.baseline, p.dust, msg);
+    l.ch
+}
+
+/// Where the empty chart puts its notebook and its sentence.
+#[derive(Debug)]
+struct EmptyChart {
+    /// The notebook's scale and top left corner, if it is drawn.
+    art: Option<(i32, i32, i32)>,
+    /// The sentence's left end and baseline (body text, 28 px design size).
+    text_x: i32,
+    baseline: i32,
+    /// The chart's height, the line under it at `cy + ch`.
+    ch: i32,
+}
+
+fn empty_chart_layout(w: i32, h: i32, (cx, cy, cw, ch): (i32, i32, i32, i32), lw: i32) -> EmptyChart {
     let art = crate::ui_art::Art::History;
     let mid = cx + cw / 2;
-    let lw = text.width(Face::Body, 28, msg);
-    let (ch, baseline) = if compact_history(c) {
+    let centred = mid - lw / 2;
+    if compact_history_wh(w, h) {
         let (aw, ah) = crate::ui_art::size(art, 1);
-        let gap = c.h / 80;
+        let gap = h / 80;
         let baseline = cy + 2 * gap + ah + crate::type_scale::px(28) as i32;
-        crate::ui_art::paint(c, art, mid - aw / 2, cy + gap, 1);
-        (ch.max(baseline - cy + gap), baseline)
-    } else {
-        let base = cy + ch / 2 + crate::type_scale::base(10, 28);
-        let mut band = c.rows(0, cy + ch);
-        let dy = crate::ui_art::above_words(&mut band, art, mid, true, cy + 4, base, 28);
-        (ch, (base + dy).min(cy + ch - 12))
-    };
-    c.rect(cx, cy + ch, cw, 2, p.pick(0x26262a, 0xdcd6ca));
-    text.draw(c, Face::Body, 28, cx + (cw - lw) / 2, baseline, p.dust, msg);
-    ch
+        return EmptyChart { art: Some((1, mid - aw / 2, cy + gap)), text_x: centred, baseline, ch: ch.max(baseline - cy + gap) };
+    }
+    // The notebook above the sentence, 28 px above its capitals as `ui_art::above_words` places an empty page's
+    // picture, the two as one stack in the chart's middle. A short chart (640x480 painted at 1280x960) has no room for
+    // the stack: the notebook stands beside the sentence; where even that doesn't fit (1280x720's band is lower than
+    // the notebook), it is left out. Before 05.12.2026 the words were moved down under the picture and then pulled back
+    // up into the band, onto it.
+    let base = cy + ch / 2 + crate::type_scale::base(10, 28);
+    let cap_h = crate::type_scale::px(28) as i32 * 3 / 4;
+    let desc = crate::type_scale::px(28) as i32 / 4;
+    let big = crate::ui_art::empty_scale(h);
+    for k in [big, 1] {
+        // The notebook, 28 px, then the sentence, as one stack in the band's middle.
+        let (aw, ah) = crate::ui_art::size(art, k);
+        let stack = ah + 28 + cap_h + desc;
+        let y = cy + (ch - stack) / 2;
+        if ah > 0 && y >= cy + 4 && y + stack <= cy + ch - 4 {
+            return EmptyChart { art: Some((k, mid - aw / 2, y)), text_x: centred, baseline: y + ah + 28 + cap_h, ch };
+        }
+    }
+    const BESIDE: i32 = 24;
+    for k in [big, 1] {
+        let (aw, ah) = crate::ui_art::size(art, k);
+        if ah > 0 && ah + 8 <= ch && aw + BESIDE + lw <= cw {
+            let x = mid - (aw + BESIDE + lw) / 2;
+            return EmptyChart { art: Some((k, x, cy + (ch - ah) / 2)), text_x: x + aw + BESIDE, baseline: base, ch };
+        }
+    }
+    EmptyChart { art: None, text_x: centred, baseline: base, ch }
 }
 
 /// A fact's lines in a column `fw` wide: a list ("SNES 3 h 39 min · N64 1 h 36 min", "Futuristic racing · score chasing")
@@ -547,6 +606,8 @@ pub enum ReviewOut {
     Card(GameTime),
     /// L1/R1: the review of the period before or after.
     Period(Period),
+    /// Y on the last card: the two posters are made and saved (`year_shelf::poster`).
+    Posters,
 }
 
 #[derive(Clone, Debug)]
@@ -557,23 +618,28 @@ pub struct ReviewPage {
     pub review: Option<Review>,
     pub card: usize,
     pub today: i64,
+    /// When the card on screen came up: its animation runs from then (`year_shelf::ANIM`). None: at rest.
+    pub since: Option<std::time::Instant>,
+    /// The day the log's first dated session was on, from the last cards counted: L1 keeps working while another
+    /// period is counted.
+    pub first_day: Option<i64>,
 }
 
-/// The game a card is about, if it is about one.
+/// The game a card is about, if it is about one (A opens its card).
 pub fn card_game(card: &Card) -> Option<GameTime> {
     match card {
         Card::TopGame { game, .. } => Some(game.clone()),
-        Card::First { moment } | Card::Longest { moment } => Some(moment.game.clone()),
-        Card::CameBack { comeback } => Some(comeback.game.clone()),
-        Card::Completed { games } if games.len() == 1 => Some(games[0].0.clone()),
-        Card::Next { name, system, path, .. } => Some(GameTime { name: name.clone(), system: system.clone(), path: path.clone(), ..Default::default() }),
+        Card::First { moment, .. } => Some(moment.game.clone()),
+        Card::Sittings { longest: Some(m), back: None } => Some(m.game.clone()),
+        Card::Sittings { longest: None, back: Some(b) } => Some(b.game.clone()),
+        Card::Trophies { games, .. } if games.len() == 1 => Some(games[0].0.clone()),
         _ => None,
     }
 }
 
 impl ReviewPage {
     pub fn new(period: Period, today: i64) -> ReviewPage {
-        ReviewPage { period, review: None, card: 0, today }
+        ReviewPage { period, review: None, card: 0, today, since: Some(std::time::Instant::now()), first_day: None }
     }
 
     /// The cards of a period arrived; false when another period was asked for since.
@@ -581,8 +647,10 @@ impl ReviewPage {
         if review.period != self.period {
             return false;
         }
+        self.first_day = review.summary.first_day;
         self.review = Some(review);
         self.card = 0;
+        self.since = Some(std::time::Instant::now());
         true
     }
 
@@ -595,9 +663,14 @@ impl ReviewPage {
         self.review.as_ref().filter(|_| self.ready()).and_then(|r| r.cards.get(self.card))
     }
 
+    /// The last card, with something played: Y saves the posters.
+    pub fn on_finale(&self) -> bool {
+        matches!(self.current(), Some(Card::Finale { .. }))
+    }
+
     /// L1 goes back as far as the year (or month) the log began in.
     pub fn can_go_back(&self) -> bool {
-        self.review.as_ref().and_then(|r| r.summary.first_day).is_some_and(|d| self.period.first > d)
+        self.review.as_ref().and_then(|r| r.summary.first_day).or(self.first_day).is_some_and(|d| self.period.first > d)
     }
 
     pub fn can_go_on(&self) -> bool {
@@ -607,6 +680,7 @@ impl ReviewPage {
     pub fn press(&mut self, b: Button) -> ReviewOut {
         let n = self.review.as_ref().filter(|_| self.ready()).map_or(0, |r| r.cards.len());
         let p = self.period;
+        let was = self.card;
         let wanted = match b {
             Button::Left => {
                 self.card = self.card.saturating_sub(1);
@@ -618,13 +692,22 @@ impl ReviewPage {
             }
             Button::L1 if self.can_go_back() => Some(p.prev()),
             Button::R1 if self.can_go_on() => Some(p.next()),
+            Button::West if self.on_finale() => return ReviewOut::Posters,
             b if b == CONFIRM => return self.current().and_then(card_game).map_or(ReviewOut::None, ReviewOut::Card),
             b if b == CANCEL => return ReviewOut::Back,
             _ => None,
         };
+        if self.card != was {
+            self.since = Some(std::time::Instant::now());
+        }
         match wanted {
             Some(next) => {
+                // The other period's cards come from the thread; until then "Counting…", never the cards of a period
+                // seen before (they would show at the card left there, then jump back to the first).
                 self.period = next;
+                self.review = None;
+                self.card = 0;
+                self.since = Some(std::time::Instant::now());
                 ReviewOut::Period(next)
             }
             None => ReviewOut::None,
@@ -633,6 +716,9 @@ impl ReviewPage {
 
     pub fn hints(&self) -> Vec<(&'static str, &'static str)> {
         let mut h = Vec::new();
+        if self.on_finale() {
+            h.push(("Y", "Save poster"));
+        }
         if self.review.as_ref().is_some_and(|r| r.cards.len() > 1) {
             h.push(("< >", "Cards"));
         }
@@ -647,213 +733,68 @@ impl ReviewPage {
     }
 }
 
-/// The words of a card: (kicker, big line, detail, quiet line, the system its colour comes from). `today`: the
-/// local day now.
-pub fn card_words(r: &Review, card: &Card, today: i64, names: Names) -> (String, String, String, String, Option<String>) {
-    let year_or_month = match r.period.span {
-        Span::Year => r.period.year().to_string(),
-        _ => ph::MONTHS[ph::civil(r.period.first).1 as usize - 1].to_string(),
-    };
-    let when = format!("in {year_or_month}");
-    let s = &r.summary;
-    match card {
-        Card::Overview { secs, sessions, untimed, days, games, counting_since } => {
-            if s.is_empty() {
-                return match s.first_day {
-                    Some(d) if s.before_log() => (format!("Your {year_or_month}"), "Not recorded".into(), format!("History counts from {}.", ph::date_year(d)), "Play from before then isn't in History.".into(), None),
-                    _ if r.period.contains(today) => (format!("Your {year_or_month}"), "Nothing yet".into(), format!("Nothing played {when} so far."), "Games you play show up here.".into(), None),
-                    _ => (format!("Your {year_or_month}"), "Nothing played".into(), format!("No sessions {when}."), "Games you play show up here.".into(), None),
-                };
-            }
-            // No time known at all (every session ended without a recorded end): the sessions are the big figure.
-            let (big, first) = if *secs == 0 && *untimed > 0 {
-                (ph::count(*sessions as usize, "session", "sessions"), "time not recorded".to_string())
-            } else {
-                (ph::duration(*secs), ph::sessions_text(*sessions, *untimed, *secs))
-            };
-            let detail = [first, ph::count(*days as usize, "day", "days"), ph::count(*games as usize, "game", "games")].join(" · ");
-            let mut quiet = Vec::new();
-            if let Some(d) = counting_since {
-                quiet.push(format!("Counted since {}: play before that is not in these numbers.", ph::date(*d)));
-            }
-            if *untimed > 0 {
-                quiet.push("Without time: pocket-ui or the Pocket stopped while the game ran.".to_string());
-            }
-            (format!("Your {year_or_month}"), big, detail, quiet.join(" "), None)
-        }
-        Card::TopGame { game, percent } => (
-            "Most played".into(),
-            game.name.clone(),
-            format!("{} · {}", ph::duration(game.secs), ph::sessions_text(game.sessions, game.untimed, game.secs)),
-            format!("{percent}% of your time · {}", names(&game.system).0),
-            Some(game.system.clone()),
-        ),
-        Card::TopSystem { system, secs, untimed, games, percent, only } => (
-            "Most played console".into(),
-            names(system).0,
-            format!("{} · {}", ph::time_text(*secs, *untimed, true), ph::count(*games as usize, "game", "games")),
-            if *only { "All of your time, on this one.".to_string() } else { format!("{percent}% of your time") },
-            Some(system.clone()),
-        ),
-        Card::Genres { line, genres } => {
-            let detail = genres.iter().map(|g| format!("{} {}", g.label, ph::duration(g.secs))).collect::<Vec<_>>().join(" · ");
-            ("What you leaned into".into(), crate::curator::features::capitalise(line), detail, "From the tags of the games you played, by time".into(), None)
-        }
-        Card::First { moment } => {
-            let local = moment.start as i64 + moment.tz as i64;
-            let (h, m) = (local.rem_euclid(ph::DAY) / 3600, local.rem_euclid(3600) / 60);
-            let kicker = match r.period.span {
-                Span::Year => format!("First game of {year_or_month}"),
-                _ => format!("First game in {year_or_month}"),
-            };
-            (kicker, moment.game.name.clone(), format!("{}, {h:02}:{m:02}", ph::date(moment.day)), names(&moment.game.system).0, Some(moment.game.system.clone()))
-        }
-        Card::Longest { moment } => (
-            "Longest session".into(),
-            moment.game.name.clone(),
-            ph::duration(moment.secs),
-            format!("On {} · {}", ph::date(moment.day), names(&moment.game.system).0),
-            Some(moment.game.system.clone()),
-        ),
-        Card::CameBack { comeback } => (
-            "The game you came back to".into(),
-            comeback.game.name.clone(),
-            format!("After {} away", ph::gap(comeback.gap_days)),
-            format!("Back on {} · {}", ph::date(comeback.day), names(&comeback.game.system).0),
-            Some(comeback.game.system.clone()),
-        ),
-        Card::Completed { games } => {
-            let big = if games.len() == 1 { games[0].0.name.clone() } else { ph::count(games.len(), "game", "games") };
-            let detail = if games.len() == 1 { format!("On {}", ph::date(games[0].1)) } else { games.iter().map(|(g, _)| g.name.as_str()).collect::<Vec<_>>().join(" · ") };
-            (format!("Completed {when}"), big, detail, "As marked on the game card".into(), games.first().filter(|_| games.len() == 1).map(|g| g.0.system.clone()))
-        }
-        Card::Streak { streak } => (
-            "Longest streak".into(),
-            format!("{} days in a row", streak.days),
-            format!("{} to {}", ph::date(streak.from), ph::date(streak.to)),
-            String::new(),
-            None,
-        ),
-        Card::Next { name, system, reason, .. } => ("You might like next".into(), name.clone(), crate::curator::features::capitalise(reason), format!("From Echoes · {}", names(system).0), Some(system.clone())),
-    }
-}
-
-/// The picture a review card shows (`ui_art`): a sticker for a milestone (a game completed, 100 hours, ten games on
-/// one console, a week in a row, a game come back to), the blank notebook for a period with nothing played.
-pub fn card_art(r: &Review, card: &Card) -> Option<crate::ui_art::Art> {
-    use crate::ui_art::{Art, Sticker};
-    match card {
-        Card::Overview { .. } if r.summary.is_empty() => Some(Art::History),
-        Card::Overview { secs, .. } if *secs >= 100 * 3600 => Some(Art::Sticker(Sticker::HundredHours)),
-        Card::Completed { games } if !games.is_empty() => Some(Art::Sticker(Sticker::Completed)),
-        Card::TopSystem { games, .. } if *games >= 10 => Some(Art::Sticker(Sticker::TenGames)),
-        Card::Streak { streak } if streak.days >= 7 => Some(Art::Sticker(Sticker::Streak)),
-        Card::CameBack { .. } => Some(Art::Sticker(Sticker::CameBack)),
-        _ => None,
-    }
-}
-
-/// Paints the review's current card; `cover`: the box art of its game, if any.
-pub fn paint_review(c: &mut Canvas, text: &mut Text, page: &ReviewPage, names: Names, corner: Option<&Corner>, cover: Option<&Image>) -> Vec<(Area, Hit)> {
+/// Paints the review's current card (`year_shelf`) `t` seconds after it came up; `stage`: its games' cases, the TV, the
+/// photos. Returns its touch targets: the left and right thirds step through the cards, the middle is A.
+pub fn paint_review(c: &mut Canvas, text: &mut Text, page: &ReviewPage, names: Names, corner: Option<&Corner>, stage: &crate::year_shelf::Stage, t: f32) -> Vec<(Area, Hit)> {
     let p = pal();
-    c.clear(p.void);
-    // The title is the period asked for at once; its cards follow from the thread a moment later.
-    let title = page.period.label(page.today);
-    let place = match page.period.span {
-        Span::Year => format!("Year in review · {title}"),
-        _ => format!("Month in review · {title}"),
-    };
-    let header = |c: &mut Canvas, text: &mut Text| top_line(c, text, &place, corner);
-    let Some((r, card)) = page.review.as_ref().and_then(|r| r.cards.get(page.card).map(|c| (r, c))) else {
-        c.rect(0, 0, 24, c.h, mix(p.dust, p.void, 90));
-        header(c, text);
+    let mut header = |c: &mut Canvas, text: &mut Text, place: &str| top_line(c, text, place, corner);
+    let Some(r) = page.review.as_ref().filter(|_| page.ready()) else {
+        // The title is the period asked for at once; its cards follow from the thread a moment later.
+        c.clear(p.void);
+        let title = page.period.label(page.today);
+        let place = match page.period.span {
+            Span::Year => format!("Your {} on pocket-ui", page.period.year()),
+            _ => format!("Month in review · {title}"),
+        };
+        header(c, text, &place);
         text.draw(c, Face::Body, 28, MARGIN, 330, p.dust, "Counting…");
         return Vec::new();
     };
-    let (kicker, big, detail, quiet, system) = card_words(r, card, page.today, names);
-    // The card's colour runs down the left edge: its game's system, else the quiet colour.
-    let edge = system.as_deref().map_or(mix(p.dust, p.void, 90), stripe);
-    c.rect(0, 0, 24, c.h, edge);
-    header(c, text);
-    let dots_y = c.h - REVIEW_DOT_OFFSET;
-    let (art_y, art_w, art_h) = if compact_history(c) {
-        let top = c.h * 300 / 960;
-        let bottom = (dots_y - c.h * 22 / 960).min(crate::kit::content_bottom(c.h));
-        (top, c.w * 340 / 1280, (c.h * 460 / 960).min(bottom - top))
-    } else {
-        (300, 340, 460)
-    };
-    let mut right = c.w - MARGIN;
-    let art = card_art(r, card);
-    let k = crate::ui_art::empty_scale(c.h);
-    if let Some(img) = cover {
-        let (w, h) = img.fit(art_w, art_h);
-        let (x, y) = (c.w - MARGIN - w, art_y + (art_h - h) / 2);
-        c.blit_scaled(img, x, y, w, h);
-        right = x - 48;
-        // A milestone's sticker on the box's top left corner, as if stuck on it.
-        if let Some(a) = art {
-            let (aw, ah) = crate::ui_art::size(a, k);
-            crate::ui_art::paint(c, a, x - aw / 3, y - ah / 3, k);
-            right = x - aw / 3 - 32;
-        }
-    } else if let Some(a) = art {
-        // No box art: the sticker (or the empty notebook) stands where it would be.
-        let (aw, ah) = crate::ui_art::size(a, k);
-        crate::ui_art::paint(c, a, c.w - MARGIN - 40 - aw, art_y + (art_h - ah) / 2, k);
-        right = c.w - MARGIN - 40 - aw - 48;
-    }
-    let width = right - MARGIN;
-    // The words, laid out from the kicker at 330 down; where the last line would end under the dots and the hint bar
-    // (German, Large text, 1024x768: two lines of detail), the whole block stands higher, as far as the header allows.
-    let big_px = if text.width(Face::Title, 96, &big) <= width { 96 } else { text.title_px(Face::Title, 67, &big, width, 37) };
-    let big_lines: Vec<String> = text.wrap(Face::Title, big_px, &big, width).iter().take(2).map(|l| text.fit(Face::Title, big_px, l, width)).collect();
-    let detail_lines: Vec<String> = text.wrap(Face::Title, 37, &detail, width).into_iter().take(3).collect();
-    let quiet_lines: Vec<String> = text.wrap_prose(Face::Body, 28, &quiet, width).into_iter().take(2).collect();
-    let (detail_step, quiet_step) = (crate::type_scale::line(37, 13), crate::type_scale::line(28, 12));
-    let (nb, nd, nq) = (big_lines.len() as i32, detail_lines.len() as i32, quiet_lines.len() as i32);
-    let detail_first = 330 + 110 + nb * (big_px as i32 + 14) + 24;
-    let quiet_first = detail_first + nd * detail_step + 10;
-    let last = if nq > 0 {
-        quiet_first + (nq - 1) * quiet_step
-    } else if nd > 0 {
-        detail_first + (nd - 1) * detail_step
-    } else {
-        330 + 110 + (nb - 1).max(0) * (big_px as i32 + 14)
-    };
-    // ... and clear of the row of dots as well.
-    let up = (last - (crate::kit::hint_bar_top(c.h) - 16).min(dots_y - 22)).clamp(0, 330 - 150);
-    text.draw(c, Face::Body, 28, MARGIN, 330 - up, p.dust, &kicker);
-    let mut y = 330 + 110 - up;
-    for line in &big_lines {
-        text.draw(c, Face::Title, big_px, MARGIN, y, p.chalk, line);
-        y += big_px as i32 + 14;
-    }
-    y += 24;
-    for line in &detail_lines {
-        text.draw(c, Face::Title, 37, MARGIN, y, p.chalk, line);
-        y += detail_step;
-    }
-    y += 10;
-    for line in &quiet_lines {
-        text.draw(c, Face::Body, 28, MARGIN, y, p.dust, line);
-        y += quiet_step;
-    }
-    // A dot per card.
-    let n = r.cards.len() as i32;
-    let (dot, gap) = (12, 14);
-    let total = n * dot + (n - 1).max(0) * gap;
-    let mut dx = (c.w - total) / 2;
-    for i in 0..n {
-        let on = i as usize == page.card;
-        c.disc(dx + dot / 2, dots_y, dot / 2, if on { p.chalk } else { mix(p.dust, p.void, 120) });
-        dx += dot + gap;
-    }
+    crate::year_shelf::paint_card(c, text, r, page.card, stage, names, t, &mut header);
     vec![(Area::new(0, 100, c.w / 3, c.h - 220), Hit::Button(Button::Left)), (Area::new(c.w * 2 / 3, 100, c.w / 3, c.h - 220), Hit::Button(Button::Right)), (Area::new(c.w / 3, 260, c.w / 3, 500), Hit::Button(CONFIRM))]
 }
 
 #[cfg(test)]
 mod tests {
+
+    /// 05.12.2026: on 640x480 (painted at 1280x960) and 1280x720 the empty week's notebook stood on its own sentence
+    /// ("Games you play show up here, day by day."): the picture was placed above the words and the words were then
+    /// pulled back up into the chart's short band. Every screen: the notebook ends above the sentence's capitals, and
+    /// the sentence stays inside the chart.
+    #[test]
+    fn the_empty_charts_notebook_never_stands_on_its_sentence() {
+        for (w, h) in [(1280, 960), (1280, 720), (1024, 768), (1240, 1080), (1920, 1080), (1440, 1440), (720, 720)] {
+            let on_768 = crate::kit::short_screen(h);
+            let label_gap = 44 + crate::type_scale::px(21) as i32 * 4 / 3;
+            let (gap_768, least_768) = if h < 768 { (4, 40) } else { (6, 46) };
+            let ch_768 = (crate::kit::content_bottom(h) - 14 - 240 - label_gap - (20 + ROWS as i32 * (least_768 + gap_768) - gap_768)).clamp(54, h * 116 / 960);
+            let short = if on_768 { 0 } else { (1080 - h).max(0) * 2 / 3 };
+            let chart = if on_768 { (MARGIN + 72, 240, w - 2 * MARGIN - 72, ch_768) } else { (MARGIN + 72, 256, w - 2 * MARGIN - 72, 196 - short) };
+            // The English sentence and a longer translation.
+            for lw in [520, 760] {
+            let l = empty_chart_layout(w, h, chart, lw);
+            let caps = l.baseline - crate::type_scale::px(28) as i32 * 3 / 4;
+            let desc = l.baseline + crate::type_scale::px(28) as i32 / 4;
+            if let Some((k, x, y)) = l.art {
+                let (aw, ah) = crate::ui_art::size(crate::ui_art::Art::History, k);
+                let apart = y + ah + 8 <= caps || x + aw + 8 <= l.text_x || l.text_x + lw + 8 <= x || desc + 8 <= y;
+                assert!(apart, "{w}x{h}: notebook ({x},{y} {aw}x{ah}) on the sentence (x {} from {caps} to {desc})", l.text_x);
+                assert!(y >= chart.1, "{w}x{h}: notebook above the chart");
+            }
+            assert!(desc <= chart.1 + l.ch, "{w}x{h}: the sentence runs into the chart's line");
+            // Where the chart is tall enough the notebook is there (only 1280x720's short band leaves it out).
+            if chart.3 >= 110 {
+                assert!(l.art.is_some(), "{w}x{h}: room for the notebook but none drawn");
+            }
+            // A full-height chart (196 px) stacks the notebook above the sentence.
+            if chart.3 >= 196 {
+                let (k, _, y) = l.art.unwrap();
+                let (_, ah) = crate::ui_art::size(crate::ui_art::Art::History, k);
+                assert!(y + ah + 8 <= caps && l.text_x == chart.0 + chart.2 / 2 - lw / 2, "{w}x{h}: notebook not above the sentence");
+            }
+            }
+        }
+    }
     use super::*;
     use crate::play_history::{day_of, review, summarise, Plain};
     use crate::play_log::{build, Game, Log, Session};
@@ -867,34 +808,6 @@ mod tests {
         let mut p = HistoryPage::new(Period::of(span, today), today);
         assert!(p.set(summarise(log, p.period, today, &Plain)));
         p
-    }
-
-    #[test]
-    fn brick_review_cover_keeps_the_plus_share_above_the_dots() {
-        let today = day_of(2026, 12, 20);
-        let log = demo_log(today);
-        let names = |id: &str| (id.to_uppercase(), id.to_uppercase());
-        let cover = Image { w: 340, h: 460, px: vec![0x12ab34; 340 * 460] };
-        for span in [Span::Month, Span::Year] {
-            let mut page = ReviewPage::new(Period::of(span, today), today);
-            assert!(page.set(review(&log, page.period, today, &Plain)));
-            page.press(Button::Right);
-            assert!(page.current().and_then(card_game).is_some());
-            let paint = |w: u32, h: u32| {
-                let mut pixels = vec![0; (w * h) as usize];
-                let mut c = Canvas::new(&mut pixels, w, h);
-                paint_review(&mut c, &mut Text::new(), &page, &names, None, Some(&cover));
-                let mut cover_rows = pixels.chunks_exact(w as usize).enumerate()
-                    .filter_map(|(y, row)| row.contains(&cover.px[0]).then_some(y as i32));
-                let first = cover_rows.next().expect("cover is visible");
-                let last = cover_rows.last().expect("cover is more than a line");
-                (last, (last - first + 1) as f32 / h as f32)
-            };
-            let (_, plus_share) = paint(1280, 960);
-            let (last, brick_share) = paint(1024, 768);
-            assert!(last < 768 - REVIEW_DOT_OFFSET - 6, "{span:?} cover ends at {last}, in the dots or hints");
-            assert!((brick_share - plus_share).abs() <= 0.05, "{span:?}: {brick_share} vs {plus_share}");
-        }
     }
 
     #[test]
@@ -1015,6 +928,19 @@ mod tests {
         let mut w = page(&log, Span::Week, today);
         assert_eq!(w.press(Button::West), Out::None);
         assert!(!w.hints().iter().any(|h| h.0 == "Y"));
+        // Since 0.9: on the Brick's 1024-px bar in English, "< > Month" fits beside Y Review ("Earlier, later" never did).
+        {
+            let _en = crate::i18n::for_this_thread(crate::i18n::Lang::En);
+            let p = page(&log, Span::Month, today);
+            let shown = crate::kit::shown_hints(&mut crate::text::Text::new(), (1024, 768), &p.hints());
+            assert!(p.hints().contains(&("< >", "Month")), "a month with one before it steps by a month: {:?}", p.hints());
+            assert!(shown.contains(&("< >", "Month")) && shown.contains(&("Y", "Review")), "{shown:?}");
+        }
+        // Found in the 0.9 hint-bar check: on a month or a year a bar with four places names Y Review.
+        for span in [Span::Month, Span::Year] {
+            let p = page(&log, span, today);
+            assert!(crate::kit::top_hints(&p.hints(), crate::kit::MAX_HINTS).iter().any(|h| *h == ("Y", "Review")), "{:?}", p.hints());
+        }
     }
 
     #[test]
@@ -1064,11 +990,11 @@ mod tests {
         assert!(facts(&month, today, &names).iter().any(|(h, l)| h == "Counted since" && l == "20 September: an older history file could not be read"));
         // The review says the same.
         let r = review(&log, Period::of(Span::Year, day_of(2025, 6, 1)), today, &Plain);
-        let (_, big, detail, ..) = card_words(&r, &r.cards[0], today, &names);
+        let (big, detail) = crate::year_shelf::empty_words(&r, 12);
         assert_eq!((big.as_str(), detail.as_str()), ("Not recorded", "History counts from 20 September 2026."));
         let r = review(&Log::default(), Period::of(Span::Year, today), today, &Plain);
-        let (_, big, detail, ..) = card_words(&r, &r.cards[0], today, &names);
-        assert_eq!((big.as_str(), detail.as_str()), ("Nothing yet", "Nothing played in 2026 so far."));
+        let (big, detail) = crate::year_shelf::empty_words(&r, 12);
+        assert_eq!((big.as_str(), detail.as_str()), ("The shelf is warm and ready", "12 games are waiting for their first turn."));
     }
 
     #[test]
@@ -1083,7 +1009,7 @@ mod tests {
         let hits = paint_history(&mut c, &mut text, &waiting, &names, None);
         assert!(!hits.iter().any(|(_, h)| matches!(h, Hit::Row(_))));
         let review_waiting = ReviewPage::new(Period::of(Span::Year, today), today);
-        assert!(paint_review(&mut c, &mut text, &review_waiting, &names, None, None).is_empty());
+        assert!(paint_review(&mut c, &mut text, &review_waiting, &names, None, &crate::year_shelf::Stage::default(), 9.0).is_empty());
         assert_eq!(review_waiting.hints(), [("B", "Back")]);
         // A game whose name the log lost: its file name.
         let games = vec![Game { path: "/storage/roms/gb/Lost Game (Europe).gb".into(), name: String::new(), system: "gb".into() }];
@@ -1094,7 +1020,7 @@ mod tests {
         assert!(hits.iter().any(|(_, h)| *h == Hit::Row(0)));
     }
 
-    /// Review #15: a tap on a tab opens that span, also the one two steps away.
+    /// A tap on a tab opens that span, also the one two steps away.
     #[test]
     fn a_tap_on_a_tab_opens_that_span() {
         let today = day_of(2026, 10, 23);
@@ -1143,12 +1069,6 @@ mod tests {
         assert_eq!(p.press(Button::R1), ReviewOut::None, "no review of next year yet");
         assert_eq!(p.press(Button::L1), ReviewOut::Period(Period::of(Span::Year, today).prev()));
         assert_eq!(p.press(CONFIRM), ReviewOut::None, "A waits for the year's cards");
-        let names = |id: &str| (id.to_uppercase(), id.to_uppercase());
-        let r = p.review.clone().unwrap();
-        for card in &r.cards {
-            let (kicker, big, ..) = card_words(&r, card, today, &names);
-            assert!(!kicker.is_empty() && !big.is_empty(), "{card:?}");
-        }
         assert!(p.set(review(&log, p.period, today, &Plain)));
         assert_eq!(p.card, 0);
     }
@@ -1176,10 +1096,11 @@ mod tests {
         assert_eq!(numbers(s, today), "1 session, time not recorded · 1 of 7 days");
         assert!(facts(s, today, &names).iter().any(|(h, l)| h == "Systems" && l == "GBC time not recorded"));
         let r = review(&log, Period::of(Span::Year, today), today, &Plain);
-        let (_, big, detail, quiet, _) = card_words(&r, &r.cards[0], today, &names);
+        let Card::Overview { secs, sessions, untimed, days, games: n, .. } = r.cards[0] else { panic!("{:?}", r.cards[0]) };
+        let (big, detail, quiet) = crate::year_shelf::overview_words(secs, sessions, untimed, days, n);
         assert_eq!((big.as_str(), detail.as_str()), ("1 session", "time not recorded · 1 day · 1 game"));
         assert!(quiet.contains("stopped while the game ran"), "{quiet}");
-        assert!(!r.cards.iter().any(|c| matches!(c, Card::TopGame { .. } | Card::TopSystem { .. } | Card::Longest { .. })), "no time to rank by");
+        assert!(!r.cards.iter().any(|c| matches!(c, Card::TopGame { .. } | Card::TopSystem { .. } | Card::Sittings { .. })), "no time to rank by");
         // Mixed with timed play: the known time, and how many have none.
         let timed = Session { game: 1, start: ((today - 1) * ph::DAY + 10 * 3600) as u64, tz: 0, secs: 3900, ended: true, emulator: String::new(), ..Default::default() };
         let log = build(games, vec![timed, cut], Vec::new(), Vec::new());
@@ -1187,7 +1108,8 @@ mod tests {
         let s = p.summary.as_ref().unwrap();
         assert_eq!(numbers(s, today), "1 h 05 min played · 2 sessions, 1 without time · 2 of 7 days");
         let r = review(&log, Period::of(Span::Year, today), today, &Plain);
-        let (_, big, detail, ..) = card_words(&r, &r.cards[0], today, &names);
+        let Card::Overview { secs, sessions, untimed, days, games: n, .. } = r.cards[0] else { panic!("{:?}", r.cards[0]) };
+        let (big, detail, _) = crate::year_shelf::overview_words(secs, sessions, untimed, days, n);
         assert_eq!((big.as_str(), detail.as_str()), ("1 h 05 min", "2 sessions, 1 without time · 2 days · 2 games"));
         let mut buf = vec![0u32; 1240 * 1080];
         let mut text = Text::new();

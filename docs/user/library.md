@@ -18,13 +18,14 @@ why and tells you to recopy it (scrolling cleanly even with Large text or long t
 | Button | On the card |
 |---|---|
 | A | Play the game, or open any highlighted row under "Your game" (save conflict, Echoes, Versions, Stickers, Screenshots, Game manual, Delete from the card, Hide from the shelf). |
-| B | Return to the shelf at the same game. |
+| B | Back one step: to the game box (Shelf, Cabinet) or the info page (Split, Easy) when you came from there with SELECT or **Details**, else to the shelf at the same game. |
 | Y | Set play status, [My rating](#my-rating), [Wrong game? Choose another](#wrong-game-choose-another) or [Wrong pictures? Look up again](#wrong-pictures-look-up-again). |
 | X | Write or edit your personal note. |
 | START | Open [This game](options.md#this-game) to tweak picture, frame, performance, controls or emulator before launching (or [Performance & fan](performance.md#portmaster-ports) for PortMaster ports). |
 | D-pad Up / Down | Scroll the card; once interactive rows (saves, Curator) enter view, Down steps into them and Up returns to scrolling. The last two rows are **Delete from the card** and **Hide from the shelf**. |
 | L1 / R1 | Scroll a full page. |
 | D-pad Right | On a card opened with X from [Just Play](curator.md#just-play): roll another suggestion. |
+| SELECT | Back to the game box (Shelf, Cabinet) or the info page (Split, Easy). The hint bar shows **SELECT Box** (or **SELECT Info**). pocket-ui remembers the view you chose for every card, so SELECT is also how you get the box back. |
 
 ## The info page (Split)
 
@@ -45,7 +46,7 @@ scroll smoothly beneath the fixed header so long info blocks never push the summ
 | START | Open [This game](options.md#this-game) (or Performance & fan on ports). |
 | D-pad Up / Down | Step through linked facts (marked with an arrow), then scroll facts and description. |
 | L1 / R1 | Page through facts and description. |
-| SELECT | Toggle the full Details page (Echoes, Screenshots, Delete from the card…); SELECT returns to the info page. |
+| SELECT | Open the full Details page (Echoes, Screenshots, Stickers, Game manual, Delete from the card…); the hint bar shows **SELECT Details**, and SELECT or B there returns to the info page. |
 
 Long titles on both the info page and full Details page split gracefully at ` - ` or `: ` into a main title and smaller
 subtitle (up to three lines, scaling down before truncating) without shifting cover art or facts. Shelf and Cabinet open
@@ -71,7 +72,7 @@ real back first, with the description and facts below it.
 | B, Y | Back, status & rating. |
 | X | **More**: a short list with **Details** (the full page, as SELECT), **Note**, **Console page** (the game's [console page](console-pages.md), where START chooses the emulator; B comes back to the box), **Hide from the shelf** and **Delete from the card** (the last two where the card offers them). Delete opens the same sheet as on the card and asks twice ([Hide or delete a game](#hide-or-delete-a-game)). |
 | START | Open [This game](options.md#this-game), with **Runs on** for this game's emulator. The hint bar shows **START This game**. |
-| SELECT | Switch to the full Details page (Echoes, Screenshots, Delete from the card…); SELECT flips back to the box, and pocket-ui remembers which view you prefer. The hint bar shows X More in its place; SELECT still works. |
+| SELECT | Switch to the full Details page (Echoes, Screenshots, Delete from the card…). pocket-ui remembers which view you prefer, also when you pick **Details** under X More: the next card opens as the page too. On the page, **SELECT Box** in the hint bar switches back, and **B Back** goes back to the box too and makes the box the view the next card opens on. A card that opened straight on the page has no box to go back to: there B goes back to the shelf. On narrow screens the box's hint bar shows X More in SELECT's place; SELECT still works. |
 
 Pressing L1/R1 leaves any highlighted fact so A plays the game again.
 
@@ -118,9 +119,29 @@ Games are matched strictly by ROM content and verified with real save checksums.
 corrupt saves show nothing rather than guessing wrong. Multi-slot RPGs (like A Link to the Past or Super Mario
 All-Stars) show the slot you saved most recently.
 
+## Two screens (RG DS Plus)
+
+On the RG DS Plus your shelf is on the upper screen, exactly as on every other handheld. The lower screen shows the
+game your shelf rests on as if it stood on the table in front of you: its console, with the game's cartridge, DS card or
+disc right beside it, and a strip with the game's name, when you last played it and how long in all, what its save
+knows (your level, your team) and how many of its save slots hold a save. A system shows its console and how many games
+it has.
+
+Press **A** and the cartridge goes into the console on the lower screen, the slot lights up, and the game starts on the
+upper screen as soon as it is ready; nothing waits for the lower screen. While you play, the lower screen is off to save
+battery. DS games use both screens, as on a real DS. Settings → Screen & sound → [Lower screen](settings-sound.md#screen--sound) turns
+the lower screen off; Kids mode keeps it dark too.
+
+When you open a game's card (**X**) or the recent games (**SELECT**), the lower screen shows that game's console. Press
+**HOME** in a game and the lower screen comes on with your game in its console and a **Continue** button; when you quit,
+the cartridge comes back out onto the table. DS games keep their lower DS screen under the pause menu.
+
+The lower screen is a touch screen. Tap the console or the strip to open the game's card above, tap again to close it,
+and tap **Continue** under the pause menu to play on. A tap never starts a game; everything also works with the buttons.
+
 ## Photos of big moments
 
-Off until you turn on Settings → Screen & sound → **Photos of big moments**. Whenever your in-game save hits a milestone
+Off until you turn on Settings → Games → **Photos of big moments**. Whenever your in-game save hits a milestone
 in any supported game above (a Pokémon badge, every 10th level for your party leader, Zelda boss remains/instruments/
 essences/medallions, Paper Mario Star Spirits, Mario Kart 64 gold cups, Star Fox 64 medals, Super Mario 64 star doors,
 every 10% items/exits/Jiggies/balloons, or new chapters/missions), pocket-ui quietly snaps a retro instant photo and

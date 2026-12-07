@@ -9,7 +9,7 @@ pocket-ui ist ein Spiele-Frontend mit eigenem Player. Zeig der App die Ordner mi
 • Weitere Systeme als kostenlose Downloads, beim ersten Start oder später in den Einstellungen, nur im WLAN: Nintendo DS sowie PSP, Nintendo 64 und Dreamcast als experimentell
 • Mit Controller oder per Touch; das Touch-Pad zeigt die Tasten, die das Spiel nutzt
 • Spielstand-Sicherung: alle Spielstände und Momente in einer Zip-Datei, die du behältst
-• Englisch, Deutsch und Spanisch; größere Schrift und eine Tastatur für den Controller
+• Zehn Sprachen; größere Schrift und eine Tastatur für den Controller
 
 <b>Deine Spiele bleiben deine</b>
 Es sind keine Spiele und keine BIOS-Dateien enthalten. Du wählst die Ordner; Spiele aus einer einzelnen Datei laufen direkt aus deinem Ordner; Spiele aus mehreren Dateien oder von einem Speicheranbieter, der nur Datenströme liefert, werden einmal in den privaten Speicher der App kopiert (die letzten fünf großen bleiben bereit). Cover und Infos kommen nur aus dem Internet, wenn du es in den Einstellungen erlaubst, und nur im WLAN.

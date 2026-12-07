@@ -113,7 +113,7 @@ public class HandheldActivity extends PocketBase {
 
     /** The view ends, finished or taken down by Android (a configuration it doesn't follow, memory): what the app keeps is
      *  written, then its process ends, as the app ends on Linux. Its loop does not end with the Activity, and NativeActivity's
-     *  onDestroy and any new HandheldActivity in this process would wait for it (an ANR, 12.11.2026; review #2). */
+     *  onDestroy and any new HandheldActivity in this process would wait for it (an ANR, 12.11.2026). */
     @Override protected void onDestroy() {
         try { nativeEnding(); } catch (Throwable t) { android.util.Log.w("PocketHandheld", "ending", t); }
         Views.endProcess(this);

@@ -23,10 +23,16 @@ final class EmulatorIntents {
             // After the builds checked on a device, those ES-DE 3.5 starts the same way (its es_find_rules/es_systems, 29.11.2026;
             // not yet seen on a device here): ARMSX2's nightly (com.armsx2.MainActivity, VIEW with data) and the NetherSX2-Turnip
             // builds (NetherSX2's activity and bootPath).
+            // ARMSX2 3.0 (December 2026) names its activity com.armsx2.MainActivity, as the nightly did: each build is tried
+            // with both names, the one on the device answers (`chosen`). NetherSX2 also comes as xyz.nethersx2.android with
+            // AetherSX2's activity (research 05.12.2026; not yet seen on a device here): before, it was never offered or started.
             case "ps2": return new String[][]{{"com.armsx2", "com.armsx2.Main", VIEW, null},
+                {"com.armsx2", "com.armsx2.MainActivity", VIEW, null},
                 {"come.nanodata.armsx2", "com.armsx2.Main", VIEW, null},
+                {"come.nanodata.armsx2", "com.armsx2.MainActivity", VIEW, null},
                 {"com.armsx2.nightly", "com.armsx2.MainActivity", VIEW, null},
                 {"xyz.aethersx2.android", "xyz.aethersx2.android.EmulationActivity", MAIN, "bootPath"},
+                {"xyz.nethersx2.android", "xyz.aethersx2.android.EmulationActivity", MAIN, "bootPath"},
                 {"xyz.aethersx2.tturnip", "xyz.aethersx2.android.EmulationActivity", MAIN, "bootPath"},
                 {"xyz.aethersx2.cturnip", "xyz.aethersx2.android.EmulationActivity", MAIN, "bootPath"}};
             // Dolphin 2603a: StartupHandler boots the ClipData's or the data's URI before AutoStartFile.
@@ -40,6 +46,10 @@ final class EmulatorIntents {
                 {"io.github.azaharplus.android", "org.citra.citra_emu.activities.EmulationActivity", VIEW, null}};
             // hakuX 1.3.0: LauncherActivity starts the core with the data's URI once a games folder is chosen in it.
             case "xbox": return new String[][]{{"com.rfandango.haku_x", "com.rfandango.haku_x.LauncherActivity", VIEW, null}};
+            // Cemu for Android: EmulationActivity with the game as the data, as ES-DE 3.5 starts it (its es_find_rules lists
+            // both package names; not yet seen on a device here, Discord #testers 05.12.2026).
+            case "wiiu": return new String[][]{{"info.cemu.cemu", "info.cemu.cemu.emulation.EmulationActivity", VIEW, null},
+                {"info.cemu.Cemu", "info.cemu.Cemu.emulation.EmulationActivity", VIEW, null}};
             default: return new String[0][];
         }
     }
@@ -67,6 +77,7 @@ final class EmulatorIntents {
                 seen.add(app[0]);
                 String name = app[0];
                 try { name = String.valueOf(pm.getApplicationLabel(pm.getApplicationInfo(app[0], 0))); } catch (Exception ignored) { }
+                name = FileAccess.shownName(app[0], name);
                 try { found.put(new org.json.JSONObject().put("p", app[0]).put("l", name)); } catch (org.json.JSONException ignored) { }
             }
             try { if (found.length() > 0) all.put(profile, found); } catch (org.json.JSONException ignored) { }

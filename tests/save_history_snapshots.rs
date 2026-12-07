@@ -171,10 +171,10 @@ fn save_history_pages_fit_in_en_de_normal_large_dark_light_and_brick() {
     let stub = wayland(tmp.path());
 
     // Core matrix: EN/DE × Normal/Large × Dark/Light × Standard/Brick
-    let empty_en = render(&bin, tmp.path(), stub.as_ref(), "empty-en-med-dark", "save-history:empty", "en", "medium", false, None);
-    let list_en = render(&bin, tmp.path(), stub.as_ref(), "list-en-med-dark", "save-history:list", "en", "medium", false, None);
-    let confirm_en = render(&bin, tmp.path(), stub.as_ref(), "confirm-en-med-dark", "save-history:confirm", "en", "medium", false, None);
-    let _more_en = render(&bin, tmp.path(), stub.as_ref(), "more-en-med-dark", "save-history:more", "en", "medium", false, None);
+    let empty_en = render(&bin, tmp.path(), stub.as_ref(), "empty-en-med-dark", "save-history:empty", "en", "large", false, None);
+    let list_en = render(&bin, tmp.path(), stub.as_ref(), "list-en-med-dark", "save-history:list", "en", "large", false, None);
+    let confirm_en = render(&bin, tmp.path(), stub.as_ref(), "confirm-en-med-dark", "save-history:confirm", "en", "large", false, None);
+    let _more_en = render(&bin, tmp.path(), stub.as_ref(), "more-en-med-dark", "save-history:more", "en", "large", false, None);
 
     // Empty state is visibly populated (not blank), and empty/list/confirm are distinct.
     assert!(ink(&empty_en, (40, 180, empty_en.0 - 80, 300)) > 200, "empty state body must show readable copy");
@@ -187,12 +187,12 @@ fn save_history_pages_fit_in_en_de_normal_large_dark_light_and_brick() {
         ("list-de-large-dark", "save-history:list", "de", "large", false, None),
         ("confirm-de-large-dark", "save-history:confirm", "de", "large", false, None),
         ("more-de-large-dark", "save-history:more", "de", "large", false, None),
-        ("list-en-med-light", "save-history:list", "en", "medium", true, None),
+        ("list-en-med-light", "save-history:list", "en", "large", true, None),
         ("confirm-de-large-light", "save-history:confirm", "de", "large", true, None),
         ("empty-de-large-brick", "save-history:empty", "de", "large", false, Some("1024x768")),
         ("list-de-large-brick", "save-history:list", "de", "large", false, Some("1024x768")),
         ("confirm-de-large-brick", "save-history:confirm", "de", "large", false, Some("1024x768")),
-        ("more-de-med-brick", "save-history:more", "de", "medium", false, Some("1024x768")),
+        ("more-de-med-brick", "save-history:more", "de", "large", false, Some("1024x768")),
     ] {
         let shot = render(&bin, tmp.path(), stub.as_ref(), tag, state, lang, size, light, dims);
         assert!(ink(&shot, (20, 120, shot.0 - 40, shot.1 - 200)) > 200, "{tag} must have visible body content");

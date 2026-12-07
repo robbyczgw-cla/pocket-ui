@@ -154,10 +154,17 @@ pub(crate) fn folder_name(root: &Path, unix: u64) -> PathBuf {
     dir
 }
 
+/// Said when the card writer still has pocket-ui's lists waiting after `fsutil::SETTLE_LIMIT` (`create`).
+pub const CARD_NOT_ANSWERING: &str = "The SD card isn't answering. Nothing was changed.";
+
 /// Copies pocket-ui's settings and library notes from `data_dir` into a new dated folder under `root`.
 pub fn create(data_dir: &Path, root: &Path, reason: Reason, now: u64, app: &str) -> Result<Backup, String> {
-    // The lists a game's end hands to the card writer are copied as they are now, not as they were.
-    crate::fsutil::settle();
+    // The lists a game's end hands to the card writer are copied as they are now, not as they were. A writer that doesn't
+    // get them onto the card in time (`fsutil::SETTLE_LIMIT`): no backup, and so no restore either, whose files a write
+    // still waiting would put back over (review of the bounded settle).
+    if !crate::fsutil::settle() {
+        return Err(CARD_NOT_ANSWERING.to_string());
+    }
     let files = collect(data_dir);
     let dir = folder_name(root, now);
     let tmp = root.join(format!(".making-{}", std::process::id()));
@@ -358,6 +365,27 @@ mod tests {
         for kept in ["library.json", "sync.json", "retroachievements.json", "share/password", "store/installed.json", "covers/gba/Game.png"] {
             assert!(data.join(kept).exists(), "{kept} stays");
         }
+    }
+
+    /// The card writer still has a list waiting (a card that stopped answering): before the bounded settle a backup or
+    /// restore waited for good; with it, a restore went on and the waiting list could later land over the restored one.
+    /// Now neither starts: nothing changes, and it says so.
+    #[test]
+    fn a_restore_waits_for_no_stuck_card_writer_and_changes_nothing() {
+        let (_dir, data, root) = dirs("stuck-writer");
+        device(&data);
+        let b = create(&data, &root, Reason::Manual, 1_792_744_800, "1.2.3").unwrap();
+        write(&data, "settings.json", r#"{"onboarded": true}"#);
+        let recents = data.join("recents.json");
+        crate::fsutil::slow_write_of(&recents, std::time::Duration::from_millis(1500));
+        crate::fsutil::write_json_soon(&recents, &[1]);
+        crate::fsutil::settle_limit_on_this_thread(Some(std::time::Duration::from_millis(200)));
+        let refused = restore(&data, &b.dir, &root, 1_792_748_400, "1.2.4");
+        crate::fsutil::settle_limit_on_this_thread(None);
+        assert_eq!(refused.map(|_| ()), Err(CARD_NOT_ANSWERING.to_string()));
+        assert_eq!(std::fs::read_to_string(data.join("settings.json")).unwrap(), r#"{"onboarded": true}"#, "nothing changed");
+        assert_eq!(list(&root).len(), 1, "no half backup");
+        assert!(crate::fsutil::settle());
     }
 
     #[test]

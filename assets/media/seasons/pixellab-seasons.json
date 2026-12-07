@@ -1,0 +1,90 @@
+{
+ "garland": {
+  "file": "garland.png",
+  "size": [
+   192,
+   15
+  ],
+  "tool": "PixelLab create-image-pixflux",
+  "seed": 3,
+  "prompt": "a long slim horizontal garland of lush dense dark teal green fir branches with small red berries, full and bushy, thin strip",
+  "made": "2026-12-05"
+ },
+ "bow": {
+  "file": "bow.png",
+  "size": [
+   26,
+   21
+  ],
+  "tool": "PixelLab create-image-pixflux",
+  "seed": 4,
+  "prompt": "a small red velvet ribbon bow with two short tails, front view",
+  "made": "2026-12-05"
+ },
+ "wreath": {
+  "file": "wreath.png",
+  "size": [
+   62,
+   68
+  ],
+  "tool": "PixelLab create-image-pixflux",
+  "seed": 3,
+  "prompt": "a lush round christmas wreath of dark fir branches with small red berry clusters, pine cones and a red velvet bow at the bottom, hanging on a wall, cozy",
+  "made": "2026-12-05"
+ },
+ "wreath_small": {
+  "file": "wreath_small.png",
+  "size": [
+   34,
+   36
+  ],
+  "tool": "PixelLab create-image-pixflux",
+  "seed": 2,
+  "prompt": "a small christmas wreath of dark fir with red berries and a red bow at the bottom, hanging on a wall",
+  "made": "2026-12-05"
+ },
+ "advent": {
+  "file": "advent.png",
+  "size": [
+   48,
+   34
+  ],
+  "tool": "PixelLab create-image-pixflux",
+  "seed": 4,
+  "prompt": "an advent wreath of fir branches lying flat on a table with four red candles, all four candles lit with small flames, side view",
+  "made": "2026-12-05"
+ },
+ "sparkler": {
+  "file": "sparkler.png",
+  "size": [
+   26,
+   38
+  ],
+  "tool": "PixelLab create-image-pixflux",
+  "seed": 2,
+  "prompt": "a small glass jar with three lit sparklers giving off golden sparks",
+  "made": "2026-12-05"
+ },
+ "snow_globe": {
+  "file": "snow_globe.png",
+  "size": [
+   32,
+   35
+  ],
+  "tool": "PixelLab create-image-pixflux",
+  "seed": 3,
+  "prompt": "a snow globe with a tiny snowy cabin and fir trees inside, wooden base, standing",
+  "made": "2026-12-05"
+ },
+ "pinecone_candle": {
+  "file": "pinecone_candle.png",
+  "size": [
+   36,
+   28
+  ],
+  "tool": "PixelLab create-image-pixflux",
+  "seed": 3,
+  "prompt": "a wooden bowl with pine cones and a lit white pillar candle, standing",
+  "made": "2026-12-05"
+ }
+}

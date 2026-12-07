@@ -3,7 +3,7 @@
 //! folder of its own (`megadrive`, `genesis`, `megadrive-japan`; `snes`, `sfc`; `nes`, `famicom`; `pcengine`, `tg16`,
 //! dArkOS's `turbografx`; `pcenginecd`, `tg16cd`, `turbografxcd`; `segacd`, `megacd`), and pocket-ui showed two
 //! shelves for one console. Since 0.8 they are one shelf (`library::load_with`), named as the player chooses under
-//! Settings → Look → Cozy extras, like the GBA console (Alex, 25.11.2026).
+//! Settings → Look → Cozy extras, like the GBA console.
 //!
 //! Nothing moves on the card: every game keeps its folder, and with it its system (`own_system`): the start
 //! (`-P genesis`, the emulator chosen for that folder), the saves, states, covers (`covers/genesis/`), pictures and

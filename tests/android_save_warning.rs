@@ -25,7 +25,7 @@ fn every_player_flush_checks_whether_the_save_reached_storage() {
     }
 }
 
-/// review 03.12.2026, 2c: Android may end a process in the background without another call. Every way into the
+/// Android may end a process in the background without another call. Every way into the
 /// background or out of a game first waits for the card writer (`fsutil::write_json_soon` → `settle`), so core options,
 /// recents and play time are not lost with a process killed after `onPause`.
 #[test]

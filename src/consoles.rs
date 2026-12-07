@@ -466,6 +466,26 @@ pub fn runner_text(emulator: &str, core: &str) -> Option<String> {
     }
 }
 
+/// Android's handheld view, a system only an app plays with no such app installed: "Cemu (not installed)", the app Your
+/// games' Get row names (RG556 check 05.12.2026: the Wii U card had no Runs on line at all while Cemu was missing).
+pub fn app_not_installed(system: &str) -> Option<String> {
+    app_not_installed_on(&*crate::play_route::phone()?, system)
+}
+
+fn app_not_installed_on(phone: &crate::play_route::Phone, system: &str) -> Option<String> {
+    let (_, _, profile, _) = crate::document_library::system(system)?;
+    phone.apps.get(profile).is_none_or(|apps| apps.is_empty()).then(|| app_missing(system)).flatten()
+}
+
+/// "Cemu (not installed)" for a system only an app plays, whether or not the app is there: the words of the shelf card and
+/// the console page, also on the Runs on page when nothing plays the system (RG556 QA 06.12.2026: Wii U's said "No emulator
+/// yet" there). None for a system pocket-ui's own player has a core for.
+pub fn app_missing(system: &str) -> Option<String> {
+    let (id, ..) = crate::document_library::system(system)?;
+    let (_, app, _) = crate::android_first_start::APP_DOWNLOADS.iter().find(|(s, ..)| *s == id)?;
+    Some(format!("{app} (not installed)"))
+}
+
 /// What the BIOS folder has for a system that pocket-core needs a BIOS for (hostsys); None when it needs none.
 pub fn bios_status(system: &str, bios_dirs: &[std::path::PathBuf]) -> Option<String> {
     let s = crate::hostsys::find(system)?;
@@ -897,6 +917,16 @@ mod tests {
     }
 
     /// A system the fact sheets don't cover still has its own rows: Split shows them under its name, never an empty room.
+    #[test]
+    fn a_system_only_an_app_plays_names_its_app_while_it_is_missing() {
+        let mut phone = crate::play_route::Phone::default();
+        assert_eq!(app_not_installed_on(&phone, "wiiu").as_deref(), Some("Cemu (not installed)"));
+        assert_eq!(app_not_installed_on(&phone, "gamecube").as_deref(), Some("Dolphin (not installed)"));
+        assert_eq!(app_not_installed_on(&phone, "gba"), None, "pocket-ui's own player plays it");
+        phone.apps.insert("wiiu".into(), vec![crate::play_route::PhoneApp { package: "info.cemu.cemu".into(), label: "Cemu".into() }]);
+        assert_eq!(app_not_installed_on(&phone, "wiiu"), None, "installed: the app's own name comes from the route");
+    }
+
     #[test]
     fn a_system_without_a_sheet_keeps_your_games_and_runs_on() {
         assert!(for_system("pcenginecd").is_none(), "pick another system without a fact sheet for this test");

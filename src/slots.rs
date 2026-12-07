@@ -48,7 +48,7 @@ pub fn base(system: &str, stem: &str) -> PathBuf {
 }
 
 /// [`base`] of the ROM at `rom`: the same folder on Linux; on Android the game of exactly this file, so a second
-/// `Tetris.gb` on the card never shows the first one's moments (review 03.12.2026 #14).
+/// `Tetris.gb` on the card never shows the first one's moments.
 pub fn base_at(system: &str, rom: &Path) -> PathBuf {
     resolved(system, rom.file_stem().and_then(|s| s.to_str()).unwrap_or_default(), Some(rom))
 }
@@ -146,7 +146,7 @@ pub fn prev_path(auto: &Path) -> PathBuf {
 
 /// The Continue a new Auto replaces, set aside before the write ([`prepare_prev`]) and made Previous quit only once the new
 /// Auto is on the card ([`commit_prev`]); a write that fails drops what was set aside ([`abort_prev`]). Nothing the next
-/// start or Load relies on moves before then (review 01.12.2026: a move first left a crash or a full card without a
+/// start or Load relies on moves before then (a move first left a crash or a full card without a
 /// Continue, or without the older Previous quit).
 #[derive(Debug, PartialEq)]
 pub struct PrevPlan {
@@ -165,7 +165,7 @@ fn staged_prev(auto: &Path) -> PathBuf {
 }
 
 /// A second name for `from` at `to`: a hard link, no bytes copied. A card without links (exFAT) gets none: a copy of a
-/// state of up to 40 MB could take the room the new one needs (review 01.12.2026), so Previous quit waits there.
+/// state of up to 40 MB could take the room the new one needs, so Previous quit waits there.
 pub fn second_name(from: &Path, to: &Path) -> std::io::Result<()> {
     let _ = std::fs::remove_file(to);
     std::fs::hard_link(from, to)
@@ -475,8 +475,21 @@ pub fn set_current(data_dir: &Path, system: &str, stem: &str, slot: usize) {
     let _ = crate::fsutil::write_atomic(&file, slot.to_string().as_bytes());
 }
 
+/// After a load by the shortcut (HOME + L1, one button from Save's HOME + R1): what was loaded, and the way back to what
+/// ran just before (pause menu → Load → Before load). `slot`: 0-based.
+pub fn quick_loaded(slot: usize) -> String {
+    format!("Loaded slot {}. By mistake? Pause menu › Load › Before load takes you back.", slot + 1)
+}
+
 #[cfg(test)]
 mod tests {
+    /// 0.9 (#7): a load by the shortcut names the way back, in the pause menu's own words.
+    #[test]
+    fn a_load_by_the_shortcut_says_the_way_back() {
+        let said = super::quick_loaded(1);
+        assert_eq!(said, "Loaded slot 2. By mistake? Pause menu › Load › Before load takes you back.");
+        assert!(!said.contains('!'));
+    }
     use super::*;
     use crate::testutil::TestDir;
 
@@ -788,7 +801,7 @@ mod tests {
         untake(&auto, None);
         assert_eq!(crate::state_file::read(&auto).unwrap(), b"slept");
         assert!(taken_auto_path(&auto).exists());
-        // A session that started from the retry after a crash (review 01.12.2026): that one comes back.
+        // A session that started from the retry after a crash: that one comes back.
         std::fs::remove_file(&auto).unwrap();
         std::fs::remove_file(taken_auto_path(&auto)).unwrap();
         crate::state_file::write(&retry_auto_path(&auto), b"retried").unwrap();

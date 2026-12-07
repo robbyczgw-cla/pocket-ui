@@ -3,7 +3,7 @@
 //! choice). A on a row opens that console's "Runs on" (`app_emu_choice`, the page START opens on a console page), over this
 //! list; B there comes back here with the row's value read again.
 //!
-//! Alex 02.12.2026: choosing the emulator was "extremely hidden" (a console page's START, which its hint bar left out, or a
+//! Choosing the emulator was "extremely hidden" (a console page's START, which its hint bar left out, or a
 //! game card's START → This game). This list is the way every look and both views share: the Linux handhelds, the Brick
 //! and Android's handheld view (whose Runs on speaks of its player and the apps, `app_runs_on_android`). Nothing is read
 //! from the card to paint it: the choices come from `emu_choice`'s cache (Android: `play_route`'s), the rows are worked out
@@ -37,7 +37,7 @@ const EMPTY_LINE_ANDROID: &str = "No games yet, so no emulators to choose. Setti
 /// One system of the list: its place in the library, its name and what plays it now.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct EmuRow {
-    /// The system's id ("gba"): what A opens, found again after a rescan reorders the library (review 02.12.2026).
+    /// The system's id ("gba"): what A opens, found again after a rescan reorders the library.
     pub(crate) id: String,
     pub(crate) system: usize,
     pub(crate) name: String,
@@ -72,6 +72,15 @@ pub(crate) fn value_text(runner: Option<String>, default: bool) -> String {
     }
 }
 
+/// The row's value with what Android is missing: where nothing plays a system only an app plays, that app ("Cemu (not
+/// installed)"), as Runs on and the console page say it (RG556 QA 06.12.2026: the list said "No emulator yet").
+pub(crate) fn row_value(runner: Option<String>, default: bool, missing_app: Option<String>) -> String {
+    match (runner, missing_app) {
+        (None, Some(app)) => app,
+        (runner, _) => value_text(runner, default),
+    }
+}
+
 /// A row's name: the console's, with its folder on a merged shelf, where two rows would else read alike ("Mega Drive
 /// (megadrive)", "Sega Genesis (genesis)").
 pub(crate) fn row_name(fullname: &str, id: &str, merged: bool) -> String {
@@ -91,14 +100,15 @@ impl App {
         let mut rows = Vec::new();
         for (s, shelf) in self.systems.iter().enumerate().filter(|(_, sys)| !sys.games.is_empty() && offers_choice(&sys.name)) {
             // A merged shelf (Mega Drive with a `genesis` folder) is a row per folder system: each has its own choice
-            // (`System::choice_systems`; review 02.12.2026: the list named only the lead, a `genesis` game's choice was nowhere).
+            // (`System::choice_systems`; the list named only the lead, a `genesis` game's choice was nowhere).
             let merged = !shelf.parts.is_empty();
             for sys in shelf.choice_systems() {
                 let resolved = self.resolve_runner(&sys, None, host_bin);
                 let default = matches!(resolved.from, From::Default | From::Fallback);
                 let runner = pocket_ui::consoles::runner_text(&resolved.runner.emulator, &resolved.runner.core);
                 let name = row_name(&sys.fullname, &sys.name, merged);
-                rows.push(EmuRow { id: sys.name.clone(), system: s, name, value: value_text(runner, default), default });
+                let value = row_value(runner, default, pocket_ui::consoles::app_not_installed(&sys.name));
+                rows.push(EmuRow { id: sys.name.clone(), system: s, name, value, default });
             }
         }
         rows
@@ -155,6 +165,12 @@ impl App {
         matches!(self.emu.page, Some((_, Opener::Settings)))
     }
 
+    /// A Runs on opened from this list holds a choice not saved yet ("Not saved yet: Save changes keeps it."): HOME keeps
+    /// out, B asks to save (audit 04.12.2026: HOME closed Settings and the choice was gone without a word).
+    pub(crate) fn emulators_choice_unsaved(&self) -> bool {
+        matches!(&self.emu.page, Some((page, Opener::Settings)) if page.unsaved())
+    }
+
     /// Settings closed (HOME) or the page opened again: a Runs on of this list goes.
     pub(crate) fn emulators_close_choice(&mut self) {
         if self.emulators_choice_open() {
@@ -181,15 +197,15 @@ impl App {
             Button::R1 if n > 0 => self.emulators.sel = (self.emulators.sel + 6).min(n - 1),
             b if b == CONFIRM && pause_row() && self.emulators.sel == 0 => return self.open_android_extras_at_pause_menu(),
             b if b == CONFIRM => {
-                // The rows as the library stands now (a rescan may have reordered or merged it since the list was made, review
-                // 03.12.2026), then the selected console by its id.
+                // The rows as the library stands now (a rescan may have reordered or merged it since the list was made),
+                // then the selected console by its id.
                 let before = self.emulators_selected().map(|r| r.id.clone());
                 self.emulators_refresh();
                 let Some(system) = self.emulators_selected().map(|r| r.id.clone()) else {
                     return Some(SettingsPage::Emulators);
                 };
                 // The console under the selection went away in the rescan: the list shows what is there now and A waits for
-                // the player, never opening the console that moved into its place (review 03.12.2026).
+                // the player, never opening the console that moved into its place.
                 if before.as_deref() != Some(system.as_str()) {
                     return Some(SettingsPage::Emulators);
                 }
@@ -249,7 +265,7 @@ impl App {
             // The console's name takes two fifths of the row, or what the whole value leaves; the value the rest, cut with "…".
             // The pause menu row's name is longer: it may take three fifths.
             let share = if pause && i == 0 { 3 } else { 2 };
-            // More where the value is short: the name is cut only where both don't fit (review 03.12.2026: "Nintendo
+            // More where the value is short: the name is cut only where both don't fit ("Nintendo
             // Entertainment Sys…" beside a short value with room to spare).
             let total = right - pad - 2 * NU_BTN_PAD;
             let value_w = self.text.width(Face::Body, font, &pocket_ui::i18n::tr(r_value)) + self.text.width(Face::Body, font, " >");
@@ -312,6 +328,9 @@ mod tests {
         assert_eq!(value_text(Some("mGBA on pocket-core".into()), true), "Default · mGBA on pocket-core");
         assert_eq!(value_text(Some("gpSP in RetroArch".into()), false), "gpSP in RetroArch");
         assert_eq!(value_text(None, true), "No emulator yet");
+        assert_eq!(row_value(None, true, Some("Cemu (not installed)".into())), "Cemu (not installed)");
+        assert_eq!(row_value(None, true, None), "No emulator yet");
+        assert_eq!(row_value(Some("Cemu".into()), false, Some("Cemu (not installed)".into())), "Cemu", "a choice made stays");
     }
 
     /// Android has no card: its empty list points at Add games, which says where games go there (snapshots 03.12.2026).

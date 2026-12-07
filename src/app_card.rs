@@ -319,11 +319,12 @@ impl App {
             achievements: None,
             // How long the charge lasts in this game, from memory (`battery_games`); "Measuring this game…" before,
             // "Loading…" in the moments before the sampler has read its files.
-            synced: self.pocket_sync_card_line(system, path),
+            synced: self.romm_card_line(system, path).or_else(|| self.pocket_sync_card_line(system, path)),
             battery: pocket_ui::battery_history::game_card(&pocket_ui::battery_games::Key::new(system, path, ""), &system_short(&self.systems, system)),
             // A port: its performance and fan, and the busy-core hint (`app_port_perf`).
             port: self.port_card_line(system, path),
             app_game: system == pocket_ui::android_games::SYSTEM_ID && pocket_ui::device::android_profile(),
+            this_game_in_more: pocket_ui::device::android_profile() && system != pocket_ui::android_games::SYSTEM_ID,
             console_page: pocket_ui::consoles::for_system(system).is_some() && self.systems.iter().any(|s| pocket_ui::region_pairs::same_shelf(&s.name, system)),
             port_update: system == pocket_ui::port_perf::SYSTEM && path.file_name().and_then(|n| n.to_str()).is_some_and(pocket_ui::ports::update_waiting),
             // Just Play's card sets the reason after the card is made (`app_curator`).
@@ -445,6 +446,12 @@ impl App {
     }
 
     pub(crate) fn card_input(&mut self, b: Button) {
+        // SELECT over a notice with a page of the manual is the notice's (`close_notice_pad` opens that page when SELECT is
+        // let go; the press itself goes on for the SELECT chords). The card must not also turn to the box or the page with
+        // it: B from the manual found the box behind it (05.12.2026, the navigation explorer in Android's handheld view).
+        if b == Button::Select && self.notice_can_close() && self.notice.as_ref().is_some_and(|n| n.more_at().is_some()) {
+            return;
+        }
         // Any button ends a sticker landing on the box's case or lifting off it: it sits (or is gone) at once.
         self.end_sticker_press();
         let Some(open) = self.card.as_mut() else { return };
@@ -692,6 +699,16 @@ impl App {
     }
 
     pub(crate) fn paint_card(&mut self, c: &mut Canvas) {
+        // The card's hint pills can be tapped like every other bar's (before 0.9: a wider bar showed more of them, and none
+        // of the card's answered a finger): what its painter returned is kept here (`kit::record_painted_hints`).
+        pocket_ui::kit::record_painted_hints();
+        self.paint_card_view(c);
+        for (area, button) in pocket_ui::kit::take_painted_hints() {
+            self.hits.button(area, button);
+        }
+    }
+
+    fn paint_card_view(&mut self, c: &mut Canvas) {
         let Some(item) = self.card.as_ref().map(|o| o.item) else { return };
         // "Continue" follows the shelf's reads while the card is open (`MomentReads`): nothing while a new read is out.
         let at = self.card.as_ref().and_then(|o| self.frozen_moment_time(&o.path));

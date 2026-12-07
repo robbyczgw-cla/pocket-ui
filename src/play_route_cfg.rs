@@ -140,10 +140,11 @@ pub fn es_systems(roots: &[std::path::PathBuf]) -> String {
 /// What no core of ours plays: another app does (`play_route::Phone::way`). ROCKNIX's names, the folders under ROMs.
 const EXTRA_SYSTEMS: &[(&str, &str, &str, &[&str])] = &[
     ("ps2", "PlayStation 2", ".iso .ISO .chd .CHD .cso .CSO .bin .BIN .m3u .M3U", &["ps2", "playstation2"]),
-    ("gamecube", "GameCube", ".rvz .RVZ .iso .ISO .gcm .GCM .gcz .GCZ .ciso .CISO .wbfs .WBFS", &["gamecube", "gc", "ngc"]),
+    ("gamecube", "GameCube", ".rvz .RVZ .iso .ISO .gcm .GCM .gcz .GCZ .ciso .CISO .wbfs .WBFS", &["gamecube", "gc", "gcn", "ngc"]),
     ("wii", "Wii", ".rvz .RVZ .iso .ISO .wbfs .WBFS .gcz .GCZ .wad .WAD", &["wii"]),
     ("3ds", "Nintendo 3DS", ".3ds .3DS .cci .CCI .cxi .CXI .3dsx .3DSX", &["3ds", "n3ds"]),
     ("xbox", "Xbox", ".iso .ISO .xiso .XISO", &["xbox"]),
+    ("wiiu", "Wii U", ".wua .WUA .wud .WUD .wux .WUX .wuhb .WUHB", &["wiiu"]),
 ];
 
 #[cfg(test)]
@@ -195,11 +196,13 @@ mod tests {
         use crate::emu_choice::{self, Ctx, EsEmulator, Runner};
         use crate::play_route::{own_core, Phone, PhoneApp, Way};
         for (system, file, profile) in [("gba", "A.gba", "retroarch:mgba"), ("gb", "A.gb", "retroarch:gambatte"), ("gbc", "A.gbc", "retroarch:gambatte")] {
-            for system_choice in [None, Some("own:armgba"), Some("x.one")] {
-                for game_choice in [None, Some(OWN), Some("own:armgba"), Some("x.one")] {
+            // mGBA by name where armGBA is the Game Boy Advance default (05.12.2026).
+            let named: &[Option<&str>] = if system == "gba" { &[Some("own:armgba"), Some("own:mgba")] } else { &[Some("own:armgba")] };
+            for system_choice in [&[None, Some("x.one")][..], named].concat() {
+                for game_choice in [&[None, Some(OWN), Some("x.one")][..], named].concat() {
                     let mut phone = Phone::default();
                     phone.apps.insert(profile.to_string(), vec![PhoneApp { package: "x.one".into(), label: "One".into() }]);
-                    phone.cores.extend([own_core(system, false).unwrap().to_string(), "armgba".to_string()]);
+                    phone.cores.extend([own_core(system, false).unwrap().to_string(), "armgba".to_string(), "mgba".to_string()]);
                     let key = "qa:primary:ROMs/x/A".to_string();
                     let mut prefs = Prefs::default();
                     if let Some(c) = system_choice {
@@ -211,7 +214,9 @@ mod tests {
                     let games = [GameRef { system: system.into(), file: file.into(), key: key.clone() }];
                     let cfg = cfg_from_prefs(&prefs, &[system], &games);
                     let emulators: Vec<EsEmulator> = phone.apps_for(system).iter().map(|a| EsEmulator { name: a.package.clone(), cores: vec![], default_core: None }).collect();
-                    let ctx = Ctx { system, emulators: &emulators, pocket_core: own_core(system, false), pocket_cores: crate::armgba::with_armgba(&[]), file_ok: true, fell_back: false, default_override: None, rocknix_first: false };
+                    // As `App::phone_inputs` / `phone_pocket_cores`: mGBA beside armGBA where armGBA is the default.
+                    let pocket_cores: &[&str] = if crate::play_route::armgba_default(system) { &["mgba", "armgba"] } else { crate::armgba::with_armgba(&[]) };
+                    let ctx = Ctx { system, emulators: &emulators, pocket_core: phone.own_core(system), pocket_cores, file_ok: true, fell_back: false, default_override: None, rocknix_first: false };
                     let page = emu_choice::resolve(&ctx, &cfg, Some(file)).runner;
                     let launch = match phone.way(system, game_choice, system_choice) {
                         Way::Own { core } | Way::NeedsCore { core } => Runner::new(POCKET_CORE, &core),
@@ -340,7 +345,8 @@ mod tests {
                             let emulators: Vec<EsEmulator> = phone.apps_for(system).iter().map(|a| EsEmulator { name: a.package.clone(), cores: vec![], default_core: None }).collect();
                             let games = [GameRef { system: system.to_string(), file: file.to_string(), key }];
                             let cfg = cfg_from_prefs(&prefs, &[system], &games);
-                            let ctx = Ctx { system, emulators: &emulators, pocket_core: own_core(system, false), pocket_cores: &[], file_ok: true, fell_back: false, default_override: None, rocknix_first: false };
+                            // As `App::phone_inputs`: the phone's usual core (mGBA where an APK lacks the default armGBA).
+                            let ctx = Ctx { system, emulators: &emulators, pocket_core: phone.own_core(system), pocket_cores: &[], file_ok: true, fell_back: false, default_override: None, rocknix_first: false };
                             let page = emu_choice::resolve(&ctx, &cfg, Some(file)).runner;
                             let launch = match &way {
                                 Way::Own { core } | Way::NeedsCore { core } => Runner::new(POCKET_CORE, core),
@@ -357,7 +363,7 @@ mod tests {
         assert_eq!(checked, 4 * 3 * 2 * 4 * 5);
     }
 
-    /// A card's folders are entries of the shelf as internal storage's are, with their real names (review of 12.11.2026, #3):
+    /// A card's folders are entries of the shelf as internal storage's are, with their real names:
     /// one entry per ROMs folder that has the system.
     #[test]
     fn each_roms_folder_s_system_folders_are_listed_with_their_real_names() {
@@ -387,11 +393,68 @@ mod tests {
         // The ones only an app plays are always there; GameCube takes the folder the library has (`gc`).
         assert_eq!(at("ps2"), Some(format!("{root}/ps2").as_str()));
         assert_eq!(at("gamecube"), Some(format!("{root}/gc").as_str()));
-        assert!(at("wii").is_some() && at("3ds").is_some() && at("xbox").is_some());
+        assert!(at("wii").is_some() && at("3ds").is_some() && at("xbox").is_some() && at("wiiu").is_some(), "Wii U in Cemu (05.12.2026)");
         // Nothing of ROCKNIX's that no player of ours or app has a way for (ports, arcade boards), and no Switch, ever.
-        for none in ["ports", "cps2", "pc", "scummvm", "switch", "wiiu"] {
+        for none in ["ports", "cps2", "pc", "scummvm", "switch"] {
             assert!(at(none).is_none(), "{none}");
         }
         assert!(!cfg.contains("/storage/roms"));
+    }
+
+    /// An unlock played from the Mobile view is a cup and a card count in the handheld view (and the other way round):
+    /// the player keeps a game's tally under the system the view that started it gives the folder (`Summary::path`), the
+    /// Mobile view by `document_library::folder_system`, the handheld view by its system list and, for another card's
+    /// names, `library::system_for_folder`. Every folder name the handheld view reads (each system's folder, the other
+    /// names it takes, other cards' tags, aliases and full names) is tried with real tallies, cups and card counts, both
+    /// ways. Where the two names differ for the same games (`WSC`) the other view's tally is read
+    /// (`snapshot::other_view`); the names that mean different consoles in the two views are listed by name,
+    /// so a new difference fails.
+    #[test]
+    fn an_unlock_from_either_android_view_is_a_cup_in_the_other() {
+        use crate::achievements::snapshot::Summary;
+        let data = crate::testutil::TestDir::new("android-views-tallies");
+        let roms = data.join("ROMs");
+        std::fs::create_dir_all(&roms).unwrap();
+        let cfg = data.join("es_systems.cfg");
+        std::fs::write(&cfg, super::es_systems(&[roms.clone()])).unwrap();
+        let catalog = crate::library::all_systems(&cfg).unwrap();
+        let mut names: Vec<String> = catalog.iter().filter_map(|s| s.path.file_name().and_then(|n| n.to_str()).map(str::to_string)).collect();
+        for (_, _, _, folders) in super::EXTRA_SYSTEMS {
+            names.extend(folders.iter().map(|f| f.to_string()));
+        }
+        for (tag, _) in crate::layouts::TAGS {
+            names.push(tag.to_string());
+            names.push(format!("Some System ({tag})"));
+        }
+        names.extend(crate::layouts::ALIASES.iter().map(|(a, _)| a.to_string()));
+        names.extend(catalog.iter().flat_map(|s| [s.name.clone(), format!("{} ({})", s.name, s.id.to_uppercase())]));
+        let mut once = std::collections::HashSet::new();
+        names.retain(|n| once.insert(n.clone()));
+        // ROMs/ngc: GameCube here (GCN, NGC), Neo Geo Pocket Color in the Mobile view (`.ngc` is its file type). The Wii's
+        // names: Wii here, GameCube in the Mobile view (Dolphin plays both there; its games don't run in our player).
+        const APART: &[&str] = &["Wii", "Wii (WII)", "ngc", "nintendowii", "wii"];
+        let (mut apart, mut seen) = (Vec::new(), 0);
+        for (i, folder) in names.iter().enumerate() {
+            let handheld = crate::library::system_for_folder(folder, &catalog).map(|s| s.id.clone());
+            let mobile = crate::document_library::folder_system(&format!("{folder}/Game {i}.bin")).map(|s| s.0.to_string());
+            let (Some(handheld), Some(mobile)) = (handheld, mobile) else { continue };
+            seen += 1;
+            let rom = roms.join(folder).join(format!("Game {i}.bin"));
+            let mut meet = true;
+            for (played, shown) in [(mobile.as_str(), handheld.as_str()), (handheld.as_str(), mobile.as_str())] {
+                let _ = std::fs::remove_dir_all(data.join("achievements"));
+                Summary { game_id: 7, total: 10, unlocked: 5, updated: 100, ..Default::default() }.save(&data, played, &rom);
+                let cups = crate::trophies::cups(&crate::trophies::kept(&data), [(shown, rom.as_path(), "Game")].into_iter());
+                let card = Summary::load(&data, shown, &rom).map(|s| (s.unlocked, s.total));
+                let console = crate::achievements::snapshot::console_tally(&data, shown, [rom.as_path()].into_iter());
+                meet &= cups.len() == 1 && cups[0].tier == crate::trophies::Tier::Silver && card == Some((5, 10)) && console == Some((5, 10, 1));
+            }
+            if !meet {
+                apart.push(folder.as_str());
+            }
+        }
+        assert!(seen > 60, "the folder names were read: {seen}");
+        apart.sort_unstable();
+        assert_eq!(apart, APART, "folders whose unlock from one Android view is no cup or count in the other");
     }
 }

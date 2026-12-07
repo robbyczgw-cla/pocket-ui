@@ -32,6 +32,7 @@ REQUIRED = ["classes.dex", "AndroidManifest.xml", "assets/cores.json", "assets/l
             "assets/licences/SOURCE-OFFER.txt", "assets/licences/CORES.tsv", "assets/core-channel.url",
             "assets/fonts/FusionPixel12-zh_hans-CJK.otf", "assets/fonts/NotoSansSC-Regular-CJK.otf",
             "assets/fonts/FusionPixel12-ja-CJK.otf", "assets/fonts/NotoSansJP-Regular-CJK.otf",
+            "assets/fonts/Galmuri11-KSX1001.ttf", "assets/fonts/NotoSansKR-Regular-KSX1001.otf",
             "lib/arm64-v8a/libpocket_android.so", "lib/arm64-v8a/libpocket_core_android.so"]
 PSP_REQUIRED = {"compat.ini", "font_atlas.zim", "ppge_atlas.zim", "flash0/font/ltn0.pgf", "vfpu/vfpu_sin_lut8192.dat"}
 # Pinned source assets whose suffix also names a ROM format: an RGBA texture and translator notes.
@@ -128,6 +129,13 @@ def main(argv):
             if need not in names:
                 fail("%s is missing from the APK" % need)
         libs = [n for n in names if n.startswith("lib/") and n.endswith(".so")]
+        seen_libs, dup_libs = set(), []
+        for n in libs:
+            if n in seen_libs and n not in dup_libs:
+                dup_libs.append(n)
+            seen_libs.add(n)
+        if dup_libs:
+            fail("duplicate native library ZIP entries in APK: %s" % sorted(dup_libs))
         abis = sorted({n.split("/")[1] for n in libs})
         (ok if abis == ["arm64-v8a"] else fail)("native libraries: %d, ABIs %s" % (len(libs), abis))
         if any(n.endswith("libc++_shared.so") for n in libs):
@@ -171,8 +179,16 @@ def main(argv):
                       ] if all(("lib/arm64-v8a/lib%s_libretro.so" % c["id"]) in names for c in cores) else ["a core library is missing"]
         (ok if cores and not mismatched else fail)("%d cores in cores.json, each with the hash of its packed library" % len(cores)
                                                    if cores and not mismatched else "cores.json and the packed libraries disagree: %s" % mismatched)
-        stray = sorted(n for n in libs if n.endswith("_libretro.so") and n.split("/")[-1][3:-len("_libretro.so")] not in {c["id"] for c in cores})
+        allowed_cores = {"lib/arm64-v8a/lib%s_libretro.so" % c["id"] for c in cores}
+        stray = sorted(n for n in libs if n.endswith("_libretro.so") and n not in allowed_cores)
         (ok if not stray else fail)("no core library outside cores.json" if not stray else "libraries cores.json does not list: %s" % stray)
+        app_libs = {
+            "lib/arm64-v8a/libpocket_android.so",
+            "lib/arm64-v8a/libpocket_core_android.so",
+            "lib/arm64-v8a/libpocket_handheld.so",
+        }
+        extra_libs = sorted(n for n in libs if not n.endswith("_libretro.so") and n not in app_libs)
+        (ok if not extra_libs else fail)("no stray native library outside the app and cores" if not extra_libs else "unexpected native libraries in APK: %s" % extra_libs)
         # The Licences page lists every core, the optional downloads too; each bundled core's own texts are packed.
         try:
             listed = {line.split("\t")[0] for line in z.read("assets/licences/CORES.tsv").decode().splitlines() if line.strip()}

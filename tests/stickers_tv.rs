@@ -190,7 +190,7 @@ fn the_cabinet_tv_shows_the_game_and_never_stands_empty() {
     assert!(beige > 2000, "the TV without pictures: {beige} pixels of its body");
 }
 
-/// The Cabinet's showcase on every supported size (the polish review 2026-11-04: at 1024x768, the Brick's and the RG DS Plus's
+/// The Cabinet's showcase on every supported size (at 1024x768, the Brick's and the RG DS Plus's
 /// size, a tall shelf left a 40-line chip for the case and no TV): the selected game's case stands whole in the showcase, at
 /// least 15 % of the picture's height, and its TV stands beside it, on a middle shelf and on the last, dark and light.
 #[test]
@@ -208,6 +208,7 @@ fn the_cabinet_shows_case_and_tv_on_every_size() {
     }
     let blue = |(r, g, b): (u8, u8, u8)| b > 90 && i32::from(b) > i32::from(r) + 40 && i32::from(b) > i32::from(g) + 20;
     let beige = |(r, g, b): (u8, u8, u8)| r > 170 && g > 110 && b > 70 && i32::from(r) > i32::from(b) + 40;
+    let silver = |(r, g, b): (u8, u8, u8)| r > 150 && g > 150 && b > 150 && r.max(g).max(b) - r.min(g).min(b) < 20;
     for size in ["640x480", "720x720", "1024x768", "1240x1080", "1920x1080", "1280x800"] {
         for (state, appearance) in [("shelf:snes:cabinet:games:0", "dark"), ("shelf:ps2:cabinet:games:0", "light"), ("shelf:xbox:cabinet:games:0", "dark"), ("shelf:snes:cabinet:games:0", "light")] {
             let data = copy(&lib.join("data"), &tmp.join("data-cabinet"));
@@ -217,8 +218,13 @@ fn the_cabinet_shows_case_and_tv_on_every_size() {
             let rows: Vec<i32> = (top..bottom).filter(|&y| s.count((0, y, s.w * 3 / 4, y + 1), blue) > 6).collect();
             let (first, last) = (rows.first().copied().unwrap_or(0), rows.last().copied().unwrap_or(0));
             assert!(last - first >= s.h * 15 / 100, "{state} {size} {appearance}: the case is {} lines high in a picture {} high", last - first, s.h);
-            let tv = s.count((s.w * 3 / 4, top, s.w, bottom), beige);
-            assert!(tv > (s.w * s.h) as usize / 1500, "{state} {size} {appearance}: the TV shows {tv} pixels of its body");
+            // The TV of the game's era (0.9): the 80s wood one's beige front panel for the SNES, the 2000s one's silver
+            // frame for the PS2 and the Xbox.
+            let tv = if state.contains(":snes:") { s.count((s.w * 3 / 4, top, s.w, bottom), beige) } else { s.count((s.w * 3 / 4, top, s.w, bottom), silver) };
+            // The silver one by more: a light grey console (the SNES's) in that corner has up to a 2700th of the picture's
+            // pixels of silver, the silver TV over a 600th.
+            let need = if state.contains(":snes:") { 1500 } else { 400 };
+            assert!(tv > (s.w * s.h) as usize / need, "{state} {size} {appearance}: the TV shows {tv} pixels of its body");
         }
     }
 }

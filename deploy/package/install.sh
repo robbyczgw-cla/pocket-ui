@@ -26,7 +26,7 @@ TESTED_ROCKNIX="20261001"
 MODEL_WANTED="Retroid Pocket Mini V2"
 # The Mini V2's siblings on the same ROCKNIX SM8250 image, as their device trees name them (src/device.rs): pocket-ui
 # knows them. The project has played on the Odin 2 Mini (below); the others have not been tried.
-MODELS_EXPERIMENTAL="Retroid Pocket Classic Rev Q|Retroid Pocket 5|Retroid Pocket 5 Visionox|Retroid Pocket Flip2|Retroid Pocket Flip2 Visionox|Retroid Pocket Mini|Retroid Pocket 6|Retroid Pocket 6 TOP-DPAD|Retroid Pocket Nova|AYN Odin 2|AYN Odin 2 Mini|AYN Odin 2 Portal"
+MODELS_EXPERIMENTAL="Retroid Pocket Classic|Retroid Pocket Classic Rev Q|Retroid Pocket Classic 6 Rev Q|Retroid Pocket 5|Retroid Pocket 5 Visionox|Retroid Pocket Flip2|Retroid Pocket Flip2 Visionox|Retroid Pocket Mini|Retroid Pocket 6|Retroid Pocket 6 TOP-DPAD|Retroid Pocket Nova|AYN Odin 2|AYN Odin 2 Mini|AYN Odin 2 Portal"
 # Experimental models the project has played on (docs/DEVICES.md, the 🎮 rows): the note says so.
 MODELS_PLAYED="AYN Odin 2 Mini|Anbernic RG35XX Plus|Anbernic RG35XX SP"
 # The Anbernic models of ROCKNIX's H700 image that pocket-ui has a profile for (src/device.rs H700_BOARDS; a test keeps the
@@ -34,10 +34,11 @@ MODELS_PLAYED="AYN Odin 2 Mini|Anbernic RG35XX Plus|Anbernic RG35XX SP"
 MODELS_H700="Anbernic RG28XX|Anbernic RG35XX 2024|Anbernic RG35XX Plus|Anbernic RG35XX H|Anbernic RG35XX Pro|Anbernic RG35XX SP|Anbernic RG40XX H|Anbernic RG40XX V|Anbernic RG34XX|Anbernic RG34XX-SP|Anbernic RG-SP|Anbernic RG CubeXX"
 # The models of ROCKNIX's RK3566 image pocket-ui has a profile for: the RG DS Plus (src/device.rs Model::RgDsPlus, its two
 # screens) and the one-screen handhelds of src/device_model.rs RK3566_BOARDS, in that order (a test keeps them in step), by
-# their device tree's model: the MiniLoong Pocket 1 runs AURKNIX (a ROCKNIX fork), whose tree calls it "MINILOONG Pocket1".
-MODELS_RK3566="Anbernic RG DS Plus|Anbernic RG353M|Anbernic RG353P|Anbernic RG353PS|Anbernic RG353V|Anbernic RG353VS|Anbernic RG503|Powkiddy RGB30|Powkiddy RGB20SX|Powkiddy RK2023|MINILOONG Pocket1"
+# their device tree's model: the MiniLoong Pocket 1 runs AURKNIX (a ROCKNIX fork), whose tree calls it "MINILOONG Pocket1";
+# the RGB10 Max 3's and X55's trees say "Powkiddy RGB10MAX3" and "Powkiddy x55".
+MODELS_RK3566="Anbernic RG DS Plus|Anbernic RG353M|Anbernic RG353P|Anbernic RG353PS|Anbernic RG353V|Anbernic RG353VS|Anbernic RG503|Powkiddy RGB30|Powkiddy RGB20SX|Powkiddy RK2023|Anbernic RG ARC-D|Anbernic RG ARC-S|Powkiddy RGB10MAX3|Powkiddy RGB20 Pro|MINILOONG Pocket1|Powkiddy x55"
 # The models of ROCKNIX's RK3326 image pocket-ui has a profile for (src/device_model.rs RK3326_BOARDS; the same test).
-MODELS_RK3326="Game Console R36S"
+MODELS_RK3326="Game Console R36S|BatleXP G350|Generic EE clone|Powkiddy RGB20S|Powkiddy RGB10X"
 MODEL_FILE=${POCKETUI_MODEL_FILE:-$R/sys/firmware/devicetree/base/model}
 APP=$R/storage/pocket-ui
 DROPIN_DIR=$R/storage/.config/system.d/essway.service.d
@@ -115,7 +116,8 @@ model=$(tr -d '\000' <"$MODEL_FILE" 2>/dev/null)
 experimental=0
 case "|$MODELS_EXPERIMENTAL|" in *"|$model|"*) [ -n "$model" ] && experimental=1 ;; esac
 if [ "$dev" = SM4450 ]; then
-  [ "$model" = "Retroid Pocket Classic Rev Q" ] || die "this SM4450 model has no supported Classic Rev Q profile"
+  case $model in "Retroid Pocket Classic" | "Retroid Pocket Classic Rev Q" | "Retroid Pocket Classic 6 Rev Q") ;;
+    *) die "this SM4450 model has no supported Retroid Pocket Classic profile" ;; esac
 fi
 if [ "$dev" = H700 ]; then
   experimental=0
@@ -129,13 +131,13 @@ if [ "$dev" = RK3566 ]; then
   experimental=0
   # Many handhelds share ROCKNIX's RK3566 image; pocket-ui has a profile for these (screen size, buttons, what each has).
   case "|$MODELS_RK3566|" in *"|$model|"*) [ -n "$model" ] && experimental=1 ;; esac
-  [ $experimental = 1 ] || die "this RK3566 handheld is '${model:-unknown}'; pocket-ui knows the Anbernic RG353 (M, P, PS, V, VS), RG503 and RG DS Plus and the Powkiddy RGB30, RGB20SX and RK2023 on this image (not the first RG DS), and the MiniLoong Pocket 1 on AURKNIX. Another model has no profile yet, so nothing is installed"
+  [ $experimental = 1 ] || die "this RK3566 handheld is '${model:-unknown}'; pocket-ui knows the Anbernic RG353 (M, P, PS, V, VS), RG503, RG ARC (D, S) and RG DS Plus and the Powkiddy RGB30, RGB20SX, RGB20 Pro, RGB10 Max 3, RK2023 and X55 on this image (not the first RG DS), and the MiniLoong Pocket 1 on AURKNIX. Another model has no profile yet, so nothing is installed"
 fi
 if [ "$dev" = RK3326 ]; then
   experimental=0
-  # ROCKNIX's RK3326 image starts many handhelds; pocket-ui has a profile for the R36S on its own tree (the card sets it).
+  # ROCKNIX's RK3326 images start many handhelds; pocket-ui has a profile for these, each on its own tree (the card sets it).
   case "|$MODELS_RK3326|" in *"|$model|"*) [ -n "$model" ] && experimental=1 ;; esac
-  [ $experimental = 1 ] || die "this RK3326 handheld is '${model:-unknown}'; pocket-ui knows only the R36S on this image (ROCKNIX's 'Game Console R36S' device tree). Another model has no profile yet, so nothing is installed"
+  [ $experimental = 1 ] || die "this RK3326 handheld is '${model:-unknown}'; pocket-ui knows the R36S, the BatleXP G350, EE clones and the Powkiddy RGB20S and RGB10X on this image (ROCKNIX's device trees for them). Another model has no profile yet, so nothing is installed"
 fi
 if [ "$model" = "$MODEL_WANTED" ]; then
   ok "device: $model"
@@ -159,8 +161,41 @@ fi
 ok "essway.service, start_es.sh, /storage/.config/system.d"
 
 # Room on /storage: the programs once more next to an older version, and some to spare.
+# Only Xbox-capable hardware matching src/hakux.rs::supported (and src/device.rs::identify) carries hakuX:
+# check known board compatibles first (matching Rust `by_compatible`), then fall back to `model` and RG556's panel node.
+want_hakux=0
+dt_dir="$R/sys/firmware/devicetree/base"
+dt_compat=$(tr '\000' '\n' <"$dt_dir/compatible" 2>/dev/null)
+dt_matched=0
+dt_old_ifs=$IFS
+IFS='
+'
+for dt_c in $dt_compat; do
+  case "$dt_c" in
+    retroidpocket,rpmini|retroidpocket,rpminiv2|retroidpocket,rp5|retroidpocket,rpflip2|retroidpocket,rp6|retroidpocket,rpnova|ayn,odin2|ayn,odin2mini|ayn,odin2portal)
+      want_hakux=1; dt_matched=1; break ;;
+    retroid,pocket-classic|anbernic,rg-ds-plus)
+      want_hakux=0; dt_matched=1; break ;;
+  esac
+done
+IFS=$dt_old_ifs
+if [ "$dt_matched" = 0 ] && printf '%s\n' "$dt_compat" | grep -Eq '^(qcom,sm4450|rockchip,rk356[68]|rockchip,rk3326)$|sun50i-h700'; then
+  dt_matched=1
+fi
+if [ "$dt_matched" = 0 ]; then
+  case "${model% Visionox}" in
+    "Retroid Pocket Mini"|"Retroid Pocket Mini V2"|"Retroid Pocket 5"|"Retroid Pocket Flip2"|"Retroid Pocket 6"|"Retroid Pocket 6 TOP-DPAD"|"Retroid Pocket Nova"|"AYN Odin 2"|"AYN Odin 2 Mini"|"AYN Odin 2 Portal"|"Anbernic RG556")
+      want_hakux=1 ;;
+    "Spreadtrum UMS9620"*)
+      [ -d "$dt_dir/lcds/lcd_ch13721b_gvo548_truly_mipi_fhd" ] && want_hakux=1 ;;
+    *)
+      if printf '%s\n' "$dt_compat" | grep -Eq '^sprd,ums9620(-2h10)?$' && [ -d "$dt_dir/lcds/lcd_ch13721b_gvo548_truly_mipi_fhd" ]; then
+        want_hakux=1
+      fi ;;
+  esac
+fi
 need=$(du -sk "$F" | cut -f1)
-if [ -d "$HERE/hakux" ]; then
+if [ "$want_hakux" = 1 ] && [ -d "$HERE/hakux" ]; then
   need=$((need + $(du -sk "$HERE/hakux" | cut -f1)))
 fi
 need=$((need * 2 + 10240))
@@ -177,10 +212,12 @@ for f in pocket-ui pocket-core pocket-splash portmaster-setup.sh; do
   cp "$F/$f" "$STAGE/$f" && chmod 755 "$STAGE/$f" || die "cannot copy $f to $STAGE"
 done
 [ ! -d "$F/cores" ] || cp -r "$F/cores" "$STAGE/cores" || die "cannot copy bundled cores"
-# Like the signed app updater, pass the bundle to the new release. The first start
-# installs it if needed and only on supported hardware. The installer never replaces
-# the live Xbox folder.
-if [ -d "$HERE/hakux" ]; then
+# Pass the hakuX bundle only on Xbox-capable hardware (SM8250, SM8550). Fail closed if it is
+# missing or damaged on capable hardware; weak boards skip it. The first start seeds
+# /storage/pocket-ui/hakux if needed; the installer never replaces a live Xbox folder.
+if [ "$want_hakux" = 1 ]; then
+  [ -d "$HERE/hakux" ] && [ -s "$HERE/hakux/hakux_libretro.so" ] && [ -s "$HERE/hakux/hakux_libretro.info" ] && [ -s "$HERE/hakux/SHA256SUMS" ] \
+    || die "hakux/ is missing from this package (required on $dev): download the package again"
   (cd "$HERE/hakux" && sha256sum -c SHA256SUMS >/dev/null 2>&1) || die "hakux/ does not match its SHA256SUMS: unpack the package again"
   cp -r "$HERE/hakux" "$STAGE/hakux" || die "cannot copy bundled hakuX"
 fi

@@ -1334,6 +1334,22 @@ mod tests {
         assert_eq!(resolve(&ctx,&cfg,Some("Other.nds")).runner,Runner::new(POCKET_CORE,"dsperate"));
     }
 
+    /// RG DS Plus (two screens): a DS game nobody chose a runner for starts in ROCKNIX's DraStic, which plays it over both
+    /// screens; pocket-core's DS cores stay in Runs on, and a choice of them is kept. One-screen handhelds as before.
+    #[test]
+    fn ds_on_two_screens_starts_in_drastic_and_pocket_core_stays_a_choice() {
+        let emus = vec![EsEmulator { name: "drastic".into(), cores: vec!["drastic-sa".into()], default_core: Some(0) }];
+        let two = crate::hostsys::two_screens_rocknix_first("nds", Some(crate::device::Model::RgDsPlus));
+        let ctx = Ctx { system: "nds", emulators: &emus, pocket_core: Some("dsperate"), pocket_cores: crate::ds::CORES, file_ok: true, fell_back: false, default_override: None, rocknix_first: two };
+        let none = Cfg::parse("");
+        assert_eq!(resolve(&ctx, &none, Some("Game.nds")).runner, Runner::new("drastic", "drastic-sa"));
+        assert!(choices(&ctx).contains(&Runner::new(POCKET_CORE, "dsperate")), "still a choice");
+        let chosen = Cfg::parse("nds.emulator=pocket-core\nnds.core=dsperate");
+        assert_eq!(resolve(&ctx, &chosen, Some("Game.nds")).runner, Runner::new(POCKET_CORE, "dsperate"));
+        let one = Ctx { rocknix_first: crate::hostsys::two_screens_rocknix_first("nds", Some(crate::device::Model::MiniV2)), ..ctx };
+        assert_eq!(resolve(&one, &none, Some("Game.nds")).runner, Runner::new(POCKET_CORE, "dsperate"), "one screen: as before");
+    }
+
     #[test]
     fn jeanne_boots_with_standalone_by_default_but_keeps_explicit_runner_choices() {
         let emus = vec![EsEmulator { name: "ppsspp".into(), cores: vec!["ppsspp-sa".into()], default_core: Some(0) },
@@ -1480,10 +1496,12 @@ mod tests {
         assert_eq!(run(&resolve(&legacy, &cfg, Some("Alien Hominid.gba"))), ("retroarch", "mgba", From::Console));
     }
 
-    /// 01.12.2026 (Alex): armGBA is a choice beside the usual core, for a console or for one game, and never the default;
-    /// a saved armGBA on a handheld without it is named at the start (`swap_note`), never dropped quietly.
+    /// 01.12.2026: armGBA is a choice beside the usual core, for a console or for one game; a saved armGBA on a
+    /// handheld without it is named at the start (`swap_note`), never dropped quietly. 05.12.2026 ("armGBA ok"): it
+    /// is the Game Boy Advance default where the handheld says so (`h700_gba::armgba_default`, the Brick), and gpSP and
+    /// mGBA stay choices there; the other handhelds keep their usual core until measured.
     #[test]
-    fn armgba_is_a_choice_beside_the_usual_core_and_never_the_default() {
+    fn armgba_is_a_choice_beside_the_usual_core_and_the_gba_default_where_the_handheld_says_so() {
         const NONE: &[&str] = &[];
         for (system, usual, extra) in [("gba", "mgba", NONE), ("gba", "gpsp", crate::h700_gba::CORES), ("gb", "gambatte", NONE), ("gbc", "gambatte", NONE)] {
             // The fixture lists GBA's ROCKNIX emulators; the Game Boy ones don't change pocket-core's list.
@@ -1508,6 +1526,15 @@ mod tests {
         assert_eq!(resolve(&without, &cfg, Some("Game.gba")).runner, Runner::new(POCKET_CORE, "mgba"));
         assert_eq!(dropped_choice(&without, &cfg, Some("Game.gba")), Some(Dropped::Core("armgba".into())));
         assert!(!choices(&without).contains(&Runner::new(POCKET_CORE, "armgba")));
+        // The Brick: armGBA the default, gpSP and mGBA (its card's cores) chosen for the console or a game.
+        let brick = Ctx { pocket_cores: crate::armgba::with_armgba(crate::h700_gba::CORES), ..ctx("gba", &gba, Some("armgba")) };
+        assert_eq!(run(&resolve(&brick, &Cfg::default(), Some("Game.gba"))), (POCKET_CORE, "armgba", From::Default));
+        for core in ["gpsp", "mgba"] {
+            assert!(choices(&brick).contains(&Runner::new(POCKET_CORE, core)), "{core}");
+            let cfg = Cfg::parse(&format!("gba[\"Game.gba\"].emulator=pocket-core\ngba[\"Game.gba\"].core={core}\n"));
+            assert_eq!(run(&resolve(&brick, &cfg, Some("Game.gba"))), (POCKET_CORE, core, From::Game), "{core}");
+            assert_eq!(dropped_choice(&brick, &cfg, Some("Game.gba")), None, "{core}");
+        }
     }
 
     /// 25.11.2026 (Xbox to xemu for months, AUDIT-071): every saved choice the resolver passes over is named, so the start

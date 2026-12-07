@@ -90,10 +90,10 @@ pocket-ui closes and EmulationStation comes back. Your games, saves and settings
 The starter pack isn't available on dArkOS (pocket-ui only reads dArkOS's folders). Copy games into EASYROMS instead.	O pacote inicial não funciona no pocket-ui no dArkOS: o pocket-ui lê as pastas de jogos do dArkOS e não grava nelas. Copie os jogos para as pastas do próprio dArkOS (a parte EASYROMS).
 Set up Wi-Fi in dArkOS. pocket-ui uses the connection dArkOS makes.	Configure o Wi-Fi no dArkOS. O pocket-ui usa a conexão que o dArkOS faz.
 Set up in dArkOS. Shows whether it is connected.	Configurado no dArkOS. Mostra se está conectado.
-The clock looks wrong. Play history and the dates on saves will be off until it is set. Set it in dArkOS.	O relógio parece errado. O histórico de jogo e as datas dos saves ficarão errados até ele ser ajustado. Ajuste no dArkOS.
 The clock looks wrong, so the update server can't be checked. Set it in dArkOS, or wait for network time over Wi-Fi.	O relógio parece errado, então não dá para verificar o servidor de atualização. Ajuste no dArkOS, ou espere a hora da rede pelo Wi-Fi.
 It listens on your Wi-Fi. Set up Wi-Fi in dArkOS; Settings › Connections › Wi-Fi shows the connection.	Escuta no seu Wi-Fi. Configure o Wi-Fi no dArkOS; Configurações › Conexões › Wi-Fi mostra a conexão.
 Turn on to browse your library in any browser on your Wi-Fi. The URL appears here.	Ligue para abrir sua biblioteca num navegador na mesma rede Wi-Fi. O endereço aparece aqui.
 Pair one in dArkOS, or plug one into the USB-C port. This handheld's own buttons show up here too.	Pareie um no dArkOS, ou conecte um na porta USB-C. Os botões do próprio portátil também aparecem aqui.
 Copy games into dArkOS's EASYROMS folders (one per system), then restart pocket-ui.	Copie os jogos para as pastas do próprio dArkOS (a parte EASYROMS, uma pasta por sistema) e abra o pocket-ui de novo.
 Sleep failed. Still on.	Falha ao suspender. O dispositivo continua ligado.
+The clock looks wrong, so play history and save dates will be off. Set it in dArkOS.	O relógio parece errado, então o histórico de jogo e as datas dos saves vão ficar erradas. Acerte no dArkOS.

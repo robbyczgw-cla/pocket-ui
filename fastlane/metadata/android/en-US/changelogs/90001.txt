@@ -1,0 +1,6 @@
+• Wii U games in Cemu, plus more SD cards and folder names found
+• Smooth play on 90, 120 and 144 Hz screens
+• Game buttons (Auto, Xbox, Nintendo) & rumble on more handhelds
+• armGBA is the default GBA core, faster built-in player
+• Seasons in your room & Your year on pocket-ui
+• RomM 5.0+ save sync, Licences in Help & tools

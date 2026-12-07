@@ -10,7 +10,7 @@
 #   read      only reads: kernel, glibc, fb, RAM, audio, input, what is writable. Touches nothing
 #   binary    the binaries load and start (loader check, --version) and paint a snapshot into a file. Screen untouched
 #   viewcheck the time zone and the volume/brightness stand-ins as the programs see them. Changes nothing, no screen
-#   rom       copies one small GBA and one SNES game of the owner's library into OUR folder (read only on his side)
+#   rom       copies one small GBA and one SNES game of the device's library into OUR folder (the library is only read)
 # Stages that take the screen (battery >= 20 %, nobody playing, the owner told first; NextUI comes back by itself after each):
 #   snapshot  a test picture on fb0 for 5 s
 #   input     30 s of the pad's key codes; press every button while it runs
@@ -51,6 +51,7 @@ if [ "${1:-}" = push ]; then
   # A staging folder with the layout of the kit's folder, sent as one tar (the Brick has no sftp for scp).
   stage=$(mktemp -d)
   mkdir -p "$stage/bin" "$stage/lib" "$stage/logs" "$stage/guard" "$stage/fakelib"
+  sh "$here/shipped-fonts.sh" "$stage" >/dev/null || exit 1
   fake=$(mktemp -d)
   python3 -I "$here/curator-fake-library.py" "$fake" dark >/dev/null 2>&1 || echo "no made-up library (python3 on this computer?)"
   [ -d "$fake/data" ] && cp -R "$fake/data" "$fake/es_systems.cfg" "$stage/fakelib/"
@@ -281,11 +282,11 @@ screen_stage() {
   stage_guard
 }
 
-# ---- Night sessions (the owner's permission, he sleeps, nobody looks at the screen, NOTHING may be heard) ---------------------------------
+# ---- Night sessions (the screen is unattended and NOTHING may be heard) -------------------------------------------------------------------------
 # nextui.elf is never ended (a TERM powers the Brick off). It is paused with SIGSTOP for the session and continued with SIGCONT, by the
 # session itself and by a detached dead-man that does it at the limit whatever happens to the SSH.
 # SOUND: the speaker and headphone switches of the audiocodec card stay OFF and the DAC volume at 0; no step of any session turns them on
-# again (the owner does that, awake, in the morning; 2026-11-03: the "sound back" step of the first night ran a game out loud). A detached
+# again (that is done by hand by day; 2026-11-03: the "sound back" step of the first night ran a game out loud). A detached
 # watcher (`mutewatch`) checks every 5 s, whatever runs, and forces them off; the dead-man of a session reads them first and ENDS EVERYTHING
 # of ours if one reads on. Our own volume stand-in is not used in a night session. pocket-ui and pocket-core play to ALSA's "null" device
 # (KIT_ALSA=default for a run that needs real underrun numbers, only with the switches proven off): numbers from null are no audio numbers.

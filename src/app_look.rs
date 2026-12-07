@@ -77,7 +77,7 @@ impl App {
         let items: Vec<Item> = std::iter::once(first).chain((0..sample.systems.len()).map(Item::System)).collect();
         // By series (`app_series`): the player's own shelves by series, a series selected (a sample of one game has no
         // series to show); Easy, which stays by console, the player's games.
-        // From the Order chosen, whatever the look in use (from Easy, which stays by console, too: a review 26.11.2026).
+        // From the Order chosen, whatever the look in use (from Easy, which stays by console, too).
         let by_series = !sample.demo && self.series_preview_ready();
         let series_home = by_series.then(|| {
             let now = std::mem::replace(&mut self.theme, Theme::Split);
@@ -107,7 +107,7 @@ impl App {
         // The cabinet's shelves and pictures are the library's; the sample gets its own, read right away.
         let cabinet = std::mem::take(&mut self.cabinet);
         // The sample's few pictures are read right away; the player's own shelves by series ask the cabinet's thread, as
-        // on the shelf (a review 26.11.2026: no file read on the UI thread for a preview of a real library).
+        // on the shelf (no file read on the UI thread for a preview of a real library).
         self.cabinet.inline = !by_series;
         // The sample's own box art; by series the shelves are the player's, their covers their own.
         self.sample_cover = (!by_series).then(|| (sample.game.path.clone(), Rc::new(cover)));

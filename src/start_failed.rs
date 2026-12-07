@@ -32,7 +32,16 @@ pub enum Why {
 
 /// Reads the reason out of a notice that `fallback` made for `name`.
 pub fn why(name: &str, notice: &str) -> Why {
-    let Some(rest) = notice.strip_prefix(name).and_then(|r| r.strip_prefix(" didn't start. ")) else { return Why::Other };
+    // pocket-core's own line about a missing BIOS (`hostsys::missing_bios`, the Brick's "Roms/bios"): the system's name
+    // first, the files after it, no "… didn't start." (it led nowhere).
+    let raw = notice.split_once(" needs a BIOS file in ").filter(|(_, r)| r.to_ascii_lowercase().starts_with("roms/bios: "));
+    let rest = match notice.strip_prefix(name).and_then(|r| r.strip_prefix(" didn't start. ")) {
+        Some(rest) => rest,
+        None => match raw {
+            Some((system, r)) => return bios_why(system, r["roms/bios: ".len()..].trim_end_matches('.')),
+            None => return Why::Other,
+        },
+    };
     if let Some(bios) = rest.strip_suffix(". BIOS files come from your own console.") {
         if let Some((system, files)) = bios.split_once(" needs a BIOS file in roms/bios: ") {
             // "a, b or c": the last one after " or ".
@@ -71,6 +80,18 @@ pub fn why(name: &str, notice: &str) -> Why {
     Why::Other
 }
 
+/// A BIOS reason from pocket-core's own line: `files` as it lists them ("a, b or c").
+fn bios_why(system: &str, files: &str) -> Why {
+    let list: Vec<String> = match files.rsplit_once(" or ") {
+        Some((head, last)) => head.split(", ").chain(std::iter::once(last)).map(String::from).filter(|f| !f.is_empty()).collect(),
+        None => vec![files.to_string()],
+    };
+    if list.iter().all(|f| f.is_empty()) {
+        return Why::DamagedOrBios;
+    }
+    Why::Bios { system: system.to_string(), files: list }
+}
+
 /// The sentence a player reads: what is missing, then what to do. `notice` is the text the shelf would have shown.
 pub fn sentence(name: &str, notice: &str) -> String {
     match why(name, notice) {
@@ -103,11 +124,100 @@ pub fn sentence(name: &str, notice: &str) -> String {
     }
 }
 
+/// A game that needs its system's BIOS, on the shelf's card (the files by name are in Game check, where A goes).
+pub fn bios_line(name: &str, system: &str) -> String {
+    format!("{name} didn't start because {system} needs a BIOS file from your own console.")
+}
+
+/// Where a failed start's notice leads (docs/DESIGN.md "Messages"): A to Game check opened on this game (or its
+/// system's BIOS), or to Updates for an emulator that is missing; SELECT to the manual's page about it. A reason with
+/// nothing for the player to fix (no graphics driver) only has the manual. `rom`: the game's file, `system` its id.
+pub fn lead_on(n: crate::notice::Notice, name: &str, system: &str, rom: &std::path::Path) -> crate::notice::Notice {
+    use crate::notice::{more, Go};
+    let check = Go::GameCheck { rom: rom.to_path_buf(), system: system.to_string(), name: name.to_string() };
+    let zip = |t: &str| [".zip", ".7z"].iter().any(|z| t.to_lowercase().contains(z));
+    match why(name, n.text()) {
+        _ if system == "ports" => n.more(more::START_FAILED),
+        // The files' names are Game check's (A): the card says what and why, short, and asks no report.
+        Why::Bios { system: sys, .. } => {
+            let said = bios_line(name, &sys);
+            n.reworded(said).without_report().go(check).more(more::BIOS)
+        }
+        // Android's handheld view has no Updates page of its own.
+        Why::Core { .. } if crate::device::android_profile() => n.more(more::UPDATES),
+        Why::Core { .. } => n.go(Go::Updates).more(more::UPDATES),
+        Why::NoGpu | Why::Port => n.more(more::START_FAILED),
+        Why::Other if zip(n.text()) => n.without_report().go(check).more(more::ZIP),
+        Why::Damaged | Why::DamagedOrBios | Why::Crashed | Why::Other => n.go(check).more(more::START_FAILED),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::fallback::{core_crashed_notice, core_missing_here, core_missing_notice, not_started_notice, not_started_notice_on, port_not_started_notice};
     use crate::testutil::TestDir;
+
+    /// 0.9 (#2): every start that failed leads on: A to Game check on this game (its BIOS, its file), or to Updates for a
+    /// missing emulator; SELECT to the manual. Red before: the card only closed.
+    #[test]
+    fn every_failed_start_leads_on_to_game_check_or_updates_and_the_manual() {
+        use crate::notice::{more, Go, Notice};
+        let rom = std::path::Path::new("/storage/roms/segacd/Pocket CD Demo.cue");
+        let lead = |text: String| lead_on(Notice::new(text), "Pocket CD Demo", "segacd", rom);
+        let check = Go::GameCheck { rom: rom.to_path_buf(), system: "segacd".into(), name: "Pocket CD Demo".into() };
+        let bios = lead(not_started_notice("Pocket CD Demo", Some("Sega CD needs a BIOS file in roms/bios: bios_CD_U.bin")));
+        assert_eq!((bios.leads_to(), bios.more_at()), (Some(&check), Some(more::BIOS)));
+        assert_eq!(bios.text(), "Pocket CD Demo didn't start because Sega CD needs a BIOS file from your own console.");
+        assert!(!bios.reports(), "a missing BIOS is no problem to report");
+        assert!(bios.actions().contains("Game check") && bios.actions().contains("SELECT"), "{}", bios.actions());
+        for text in [core_crashed_notice("Pocket CD Demo"), not_started_notice_on("gb", "Pocket CD Demo", None), not_started_notice("Pocket CD Demo", None)] {
+            let n = lead(text);
+            assert_eq!((n.leads_to(), n.more_at()), (Some(&check), Some(more::START_FAILED)), "{}", n.text());
+        }
+        let zip = lead("Pocket CD Demo.zip holds 2 game files. Unpack it, or keep one game in it.".into());
+        assert_eq!((zip.leads_to(), zip.more_at()), (Some(&check), Some(more::ZIP)));
+        let core = lead(core_missing_here("Pocket CD Demo", "genesis_plus_gx"));
+        assert_eq!((core.leads_to(), core.more_at()), (Some(&Go::Updates), Some(more::UPDATES)));
+        let gpu = lead(crate::fallback::no_gpu_notice("Pocket CD Demo"));
+        assert_eq!((gpu.leads_to(), gpu.more_at()), (None, Some(more::START_FAILED)), "nothing to fix: only the manual");
+        assert_eq!(gpu.actions(), crate::notice::MORE_HINT);
+        let port = lead_on(Notice::new(port_not_started_notice("Pocket CD Demo")), "Pocket CD Demo", "ports", rom);
+        assert!(port.leads_to().is_none(), "a port is no game for Game check");
+        // The cozy way back words it again (`App::begin_failed_start`): where it leads stays.
+        let again = lead(core_crashed_notice("Pocket CD Demo"));
+        let said = sentence("Pocket CD Demo", again.text());
+        assert_eq!(again.reworded(said).leads_to(), Some(&check));
+    }
+
+    /// Pocket-core's own line about a missing BIOS ("Sega CD needs a BIOS file in roms/bios: …", no
+    /// "didn't start", no report line) led nowhere: it is a failed start of the same kind, with A to Game check at the
+    /// game and the card's short words. Every system whose BIOS pocket-core asks for, and the Brick's "Roms/bios".
+    #[test]
+    fn pocket_cores_own_missing_bios_line_leads_to_game_check() {
+        use crate::notice::{more, Go, Notice};
+        let d = TestDir::new("start-failed-raw-bios");
+        let file = d.join("core.error");
+        let dir = d.join("bios");
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut lines: Vec<String> = ["segacd", "psx", "neogeo", "pcenginecd", "saturn"]
+            .iter()
+            .filter_map(|s| crate::hostsys::find(s).and_then(|h| h.missing_bios(&dir)))
+            .collect();
+        lines.push("PC Engine CD needs a BIOS file in Roms/bios: syscard3.pce".into());
+        assert!(lines.len() >= 3, "{lines:?}");
+        let rom = std::path::Path::new("/storage/roms/psx/Final Quest.cue");
+        for line in lines {
+            std::fs::write(&file, &line).unwrap();
+            let raw = Notice::take_from(&file).unwrap();
+            assert!(raw.names_a_missing_bios() && !raw.reports(), "{line}");
+            assert!(matches!(why("Final Quest", &line), Why::Bios { .. }), "{line}");
+            let n = lead_on(raw, "Final Quest", "psx", rom);
+            assert!(matches!(n.leads_to(), Some(Go::GameCheck { .. })), "{line}");
+            assert_eq!(n.more_at(), Some(more::BIOS), "{line}");
+            assert!(n.text().starts_with("Final Quest didn't start because ") && n.text().ends_with("needs a BIOS file from your own console."), "{}", n.text());
+        }
+    }
 
     /// What the player must not be sent to: another program's menus, a log file, a core's file name.
     fn plain(s: &str) {

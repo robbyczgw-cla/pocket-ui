@@ -68,6 +68,24 @@ If a game isn't on RetroAchievements, or you launched it offline for the very fi
 - Console pages (X on a system) tally your progress across that whole console under "On this Pocket", for example
   **Unlocked: 35 of 120 achievements in 3 games**, covering every game you've played or inspected on its card.
 
+## Trophies on the shelf
+
+Turn on **Settings › Look › Cozy extras › Trophies** (it starts off) and your achievements stand as little cups:
+
+| Cup | When |
+|---|---|
+| Bronze | the first achievement in a game |
+| Silver | half of the game's set |
+| Gold | every achievement (the same as the golden "100 %" sticker) |
+
+- **Cabinet:** a **Trophies** shelf after Continue and Favourites holds every cup, grouped by console under the
+  console's plaque with its name and count. Select a cup and the top board shows its game as on any shelf: **A** plays
+  it, **X** opens its card.
+- **Shelf look:** a console's cups stand after its bookend, best first, where the trophy and the framed "100 %" stood;
+  whatever doesn't fit beside the games waits in the Cabinet.
+- The cups come from the numbers kept for each game, so they show without Wi-Fi too; a game's cup grows after you play
+  it on Wi-Fi (or when its numbers are renewed), within about half a minute on the shelf.
+
 ## Good to know
 
 - Patched games (fan translations or ROM hacks beside the ROM) are identified by their patched hash, just like RetroArch.

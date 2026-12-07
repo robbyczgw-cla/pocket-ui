@@ -333,6 +333,8 @@ impl App {
             p.restored(result, refreshed);
         }
         if ok {
+            // A restore parks the game's moments: who made the newest one may have changed (`h700_gba`).
+            pocket_ui::h700_gba::preload();
             // Clear this game's frozen mark so any untouched twin-shared auto-state is skipped on
             // the next launch (booting the restored battery save), and refresh Continue/Sync.
             if let Some(r) = self.recents.list.iter_mut().find(|r| r.path == rom_path) {

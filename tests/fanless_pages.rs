@@ -1,4 +1,4 @@
-//! Handhelds without a fan of ours (review 19.11. #2): the H700, Rockchip and R36S handhelds and the RG DS Plus had
+//! Handhelds without a fan of ours: the H700, Rockchip and R36S handhelds and the RG DS Plus had
 //! "Performance & fan" with three dead "No fan" rows, and the pause menu's "Speed, rumble, fan" with no fan inside, its
 //! line "Settings you rarely need.". Read from what the screen paints (`POCKETUI_VISIBLE_TEXT`) in English and German:
 //! without a fan no row, page, group or note names one, and the group's line says what is in it; the Mini V2 keeps its fan.
@@ -79,8 +79,8 @@ fn no_fan_no_fan_rows_and_the_group_says_what_is_in_it() {
             let perf = painted(tmp.path(), &stub, device, lang, "perf");
             assert!(perf.iter().any(|t| t == page), "{device} {lang}: the page is {page:?}: {perf:?}");
             assert!(!perf.iter().any(|t| names_a_fan(lang, t) || t.contains("No fan") || t.contains("Kein Lüfter")), "{device} {lang}: a fan on the page: {perf:?}");
-            let list = painted(tmp.path(), &stub, device, lang, "settings:4:7");
-            assert!(list.iter().any(|t| t == page), "{device} {lang}: Playing names the row {page:?}: {list:?}");
+            let list = painted(tmp.path(), &stub, device, lang, "settings:advanced:11");
+            assert!(list.iter().any(|t| t == page), "{device} {lang}: System › Advanced names the row {page:?}: {list:?}");
             assert!(!list.iter().any(|t| names_a_fan(lang, t)), "{device} {lang}: {list:?}");
             let extras = painted(tmp.path(), &stub, device, lang, "extras:0");
             assert!(extras.iter().any(|t| t.ends_with(group)), "{device} {lang}: the group is {group:?}: {extras:?}");

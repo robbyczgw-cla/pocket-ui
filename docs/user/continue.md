@@ -80,6 +80,24 @@ stuck, so your last Continue was kept." Your in-game saves are written as on eve
 For a hang pocket-ui didn't catch, **Load → Previous quit** in the pause menu goes back to the moment before the last
 one ([Saving in the pause menu](pause-menu-saves.md#save-slots-where-i-quit-and-before-load)).
 
+## A moment that didn't load
+
+On GameCube and Wii, Dolphin starts right on your moment, so you never see the game's intro first. On PlayStation 2
+and 3DS the emulator loads your moment a few seconds after the game starts. Either way pocket-ui checks that it really
+read it. If the emulator doesn't take it, pocket-ui asks once more. When it still didn't load, the game simply runs from
+its own save, and nothing you had is lost:
+
+- The pause menu says "Couldn't load where you quit. Load › Where I quit tries again." **Load › Where I quit** in the pause
+  menu tries your moment once more.
+- If you quit within a minute, nothing is saved over your moment. Continue still takes you back to it next time.
+- When you quit later, your new moment becomes Continue as always, and the one that didn't load becomes
+  **Previous quit** in Load. pocket-ui also keeps a copy of it beside your states (its name ends in `.kept-` and the date)
+  that no later Quit replaces. If the games card is too full for that copy, the Quit saves no new moment over it, and the shelf says so.
+- Back on the shelf, a notice says "Couldn't load where you quit, so the game started from its own save. That moment
+  is kept: Load lists it."
+
+A moment can fail to load after the emulator itself changed (a new system image), or when the game file changed.
+
 ## Where was I?
 
 Back to a game after more than two weeks: while its moment loads, a quiet card at the bottom of its picture says when you

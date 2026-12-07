@@ -112,7 +112,7 @@ impl App {
     }
 
     pub(crate) fn perf_fan_input(&mut self, b: Button) -> Option<SettingsPage> {
-        let back = Some(SettingsPage::List(super::settings_row(SETTINGS_NAME)));
+        let back = Some(super::settings_back(SETTINGS_NAME));
         let Some(page) = self.perf.page.as_mut() else { return back };
         match page.press(b, CONFIRM, CANCEL) {
             Action::Nothing => {}
@@ -456,8 +456,12 @@ impl App {
             };
             let ly = panel_y + head + 30 + row * line_h;
             self.text.draw(c, Face::Body, 26, cx, ly, pal().dust, label);
-            let value = self.text.fit(Face::Title, 32, &value, room - label_w - if cols > 1 { 12 } else { 0 });
-            self.text.draw(c, Face::Title, 32, cx + label_w, ly + 2, pal().chalk, &value);
+            // A long reading (the CPU's clocks beside the left column) takes a size or two smaller before it is cut: at the
+            // Brick's millimetres on the 1240x1080 Classic its right column held "Little 1.80 · Big 1.29 · Prime 1…".
+            let value_room = room - label_w - if cols > 1 { 12 } else { 0 };
+            let value_px = [32, 28, 24].into_iter().find(|px| self.text.width(Face::Title, *px, &value) <= value_room).unwrap_or(24);
+            let value = self.text.fit(Face::Title, value_px, &value, value_room);
+            self.text.draw(c, Face::Title, value_px, cx + label_w, ly + 2, pal().chalk, &value);
         }
 
         // A fan row without a fan of the page's ("No fan", ROCKNIX's own) changes with no key: no key offered for it.

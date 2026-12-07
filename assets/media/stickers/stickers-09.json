@@ -1,0 +1,40 @@
+{
+ "price": {
+  "size": [
+   41,
+   22
+  ],
+  "plain_rect": [
+   4,
+   4,
+   33,
+   14
+  ],
+  "note": "plain orange area for a price drawn in code"
+ },
+ "rental": {
+  "size": [
+   56,
+   19
+  ],
+  "plain_rect": [
+   4,
+   6,
+   31,
+   9
+  ],
+  "note": "plain blue band left of the barcode for a short word drawn in code"
+ },
+ "coop": {
+  "size": [
+   30,
+   30
+  ]
+ },
+ "nextup": {
+  "size": [
+   28,
+   28
+  ]
+ }
+}

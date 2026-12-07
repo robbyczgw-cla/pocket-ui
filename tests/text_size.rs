@@ -35,7 +35,7 @@ fn states() -> Vec<(bool, String)> {
         })
         .filter(|(_, state)| {
             std::env::var_os("POCKETUI_TEST_QUICK").is_none()
-                || matches!(state.as_str(), "settings" | "settings:0:4" | "shelf:gb:split" | "sys:quick"
+                || matches!(state.as_str(), "settings" | "settings:advanced:2" | "shelf:gb:split" | "sys:quick"
                     | "sys:power" | "tailscale" | "achievements" | "search:results:mario" | "notice:bios"
                     | "setup:wifi" | "menu:pocket-core" | "storage")
                 || std::env::var("POCKETUI_TEST_STATES").is_ok_and(|extra| extra.lines().any(|s| s == state))
@@ -173,7 +173,7 @@ fn render_all_in(tmp: &Path, bin: &Path, stub: Option<&Stub>, jobs: Vec<(String,
 }
 
 #[test]
-fn in_medium_and_large_text_no_string_runs_into_another_or_off_its_room() {
+fn in_normal_and_large_text_no_string_runs_into_another_or_off_its_room() {
     let _tmp_guard = tempfile::tempdir().unwrap();
     let tmp = _tmp_guard.path().to_path_buf();
     fake_library(&tmp);
@@ -188,7 +188,7 @@ fn in_medium_and_large_text_no_string_runs_into_another_or_off_its_room() {
         }
     }
     let mut jobs = Vec::new();
-    for size in ["medium", "large"] {
+    for size in ["normal", "large"] {
         for lang in ["en", "de"] {
             for (i, (safe, state)) in states().into_iter().enumerate() {
                 // Every state at the largest size/longest language; the risky layouts also at the other corners.
@@ -205,7 +205,7 @@ fn in_medium_and_large_text_no_string_runs_into_another_or_off_its_room() {
     found.sort();
     assert!(
         found.is_empty(),
-        "{} problems with Settings → Text size → Medium and Large (O: runs into another string or a hint bar, T: touches the string beside it, E: cut by the side edge, V: cut by the top or bottom edge):\n{}",
+        "{} problems with Settings → Text size → Normal and Large (O: runs into another string or a hint bar, T: touches the string beside it, E: cut by the side edge, V: cut by the top or bottom edge):\n{}",
         found.len(),
         found.join("\n")
     );
@@ -355,12 +355,12 @@ fn retro_test_buttons_page_keeps_its_hints_inside_the_panel() {
             }
         }
         if picture.is_none() {
-            jobs.push(("retro-tb-native-en-medium".to_string(), "medium", "en", false, "test-buttons:idle".to_string()));
+            jobs.push(("retro-tb-native-en-normal".to_string(), "normal", "en", false, "test-buttons:idle".to_string()));
         }
         found.extend(render_all_in(&tmp, &bin, stub.as_ref(), jobs, picture, "", &retro, false).into_iter().map(|f| format!("{}: {f}", picture.unwrap_or("1240x1080"))));
     }
     // The hint whole: its last line ends with the sentence's last word.
-    for (i, (picture, lang, size, end)) in [("1240x1080", "en", "medium", "in games."), ("640x480", "de", "large", "bewirkt."), ("1024x768", "es", "large", "juegos.")].into_iter().enumerate() {
+    for (i, (picture, lang, size, end)) in [("1240x1080", "en", "normal", "in games."), ("640x480", "de", "large", "bewirkt."), ("1024x768", "es", "large", "juegos.")].into_iter().enumerate() {
         let (data, seen) = (tmp.join(format!("data-tb-whole-{i}")), tmp.join(format!("tb-whole-{i}.txt")));
         copy_dir(&tmp.join("data"), &data);
         let mut cmd = Command::new(&bin);
@@ -462,6 +462,33 @@ fn on_the_cubexx_square_nothing_overlaps_or_runs_off_the_picture() {
     assert!(found.is_empty(), "{} problems on the CubeXX's 1440x1440 page (O: runs into another string or a hint bar, V: cut by the top or bottom edge, E: cut by the side edge, X: past the right edge):\n{}", found.len(), found.join("\n"));
 }
 
+/// Type at the Brick's millimetres (`type_scale::density_for`, 05.12.2026) is larger on the dense screens than the design:
+/// on the CubeXX's square Body 28 is 40 px in Normal and 45 in Large. Two painters stepped their lines by fixed pixels and
+/// ran them into each other there in Large: the empty shelf's "Grab a few free games" over "Or add your own", the Easy
+/// look's "1 player or more" over the game's description. The pages with stepped lines under the game's name, on the
+/// square (1440x1440 painted for its 720x720) and the RG35XX Plus (1280x960 for its 640x480), Normal and Large: nothing
+/// runs into another string, the hints or an edge.
+#[test]
+fn on_the_dense_screens_type_at_the_bricks_millimetres_keeps_its_lines_apart() {
+    let tmp = tempfile::tempdir().unwrap();
+    fake_library(tmp.path());
+    let bin = PathBuf::from(env!("CARGO_BIN_EXE_pocket-ui"));
+    let stub = wayland(tmp.path());
+    let states = ["starter-home", "starter-home:wifi-off", "shelf:gba:easy", "shelf:gba:shelf", "shelf:gba:split", "setup:first", "setup:first-games", "settings"];
+    let mut found = Vec::new();
+    for (picture, device) in [("1440x1440", "rgcubexx"), ("1280x960", "rg35xx-plus")] {
+        let jobs: Vec<_> = ["normal", "large"]
+            .into_iter()
+            .flat_map(|size| states.iter().enumerate().map(move |(i, s)| (format!("{device}-{size}-{i}"), size, "en", false, s.to_string())))
+            .collect();
+        let env = [("POCKETUI_DEVICE", device), ("POCKETUI_SNAPSHOT_NATIVE", "1")];
+        found.extend(render_all_in(tmp.path(), &bin, stub.as_ref(), jobs, Some(picture), "OVEX", &env, false).into_iter().map(|f| format!("{device} {f}")));
+    }
+    drop(stub);
+    found.sort();
+    assert!(found.is_empty(), "{} problems at the Brick's millimetres (O: runs into another string or a hint bar, V: cut by the top or bottom edge, E: cut by the side edge, X: past the right edge):\n{}", found.len(), found.join("\n"));
+}
+
 /// The panels that say "Status" over the page's state (Tailscale, RetroAchievements, RomM, Sync) on the 720x720 square's page
 /// (the RG Rotate and the CubeXX: 1440x1440, `type_scale::SQUARE_PAGE`): the state stood a fixed step under the label,
 /// so where the type grows the label's hanzi, hangul and Vietnamese marks below the line ran into the state ("状态" into
@@ -474,7 +501,7 @@ fn status_panels_on_the_square_keep_the_state_clear_of_its_label_in_tall_letters
     let bin = PathBuf::from(env!("CARGO_BIN_EXE_pocket-ui"));
     let stub = wayland(tmp.path());
     let pages = ["tailscale", "tailscale:off", "tailscale:loggedout", "tailscale:connected", "tailscale:error", "tailscale:offline",
-        "achievements", "achievements:in", "achievements:offline", "achievements:error", "romm", "romm:paired", "romm:error", "romm:busy", "sync:off", "sync:busy"];
+        "achievements", "achievements:in", "achievements:offline", "achievements:error", "romm", "romm:paired", "romm:error", "romm:busy", "romm:savesread", "romm:justpaired", "sync:off", "sync:busy"];
     let mut jobs = Vec::new();
     for lang in ["zh", "ko", "vi", "ja", "en"] {
         for size in ["normal", "large"] {
@@ -531,7 +558,7 @@ fn stepped_lines_keep_apart_where_the_type_grows_past_the_design() {
     fake_library(tmp.path());
     let bin = PathBuf::from(env!("CARGO_BIN_EXE_pocket-ui"));
     let stub = wayland(tmp.path());
-    let pages = ["updates:card-none", "updates:card-refused", "updates:card-older", "updates:no-wifi", "updates:note", "updates:refused",
+    let pages = ["updates:card-none", "updates:card-none-offline", "updates:card-refused", "updates:card-older", "updates:no-wifi", "updates:note", "updates:refused",
         "ports-empty:a", "setup:ports-card-empty", "setup:games", "setup:card=lens", "setup:card=pixel_path", "starter", "starter:1", "conflicts:none",
         "big-pause:forgets"];
     let mut found = Vec::new();
@@ -762,8 +789,9 @@ fn the_text_size_in_settings_json_is_used_and_shown_on_its_row() {
     let shows = |record: &str, word: &str| record.lines().any(|l| l == format!("O\t{word}"));
     let large = shot(r#"{"onboarded": true, "text_size": "large"}"#, "large");
     assert!(large.contains("O\tSchriftgröße") && shows(&large, "Groß"), "Large chosen:\n{large}");
+    // Medium, the step removed 05.12.2026: a saved "medium" is Large.
     let medium = shot(r#"{"onboarded": true, "text_size": "medium"}"#, "medium");
-    assert!(medium.contains("O\tSchriftgröße") && shows(&medium, "Mittel") && !shows(&medium, "Groß"), "Medium chosen:\n{medium}");
+    assert!(medium.contains("O\tSchriftgröße") && shows(&medium, "Groß") && !shows(&medium, "Mittel"), "Medium saved before:\n{medium}");
     let normal = shot(r#"{"onboarded": true}"#, "normal");
     assert!(normal.contains("O\tSchriftgröße") && !shows(&normal, "Groß"), "nothing chosen: Normal\n{normal}");
     drop(stub);
@@ -1183,7 +1211,7 @@ fn check_brick_031_visible_fixture(states: &[&str], expected: &[(&str, &[&str])]
     let bin = std::env::var_os("POCKETUI_NAV_BINARY").map_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_pocket-ui")), PathBuf::from);
     let mut found = Vec::new();
     for style in ["barlow", "retro"] {
-        for size in ["normal", "medium", "large"] {
+        for size in ["normal", "large"] {
             for (lang, words) in expected {
                 for state in states {
                     let seen = tmp.path().join("brick-visible.txt");
@@ -1761,4 +1789,41 @@ fn every_language_in_large_text_on_every_panel_size_nothing_overlaps_or_runs_off
     drop(stub);
     found.sort();
     assert!(found.is_empty(), "{} problems at Large text, English's own included (O overlap, T touch, E side edge, V top/bottom edge, X past the right edge, W a word broken):\n{}", found.len(), found.join("\n"));
+}
+
+/// "Your year on pocket-ui" (docs/HISTORY.md): every card of a full year, a new player's three, the empty one and a month,
+/// with nothing that runs into another string or the hint bar, touches its neighbour, is cut by an edge, or stays English.
+/// In the gate: every language and both text sizes at 640x480 (the H700's small screen), and German, Japanese and
+/// Vietnamese (the longest and the CJK lines) in Large on every other screen. `POCKETUI_YEAR_FULL=1`: every language and
+/// size on every screen.
+#[test]
+fn your_year_cards_fit_every_screen_language_and_text_size() {
+    let tmp = tempfile::tempdir().unwrap();
+    fake_library(tmp.path());
+    let bin = PathBuf::from(env!("CARGO_BIN_EXE_pocket-ui"));
+    let stub = wayland(tmp.path());
+    let states: Vec<String> = (0..10)
+        .map(|i| format!("curator:review:year:{i}"))
+        .chain((0..3).map(|i| format!("curator:review:short:{i}")))
+        .chain(["curator:review:zero".to_string(), "curator:review:month:0".to_string()])
+        .collect();
+    let full = std::env::var_os("POCKETUI_YEAR_FULL").is_some();
+    let mut found = Vec::new();
+    for screen in ["640x480", "1024x768", "1280x720", "720x720", "1240x1080", "1920x1080"] {
+        let mut jobs = Vec::new();
+        for size in ["normal", "large"] {
+            for lang in ["en", "de", "es", "pt", "fr", "it", "ja", "ko", "zh", "vi"] {
+                if !(full || screen == "640x480" || (size == "large" && matches!(lang, "de" | "ja" | "vi"))) {
+                    continue;
+                }
+                for (i, state) in states.iter().enumerate() {
+                    jobs.push((format!("year-{screen}-{size}-{lang}-{i}"), size, lang, false, state.clone()));
+                }
+            }
+        }
+        found.extend(render_all(tmp.path(), &bin, stub.as_ref(), jobs, Some(screen), "OTEVX"));
+    }
+    drop(stub);
+    found.sort();
+    assert!(found.is_empty(), "{} problems on the year's cards (O over another string or the hint bar, T touching, E/V cut by an edge, X English left):\n{}", found.len(), found.join("\n"));
 }

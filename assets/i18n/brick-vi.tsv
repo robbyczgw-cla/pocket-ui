@@ -86,10 +86,10 @@ pocket-ui closes and EmulationStation comes back. Your games, saves and settings
 The starter pack isn't available on dArkOS (pocket-ui only reads dArkOS's folders). Copy games into EASYROMS instead.	Gói khởi đầu không có trên dArkOS (pocket-ui chỉ đọc thư mục của dArkOS). Hãy chép game vào EASYROMS.
 Set up Wi-Fi in dArkOS. pocket-ui uses the connection dArkOS makes.	Thiết lập Wi-Fi trong dArkOS. pocket-ui dùng kết nối do dArkOS tạo.
 Set up in dArkOS. Shows whether it is connected.	Thiết lập trong dArkOS. Hiển thị trạng thái kết nối.
-The clock looks wrong. Play history and the dates on saves will be off until it is set. Set it in dArkOS.	Đồng hồ có vẻ bị sai. Lịch sử chơi và ngày lưu game sẽ lệch cho đến khi chỉnh lại. Hãy chỉnh trong dArkOS.
 The clock looks wrong, so the update server can't be checked. Set it in dArkOS, or wait for network time over Wi-Fi.	Đồng hồ có vẻ bị sai nên không thể kiểm tra máy chủ cập nhật. Hãy chỉnh trong dArkOS hoặc đợi giờ mạng qua Wi-Fi.
 It listens on your Wi-Fi. Set up Wi-Fi in dArkOS; Settings › Connections › Wi-Fi shows the connection.	Lắng nghe trên mạng Wi-Fi của bạn. Thiết lập Wi-Fi trong dArkOS; Cài đặt › Kết nối › Wi-Fi hiển thị trạng thái kết nối.
 Turn on to browse your library in any browser on your Wi-Fi. The URL appears here.	Bật để duyệt thư viện trên mọi trình duyệt cùng mạng Wi-Fi. Địa chỉ URL sẽ hiện tại đây.
 Pair one in dArkOS, or plug one into the USB-C port. This handheld's own buttons show up here too.	Ghép đôi trong dArkOS hoặc cắm vào cổng USB-C. Các nút của máy cầm tay này cũng hiện ở đây.
 Copy games into dArkOS's EASYROMS folders (one per system), then restart pocket-ui.	Chép game vào các thư mục EASYROMS của dArkOS (mỗi hệ máy một thư mục), rồi khởi động lại pocket-ui.
 Sleep failed. Still on.	Không thể vào chế độ ngủ. Máy vẫn đang bật.
+The clock looks wrong, so play history and save dates will be off. Set it in dArkOS.	Đồng hồ có vẻ sai nên lịch sử chơi và ngày lưu sẽ lệch. Hãy chỉnh trong dArkOS.

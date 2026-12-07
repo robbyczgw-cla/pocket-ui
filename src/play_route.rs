@@ -84,16 +84,30 @@ pub fn bundled_core(system: &str) -> Option<&'static str> {
 }
 
 /// The cores of our own player a system offers by name beside its default (DS's DSperate, armGBA on the Game Boys when the
-/// APK has it): the `own:<core>` values Plays with and Runs on step through.
+/// APK has it, and mGBA on Game Boy Advance where armGBA is its default): the `own:<core>` values Plays with and Runs on
+/// step through.
 pub fn named_choices(system: &str) -> Vec<String> {
     let mut v = Vec::new();
     if system == "nds" {
         v.push("own:dsperate".to_string());
     }
+    if armgba_default(system) {
+        v.push(MGBA_CHOICE.to_string());
+    }
     if crate::armgba::is_system(system) && in_lock(crate::armgba::CORE) {
         v.push(crate::armgba::OWN_CHOICE.to_string());
     }
     v
+}
+
+/// mGBA by name for Game Boy Advance, where armGBA is its default (`armgba_default`).
+pub const MGBA_CHOICE: &str = "own:mgba";
+
+/// armGBA is our player's Game Boy Advance default ("armGBA ok"; the same picture and saves as mGBA in
+/// 40 games, about half its core time, device runs of 05.12.) where the APK carries it. mGBA stays the core of a game whose
+/// moment it made (`selected_own_core_at`), and a choice by name.
+pub fn armgba_default(system: &str) -> bool {
+    system == "gba" && in_lock(crate::armgba::CORE)
 }
 
 /// The core is one of the APK's (android/cores.lock.json).
@@ -105,10 +119,13 @@ pub fn in_lock(core: &str) -> bool {
         .is_some_and(|cores| cores.iter().any(|c| c["id"].as_str() == Some(core)))
 }
 
-/// The core our own player starts a system with: `bundled_core`, or Gambatte for the Game Boys when Settings says so.
+/// The core our own player starts a system with: `bundled_core`, Gambatte for the Game Boys when Settings says so, armGBA
+/// for Game Boy Advance (`armgba_default`).
 pub fn own_core(system: &str, gambatte: bool) -> Option<&'static str> {
     if gambatte && matches!(system, "gb" | "gbc") {
         Some("gambatte")
+    } else if armgba_default(system) {
+        Some(crate::armgba::CORE)
     } else {
         bundled_core(system)
     }
@@ -116,7 +133,7 @@ pub fn own_core(system: &str, gambatte: bool) -> Option<&'static str> {
 
 /// Named built-in choices (DS's two cores, armGBA for the Game Boys) share the same preference map as installed apps.
 pub fn own_choice(value:&str)->bool {
-    value==OWN || matches!(value,"own:dsperate"|"own:melondsds") || value==crate::armgba::OWN_CHOICE
+    value==OWN || matches!(value,"own:dsperate"|"own:melondsds"|MGBA_CHOICE) || value==crate::armgba::OWN_CHOICE
 }
 
 /// The own core a named choice (`own:<core>`) picks for `system`, None for any other value or console.
@@ -125,15 +142,37 @@ pub fn named_own_core(system:&str,value:&str)->Option<&'static str> {
         ("nds","own:dsperate")=>Some("dsperate"),
         ("nds","own:melondsds")=>Some("melondsds"),
         (s,v) if v==crate::armgba::OWN_CHOICE && crate::armgba::is_system(s)=>Some(crate::armgba::CORE),
+        (s,MGBA_CHOICE) if armgba_default(s)=>Some("mgba"),
         _=>None,
     }
 }
 
-/// The core our own player starts a game with: the game's named choice, else its console's, else `own_core`. armGBA is
-/// never the default (Alex 01.12.2026): only a choice of it starts it.
+/// The core our own player starts a game with: the game's named choice, else its console's, else `own_core`. Without
+/// the game's files: the console as a whole (`selected_own_core_at` for one game).
 pub fn selected_own_core(system:&str,gambatte:bool,game:Option<&str>,console:Option<&str>)->Option<&'static str> {
+    selected_own_core_at(system,gambatte,game,console,None)
+}
+
+/// `selected_own_core` for one game whose moments start at `shared` (`frozen_phone::base`, mGBA's folder): where nobody
+/// chose a core and armGBA is the default, a game whose Continue (else slot) mGBA made keeps mGBA
+/// (`armgba::shared_folder_owns`), so the shelf's Continue is the moment the start loads.
+pub fn selected_own_core_at(system:&str,gambatte:bool,game:Option<&str>,console:Option<&str>,shared:Option<&std::path::Path>)->Option<&'static str> {
+    own_core_here(system,gambatte,game,console,shared,true)
+}
+
+/// `selected_own_core_at` on a phone that may lack armGBA (`armgba_here`: its library is there): the default never names
+/// a core the phone hasn't, it stays mGBA as before (never a download). A choice by name stays the choice.
+pub fn own_core_here(system:&str,gambatte:bool,game:Option<&str>,console:Option<&str>,shared:Option<&std::path::Path>,armgba_here:bool)->Option<&'static str> {
     let chosen=game.filter(|c|own_choice(c)).or(console);
-    chosen.and_then(|c|named_own_core(system,c)).or_else(||own_core(system,gambatte))
+    if let Some(core)=chosen.and_then(|c|named_own_core(system,c)) {
+        return Some(core);
+    }
+    let usual=own_core(system,gambatte);
+    if usual==Some(crate::armgba::CORE) && armgba_default(system)
+        && (!armgba_here || shared.is_some_and(crate::armgba::shared_folder_owns)) {
+        return bundled_core(system);
+    }
+    usual
 }
 
 /// The emulator profile of a system, as `installedApps` asks for it ("psp", "dolphin", "retroarch:mupen64plus_next").
@@ -188,8 +227,14 @@ impl Phone {
 
     /// What a game of `system` starts in, given its own choice and its system's (`plays_with_game`, `plays_with`).
     pub fn way(&self, system: &str, game: Option<&str>, system_choice: Option<&str>) -> Way {
+        self.way_at(system, game, system_choice, None)
+    }
+
+    /// `way` for one game whose moments start at `shared` (`selected_own_core_at`: a game mGBA made a moment for keeps it
+    /// where armGBA is the default).
+    pub fn way_at(&self, system: &str, game: Option<&str>, system_choice: Option<&str>, shared: Option<&std::path::Path>) -> Way {
         let apps = self.apps_for(system);
-        let own = selected_own_core(system, self.gambatte, game, system_choice);
+        let own = own_core_here(system, self.gambatte, game, system_choice, shared, self.cores.contains(crate::armgba::CORE));
         if let Some(app) = chosen_app(own.is_some(), game, system_choice, apps) {
             return Way::App(app.clone());
         }
@@ -201,6 +246,18 @@ impl Phone {
                 None => Way::NoApp { profile: profile_of(system).unwrap_or_default().to_string() },
             },
         }
+    }
+
+    /// The console's usual core of our player on this phone (`own_core`), mGBA where armGBA is the default but the phone
+    /// lacks it (an APK without it): the default never asks for a download of a core the APK should carry.
+    pub fn own_core(&self, system: &str) -> Option<&'static str> {
+        self.default_core_at(system, None)
+    }
+
+    /// `own_core` for one game whose moments start at `shared` (`own_core_here` with no choice): what its Runs on page
+    /// calls the default, the core a start without a choice takes.
+    pub fn default_core_at(&self, system: &str, shared: Option<&std::path::Path>) -> Option<&'static str> {
+        own_core_here(system, self.gambatte, None, None, shared, self.cores.contains(crate::armgba::CORE))
     }
 
     /// The phone as a test or a snapshot describes it: `{"apps": {"psp": [{"p": "org.ppsspp.ppsspp", "l": "PPSSPP"}]},
@@ -337,18 +394,20 @@ pub fn json_with_prefs(old: &str, prefs: &Prefs) -> String {
 
 #[cfg(test)]
 mod tests {
-    /// 01.12.2026 (Alex): armGBA is an optional core of the Game Boys on Android too, never the default; a game's own
-    /// choice wins over its console's, and an app chosen for the game still wins over armGBA for the console.
+    /// 01.12.2026: armGBA is a core of the Game Boys on Android too; a game's own choice wins over its console's,
+    /// and an app chosen for the game still wins over armGBA for the console. 05.12.2026 ("armGBA ok"): it is the
+    /// Game Boy Advance default, mGBA a choice by name; Game Boy and Game Boy Color keep their usual core.
     #[test]
-    fn armgba_is_a_named_choice_of_the_game_boys_and_never_the_default() {
+    fn armgba_is_the_gba_default_and_a_named_choice_of_the_game_boys() {
         use super::*;
         assert!(in_lock("armgba"), "the APK carries armGBA (android/cores.lock.json)");
         for system in ["gba", "gb", "gbc"] {
             let usual = own_core(system, false).unwrap();
-            assert_ne!(usual, "armgba", "{system}: the usual core stays the default");
-            assert_eq!(bundled_core(system), Some(usual), "{system}");
-            assert_eq!(named_choices(system), ["own:armgba"], "{system}");
-            let phone = Phone { cores: [usual.to_string(), "armgba".into(), "gambatte".into()].into(), ..Default::default() };
+            let gba = system == "gba";
+            assert_eq!(usual == "armgba", gba, "{system}: armGBA is the default for Game Boy Advance only");
+            assert_eq!(bundled_core(system), Some("mgba"), "{system}: mGBA stays the APK's core of the console");
+            assert_eq!(named_choices(system), if gba { vec!["own:mgba", "own:armgba"] } else { vec!["own:armgba"] }, "{system}");
+            let phone = Phone { cores: ["mgba".to_string(), "armgba".into(), "gambatte".into()].into(), ..Default::default() };
             assert_eq!(phone.way(system, None, None), Way::Own { core: usual.into() }, "{system}");
             assert_eq!(phone.way(system, None, Some("own:armgba")), Way::Own { core: "armgba".into() }, "{system}");
             assert_eq!(phone.way(system, Some("own:armgba"), None), Way::Own { core: "armgba".into() }, "{system}");
@@ -356,6 +415,16 @@ mod tests {
             let apps = vec![PhoneApp { package: "test.gb.app".into(), label: "Installed app".into() }];
             assert!(chosen_app(true, Some("own:armgba"), Some("test.gb.app"), &apps).is_none(), "{system}");
         }
+        // mGBA by name on Game Boy Advance, for the console or one game; not a named choice where it is the default.
+        let phone = Phone { cores: ["mgba".to_string(), "armgba".into()].into(), ..Default::default() };
+        assert_eq!(phone.way("gba", None, Some("own:mgba")), Way::Own { core: "mgba".into() });
+        assert_eq!(phone.way("gba", Some("own:mgba"), Some("own:armgba")), Way::Own { core: "mgba".into() });
+        assert_eq!(named_own_core("gb", "own:mgba"), None);
+        // A phone without armGBA (an APK without it): mGBA as before, never a download of armGBA.
+        let old = Phone { cores: ["mgba".to_string()].into(), ..Default::default() };
+        assert_eq!(old.way("gba", None, None), Way::Own { core: "mgba".into() });
+        assert_eq!(old.own_core("gba"), Some("mgba"));
+        assert_eq!(old.way("gba", None, Some("own:armgba")), Way::NeedsCore { core: "armgba".into() }, "a choice by name stays the choice");
         // With Settings → Game Boy core on Gambatte, armGBA is still the choice where it is chosen.
         let phone = Phone { cores: ["gambatte".into(), "armgba".into()].into(), gambatte: true, ..Default::default() };
         assert_eq!(phone.way("gb", None, None), Way::Own { core: "gambatte".into() });
@@ -366,6 +435,33 @@ mod tests {
             assert!(!named_choices(system).contains(&"own:armgba".to_string()), "{system}");
         }
         assert_eq!(named_own_core("gba", "own:dsperate"), None);
+    }
+
+    /// 05.12.2026: with armGBA the default, a game whose Continue (else slot) mGBA made keeps mGBA, so the shelf's
+    /// Continue is the moment the start loads; a choice by name wins over that, and a new game starts on armGBA.
+    #[test]
+    fn a_game_with_an_mgba_moment_keeps_mgba_where_armgba_is_the_default() {
+        use super::*;
+        let d = crate::testutil::TestDir::new("play-route-owner");
+        let shared = d.join("states/00c0ffee12345678/Emerald");
+        std::fs::create_dir_all(shared.parent().unwrap()).unwrap();
+        let phone = Phone { cores: ["mgba".to_string(), "armgba".into()].into(), ..Default::default() };
+        assert_eq!(phone.way_at("gba", None, None, Some(&shared)), Way::Own { core: "armgba".into() }, "nothing saved");
+        crate::state_file::write(&crate::slots::auto_path(&shared), b"an mGBA moment").unwrap();
+        assert_eq!(phone.way_at("gba", None, None, Some(&shared)), Way::Own { core: "mgba".into() }, "mGBA's Continue");
+        assert_eq!(selected_own_core_at("gba", false, None, None, Some(&shared)), Some("mgba"));
+        assert_eq!(phone.way_at("gba", Some(OWN), None, Some(&shared)), Way::Own { core: "mgba".into() }, "our player, no core named");
+        assert_eq!(phone.way_at("gba", None, Some("own:armgba"), Some(&shared)), Way::Own { core: "armgba".into() }, "a choice by name wins");
+        assert_eq!(phone.way("gba", None, None), Way::Own { core: "armgba".into() }, "the console as a whole: armGBA");
+        // armGBA's own newer Continue: armGBA again.
+        let own = crate::armgba::state_base(&shared, crate::armgba::CORE);
+        std::fs::create_dir_all(own.parent().unwrap()).unwrap();
+        crate::state_file::write(&crate::slots::auto_path(&own), b"an armGBA moment").unwrap();
+        let later = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
+        std::fs::File::options().write(true).open(crate::slots::auto_path(&own)).unwrap().set_modified(later).unwrap();
+        assert_eq!(phone.way_at("gba", None, None, Some(&shared)), Way::Own { core: "armgba".into() });
+        // Game Boy is no part of it: mGBA's moments there change nothing.
+        assert_eq!(selected_own_core_at("gb", false, None, None, Some(&shared)), Some("mgba"));
     }
 
     #[test]
@@ -385,7 +481,7 @@ mod tests {
         PhoneApp { package: package.into(), label: label.into() }
     }
 
-    /// A phone like Alex's Odin: the APK's cores, PSP not downloaded, PPSSPP and Dolphin installed.
+    /// A phone like an Odin: the APK's cores, PSP not downloaded, PPSSPP and Dolphin installed.
     fn odin() -> Phone {
         Phone::from_json(
             r#"{"apps": {"psp": [{"p": "org.ppsspp.ppsspp", "l": "PPSSPP"}], "dolphin": [{"p": "org.dolphinemu.dolphinemu", "l": "Dolphin Emulator"}],

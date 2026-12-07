@@ -31,7 +31,7 @@ pub struct Decoder {
     select_down_at: Option<std::time::SystemTime>,
     guide_dropped: bool,
     /// On the RG Rotate a d-pad press can close the opposite contact for 40–70 ms right after it (measured 01.12.2026 on
-    /// Alex's unit: every LEFT press also fired the RIGHT line 3–13 ms later, its GPIO interrupt count rising by two).
+    /// One unit: every LEFT press also fired the RIGHT line 3–13 ms later, its GPIO interrupt count rising by two).
     /// InputPlumber's hat then flips to the other side and back to the middle, while the first direction is still held.
     /// A flip to the other side within `DPAD_REBOUND` of the press is that rebound: dropped, the first direction stays.
     dpad_rebound: bool,
@@ -231,7 +231,7 @@ impl Decoder {
 
     /// `event`, for an event read at `now` (the live reader). Stick and trigger values that waited in the kernel's
     /// queue (`STALE`) are history: only the newest of each axis goes on, at `flush`, once the queue is read empty.
-    /// So a stick pushed and sprung back, or one bad report, while nothing read the device is nothing (it woke Alex's
+    /// So a stick pushed and sprung back, or one bad report, while nothing read the device is nothing (it woke a
     /// dark Mini V2 on 2026-11-14 the moment a stopped pocket-ui went on); a stick still held then is still held.
     /// Buttons and the d-pad go on as they came: each press is one.
     pub fn event_read_at(&mut self, source: usize, event: InputEvent, now: std::time::SystemTime) -> Vec<PadEvent> {
@@ -622,7 +622,7 @@ mod noise_tests {
         events.iter().any(counts_as_input)
     }
 
-    /// 2026-11-14 ~22:17: Alex's Mini V2 lay dark ("light" sleep) while a test harness held his pocket-ui stopped.
+    /// 2026-11-14 ~22:17: a Mini V2 lay dark ("light" sleep) while a test harness held its pocket-ui stopped.
     /// The left stick went out and back meanwhile; when pocket-ui went on, it read the queue and "sleep: awake (a
     /// stick)" turned the screen on. What waited in the queue is history: a stick that is back at rest by now is
     /// nothing, never a wake.
@@ -855,7 +855,7 @@ mod hat_direction_tests {
     }
 }
 
-/// The RG Rotate's d-pad rebound (01.12.2026, Alex's unit, evtest on InputPlumber's DualSense): LEFT pressed, the hat
+/// The RG Rotate's d-pad rebound (01.12.2026, one unit, evtest on InputPlumber's DualSense): LEFT pressed, the hat
 /// says left, 3–13 ms later right (the RIGHT contact closes too), ~50 ms after that the middle.
 #[cfg(test)]
 mod rgrotate_dpad_rebound_tests {

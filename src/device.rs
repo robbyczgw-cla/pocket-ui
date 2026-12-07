@@ -61,6 +61,31 @@ pub struct Device {
 /// The Mini V2's screen, landscape: every fallback size before this module was this.
 pub const MINI_V2_SCREEN: (u32, u32) = (1240, 1080);
 
+/// The diagonal of an H700, RK3566 or RK3326 row's panel in inches (`Model::panel_inches`), by its key; the dArkOS rows
+/// (`darkos-<key>`) by the same name. None for a row whose panel size isn't known for sure.
+pub fn board_inches(key: &str) -> Option<f32> {
+    Some(match key.strip_prefix("darkos-").unwrap_or(key) {
+        "rg28xx" => 2.83,
+        "rg35xx-2024" | "rg35xx-plus" | "rg35xx-h" | "rg35xx-pro" | "rg35xx-sp" => 3.5,
+        "rg40xx-h" | "rg40xx-v" => 4.0,
+        "rg34xx" | "rg34xx-sp" => 3.4,
+        "rgcubexx" => 3.95,
+        "rg353m" | "rg353p" | "rg353ps" | "rg353v" | "rg353vs" | "rk2023" | "rg351mp" | "g350" | "r36s" => 3.5,
+        "rg503" => 4.95,
+        "rgb30" | "rgb20sx" => 4.0,
+        // The Powkiddy RGB20 Pro: 3.2" at 1024x768 (Powkiddy's specification), the Brick's size; dArkOS's key and ROCKNIX's row.
+        "rgb20pro" | "rgb20-pro" => 3.2,
+        // ROCKNIX's RG ARC panel driver (st7701 fixup patch): 63 x 84 mm, 4.13"; the maker says 4.0".
+        "rg-arc-d" | "rg-arc-s" => 4.13,
+        // Makers' specifications (not in ROCKNIX's panel data): the RGB10 Max 3's 5", the X55's 5.5", the RGB20S's 3.5". The
+        // RGB10X and the EE clones (panels vary) stay unknown and keep the design's sizes.
+        "rgb10max3" => 5.0,
+        "x55" => 5.5,
+        "rgb20s" => 3.5,
+        _ => return None,
+    })
+}
+
 impl Model {
     /// The name people know it by, for the About page and first start (stays English in every language: a name).
     pub fn name(self) -> &'static str {
@@ -81,6 +106,28 @@ impl Model {
             Model::Rg556 => "Anbernic RG556",
             #[cfg(feature = "brick")] Model::Brick(b) => b.name(),
         }
+    }
+
+    /// The panel's diagonal in inches, from the maker's specification (docs/DEVICES.md): with `screen` it gives the
+    /// panel's pixels a millimetre, so type can be painted at the same size in mm on every handheld
+    /// (`type_scale::density_for`). None where it isn't known for sure (the size stays the design's there).
+    pub fn panel_inches(self) -> Option<f32> {
+        Some(match self {
+            Model::MiniV2 | Model::PocketClassic => 3.92,
+            Model::MiniV1 => 3.7,
+            Model::Nova => 4.5,
+            Model::Pocket5 | Model::Flip2 | Model::Pocket6 => 5.5,
+            Model::Odin2 => 6.0,
+            Model::Odin2Mini => 5.0,
+            Model::Odin2Portal => 7.0,
+            // 3.5" IPS at 720x720 (Anbernic's specification; 0.45" smaller than the CubeXX's 3.95" of the same resolution).
+            Model::RgRotate => 3.5,
+            Model::Rg556 => 5.48,
+            // Each of its two screens: 4.3" at 1024x768 (11.7 px a millimetre, coarser than the Brick: the design's sizes).
+            Model::RgDsPlus => 4.3,
+            Model::H700(b) | Model::Rk3566(b) | Model::Rk3326(b) => return board_inches(b.key),
+            #[cfg(feature = "brick")] Model::Brick(b) => b.inches(),
+        })
     }
 
     /// The screen as pocket-ui sees it (landscape, after sway's turn): the panel's portrait size the other way round.
@@ -115,10 +162,10 @@ impl Model {
         }
     }
 
-    /// Played on, but a beta (docs/DEVICES.md "beta"): the first start says so instead of "hasn't been tested" (the R36S, Alex's
-    /// hand test 20.11.2026 #9).
+    /// Played on, but a beta (docs/DEVICES.md "beta"): the first start says so instead of "hasn't been tested" (the R36S, a tester's
+    /// hand test 20.11.2026 #9). The other RK3326 rows are betas nobody has started yet: their first start says "hasn't been tested".
     pub fn beta(self) -> bool {
-        matches!(self, Model::Rk3326(_))
+        matches!(self, Model::Rk3326(b) if b.key == "r36s")
     }
 
     /// The Flip 2's hall sensor: `SW_LID` on a `gpio-keys` device (docs/SLEEP.md "Lid"); the RG DS Plus's too, and the RG
@@ -136,6 +183,12 @@ impl Model {
     /// output instead (`Sleep::on_lid`, `display_out::swivel_transform`).
     pub fn lid_turns_screen(self) -> bool {
         self == Model::RgRotate
+    }
+
+    /// Two built-in screens, one above the other (the RG DS Plus): the lower one shows the console deck
+    /// (`second_screen`), DS games go on both (`hostsys::spans_both_screens`).
+    pub fn two_screens(self) -> bool {
+        self == Model::RgDsPlus
     }
 
     /// The Allwinner H700 handhelds (ROCKNIX's H700 image): 1 GB, no fan, no touch; sticks and Wi-Fi per model.
@@ -156,7 +209,7 @@ impl Model {
         matches!(self, Model::Rk3566(_))
     }
 
-    /// The R36S on ROCKNIX's RK3326 image (`RK3326_BOARDS`): Cortex-A35, no fan.
+    /// The handhelds of ROCKNIX's RK3326 images (`RK3326_BOARDS`: the R36S and the image b rows): Cortex-A35, no fan.
     pub fn is_rk3326(self) -> bool {
         matches!(self, Model::Rk3326(_))
     }
@@ -181,7 +234,7 @@ impl Model {
     /// card's `pipewire.conf.d/10-rg556-quantum.conf` does) on the shelf and in a game, and no
     /// `quantum` restore after a game (`ui_sound`, `platform::linux_audio::game_quantum`). The RG556: its vendor PCM pointer
     /// is coarse, Android plays with periods of 960 x 4, and every change (the shelf's 256, ROCKNIX's 1023-then-1024 restore)
-    /// is a candidate for the odd sounds Alex heard at the pause menu and going into and out of a game (27.11.2026).
+    /// is a candidate for the odd sounds heard at the pause menu and going into and out of a game (27.11.2026).
     pub fn fixed_audio_quantum(self) -> bool {
         self == Model::Rg556
     }
@@ -211,7 +264,7 @@ impl Model {
 
 impl Device {
     /// Volume presses of at most about 3 dB (`system_ctl::volume_step`) instead of 5 %: the RG556 on pocket-ui OS for RG556,
-    /// whose speaker reached a comfortable level low on the curve, where 5 % jumps by many dB (Alex, 27.11.2026).
+    /// whose speaker reached a comfortable level low on the curve, where 5 % jumps by many dB.
     /// The low-battery guard's levels (`low_battery::limits_for`): warn at 10 % and switch off at 5 % on the RG Rotate
     /// (1900 mAh), 5 % and 2 % on every other handheld.
     pub fn battery_limits(&self) -> crate::low_battery::Limits {
@@ -226,7 +279,7 @@ impl Device {
     /// suspend is unproven on its firmware, so "sleep" is the screen off with the game paused (docs/TRIMUI-BRICK-STANDALONE.md).
     /// Nor the RG556: our 6.18 kernel has no suspend for its chip yet, and on the bootloader's picture (simpledrm) there is
     /// no backlight, so the screen goes dark through sway (`output * power off`: simpledrm clears the picture to black).
-    /// Nor the RG Rotate (alpha, lead 2026-12-02): suspend and resume on beebono's 7.1 kernel are not proven on the device yet
+    /// Nor the RG Rotate (alpha): suspend and resume on beebono's 7.1 kernel are not proven on the device yet
     /// (release gate B6), so the power button and idle turn only the screen off, as on the RG556.
     #[cfg(not(feature = "brick"))]
     pub fn screen_off_only(&self) -> bool {
@@ -273,8 +326,9 @@ impl Device {
 
     /// A second card slot, for a games card ROCKNIX reads by itself: every H700 handheld has one (TF2; every H700 device
     /// tree in ROCKNIX's image has `mmc@4020000` and `mmc@4022000`, both with `cd-gpios`), and the RG DS Plus (two TF
-    /// slots), the R36S (TF1 for the system, TF2 for games) and the RK3566 rows with TF2 (`rk3566_second_card_slot`: the
-    /// `rg*` rows, the MiniLoong Pocket 1). The SM8250 and SM8550 trees have one card slot (`sdhc_2`).
+    /// slots), the RK3326 rows (TF1 for the system, TF2 for games: each tree has two card controllers with card detect) and
+    /// the RK3566 rows with TF2 (`rk3566_second_card_slot`: the `rg*` rows, the MiniLoong Pocket 1, the X55). The SM8250 and SM8550 trees
+    /// have one card slot (`sdhc_2`).
     pub fn has_second_card_slot(&self) -> bool {
         self.model.is_some_and(|m| m.is_h700() || m.is_rk3326() || m == Model::RgDsPlus || matches!(m, Model::Rk3566(b) if crate::device_model::rk3566_second_card_slot(b)))
     }
@@ -490,7 +544,7 @@ pub fn identify(model: &str, compatible: &[u8]) -> Device {
         "Retroid Pocket Mini V2" => Some(Model::MiniV2),
         "Retroid Pocket Mini" => Some(Model::MiniV1),
         "Retroid Pocket 5" => Some(Model::Pocket5),
-        "Retroid Pocket Classic" | "Retroid Pocket Classic Rev Q" => Some(Model::PocketClassic),
+        "Retroid Pocket Classic" | "Retroid Pocket Classic Rev Q" | "Retroid Pocket Classic 6 Rev Q" => Some(Model::PocketClassic),
         "Retroid Pocket Flip2" => Some(Model::Flip2),
         "Retroid Pocket 6" | "Retroid Pocket 6 TOP-DPAD" => Some(Model::Pocket6),
         "Retroid Pocket Nova" => Some(Model::Nova),
@@ -607,31 +661,6 @@ pub fn wifi_or<'a>(wifi: &'a str, none: &'a str) -> &'a str {
     if no_wifi_chip() { none } else { wifi }
 }
 
-/// Below this much memory (`MemTotal`, KiB) a Pocket counts as a 1 GB board (H700, RK3326, Brick, RG DS Plus, the 1 GB
-/// RK3566s): one shows about 0.9 GB, a 2 GB board about 1.9 GB. No swap on any of them.
-pub const SMALL_MEMORY_KB: u64 = 1536 << 10;
-
-/// This Pocket's memory in KiB from sysinfo(2) (what `/proc/meminfo` calls `MemTotal`), asked once; None when unknown.
-pub fn mem_total_kb() -> Option<u64> {
-    #[cfg(any(target_os = "linux", target_os = "android"))]
-    static TOTAL: OnceLock<Option<u64>> = OnceLock::new();
-    #[cfg(not(any(target_os = "linux", target_os = "android")))]
-    return None;
-    #[cfg(any(target_os = "linux", target_os = "android"))]
-    *TOTAL.get_or_init(|| {
-        // SAFETY: a plain C struct of numbers, all zero is a valid value.
-        let mut info: libc::sysinfo = unsafe { std::mem::zeroed() };
-        // SAFETY: sysinfo(2) fills the struct it is given and touches nothing else.
-        let ok = unsafe { libc::sysinfo(&mut info) } == 0;
-        ok.then(|| info.totalram as u64 * info.mem_unit.max(1) as u64 / 1024).filter(|kb| *kb > 0)
-    })
-}
-
-/// A Pocket with about 1 GB of memory ([`SMALL_MEMORY_KB`]); unknown: no.
-pub fn small_memory() -> bool {
-    mem_total_kb().is_some_and(|kb| kb < SMALL_MEMORY_KB)
-}
-
 /// This device and its Wi-Fi capability, read once at startup.
 pub fn current() -> &'static Device {
     DEVICE.get_or_init(|| {
@@ -684,6 +713,8 @@ pub const ANDROID_HIDES: &[&str] = &["leds", "haptics", "sync", "tailscale", "to
     "zoom_pause", "over_game", "remember_quit", "quit_without_saving", "pixel_path", "pixel_path_live", "run_ahead",
     // The photo moment over the game is pocket-core's GL overlay (`album_eject`): Photos of big moments has no Also in play there.
     "moment_in_play",
+    // Lower screen: the RG DS Plus's second panel under Linux; on Android, Android owns both (`second_screen`).
+    "lower_screen",
     // Cartridge mode: one storage, no second card, and Android powers itself off (`cartridge`).
     "cartridge",
     // Rows that did nothing on Android (0.8.3, nothing visible may do nothing): On start (and its Tour card `last_game`) is the
@@ -724,8 +755,8 @@ pub fn hides_in(key: &str, sticks: bool, nextui_owned: bool, android: bool) -> b
         return true;
     }
     // Settings → View (handheld or Mobile), System → Home app, System → Android extras, System → Save backup, System → Run in
-    // background and Games → Android games are Android's alone.
-    if key == "android_view" || key == "android_games" || key == "android_home" || key == "android_extras" || key == "android_saves" || key == "android_background" {
+    // background and Games → Ports & apps are Android's alone.
+    if key == "android_view" || key == "android_games" || key == "android_home" || key == "android_extras" || key == "android_saves" || key == "android_background" || key == "android_licences" {
         return !android;
     }
     // Settings → System → Back to EmulationStation is dArkOS's alone (src/darkos.rs).
@@ -835,7 +866,8 @@ mod tests {
     #[test]
     fn the_r36s_is_a_beta_and_the_others_are_not() {
         assert!(from_override("r36s").model.unwrap().beta());
-        for k in ["miniv2", "odin2mini", "rg35xx-plus", "rp5"] {
+        // The image b rows nobody has started yet: experimental, not played on, so the first start says "hasn't been tested".
+        for k in ["miniv2", "odin2mini", "rg35xx-plus", "rp5", "g350", "eeclone", "rgb20s", "rgb10x"] {
             assert!(!from_override(k).model.unwrap().beta(), "{k}");
         }
     }
@@ -1114,6 +1146,11 @@ mod tests {
         assert_eq!(d.model, Some(Model::PocketClassic));
         assert_eq!(from_override("rp-classic").model, d.model);
         assert_eq!(identify("Retroid Pocket Classic Rev Q", b"").model, d.model);
+        // The Classic card carries all three Classic trees of ROCKNIX 20261101 (pins.sh SM4450_TREES): each is the Classic.
+        for model in ["Retroid Pocket Classic", "Retroid Pocket Classic Rev Q", "Retroid Pocket Classic 6 Rev Q"] {
+            assert_eq!(identify(&format!("{model}\0"), b"retroid,pocket-classic\0qcom,sm4450\0").model, d.model, "{model}");
+            assert_eq!(identify(model, b"").model, d.model, "{model} without compatible");
+        }
         assert_eq!((d.screen(), d.panel_size()), ((1240, 1080), (1080, 1240)));
         assert!(d.experimental() && !d.model.unwrap().played_on());
         assert!(d.has_touch() && d.has_fan() && d.has_wifi() && d.rocknix_fan());
@@ -1266,7 +1303,7 @@ mod tests {
         assert_eq!(d.model, Some(Model::RgRotate));
         assert_eq!(from_override("rgrotate").model, Some(Model::RgRotate));
         assert_eq!(identify("", b"sprd,ums512-1h10\0sprd,ums512\0").model, None, "another T618 board stays unknown");
-        // Sleep is the screen off only until suspend on its 7.1 kernel is proven (alpha gate B6, lead 2026-12-02).
+        // Sleep is the screen off only until suspend on its 7.1 kernel is proven (alpha gate B6).
         assert!(d.experimental() && !Model::RgRotate.played_on() && d.screen_off_only() && !d.is_sm8550());
         assert_eq!((d.screen(), d.panel_size()), ((720, 720), (720, 720)));
         assert!(d.has_touch() && d.has_wifi() && !d.has_sticks() && !d.has_fan() && !d.android_beside());
@@ -1289,22 +1326,31 @@ mod tests {
     /// strings, the RG353M by `model` on the RG353P's tree (U-Boot changes only `model`), and what each has.
     #[test]
     fn rk3566_profiles_are_told_by_their_trees_and_say_what_each_has() {
-        // (model, compatible, key, screen, wifi, HOME)
+        // (model, compatible, key, screen, wifi, sticks, TF2, HOME)
         use crate::device::Rk3566Home::{FKey, RightStickClick};
-        let rows: &[(&str, &[u8], &str, (u32, u32), bool, Rk3566Home)] = &[
-            ("Anbernic RG353M\0", b"anbernic,rg353p\0rockchip,rk3566\0", "rg353m", (640, 480), true, FKey),
-            ("Anbernic RG353P\0", b"anbernic,rg353p\0rockchip,rk3566\0", "rg353p", (640, 480), true, FKey),
-            ("Anbernic RG353PS\0", b"anbernic,rg353ps\0rockchip,rk3566\0", "rg353ps", (640, 480), true, FKey),
-            ("Anbernic RG353V\0", b"anbernic,rg353v\0rockchip,rk3566\0", "rg353v", (640, 480), true, FKey),
-            ("Anbernic RG353VS\0", b"anbernic,rg353vs\0rockchip,rk3566\0", "rg353vs", (640, 480), true, FKey),
-            ("Anbernic RG503\0", b"anbernic,rg503\0rockchip,rk3566\0", "rg503", (960, 544), true, FKey),
-            ("Powkiddy RGB30\0", b"powkiddy,rgb30\0rockchip,rk3566\0", "rgb30", (720, 720), true, RightStickClick),
-            ("Powkiddy RGB20SX\0", b"powkiddy,rgb20sx\0rockchip,rk3566\0", "rgb20sx", (720, 720), true, RightStickClick),
-            ("Powkiddy RK2023\0", b"powkiddy,rk2023\0rockchip,rk3566\0", "rk2023", (640, 480), false, RightStickClick),
+        type Row<'a> = (&'a str, &'a [u8], &'a str, (u32, u32), bool, bool, bool, Rk3566Home);
+        let rows: &[Row] = &[
+            ("Anbernic RG353M\0", b"anbernic,rg353p\0rockchip,rk3566\0", "rg353m", (640, 480), true, true, true, FKey),
+            ("Anbernic RG353P\0", b"anbernic,rg353p\0rockchip,rk3566\0", "rg353p", (640, 480), true, true, true, FKey),
+            ("Anbernic RG353PS\0", b"anbernic,rg353ps\0rockchip,rk3566\0", "rg353ps", (640, 480), true, true, true, FKey),
+            ("Anbernic RG353V\0", b"anbernic,rg353v\0rockchip,rk3566\0", "rg353v", (640, 480), true, true, true, FKey),
+            ("Anbernic RG353VS\0", b"anbernic,rg353vs\0rockchip,rk3566\0", "rg353vs", (640, 480), true, true, true, FKey),
+            ("Anbernic RG503\0", b"anbernic,rg503\0rockchip,rk3566\0", "rg503", (960, 544), true, true, true, FKey),
+            ("Powkiddy RGB30\0", b"powkiddy,rgb30\0rockchip,rk3566\0", "rgb30", (720, 720), true, true, true, RightStickClick),
+            ("Powkiddy RGB20SX\0", b"powkiddy,rgb20sx\0rockchip,rk3566\0", "rgb20sx", (720, 720), true, true, true, RightStickClick),
+            ("Powkiddy RK2023\0", b"powkiddy,rk2023\0rockchip,rk3566\0", "rk2023", (640, 480), false, true, false, RightStickClick),
+            // 20261101's Generic trees that had no profile before: the RG ARC without sticks and with its F key (BTN_BACK),
+            // the RGB10 Max 3 (tree model "Powkiddy RGB10MAX3") and RGB20 Pro painted natively at 1280x720 and 1024x768.
+            ("Anbernic RG ARC-D\0", b"anbernic,rg-arc-d\0rockchip,rk3566\0", "rg-arc-d", (640, 480), true, false, true, FKey),
+            ("Anbernic RG ARC-S\0", b"anbernic,rg-arc-s\0rockchip,rk3566\0", "rg-arc-s", (640, 480), true, false, true, FKey),
+            ("Powkiddy RGB10MAX3\0", b"powkiddy,rgb10max3\0rockchip,rk3566\0", "rgb10max3", (1280, 720), true, true, true, RightStickClick),
+            ("Powkiddy RGB20 Pro\0", b"powkiddy,rgb20-pro\0rockchip,rk3566\0", "rgb20-pro", (1024, 768), true, true, true, RightStickClick),
             // AURKNIX's tree (20261125): the X55's `compatible`, its own `model`; the panel turned by sway to 960x720.
-            ("MINILOONG Pocket1\0", b"powkiddy,x55\0rockchip,rk3566\0", "miniloong", (960, 720), true, FKey),
+            ("MINILOONG Pocket1\0", b"powkiddy,x55\0rockchip,rk3566\0", "miniloong", (960, 720), true, true, true, FKey),
+            // The Specific image's default tree: `model` with a lower-case x.
+            ("Powkiddy x55\0", b"powkiddy,x55\0rockchip,rk3566\0", "x55", (1280, 720), true, true, true, RightStickClick),
         ];
-        for &(model, compatible, key, screen, wifi, home) in rows {
+        for &(model, compatible, key, screen, wifi, sticks, tf2, home) in rows {
             let d = identify(model, compatible);
             let m = d.model.unwrap_or_else(|| panic!("{key} not found"));
             let Model::Rk3566(b) = m else { panic!("{key}: {m:?}") };
@@ -1314,21 +1360,29 @@ mod tests {
             assert!(m.small_chip() && m.is_rk3566() && !m.is_h700() && d.experimental() && !d.screen_off_only() && !d.is_sm8550());
             assert_eq!(d.screen(), screen, "{key}");
             assert_eq!(d.has_wifi(), wifi, "{key}");
-            assert!(d.has_sticks() && !d.has_lid() && !d.has_fan(), "{key}");
+            assert_eq!(d.has_sticks(), sticks, "{key}");
+            assert_eq!(d.has_second_card_slot(), tf2, "{key}");
+            assert!(!d.has_lid() && !d.has_fan(), "{key}");
             assert_eq!(crate::device::rk3566_home(b), home, "{key}");
             assert_eq!(d.prompt_style(), crate::button_prompts::PromptStyle::Nintendo, "{key}: plain letters");
             assert_eq!(d.about_line(), Some(format!("{} (experimental)", m.name())));
         }
         assert_eq!(rows.iter().map(|r| r.2).collect::<std::collections::BTreeSet<_>>().len(), RK3566_BOARDS.len(), "every row of the table is tested");
-        // The Pocket 1 says its usual name and has TF2; the X55, whose `compatible` its tree borrows, stays unknown.
+        // The Pocket 1 says its usual name; the X55, whose `compatible` its tree borrows, keeps its own row and the other way
+        // round: `model` decides, whichever row comes first in the table.
         let d = identify("MINILOONG Pocket1\0", b"powkiddy,x55\0rockchip,rk3566\0");
         assert_eq!(d.about_line().as_deref(), Some("MiniLoong Pocket 1 (experimental)"));
-        assert!(d.has_second_card_slot() && identify("Anbernic RG353V\0", b"").has_second_card_slot() && !identify("Powkiddy RK2023\0", b"").has_second_card_slot());
-        assert_eq!(identify("Powkiddy x55\0", b"powkiddy,x55\0rockchip,rk3566\0").model, None, "the X55 has no profile");
+        let x55 = identify("Powkiddy x55\0", b"powkiddy,x55\0rockchip,rk3566\0");
+        assert_eq!(x55.model.map(|m| m.key()), Some("x55"), "the X55 is not taken for the MiniLoong");
+        assert_eq!(x55.about_line().as_deref(), Some("Powkiddy X55 (experimental)"), "the name people know, upper-case X");
+        assert_eq!(identify("", b"powkiddy,x55\0rockchip,rk3566\0").model.map(|m| m.key()), Some("x55"), "no model: the X55's compatible");
+        assert_eq!(identify("Powkiddy X55\0", b"").model.map(|m| m.key()), Some("x55"));
         assert_eq!(identify("MiniLoong Pocket 1\0", b"").model.map(|m| m.key()), Some("miniloong"), "the name people know works too");
+        assert_eq!(identify("Powkiddy RGB10 Max 3\0", b"").model.map(|m| m.key()), Some("rgb10max3"), "the name people know works too");
+        assert_eq!(identify("Powkiddy RGB10MAX3\0", b"powkiddy,rgb10max3\0").about_line().as_deref(), Some("Powkiddy RGB10 Max 3 (experimental)"));
         // The RG353P's own tree stays the RG353P; trees of the image without a profile stay unknown.
         assert_eq!(identify("Anbernic RG353P\0", b"anbernic,rg353p\0").model.map(|m| m.key()), Some("rg353p"));
-        for (model, compatible) in [("Powkiddy x35s\0", &b"powkiddy,x35s\0rockchip,rk3566\0"[..]), ("Powkiddy RGB10MAX3\0", b"powkiddy,rgb10max3\0rockchip,rk3566\0"), ("Anbernic RG ARC-D\0", b"anbernic,rg-arc-d\0rockchip,rk3566\0")] {
+        for (model, compatible) in [("Powkiddy x35s\0", &b"powkiddy,x35s\0rockchip,rk3566\0"[..]), ("Anbernic RG DS\0", b"anbernic,rg-ds\0rockchip,rk3568\0")] {
             assert_eq!(identify(model, compatible).model, None, "{model}");
         }
         // The RG DS Plus keeps its own profile.
@@ -1378,11 +1432,51 @@ mod tests {
         assert!(!d.has_wifi(), "no Wi-Fi by the maker's specification: no page promises it");
         assert_eq!(d.prompt_style(), crate::button_prompts::PromptStyle::Nintendo);
         assert_eq!(d.about_line().as_deref(), Some("Game Console R36S (experimental)"));
-        for (model, compatible) in [("Game Console R33S\0", &b"gameconsole,r33s\0rockchip,rk3326\0"[..]), ("Anbernic RG351M\0", b"anbernic,rg351m\0rockchip,rk3326\0")] {
+        for (model, compatible) in [
+            ("Game Console R33S\0", &b"gameconsole,r33s\0rockchip,rk3326\0"[..]),
+            ("Anbernic RG351M\0", b"anbernic,rg351m\0rockchip,rk3326\0"),
+            // ROCKNIX's RG351V tree has no pad node: no profile (docs/SD-IMAGE-RK3326.md).
+            ("Anbernic RG351V\0", b"anbernic,rg351v\0rockchip,rk3326\0"),
+            ("ODROID-GO Advance\0", b"hardkernel,rk3326-odroid-go2\0rockchip,rk3326\0"),
+        ] {
             assert_eq!(identify(model, compatible).model, None, "{model}");
         }
         // dArkOS's R36S row stays the port's (an H700-shaped row, found by start.sh), not this one.
         assert_ne!(from_override("darkos-r36s").model, Some(m));
+    }
+
+    /// The handhelds of ROCKNIX's RK3326 image b (pins-rk3326.sh, docs/SD-IMAGE-RK3326.md): each card boots its model's tree by
+    /// name, and each tree's `model` and `compatible` (ROCKNIX 20261101, read from the card's FAT) find its row; `model` alone
+    /// and `compatible` alone too, as on the R36S. What a player notices: the screen, sticks, two card slots, no fan, no touch,
+    /// no Wi-Fi promised, plain letters, the slow chip's game rules, and a first start that says it is untested.
+    #[test]
+    fn the_rk3326_image_b_handhelds_are_told_by_their_rocknix_trees() {
+        for (key, model, compatible) in [
+            ("g350", "BatleXP G350", &b"batlexp,g350\0rockchip,rk3326\0"[..]),
+            ("eeclone", "Generic EE clone", b"gameconsole,eeclone\0rockchip,rk3326\0"),
+            ("rgb20s", "Powkiddy RGB20S", b"powkiddy,rgb20s\0rockchip,rk3326\0"),
+            ("rgb10x", "Powkiddy RGB10X", b"powkiddy,rk3326-rgb10x\0rockchip,rk3326\0"),
+        ] {
+            let d = identify(&format!("{model}\0"), compatible);
+            let m = d.model.unwrap_or_else(|| panic!("{model}: ROCKNIX's tree has a profile"));
+            assert!(matches!(m, Model::Rk3326(b) if b.key == key), "{model}: {m:?}");
+            assert_eq!(identify(model, b"").model, Some(m), "{model}: the model alone says the same");
+            let first = compatible.split(|c| *c == 0).next().unwrap();
+            assert_eq!(identify("", &[first, &b"\0rockchip,rk3326\0"[..]].concat()).model, Some(m), "{model}: the compatible alone too");
+            assert_eq!(from_override(key).model, Some(m), "{key}");
+            assert!(m.is_rk3326() && m.small_chip() && m.h700_class() && !m.is_h700() && !m.is_rk3566(), "{key}");
+            assert!(d.experimental() && !m.played_on() && !m.beta(), "{key}: untested, the first start says so");
+            assert_eq!(d.screen(), (640, 480), "{key}");
+            assert!(d.has_sticks() && d.has_second_card_slot() && !d.has_fan() && !d.has_lid() && !d.has_touch(), "{key}");
+            assert!(!d.offers_stick_lights() && !d.android_beside(), "{key}");
+            assert!(!d.has_wifi(), "{key}: no Wi-Fi chip in ROCKNIX's tree, no page promises it");
+            assert_eq!(d.prompt_style(), crate::button_prompts::PromptStyle::Nintendo, "{key}");
+            assert_eq!(d.about_line().as_deref(), Some(format!("{model} (experimental)").as_str()), "{key}");
+            assert_eq!(d.ram_mb(), Some(1024), "{key}");
+        }
+        // The RK3566's RGB20SX keeps its own row: the RK3326 RGB20S is not it.
+        assert_eq!(identify("Powkiddy RGB20SX\0", b"powkiddy,rgb20sx\0rockchip,rk3566\0").model.map(|m| m.key()), Some("rgb20sx"));
+        assert_eq!(identify("Powkiddy RGB20S\0", b"powkiddy,rgb20s\0rockchip,rk3326\0").model.map(|m| m.key()), Some("rgb20s"));
     }
 
     #[test]
@@ -1410,6 +1504,50 @@ pub fn brick() -> bool {
     matches!(current().model, Some(Model::Brick(_)))
 }
 
+/// The name printed on the key that pauses a game and opens quick settings on the shelf (`Button::Mode`), on this
+/// handheld: "Your 4 buttons" and Settings › Help & tools › Shortcuts say it. Android's handheld view says HOME (and Back).
+pub fn pause_key() -> &'static str {
+    if android_profile() { "HOME" } else { pause_key_for(current().model) }
+}
+
+/// [`pause_key`] for `model`, from what makes that key `Button::Mode` (the card said HOME on the H700,
+/// RK3326 and RK3566 handhelds, which have no key printed HOME):
+/// - Brick: MENU (`i18n::brick_text` turns every HOME into MENU there).
+/// - H700 (`H700 Gamepad`): MENU, BTN_MODE (tests/fixtures/input/rg35xx-plus.json, captured on an RG35XX Plus).
+/// - RK3566: the F key or the right stick's click, as `rk3566_home` maps it (`pad::linux::rk3566_home_key`).
+/// - RK3326 (ROCKNIX): FN is BTN_MODE on the R36S, the EE clones and the RGB20S, the F key on the G350, the "-" key on the
+///   RGB10X (`RK3326_BOARDS`, docs/DEVICES.md "RK3326").
+/// - RG DS Plus: the F key is BTN_MODE in its tree (docs/DEVICES.md, not checked on the device).
+/// - The dArkOS port (`darkos::BOARDS`, H700-shaped rows): F (BTN_MODE of `retrogame_joypad`) on the RG353M/V, RG503 and
+///   MiniLoong; on the RK3326's `GO-Super Gamepad` FN (708) on the R36S family and R3 (707, dArkOS's own hotkey) on the
+///   others (`darkos::pad_button`).
+/// - HOME everywhere else: the Retroid and AYN pads print it, and it stays where the key isn't known yet (RG556, RG Rotate,
+///   dArkOS's RK2023 and generic row, an unknown handheld).
+pub fn pause_key_for(model: Option<Model>) -> &'static str {
+    match model {
+        #[cfg(feature = "brick")]
+        Some(Model::Brick(_)) => "MENU",
+        Some(Model::H700(b)) if b.key.starts_with("darkos-") => match b.key {
+            "darkos-rg353m" | "darkos-rg353v" | "darkos-rg503" | "darkos-miniloong" => "F",
+            "darkos-r36s" => "FN",
+            "darkos-rg351mp" | "darkos-g350" | "darkos-a10mini" | "darkos-rgb10" => "R3",
+            _ => "HOME",
+        },
+        Some(Model::H700(_)) => "MENU",
+        Some(Model::Rk3566(b)) => match rk3566_home(b) {
+            Rk3566Home::FKey => "F",
+            Rk3566Home::RightStickClick => "R3",
+        },
+        Some(Model::Rk3326(b)) => match b.key {
+            "g350" => "F",
+            "rgb10x" => "-",
+            _ => "FN",
+        },
+        Some(Model::RgDsPlus) => "F",
+        _ => "HOME",
+    }
+}
+
 /// Running as the dArkOS port, whose native games and signed updater belong to its own host.
 pub fn darkos_port() -> bool {
     #[cfg(feature = "brick")]
@@ -1427,5 +1565,80 @@ mod pocket_sync_row_tests {
     fn the_pockets_row_is_on_every_system() {
         assert!(!super::hides_in("pocket_sync", true, false, false));
         assert!(!super::hides_in("pocket_sync", true, false, true), "Android's handheld view has it");
+    }
+}
+
+#[cfg(test)]
+mod pause_key_tests {
+    use super::*;
+
+    /// "Your 4 buttons" and Shortcuts name the key printed on the handheld in your hands (HOME on an
+    /// RG35XX, whose key says MENU). Every family gets its proven word, and the word is the key the pad code turns into
+    /// `Button::Mode`.
+    #[test]
+    fn every_family_names_the_key_printed_on_it() {
+        for b in H700_BOARDS {
+            assert_eq!(pause_key_for(Some(Model::H700(b))), "MENU", "{}", b.name);
+        }
+        for b in RK3566_BOARDS {
+            let want = match b.key {
+                "rgb30" | "rgb20sx" | "rk2023" | "rgb10max3" | "rgb20-pro" | "x55" => "R3",
+                _ => "F",
+            };
+            assert_eq!(pause_key_for(Some(Model::Rk3566(b))), want, "{}", b.name);
+        }
+        for b in RK3326_BOARDS {
+            let want = match b.key {
+                "g350" => "F",
+                "rgb10x" => "-",
+                _ => "FN",
+            };
+            assert_eq!(pause_key_for(Some(Model::Rk3326(b))), want, "{}", b.name);
+        }
+        assert_eq!(pause_key_for(Some(Model::RgDsPlus)), "F");
+        for m in [Model::MiniV2, Model::MiniV1, Model::Pocket5, Model::PocketClassic, Model::Flip2, Model::Pocket6, Model::Nova, Model::Odin2, Model::Odin2Mini, Model::Odin2Portal, Model::Rg556, Model::RgRotate] {
+            assert_eq!(pause_key_for(Some(m)), "HOME", "{m:?}");
+        }
+        assert_eq!(pause_key_for(None), "HOME", "an unknown handheld");
+        // By the override names the cards and snapshots use.
+        for (name, want) in [("rg35xx-plus", "MENU"), ("rgcubexx", "MENU"), ("r36s", "FN"), ("rg353v", "F"), ("rgb30", "R3"), ("miniv2", "HOME"), ("rg556", "HOME")] {
+            assert_eq!(pause_key_for(from_override(name).model), want, "{name}");
+        }
+    }
+
+    /// The RK3566 words follow the mapping itself: the key named is the one `rk3566_home_key` makes HOME.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_rk3566_word_is_the_key_the_pad_maps() {
+        use evdev::KeyCode;
+        for b in RK3566_BOARDS {
+            let code = match pause_key_for(Some(Model::Rk3566(b))) {
+                "R3" => KeyCode::BTN_THUMBR,
+                "F" => KeyCode::KEY_F1,
+                other => panic!("{}: {other}", b.name),
+            };
+            assert_eq!(crate::pad::linux::rk3566_home_key(Some(rk3566_home(b)), code), Some(crate::pad::Button::Mode), "{}", b.name);
+        }
+    }
+
+    /// The dArkOS port's rows: F where `retrogame_joypad`'s BTN_MODE is the F key, FN or R3 on the `GO-Super Gamepad`
+    /// (`darkos::pad_button`: 708 and 707 are HOME), HOME where the key isn't known.
+    #[cfg(feature = "brick")]
+    #[test]
+    fn the_darkos_rows_name_their_hotkey() {
+        for b in crate::darkos::BOARDS {
+            let want = match b.key {
+                "darkos-rg353m" | "darkos-rg353v" | "darkos-rg503" | "darkos-miniloong" => "F",
+                "darkos-r36s" => "FN",
+                "darkos-rg351mp" | "darkos-g350" | "darkos-a10mini" | "darkos-rgb10" => "R3",
+                _ => "HOME",
+            };
+            assert_eq!(pause_key_for(Some(Model::H700(b))), want, "{}", b.key);
+        }
+        assert_eq!(crate::darkos::pad_button("GO-Super Gamepad", 707), Some(crate::pad::Button::Mode), "R3 is HOME there");
+        assert_eq!(crate::darkos::pad_button("GO-Super Gamepad", 708), Some(crate::pad::Button::Mode), "FN is HOME there");
+        for b in crate::brick_profile::Board::ALL {
+            assert_eq!(pause_key_for(Some(Model::Brick(b))), "MENU", "{}", b.name());
+        }
     }
 }

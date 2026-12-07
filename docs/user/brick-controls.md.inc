@@ -36,7 +36,7 @@ puts A at the bottom and B on the right in every menu of pocket-ui; games keep t
 
 In the **Cabinet** look, Left / Right move along a shelf and Up / Down go to the shelf above or below
 (to the case standing nearest). L1 / R1 jump to the previous / next first letter, and so do L2 / R2. Up on the
-top shelf opens the [search](playing.md#finding-a-game). B does nothing there. Only the shelves that fit below the preview
+top shelf opens the [search](playing.md#finding-a-game) (the shelf count there says so: **Search** after its arrow up, for example **Search 1 / 6**). B does nothing there. Only the shelves that fit below the preview
 are shown: the position beside the game details (for example **2 / 6**) counts all shelves, Continue, Favourites and Curator
 included, and arrows show when another shelf is above or below.
 The one exception is a Curator list opened from the Curator shelf or the Lens: B goes back there.
@@ -90,7 +90,7 @@ Right on the My rating row). On a card opened by X on [Just Play](curator.md#jus
 |---|---|---|
 | D-pad Up / Down | Move in the most played games | - |
 | D-pad Left / Right | The week, month or year before or after | The card before or after |
-| L1 / R1 | Week, month, year | The year (or month) before or after |
+| L1 / R1 | Period (week, month, year) | The year (or month) before or after |
 | A | The selected game's card; B there comes back | The card's game, on cards about one game |
 | Y | The review of this month or year | - |
 | B | Back | Back (to History, when it was opened from there) |

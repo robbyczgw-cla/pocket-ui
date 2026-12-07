@@ -35,7 +35,7 @@ pub const RANGE: i8 = 10;
 /// Kelvin per step towards warm: +10 = 3500 K (candle-warm).
 pub const KELVIN_PER_STEP: i32 = 300;
 /// Kelvin per step towards cool: -10 = 11500 K. Cooler steps are bigger because a bluer white is a smaller change
-/// for the eye than the same kelvin the other way, and the Mini V2's AMOLED leans yellow (Alex, 2026-11-03).
+/// for the eye than the same kelvin the other way, and the Mini V2's AMOLED leans yellow.
 pub const KELVIN_PER_COOL_STEP: i32 = 500;
 pub const NEUTRAL_KELVIN: i32 = 6500;
 /// Extra dim steps below the lowest backlight (`MIN_BRIGHTNESS`).

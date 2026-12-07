@@ -5,7 +5,7 @@ import java.io.File;
 /**
  * Android extras (docs/ANDROID-EXTRAS.md): the note of the game pocket-ui started in another emulator app (`files/extras/playing`:
  * the package, then a launch id) and the lock that keeps the pause menu's key presses off while a new launch id is not
- * reliably written (a recheck of 38cfee80f: a failed write left the old id valid, so a stale press could still match it).
+ * reliably written (a failed write left the old id valid, so a stale press could still match it).
  * Order of `publish`: the lock first, then the note, then the lock goes; a failure leaves the lock (presses refused until the
  * next start publishes); without a lock the old note goes first; if neither works, the lock goes into a second folder, and
  * if that fails too the game is not started (`Result.FAILED`). No Android types
@@ -25,7 +25,7 @@ final class LaunchNote {
         PUBLISHED,
         /** The new id is not reliably there, but a lock keeps every press off until the next start publishes. */
         LOCKED,
-        /** Neither: the old id may still be read. The game must not start (a recheck of 09f9f7f27). */
+        /** Neither: the old id may still be read. The game must not start. */
         FAILED
     }
 

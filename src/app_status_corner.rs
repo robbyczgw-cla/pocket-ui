@@ -100,6 +100,11 @@ pub(crate) fn snapshot_knobs() {
     if std::env::var_os("POCKETUI_SNAPSHOT_IMAGE_CARD").is_some() {
         pocket_ui::card_health::set_image_card(true);
     }
+    // POCKETUI_SNAPSHOT_RESTART=<letter>: a "Last restart" code of that cause from today (`restart_code`), as after a restart.
+    if let Some(cause) = std::env::var("POCKETUI_SNAPSHOT_RESTART").ok().and_then(|c| c.chars().next()).and_then(pocket_ui::restart_code::Cause::from_letter) {
+        let now = pocket_ui::recents::now_secs();
+        pocket_ui::restart_code::set_shown(Some(pocket_ui::restart_code::Restart { at: now, cause, version: pocket_ui::update::app_version().to_string() }));
+    }
     match std::env::var("POCKETUI_SNAPSHOT_WIFI").as_deref() {
         Ok("1") => status_corner::force_wifi(true),
         Ok("0") => status_corner::force_wifi(false),

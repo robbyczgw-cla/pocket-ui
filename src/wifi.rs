@@ -231,7 +231,7 @@ pub fn ensure_share_login(dir: &std::path::Path) -> std::io::Result<String> {
 }
 
 /// Whether smbd has to be started: only when it doesn't run, or runs on an address the Pocket no longer has. A running
-/// one that listens where it should is left alone, as a restart cuts the copies in progress (review 2026-11-01).
+/// one that listens where it should is left alone, as a restart cuts the copies in progress.
 pub fn share_restart_needed(running: bool, listening_here: bool) -> bool {
     !(running && listening_here)
 }
@@ -2016,7 +2016,7 @@ mod tests {
         out
     }
 
-    /// K1 (the internal review): nobody on the Wi-Fi may write without a password. Who has it writes as root
+    /// Nobody on the Wi-Fi may write without a password. Who has it writes as root
     /// (docs/SECURITY-HARDENING.md), in `roms` only, and can't log in as root.
     #[test]
     fn share_writes_as_root_and_needs_the_password() {

@@ -1,6 +1,6 @@
 package xyz.pocketui.app;
 
-/** The launcher's D-pad keys with two pads: a still pad must not cancel the one being held. Run with javac + java on the Air. */
+/** The launcher's D-pad keys with two pads: a still pad must not cancel the one being held. Run with javac + java on the aarch64 build machine. */
 public final class StickKeysTest {
     static void require(boolean value, String message) { if (!value) throw new AssertionError(message); }
     static void is(int[] got, int release, int press, String what) {

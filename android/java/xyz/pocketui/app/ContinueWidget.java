@@ -29,7 +29,7 @@ public class ContinueWidget extends AppWidgetProvider {
     static final String PLAY = "\u25B6\uFE0E ";
 
     // The broadcast is exported (Android's launcher sends it), so the ids it brings are not trusted: every placed widget of
-    // ours is drawn once, from one set of pictures, whatever and however many ids came (review 03.12.).
+    // ours is drawn once, from one set of pictures, whatever and however many ids came.
     @Override public void onUpdate(Context context, AppWidgetManager manager, int[] ids) {
         drawAll(context, manager, ContinueFeed.read(ContinueFeed.dir(context.getFilesDir())));
     }
@@ -98,7 +98,7 @@ public class ContinueWidget extends AppWidgetProvider {
             v.setTextViewText(R.id.continue_action, PLAY + action);
         } else {
             String meta = game.systemName.isEmpty() ? action : action + " \u00B7 " + game.systemName;
-            // A game that goes on where it was left says so in the label's amber, with the play mark (review 03.12.).
+            // A game that goes on where it was left says so in the label's amber, with the play mark.
             boolean goesOn = game.action == ContinueFeed.Action.CONTINUE;
             v.setTextViewText(R.id.continue_meta, goesOn ? PLAY + meta : meta);
             v.setTextColor(R.id.continue_meta, goesOn ? 0xFFE8A849 : 0xFFC7B9A5);
@@ -112,8 +112,8 @@ public class ContinueWidget extends AppWidgetProvider {
     }
 
     /** A tap's start: ContinueStart checks the game against the list, then hands it to the view. Each game its own intent
-     *  (its data names it), so a widget drawn for one game never starts another while a new picture is on its way (review
-     *  03.12.: one request code for all, FLAG_UPDATE_CURRENT moved the old card's tap to the new game). */
+     *  (its data names it), so a widget drawn for one game never starts another while a new picture is on its way
+     *  (one request code for all, FLAG_UPDATE_CURRENT moved the old card's tap to the new game). */
     static Intent startIntent(Context context, ContinueFeed.Game game) {
         return new Intent(context, ContinueStart.class).setAction(ContinueFeed.ACTION)
             .setData(android.net.Uri.parse("pocketui-continue:" + ContinueFeed.shortcutId(game.path)))
@@ -184,7 +184,7 @@ public class ContinueWidget extends AppWidgetProvider {
 
     /** The app shortcuts: the list's games, newest first (Android shows them on a long press on the icon); none for no
      *  games. What left the list goes first, with calls Android never makes wait: the dynamic ones are removed and a pinned
-     *  one is disabled; in Kids Mode a pinned one also loses its game's name and picture (review 03.12.: a disabled pin still
+     *  one is disabled; in Kids Mode a pinned one also loses its game's name and picture (a disabled pin still
      *  showed a grown-up's game). Setting the new ones may be made to wait (rate limit): then `SHORTCUTS_PENDING` asks the
      *  view to hand the list over again, changed or not. */
     static void shortcuts(Context context, ContinueFeed feed) {
@@ -202,7 +202,7 @@ public class ContinueWidget extends AppWidgetProvider {
             for (android.content.pm.ShortcutInfo s : sm.getPinnedShortcuts()) {
                 if (ids.contains(s.getId())) continue;
                 if (s.isEnabled()) gonePinned.add(s.getId());
-                // In Kids Mode every pin of a game not on the list loses its name and picture, a disabled one too (a recheck).
+                // In Kids Mode every pin of a game not on the list loses its name and picture, a disabled one too.
                 if (feed.kids && !plainName.contentEquals(s.getShortLabel() == null ? "" : s.getShortLabel())) plainNeeded.add(s.getId());
             }
             if (!goneDynamic.isEmpty()) sm.removeDynamicShortcuts(goneDynamic);

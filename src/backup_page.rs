@@ -305,6 +305,22 @@ impl BackupPage {
     }
 
     /// The hint for A.
+    /// The bar: what each key does now. While saves are copied only B (it stops the copy), nothing once stopping; while
+    /// something else is under way B still goes back and A waits (audit 04.12.2026: "B Back · A Restore" stood there,
+    /// A did nothing and B stopped the copy).
+    pub fn hints(&self) -> Vec<(&'static str, &'static str)> {
+        if self.restarting {
+            return Vec::new();
+        }
+        if let Some(p) = &self.progress {
+            return if p.cancel.load(Ordering::Relaxed) { Vec::new() } else { vec![("B", "Stop")] };
+        }
+        if self.busy.is_some() {
+            return vec![("B", "Back")];
+        }
+        vec![("B", "Back"), ("A", self.a_hint())]
+    }
+
     pub fn a_hint(&self) -> &'static str {
         match self.row() {
             Row::BackUp => "Back up",
@@ -358,7 +374,7 @@ mod tests {
     }
 
     fn item(path: &str) -> saves::Item {
-        saves::Item { path: path.into(), stored: format!("files/{path}"), bytes: 5, modified: 1 }
+        saves::Item { path: path.into(), stored: format!("files/{path}"), bytes: 5, modified: 1, sha256: None }
     }
 
     fn plan(free: u64) -> Plan {
@@ -389,7 +405,9 @@ mod tests {
         // While it copies the page takes no other press, and it answers: B stops it.
         assert_eq!(p.press(Button::Down, A, B), Action::Nothing);
         assert_eq!(p.sel, 0);
+        assert_eq!(p.hints(), [("B", "Stop")], "the bar names B's stop, no A");
         assert_eq!(p.press(B, A, B), Action::Nothing);
+        assert!(p.hints().is_empty(), "stopping: nothing more to press");
         assert!(p.progress.as_ref().unwrap().cancel.load(Ordering::Relaxed));
         p.event(Event::Done(Ok(Done::SavesBackedUp(saves_backup("made")))));
         assert!(p.progress.is_none() && p.busy.is_none());

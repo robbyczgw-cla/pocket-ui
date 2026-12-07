@@ -97,6 +97,7 @@ pub fn cases() -> Vec<Case> {
             ]),
             can_read: true,
             bios: vec![],
+            cards: 0,
         });
         u.found_phone = Some(pocket_ui::play_route::Phone::from_json(r#"{"apps": {"dolphin": [{"p": "org.dolphinemu.dolphinemu", "l": "Dolphin"}]}}"#));
     }
@@ -803,7 +804,7 @@ fn screen_frames_fit_phone_formats_with_the_touch_pad() {
 }
 
 // ---- With a controller the picture is Linux's picture -------------------------------------------------------------------
-// Alex, 15.11. on the Odin 2 Mini (1920x1080): a GBA game filled a small part of the screen. The player laid the picture
+// 15.11. on the Odin 2 Mini (1920x1080): a GBA game filled a small part of the screen. The player laid the picture
 // out inside the safe area meant for its touch pad (the Odin's insets: the back-gesture zones and the gesture bar), 1782x951,
 // and Integer got 5x (1200x800) where Linux on the same screen shows 6x (1440x960). With the built-in pad (no touch pad on
 // the screen) the picture is placed on the whole screen exactly as pocket-core places it (`video::dest_rect`).

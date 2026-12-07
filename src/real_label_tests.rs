@@ -276,7 +276,7 @@ fn a_broken_or_foreign_file_gives_no_label() {
 
 #[test]
 fn a_huge_narrow_disc_picture_is_made_at_the_disc_s_size_without_squaring_it() {
-    // Review 26.11. (P1): an 8192 x 512 picture passed `image::size_ok` and was squared at full size (half a gigabyte).
+    // An 8192 x 512 picture passed `image::size_ok` and was squared at full size (half a gigabyte).
     let (w, h) = (8192u32, 512u32);
     let img = Rgba { w, h, px: (0..w * h).map(|i| 0xff00_0000 | if (i % w) < w / 2 { RED } else { BLUE }).collect() };
     let d = media::disc_diameter(DiscKind::Ps1).unwrap();
@@ -309,7 +309,7 @@ fn at_most_keep_labels_stay_made_the_least_recently_asked_for_goes() {
 
 #[test]
 fn after_a_run_the_label_scan_takes_the_place_of_the_cartridge_s_photo() {
-    // Review 26.11. (P2): a label cut from support-2D stayed for good after the run brought the support-texture scan.
+    // A label cut from support-2D stayed for good after the run brought the support-texture scan.
     let dir = TestDir::new("real-label-forget");
     let rom = dir.join("roms/snes/Super Metroid (Europe).sfc");
     let target = Target::of("snes", "Super Metroid (Europe).sfc").unwrap();

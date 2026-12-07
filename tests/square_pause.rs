@@ -3,7 +3,7 @@
 //! middle of the height, its line under it and an empty band down to the hints (a hand test on the RG Rotate, 01.12.2026:
 //! the room was badly used). On the square the window stands beside the rows, square as the picture is (the whole
 //! screen), about half the width, and the same on every row that shows it; the rows' type is much larger than the
-//! room's 1.3 (the owner's choice B on the 0.8.2 video, 02.12.2026: the picture huge, the rows almost too small;
+//! room's 1.3 (on the 0.8.2 video: the picture huge, the rows almost too small;
 //! `pause_page::square_split`). Rendered with the real
 //! binary (`POCKETUI_SHARES` marks), over a picture of the whole square screen with a GBA game in it. Every other screen
 //! keeps its arrangement (tests/brick_proportions.rs). Needs python3 and, on Linux without a compositor,
@@ -158,7 +158,7 @@ fn on_the_square_the_paused_game_stands_large_beside_the_rows() {
                 bad.push(format!("{what} {state}: the rows {rows:?} are no taller than before (110 a row at least)"));
             }
             // Beside the rows, never over them; its top on the first row's (Retro: its window's, a frame above), or the rows
-            // in the middle of a window taller than they are (review 02.12.2026: a void under them beside a DS window).
+            // in the middle of a window taller than they are (a void under them beside a DS window).
             let centred = win[3] > rows[3] && ((win[1] + win[3] / 2) - (rows[1] + rows[3] / 2)).abs() <= 40;
             if win[0] < rows[0] + rows[2] || ((win[1] - rows[1]).abs() > 40 && !centred) {
                 bad.push(format!("{what} {state}: the window {win:?} is not beside the rows {rows:?}"));
@@ -176,7 +176,7 @@ fn on_the_square_the_paused_game_stands_large_beside_the_rows() {
         }
     }
     // A PlayStation game's Disc row (no window there: its line stands in the window's place): the rows' column, and so
-    // the window beside it, stays where it is whichever disc is in (review: the value's width moved the window).
+    // the window beside it, stays where it is whichever disc is in (the value's width moved the window).
     for lang in ["en", "es"] {
         let mut seen = None;
         for state in ["menu:pocket-core:0:disc=1/3", "menu:pocket-core:0:disc=10/12"] {
@@ -199,7 +199,7 @@ fn on_the_square_the_paused_game_stands_large_beside_the_rows() {
     assert!(bad.is_empty(), "{}", bad.join("\n"));
 }
 
-/// The owner's choice M1 (02.12.2026): the rows and the window are one block in the middle of the square's height (the
+/// Layout M1: the rows and the window are one block in the middle of the square's height (the
 /// lower ~45 % stood empty under them), and the window has the game's shape from the core (pocket-core's rectangle of
 /// the game, `preview::Shot::game`), not the screen's: a GBA game stood between black bars in a square window. The
 /// same window on every row, an empty slot's too (no size jumping while stepping); every system's shape.

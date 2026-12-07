@@ -601,7 +601,7 @@ Nokia-MIDlet-Original-Display-Size: 176,208\r\nNokia-MIDlet-Target-Display-Size:
         assert_eq!(std::fs::read_to_string(fresh.path().join("FreeJ2ME-Plus").join(CORE_OPT)).unwrap(), "freej2me_resolution = \"240x320\"\n");
     }
 
-    /// RG35XX Plus, 14.11.: Alex's first start left game.conf at 240×320, which FreeJ2ME took over the core option.
+    /// RG35XX Plus, 14.11.: a first start left game.conf at 240×320, which FreeJ2ME took over the core option.
     #[test]
     fn freej2mes_own_game_conf_from_an_earlier_start_gets_the_size_too() {
         let dir = tempfile::tempdir().unwrap();

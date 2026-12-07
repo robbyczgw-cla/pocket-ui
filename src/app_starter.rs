@@ -27,6 +27,11 @@ pub(crate) const SYSTEM_LIST_LINE: &str = "Your system list can't be read; using
 
 /// The name of the Settings row.
 pub(crate) const SETTINGS_NAME: &str = "Starter pack";
+/// Home's line, with no games on the shelf, when the ROM folders hold files it can't read: in the shelf notice's words
+/// ("game files") and with the key that opens Game check (`App::starter_unread_line`).
+pub(crate) const UNREAD_LINE: &str = "Some game files couldn't be read. Press Y to see why in Game check.";
+/// The same in Kids Mode, which has no Y for Game check: the shelf notice's line.
+const UNREAD_LINE_KIDS: &str = "Some game files can't be read. Settings › Games › Game check says why.";
 
 #[derive(Debug)]
 pub enum Event {
@@ -379,11 +384,14 @@ impl App {
         Some(SettingsPage::Starter)
     }
 
-    /// Buttons on Home's hint (the card has no games): A the starter pack, X Add games, B look around. On the empty shelf
-    /// after B (`empty_home_around`), A brings the hint back.
+    /// Buttons on Home's hint (the card has no games): A the starter pack, X Add games, B look around, Y Game check while
+    /// files can't be read. On the empty shelf after B (`empty_home_around`), A brings the hint back, Y as on the hint.
     pub(crate) fn starter_home_press(&mut self, b: Button) -> bool {
         if self.settings_page.is_some() || self.setup.is_some() {
             return false;
+        }
+        if (self.empty_home_around() || self.starter_home()) && self.starter_y_game_check(b) {
+            return true;
         }
         if self.empty_home_around() {
             if b == CONFIRM {
@@ -425,70 +433,160 @@ impl App {
         if b == CANCEL {
             self.starter.looking_around = true;
             self.rebuild();
+            self.unread_notice_on_a_full_shelf();
             return true;
         }
         false
     }
 
-    /// Home with no games: what the card needs, and the one thing to press.
-    /// How far `paint_starter_home` lifts the page so that its last line stands over the hint bar: the same lines it
-    /// paints, counted without painting (at most 70 px; the picture and the heading go up with the rest).
-    fn starter_home_lift(&mut self, c: &Canvas) -> i32 {
-        if self.starter.busy_text().is_some() {
-            return 0;
+    /// After B on the empty card: a shelf with something on it all the same (a PC streaming tile) is painted as any
+    /// shelf, without the empty shelf's line about unread files, so the warning comes up as the shelf's notice, whose A
+    /// opens Game check (`notice::lead_for`), in every look (it disappeared there).
+    fn unread_notice_on_a_full_shelf(&mut self) {
+        if self.items.is_empty() || self.kids_live() {
+            return;
         }
+        match self.library_ui.unread {
+            Some(1) => self.warn("1 game file can't be read. Settings › Games › Game check says why."),
+            Some(n) if n > 1 => self.warn("Some game files can't be read. Settings › Games › Game check says why."),
+            _ => {}
+        }
+    }
+
+    /// Home's line when the ROM folders hold files the shelf can't read (`library_unread`), with the key that opens Game
+    /// check (`starter_home_press`). Kids Mode leaves Settings to the grown-ups: the shelf notice's own words, no key.
+    pub(crate) fn starter_unread_line(&self) -> Option<&'static str> {
+        if !self.library_ui.unread.is_some_and(|n| n > 0) {
+            return None;
+        }
+        // A TV remote has no Y: its held-OK sheet offers Game check from the bar, so the line names no key there either.
+        Some(if self.kids_live() || (pocket_ui::tv_mode::on() && pocket_ui::tv_mode::remote_in_use()) { UNREAD_LINE_KIDS } else { UNREAD_LINE })
+    }
+
+    /// Y on Home's empty card (or the empty shelf after B) while files can't be read: Game check, as the shelf notice's A
+    /// does (`Go::GameCheckAll`); B there comes back here.
+    fn starter_y_game_check(&mut self, b: Button) -> bool {
+        // Only where the line with its Y stands: the empty card, or the shelf after B with nothing on it (a PC streaming
+        // tile makes it a shelf whose Y is its own, and the warning a notice: `unread_notice_on_a_full_shelf`).
+        let shown = self.starter_home() || (self.empty_home_around() && self.items.is_empty());
+        if b != Button::West || !shown || self.kids_live() || self.starter_unread_line().is_none() {
+            return false;
+        }
+        self.settings_page = self.open_game_check_from_home();
+        true
+    }
+
+    /// The unread files' line from `y` (its first baseline) on, wrapped, a tap on it opening Game check like Y: returns the
+    /// baseline after it. `starter`: Home's hint (wrapped as its other lines); else the empty shelf after B (as prose).
+    fn paint_unread_line(&mut self, c: &mut Canvas, line: &str, mut y: i32, starter: bool) -> i32 {
+        let max_w = c.w - 2 * MARGIN;
+        let lines = if starter { self.text.wrap(Face::Body, 28, line, max_w) } else { self.text.wrap_prose(Face::Body, 28, line, max_w) };
+        let first = y;
+        for l in &lines {
+            self.text.draw(c, Face::Body, 28, MARGIN, y, pal().chalk, l);
+            y += pocket_ui::type_scale::line(28, 10);
+        }
+        if !self.kids_live() && !lines.is_empty() {
+            let cap = pocket_ui::type_scale::px(28) as i32;
+            self.hits.button(Area::new(MARGIN, first - cap, max_w, y - first), Button::West);
+        }
+        y
+    }
+
+    /// How `paint_starter_home` fits the page over the hint bar: how far it lifts it so that its last line stands over the
+    /// bar (at most 110 px; the picture and the heading go up with the rest), and which of two lines that only repeat a
+    /// button are shown: the note under the buttons ("Free homebrew over Wi-Fi…", the A button's) and "Or add your own…"
+    /// (the Add games button's). Where even the lifted page would run under the bar (the warning about unread files,
+    /// German, Large text, the Brick's 1024x768) the note goes first, then that line. Counted from the
+    /// lines it paints, without painting. Returns (lift, note, own games line).
+    fn starter_home_fit(&mut self, c: &Canvas) -> (i32, bool, bool) {
         let max_w = c.w - 2 * MARGIN;
         let line28 = pocket_ui::type_scale::line(28, 10);
-        let mut y = 350 + 38 * self.text.wrap_prose(Face::Body, 28, starter_home_intro(), max_w).len() as i32;
-        if !pocket_ui::device::darkos_port() {
-            let own = own_games_line(pocket_ui::device::android_profile());
-            y += line28 * self.text.wrap_prose(Face::Body, 28, own, max_w).len() as i32;
-        }
-        if self.library_ui.unread.is_some_and(|n| n > 0) {
-            y += line28 * self.text.wrap(Face::Body, 28, "Some ROM files couldn't be read. See Settings › Games › Game check.", max_w).len() as i32;
+        // The picture over the heading pushes the words down by the same amount however high the page stands. The lines
+        // step as their type grows (`type_scale::line`): a fixed 38 ran Large's 45 px lines into each other on the 720x720
+        // square, whose type is the Brick's millimetres (`type_scale::density_for`).
+        let dy = pocket_ui::ui_art::words_drop(c.h, pocket_ui::ui_art::Art::NoGames, EMPTY_ART_TOP, 300, 50);
+        let intro = self.text.wrap_prose(Face::Body, 28, starter_home_intro(), max_w);
+        let clear = intro.first().map_or(0, |l| self.text.lower_under((Face::Title, 50, "No games yet"), (Face::Body, 28, l), 50));
+        let mut y = 350 + dy + clear + line28 * intro.len() as i32;
+        let darkos = pocket_ui::device::darkos_port();
+        if let Some(line) = self.starter_unread_line() {
+            y += line28 * self.text.wrap(Face::Body, 28, line, max_w).len() as i32;
         }
         if self.system_list_fallback {
             y += line28 * self.text.wrap(Face::Body, 28, SYSTEM_LIST_LINE, max_w).len() as i32;
         }
         y += 24;
+        let own = if darkos { 0 } else { line28 * self.text.wrap_prose(Face::Body, 28, own_games_line(pocket_ui::device::android_profile()), max_w).len() as i32 };
+        // The last baseline may stand 6 px over the content's bottom, a button's lower edge on it.
+        let need = |last: i32| last - (pocket_ui::kit::content_bottom(c.h) - 6);
+        let lift = |last: i32| need(last).clamp(0, 110);
+        if self.starter.busy_text().is_some() {
+            return (lift(y + own + 36), true, true);
+        }
+        if darkos {
+            return (lift(y + 72 + 6), true, true);
+        }
         let (label, own_label) = (if self.starter_home_offline() { "Connect to Wi-Fi" } else { "Get the starter pack" }, "Add games");
         let (w, own_w) = (self.text.width(Face::Body, 34, label) + 2 * NU_BTN_PAD, self.text.width(Face::Body, 34, own_label) + 2 * NU_BTN_PAD);
         let h = if MARGIN + w + 20 + own_w <= c.w - MARGIN { 72 } else { 72 * 2 + 16 };
-        let note = if pocket_ui::wifi::ip().is_none() && !pocket_ui::device::current().has_wifi() {
+        let note = self.starter_home_note();
+        let (line24, line26) = (pocket_ui::type_scale::line(24, 10), pocket_ui::type_scale::line(26, 10));
+        let note_lines = self.text.wrap_prose(Face::Body, 24, &note, max_w).len() as i32;
+        let message = match &self.starter.message {
+            Some((m, true)) => {
+                let m = m.clone();
+                Some(self.text.wrap_prose(Face::Body, 26, &m, max_w).len() as i32)
+            }
+            _ => None,
+        };
+        // With the note: its lines 44 under the buttons, a message 46 under its first line. Without it: a message 44
+        // under the buttons, else the buttons are the last thing.
+        let last = |with_note: bool, own: i32| match (with_note, message) {
+            (true, Some(n)) => y + own + h + 44 + (note_lines - 1).max(0) * line24 + 46 + (n - 1).max(0) * line26,
+            (true, None) => y + own + h + 44 + (note_lines - 1).max(0) * line24,
+            (false, Some(n)) => y + own + h + 44 + (n - 1).max(0) * line26,
+            (false, None) => y + own + h + 6,
+        };
+        if need(last(true, own)) <= 110 {
+            (lift(last(true, own)), true, true)
+        } else if need(last(false, own)) <= 110 {
+            (lift(last(false, own)), false, true)
+        } else {
+            (lift(last(false, 0)), false, false)
+        }
+    }
+
+    /// The line under Home's buttons: what the starter pack needs or brings.
+    fn starter_home_note(&self) -> String {
+        if pocket_ui::wifi::ip().is_none() && !pocket_ui::device::current().has_wifi() {
             "Needs a network; this handheld has no Wi-Fi.".to_string()
         } else if self.starter_home_offline() {
             "Free homebrew over Wi-Fi, ready when you connect.".to_string()
         } else {
             format!("{} free homebrew games, shared by their creators.", starter::games().len())
-        };
-        let note_lines = self.text.wrap_prose(Face::Body, 24, &note, max_w).len() as i32;
-        let extra = (note_lines - 1).max(0) * pocket_ui::type_scale::line(24, 10);
-        let last = match &self.starter.message {
-            Some((m, true)) => {
-                let m = m.clone();
-                let n = self.text.wrap_prose(Face::Body, 26, &m, max_w).len() as i32;
-                y + h + 90 + extra + (n - 1).max(0) * pocket_ui::type_scale::line(26, 10)
-            }
-            _ => y + h + 44 + (note_lines - 1).max(0) * pocket_ui::type_scale::line(24, 10),
-        };
-        (last - (pocket_ui::kit::content_bottom(c.h) - 6)).clamp(0, 110)
+        }
     }
 
+    /// Home with no games: what the card needs, and the one thing to press.
     pub(crate) fn paint_starter_home(&mut self, c: &mut Canvas, with_hints: bool) {
         // An empty shelf with a plant above the words (`ui_art`); the words move down as far as it needs. Where the lines
-        // under the buttons would run under the hint bar (German, Large text, 1280x800) the whole page stands higher.
-        let up = self.starter_home_lift(c);
+        // under the buttons would run under the hint bar (German, Large text, 1280x800) the whole page stands higher, and
+        // where even that is not enough the lines that only repeat a button are left out (`starter_home_fit`).
+        let (up, with_note, with_own) = self.starter_home_fit(c);
         let dy = pocket_ui::ui_art::above_words(c, pocket_ui::ui_art::Art::NoGames, MARGIN, false, EMPTY_ART_TOP - up, 300 - up, 50);
         self.text.draw(c, Face::Title, 50, MARGIN, 300 - up + dy, pal().chalk, "No games yet");
         let max_w = c.w - 2 * MARGIN;
         let lines = self.text.wrap_prose(Face::Body, 28, starter_home_intro(), max_w);
-        let mut y = 350 - up + dy;
+        // The first line clears the title (Large on the 720x720 square in Vietnamese ran "Chưa có game nào" into it).
+        let clear = lines.first().map_or(0, |l| self.text.lower_under((Face::Title, 50, "No games yet"), (Face::Body, 28, l), 50));
+        let mut y = 350 - up + dy + clear;
         for line in &lines {
             self.text.draw(c, Face::Body, 28, MARGIN, y, pal().dust, line);
-            y += 38;
+            y += pocket_ui::type_scale::line(28, 10);
         }
         let darkos = pocket_ui::device::darkos_port();
-        if !darkos {
+        if !darkos && with_own {
             let own = own_games_line(pocket_ui::device::android_profile());
             for line in self.text.wrap_prose(Face::Body, 28, own, max_w) {
                 self.text.draw(c, Face::Body, 28, MARGIN, y, pal().dust, &line);
@@ -502,12 +600,10 @@ impl App {
                 y += pocket_ui::type_scale::line(28, 10);
             }
         }
-        // Files in the ROM folders that the shelf leaves out: said here, so the copy doesn't look like it never happened.
-        if self.library_ui.unread.is_some_and(|n| n > 0) {
-            for line in self.text.wrap(Face::Body, 28, "Some ROM files couldn't be read. See Settings › Games › Game check.", max_w) {
-                self.text.draw(c, Face::Body, 28, MARGIN, y, pal().chalk, &line);
-                y += pocket_ui::type_scale::line(28, 10);
-            }
+        // Files in the ROM folders that the shelf leaves out: said here, so the copy doesn't look like it never happened,
+        // with Y for Game check (a tap on the line too).
+        if let Some(unread) = self.starter_unread_line() {
+            y = self.paint_unread_line(c, unread, y, true);
         }
         y += 24;
         let busy = self.starter.busy_text();
@@ -537,46 +633,55 @@ impl App {
             self.text.draw(c, Face::Body, 34, ox + NU_BTN_PAD, oy + h / 2 + 12, pal().chalk, own_label);
             self.hits.button(Area::new(ox, oy, own_w, h), Button::North);
             let h = if oy > y { h * 2 + 16 } else { h };
-            // Said before anyone tries: the games come over the internet.
-            let note = if pocket_ui::wifi::ip().is_none() && !pocket_ui::device::current().has_wifi() {
-                "Needs a network; this handheld has no Wi-Fi.".to_string()
-            } else if offline {
-                "Free homebrew over Wi-Fi, ready when you connect.".to_string()
-            } else {
-                format!("{} free homebrew games, shared by their creators.", starter::games().len())
-            };
-            // Wrapped like the message below: a long note runs off the right edge in German.
-            let (mut ny, mut extra) = (y + h + 44, 0);
-            for (i, line) in self.text.wrap_prose(Face::Body, 24, &note, max_w).iter().enumerate() {
-                self.text.draw(c, Face::Body, 24, MARGIN, ny, pal().dust, line);
-                ny += pocket_ui::type_scale::line(24, 10);
-                if i > 0 {
-                    extra += pocket_ui::type_scale::line(24, 10);
+            // Said before anyone tries: the games come over the internet. Wrapped like the message below: a long note
+            // runs off the right edge in German.
+            let mut my = y + h + 44;
+            if with_note {
+                let note = self.starter_home_note();
+                let mut ny = y + h + 44;
+                for (i, line) in self.text.wrap_prose(Face::Body, 24, &note, max_w).iter().enumerate() {
+                    self.text.draw(c, Face::Body, 24, MARGIN, ny, pal().dust, line);
+                    ny += pocket_ui::type_scale::line(24, 10);
+                    if i > 0 {
+                        my += pocket_ui::type_scale::line(24, 10);
+                    }
                 }
+                my += 46;
             }
             if let Some((m, true)) = &self.starter.message {
                 let m = m.clone();
                 // Wrapped like the lines above: one long line runs off the right edge
-                // (German, Large text, 1280x800; monkey run 2026-10-30, seed 8).
-                let mut my = y + h + 90 + extra;
-                for line in self.text.wrap_prose(Face::Body, 26, &m, max_w) {
+                // (German, Large text, 1280x800; monkey run 2026-10-30, seed 8). Where even the fit's last step leaves
+                // too little room (a long download error on a short screen in Large text), the lines that fit above the
+                // bar, the last ending in "…".
+                let room = (pocket_ui::kit::content_bottom(c.h) - 6 - my) / pocket_ui::type_scale::line(26, 10) + 1;
+                for line in self.text.wrap_at_most(Face::Body, 26, &m, max_w, room.max(1) as usize) {
                     self.text.draw(c, Face::Body, 26, MARGIN, my, pal().alert, &line);
                     my += pocket_ui::type_scale::line(26, 10);
                 }
             }
         }
         if with_hints && darkos {
-            self.paint_hint_row(c, &[("A", "Add games"), ("START", "Settings")]);
+            // Y Game check as on the other systems (the line said Y, the bar didn't).
+            let mut hints = vec![("A", "Add games"), ("START", "Settings")];
+            if self.starter_unread_line().is_some() && !self.kids_live() {
+                hints.insert(1, ("Y", "Game check"));
+            }
+            self.paint_hint_row(c, &hints);
         } else if with_hints {
             // Not offered again while it is under way.
             let first = if self.starter_home_offline() { "Connect to Wi-Fi" } else { "Get the starter pack" };
             // Not offered again while it is under way.
-            let hints: &[(&str, &str)] = if self.starter.busy.is_some() {
-                &[("X", "Add games"), ("B", "Look around"), ("START", "Settings")]
+            let mut hints: Vec<(&str, &str)> = if self.starter.busy.is_some() {
+                vec![("X", "Add games"), ("B", "Look around"), ("START", "Settings")]
             } else {
-                &[("A", first), ("X", "Add games"), ("B", "Look around"), ("START", "Settings")]
+                vec![("A", first), ("X", "Add games"), ("B", "Look around"), ("START", "Settings")]
             };
-            self.paint_hint_row(c, hints);
+            // Files that can't be read: Y opens Game check (the line says so too, should the bar have no room for it).
+            if self.starter_unread_line().is_some() && !self.kids_live() {
+                hints.insert(hints.len() - 1, ("Y", "Game check"));
+            }
+            self.paint_hint_row(c, &hints);
         }
     }
 
@@ -601,8 +706,17 @@ impl App {
                 y += 38;
             }
         }
+        // Files that can't be read stay said after B (the warning vanished with the hint), Y as on the hint.
+        let unread = self.starter_unread_line();
+        if let Some(line) = unread {
+            self.paint_unread_line(c, line, y, false);
+        }
         if with_hints {
-            self.paint_hint_row(c, &[("A", "Show the starter pack"), ("START", "Settings")]);
+            let mut hints = vec![("A", "Show the starter pack"), ("START", "Settings")];
+            if unread.is_some() && !self.kids_live() {
+                hints.insert(1, ("Y", "Game check"));
+            }
+            self.paint_hint_row(c, &hints);
         }
     }
 
@@ -719,7 +833,8 @@ impl App {
 
     /// `pocket-ui --snapshot starter[:<row>[:<state>]]`: the page with the folders under `data_dir/starter-roms` (or the
     /// ones in es_systems), the row selected, and a state: `busy` (a download at 40 %), `there` (the first game
-    /// is on the card), `offline`, `failed`. `starter-home[:busy|offline]`: Home with no games.
+    /// is on the card), `offline`, `failed`. `starter-home[:busy|offline|wifi-off|around][:unread]`: Home with no games
+    /// (`unread`: with files the shelf can't read).
     pub(crate) fn starter_snapshot(&mut self, state: &str) -> bool {
         let mut parts = state.split(':');
         match parts.next() {
@@ -728,10 +843,16 @@ impl App {
                 self.starter.demo_offline = Some(false);
                 self.systems.clear();
                 self.screen = Screen::Home;
+                // `…:unread` anywhere after it: files in the ROM folders the shelf can't read (`library_unread`).
+                if state.split(':').any(|p| p == "unread") {
+                    self.library_ui.unread = Some(2);
+                }
                 self.rebuild();
                 match parts.next() {
                     Some("busy") => self.starter_fake_busy(),
                     Some("offline") => self.starter.message = Some((Failure::Offline.message(), true)),
+                    // A long error from the card (the system's own words after "Couldn't save the game:").
+                    Some("disk-error") => self.starter.message = Some((Failure::Disk("Read-only file system (os error 30) while writing /storage/roms/gb/Tobu Tobu Girl (World).gb.part".into()).message(), true)),
                     Some("wifi-off") => self.starter.demo_offline = Some(true),
                     // B pressed: the empty shelf in the chosen look.
                     Some("around") => {
@@ -785,7 +906,7 @@ fn starter_home_intro() -> &'static str {
 }
 
 /// Home's empty shelf, under the starter pack: how to bring your own games. Android's Add games has no phone page and no
-/// file sharing, only the ROMs folders (review 19.11. #1), so it never promises those there.
+/// file sharing, only the ROMs folders, so it never promises those there.
 pub(crate) fn own_games_line(android: bool) -> &'static str {
     if android {
         ANDROID_OWN
@@ -809,7 +930,7 @@ pub(crate) const ANDROID_OWN: &str = "Or copy your own into ROMs (one folder per
 mod tests {
     use super::*;
 
-    /// Review 19.11. #1: Android's empty shelf promised the phone page and file sharing, which its Add games doesn't have.
+    /// Android's empty shelf promised the phone page and file sharing, which its Add games doesn't have.
     #[test]
     fn androids_empty_shelf_promises_only_what_android_has() {
         use pocket_ui::i18n::{tr_in, Lang};

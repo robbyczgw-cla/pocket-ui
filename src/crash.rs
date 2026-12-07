@@ -1,6 +1,6 @@
 //! What a crash leaves behind. pocket-ui and pocket-core are built with `panic = "abort"`, so a panic ends
 //! the process, but the panic hook still runs first: it writes a timestamped report to the log, appends it
-//! to `crash.log` and leaves a notice for the next screen (the internal review, K5).
+//! to `crash.log` and leaves a notice for the next screen.
 //!
 //! * pocket-ui: `<data dir>/crash.marker`, which the next start shows on the shelf (`take_marker`).
 //! * pocket-core: `/tmp/pocket-core.error`, which pocket-ui already shows when the game ends (`notice`).
@@ -63,8 +63,14 @@ pub fn unclean_report(unix_secs: u64, last_alive: u64, kernel_tail: &[String], s
 /// Writes the report of a boot that ended without a clean shutdown to `crash.log` in `dir` and leaves the marker
 /// for pocket-ui's next screen. Never fails, never panics.
 pub fn record_unclean(dir: &Path, unix_secs: u64, last_alive: u64, kernel_tail: &[String], sensors_last: Option<&str>) {
-    append_log(dir, &unclean_report(unix_secs, last_alive, kernel_tail, sensors_last));
+    let r = crate::restart_code::record(dir, crate::restart_code::Cause::Device, unix_secs);
+    append_log(dir, &with_code(&r, unclean_report(unix_secs, last_alive, kernel_tail, sensors_last)));
     let _ = std::fs::write(dir.join(MARKER_FILE), UNCLEAN_NOTICE);
+}
+
+/// The report with its own "Last restart" code at the end (`restart_code`), so a line pasted from crash.log carries it.
+fn with_code(r: &crate::restart_code::Restart, line: String) -> String {
+    format!("{line} [restart code {}]", r.code())
 }
 
 /// Appends one line to `crash.log`, trimming the file when it has grown.
@@ -82,7 +88,9 @@ fn append_log(dir: &Path, line: &str) {
 /// Writes the report to `crash.log` in `dir`. A crash of pocket-core (`error_file` given) also leaves its
 /// reason in that file for the shelf; a crash of pocket-ui leaves the marker. Never fails, never panics.
 pub fn record(dir: &Path, error_file: Option<&Path>, program: &str, unix_secs: u64, message: &str, location: &str) {
-    append_log(dir, &report(program, unix_secs, message, location));
+    let cause = if program == "pocket-ui" { crate::restart_code::Cause::App } else { crate::restart_code::Cause::Game };
+    let r = crate::restart_code::record(dir, cause, unix_secs);
+    append_log(dir, &with_code(&r, report(program, unix_secs, message, location)));
     let notice = notice_text(program);
     match error_file {
         Some(file) => {
@@ -179,6 +187,7 @@ mod tests {
         let shown = std::fs::read_to_string(&err).unwrap();
         assert_eq!(shown, "The game stopped unexpectedly.", "no Rust error text on the shelf");
         assert!(take_marker(&dir).is_none(), "pocket-core's notice is the error file, not the marker");
+        assert_eq!(crate::restart_code::last(&dir, 1_791_900_060).map(|r| r.cause), Some(crate::restart_code::Cause::Game));
     }
 
     #[test]
@@ -192,6 +201,8 @@ mod tests {
         assert!(log.contains("buffer: lost") && log.contains("main.rs"), "the details are in crash.log: {log}");
         assert!(take_marker(&dir).is_none(), "the marker shows once");
         assert!(dir.join(LOG_FILE).exists(), "the log stays");
+        let code = crate::restart_code::last(&dir, 1_791_900_000).expect("a restart code").code();
+        assert!(code.starts_with('A') && log.contains(&format!("[restart code {code}]")), "{code}: {log}");
     }
 
     #[test]
@@ -229,6 +240,9 @@ mod tests {
         assert!(log.contains("first | [ 2.000000] warn   second; last sensors: 2026-10-13 14:00:00 UTC up=5s"), "{log}");
         let notice = take_marker(&dir).expect("the shelf shows the usual crash notice");
         assert_eq!(notice, "The device shut down unexpectedly last time.");
+        let r = crate::restart_code::last(&dir, 1_791_990_000).expect("a restart code");
+        assert_eq!(r.cause, crate::restart_code::Cause::Device);
+        assert!(log.ends_with(&format!("[restart code {}]\n", r.code())), "{log}");
         assert!(!notice.contains("kernel") && notice.ends_with('.') && !notice.contains('\n'), "a plain sentence: {notice}");
         // appended to what a crash left, not instead of it
         record(&dir, None, "pocket-ui", 1_791_990_100, "later", "a.rs:1:1");

@@ -7,7 +7,7 @@ import android.os.Vibrator;
 import android.os.VibratorManager;
 import android.view.InputDevice;
 
-/** The player's game rumble: a controller's own vibrator, else (a built-in pad has none of its own) the handheld's. */
+/** The player's game rumble: a controller's own vibrator, or the handheld's ("motor": player 1's built-in pad has none). */
 final class Rumble {
     private Rumble() {}
 
@@ -23,12 +23,12 @@ final class Rumble {
         if (!"motor".equals(target)) {
             try {
                 InputDevice d = InputDevice.getDevice(Integer.parseInt(target));
-                if (d != null) {
-                    Vibrator v = Build.VERSION.SDK_INT >= 31 ? d.getVibratorManager().getDefaultVibrator() : d.getVibrator();
-                    if (v != null && v.hasVibrator()) return v;
-                    // The handheld's own pad: its motor is the handheld's.
-                    if (Build.VERSION.SDK_INT >= 29 && d.isExternal()) return null;
-                }
+                if (d == null) return null;
+                Vibrator v = Build.VERSION.SDK_INT >= 31 ? d.getVibratorManager().getDefaultVibrator() : d.getVibrator();
+                // A pad's own vibrator, or nothing: which player's pad has the handheld's motor is Rust's decision
+                // (`android_pads::rumble_targets` sends "motor" for player 1's pad without one). Before, a pad gone or
+                // without one fell back to the motor, so players 2 to 4 could shake the handheld.
+                return v != null && v.hasVibrator() ? v : null;
             } catch (NumberFormatException e) {
                 return null;
             }

@@ -114,7 +114,7 @@ impl App {
 
     fn leave_test_buttons(&mut self) {
         self.test_buttons = TestButtons::default();
-        self.settings_page = Some(SettingsPage::List(super::settings_row(SETTINGS_NAME)));
+        self.settings_page = Some(super::settings_back(SETTINGS_NAME));
         self.request_redraw();
     }
 

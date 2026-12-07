@@ -57,6 +57,9 @@ pub(crate) struct OpenSeries {
     pub shelf: usize,
 }
 
+/// Said when Y on a series card turns Home back to consoles.
+pub(crate) const BY_CONSOLE_TOAST: &str = "By console now. Back: Settings › Look › Layout";
+
 impl App {
     /// Home is by series: chosen, in a look that has shelves of systems (not Easy, not Kids Mode), and Connections'
     /// index is there (until then, a moment after the start, Home is by console: never an empty Home).
@@ -111,7 +114,7 @@ impl App {
     pub(crate) fn series_before_home(&mut self) {
         self.series_make();
         // A console's list whose every game went to a series' shelf (Order turned By series while it was open): Home,
-        // never an empty list (review 01.12.2026).
+        // never an empty list.
         if let Screen::Games(s) = self.screen {
             let keeps = self.systems.get(s).is_some_and(|sys| sys.games.iter().any(|g| self.shelf_space.on_shelf(&g.path) && self.on_console_shelf(&g.path)));
             if self.series_on() && !keeps {
@@ -135,11 +138,6 @@ impl App {
             self.series.panel = None;
         }
         self.series_remap(&old);
-        // Home just became by series: the series' logos are fetched now (ScreenScraper's run, when it may run), not
-        // only with the next run.
-        if old.is_empty() && !self.series.shelves.is_empty() {
-            self.screenscraper_series_appeared();
-        }
     }
 
     /// After the shelves were made again from `old` (their names before): every place that remembers a series by its
@@ -149,7 +147,7 @@ impl App {
         if old.is_empty() || (old.len() == self.series.shelves.len() && old.iter().zip(&self.series.shelves).all(|(a, b)| *a == b.name)) {
             return;
         }
-        // Old place -> new place, by name; None: the series is gone. One map, not a search per series (review 01.12.2026).
+        // Old place -> new place, by name; None: the series is gone. One map, not a search per series.
         let to: Vec<Option<usize>> = {
             let at: std::collections::HashMap<&str, usize> = self.series.shelves.iter().enumerate().map(|(i, s)| (s.name.as_str(), i)).collect();
             old.iter().map(|n| at.get(n.as_str()).copied()).collect()
@@ -236,7 +234,7 @@ impl App {
             })
             .collect();
         // Home is made again often (back from a game, a favourite): the series' covers, logos, spines and fronts are made
-        // again only when a series or its games changed (`app_series_look`; a recheck).
+        // again only when a series or its games changed (`app_series_look`).
         let same = self.series.shelves.len() == shelves.len()
             && self.series.shelves.iter().zip(&shelves).all(|(a, b)| a.name == b.name && a.games.len() == b.games.len() && a.games.iter().zip(&b.games).all(|(x, y)| x.1 == y.1));
         self.series.grouped = shelves.iter().flat_map(|s| s.games.iter().map(|(_, p, _)| p.clone())).collect();
@@ -265,40 +263,13 @@ impl App {
             .map(|((s, g), _, _)| Item::Game(*s, *g))
     }
 
-    /// A series' games in the order its cover and logo take them: its key games first, then by release year
+    /// A series' games in the order its cover takes them: its key games first, then by release year
     /// (`series_look::ranked`).
     pub(crate) fn series_ranked(&self, i: usize) -> Vec<Item> {
         let items = self.series_items(i);
         let names: Vec<&str> = items.iter().map(|it| if let Item::Game(s, g) = *it { self.systems[s].games[g].name.as_str() } else { "" }).collect();
         let key_games = self.series.shelves.get(i).and_then(|s| s.facts).map_or(&[][..], |f| series_facts::ALL[f].key);
         pocket_ui::series_look::ranked(&names, key_games).into_iter().map(|k| items[k]).collect()
-    }
-
-    /// The order a series' logo is looked for in (`series_look::logo_order`): the games named as the series first
-    /// ("Metroid", "The Legend of Zelda"), then the ranked ones.
-    pub(crate) fn series_logo_order(&self, i: usize) -> Vec<Item> {
-        let ranked = self.series_ranked(i);
-        let Some(shelf) = self.series.shelves.get(i) else { return ranked };
-        let names: Vec<&str> = ranked.iter().map(|it| if let Item::Game(s, g) = *it { self.systems[s].games[g].name.as_str() } else { "" }).collect();
-        let mut series = vec![shelf.name.as_str()];
-        if let Some(f) = shelf.facts {
-            series.extend(series_facts::ALL[f].aliases.iter().copied());
-        }
-        let order = pocket_ui::series_look::logo_order(&(0..ranked.len()).collect::<Vec<_>>(), &names, &series);
-        order.into_iter().map(|k| ranked[k]).collect()
-    }
-
-    /// For ScreenScraper's logo pass (`app_screenscraper`): each series' first games in logo order as (system, ROM); none
-    /// while Home is not by series or Real spines is Off.
-    pub(crate) fn series_logo_candidates(&self) -> Vec<Vec<(String, PathBuf)>> {
-        // Logos off (`series_look::SERIES_LOGOS`, 0.8): no game, so the logo pass sends nothing.
-        if !pocket_ui::series_look::SERIES_LOGOS || !self.series_on() || !self.screenscraper_shows(pocket_ui::screenscraper::Face::Wheel) {
-            return Vec::new();
-        }
-        let game = |it: Item| if let Item::Game(s, g) = it { Some((self.systems[s].name.clone(), self.systems[s].games[g].path.clone())) } else { None };
-        (0..self.series.shelves.len())
-            .map(|i| self.series_logo_order(i).into_iter().take(pocket_ui::series_look::LOGO_LOOK).filter_map(game).collect())
-            .collect()
     }
 
     /// A on a series: its games, as A on a system opens the system's.
@@ -411,6 +382,8 @@ impl App {
             self.sel = at;
             self.prev_sel = at;
         }
+        // Kept for good, so said with the way back (found in the 0.9 hint-bar check: Home changed and nothing said where series went).
+        self.toast = Some((BY_CONSOLE_TOAST.into(), std::time::Instant::now()));
     }
 
     pub(crate) fn paint_series_card(&mut self, c: &mut Canvas) {
@@ -488,7 +461,7 @@ impl App {
             self.screen = Screen::Home;
             self.rebuild();
         }
-        // The Cabinet's own shelves (review 01.12.2026: its cases, not the lists).
+        // The Cabinet's own shelves (its cases, not the lists).
         if self.theme == Theme::Cabinet {
             self.cabinet_series_report();
         }
@@ -502,7 +475,7 @@ impl App {
             return;
         }
         // `series:<look>::gone`: a console whose games are all on series' shelves, its list
-        // open by console as Order turns By series: Home, not an empty list (review 01.12.2026; tests/series_shelf.rs).
+        // open by console as Order turns By series: Home, not an empty list (tests/series_shelf.rs).
         if rest.split(':').any(|p| p == "gone") {
             let leftovers = |app: &App, s: usize| -> Vec<PathBuf> { app.systems[s].games.iter().filter(|g| app.on_console_shelf(&g.path)).map(|g| g.path.clone()).collect() };
             let grouped = |app: &App, s: usize| app.systems[s].games.iter().filter(|g| !app.on_console_shelf(&g.path)).count();
@@ -565,7 +538,7 @@ impl App {
             }
             // `:moved`: from the series' games, a game's card, its first Connections list; then a series sorted in before
             // every other (as a new index brings one) and B back: the same series, not the one now at its old place
-            // (a review 26.11.2026; tests/series_shelf.rs).
+            // (tests/series_shelf.rs).
             if next == Some("moved") {
                 let before = self.series.shelves[i].name.clone();
                 self.open_card();

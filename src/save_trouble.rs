@@ -20,7 +20,7 @@ use std::path::Path;
 pub const FILE: &str = "/tmp/pocket-core.save-trouble";
 
 /// Why the save didn't reach the card, as far as the player can do something about it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Trouble {
     /// No space left (ENOSPC, EDQUOT): freeing some lets the next try through.
     Full,
@@ -42,7 +42,7 @@ impl Trouble {
         }
     }
 
-    fn word(self) -> &'static str {
+    pub(crate) fn word(self) -> &'static str {
         match self {
             Trouble::Full => "full",
             Trouble::Unwritable => "unwritable",
@@ -50,7 +50,7 @@ impl Trouble {
         }
     }
 
-    fn from_word(s: &str) -> Option<Trouble> {
+    pub(crate) fn from_word(s: &str) -> Option<Trouble> {
         match s.trim() {
             "full" => Some(Trouble::Full),
             "unwritable" => Some(Trouble::Unwritable),
@@ -90,11 +90,25 @@ impl Trouble {
 
 /// The notice on the shelf when pocket-ui's own settings or lists (Settings, Favourites, Recently played, play time)
 /// couldn't be saved because the card is full ([`CardRefusals`]).
-pub const CHANGES_FULL: &str = "Couldn't save changes: SD card is full. Free some space or they'll be lost on restart.";
+pub const CHANGES_FULL: &str = "Settings couldn't be saved because the SD card is full. Clear some space to keep new changes.";
 /// The same when the card can't be written to at all (read-only after card errors, failing).
-pub const CHANGES_UNWRITABLE: &str = "Couldn't save changes: SD card can't be written to. They won't survive a restart.";
+pub const CHANGES_UNWRITABLE: &str = "Settings couldn't be saved because the SD card can't be written to. Your game saves are still safe on it.";
 
 impl Trouble {
+    /// Where a notice about it leads (docs/DESIGN.md "Messages"): a full card to Storage, to see what takes the space;
+    /// one that can't be written to the web companion, whose Saves tab copies every save to a computer first (Backup &
+    /// reset writes to the card, which can't take it); SELECT to the manual.
+    /// (Not in Android's Mobile build, which has no notice cards: `android_modules.rs`.)
+    #[cfg(not(all(target_os = "android", not(feature = "handheld"))))]
+    pub fn lead_on(self, n: crate::notice::Notice) -> crate::notice::Notice {
+        use crate::notice::{more, Go};
+        match self {
+            Trouble::Full => n.go(Go::Storage).more(more::SAVES),
+            Trouble::Unwritable => n.go(Go::Web).more(more::CARD_CHECK),
+            Trouble::Unreadable => n.more(more::SAVES),
+        }
+    }
+
     /// [`CHANGES_FULL`] or [`CHANGES_UNWRITABLE`].
     pub fn changes_lost(self) -> &'static str {
         if self == Trouble::Full { CHANGES_FULL } else { CHANGES_UNWRITABLE }
@@ -113,12 +127,17 @@ impl CardRefusals {
     /// The notice to put up now, if a write under `data_dir` was refused since the last look and its kind wasn't said
     /// yet this run.
     pub fn next_notice(&mut self, data_dir: &Path) -> Option<&'static str> {
+        self.next(data_dir).map(Trouble::changes_lost)
+    }
+
+    /// The kind of [`next_notice`](Self::next_notice), for a notice that leads on (`Trouble::lead_on`).
+    pub fn next(&mut self, data_dir: &Path) -> Option<Trouble> {
         let trouble = crate::fsutil::take_write_trouble(data_dir)?;
         if self.told.contains(&trouble) {
             return None;
         }
         self.told.push(trouble);
-        Some(trouble.changes_lost())
+        Some(trouble)
     }
 }
 

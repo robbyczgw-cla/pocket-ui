@@ -17,7 +17,7 @@
         <package android:name="com.github.stenzek.duckstation"/><package android:name="io.github.lime3ds.android"/>
         <package android:name="org.azahar_emu.azahar"/>
         <package android:name="com.armsx2"/><package android:name="come.nanodata.armsx2"/><package android:name="com.armsx2.nightly"/>
-        <package android:name="xyz.aethersx2.tturnip"/><package android:name="xyz.aethersx2.cturnip"/><package android:name="io.github.azaharplus.android"/><package android:name="com.rfandango.haku_x"/>
+        <package android:name="xyz.nethersx2.android"/><package android:name="xyz.aethersx2.tturnip"/><package android:name="xyz.aethersx2.cturnip"/><package android:name="io.github.azaharplus.android"/><package android:name="com.rfandango.haku_x"/><package android:name="info.cemu.cemu"/><package android:name="info.cemu.Cemu"/>
         <!-- Android extras (docs/ANDROID-EXTRAS.md): Shizuku, and DraStic's name for the pause menu over it. -->
         <package android:name="moe.shizuku.privileged.api"/><package android:name="com.dsemu.drastic"/>
         <!-- The drawer under the shelf: every app with a start icon, as a home screen shows them. No QUERY_ALL_PACKAGES. -->
@@ -38,7 +38,7 @@
     <uses-permission android:name="moe.shizuku.manager.permission.API_V23" />
     <application android:label="pocket-ui" android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round" android:banner="@drawable/tv_banner" android:theme="@style/PocketTheme" android:debuggable="false" android:extractNativeLibs="true" android:allowNativeHeapPointerTagging="false" android:allowBackup="false" android:hasFragileUserData="true" android:usesCleartextTraffic="false">
         <!-- The two NativeActivity views follow every configuration themselves (a pad paired, the language): Android can't take
-             them down and make them again in their process (their native loop never ends; review of 12.11.2026, #2). -->
+             them down and make them again in their process (their native loop never ends). -->
         <activity android:name=".PocketActivity" android:launchMode="singleTask" android:screenOrientation="fullSensor" android:configChanges="orientation|keyboard|keyboardHidden|navigation|screenSize|screenLayout|smallestScreenSize|density|uiMode|fontScale|locale|layoutDirection" android:exported="true" android:enableOnBackInvokedCallback="true">
             <meta-data android:name="android.app.lib_name" android:value="pocket_android" />
             <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>

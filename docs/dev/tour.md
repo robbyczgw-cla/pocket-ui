@@ -18,6 +18,7 @@ Feature {
     guide: "settings-sound.md#night-light",    // its section in docs/user/, checked by doc_checks
     since: "0.3.0",                      // the version it ships in: "New in this version" shows it after that update
     switch: Some(Switch { get: |s| s.night_light, set: |s, on| s.night_light = on }),
+    values: None,                        // or, for more than On/Off, instead of `switch` (see below)
     simple: Pick::Off,                   // what the profiles do with it: On, Off or Keep
     enthusiast: Pick::On,
     preview: pv::night_light,            // fn(&mut Canvas, &mut Text) in feature_previews.rs
@@ -44,19 +45,49 @@ switch, and its German line goes into `assets/i18n/de.tsv`. An entry without a s
    checks both.
 4. **The order** of the entries is the order of the cards; switch cards come before the others.
 
-`todo: Some("branch: what is missing")` keeps an entry out of every list until it is wired (none is now). To wire
+**More than On and Off** (0.9.0). A setting with several values (Seasons: Off, Lights only, On) has `switch: None` and
+`values: Some(Values { names: &["Off", "Lights only", "On"], get: |s| s.seasons as usize, set: |s, i| s.seasons = i as u8 })`:
+the index of its value in `names`, the device's start value first. Its card offers each name and Later (`Cards::rows`),
+starts on the value set, and A takes the row chosen; a profile's `Pick::Off` sets value 0 (`Pick::On` has no meaning
+there, use `Keep`). It gets a row in the table of `docs/user/tour.md` like a switch card.
+
+`todo: Some("branch: what is missing")` keeps an entry out of every list until it is wired (`text_size`, the 0.9 tour's Normal or Large, until the tour is in). To wire
 one: give it its switch and picks, its preview, `since`, its own `guide` section, and set `todo: None`.
 
-**"New in this version".** settings.json keeps `seen_version`, the version whose cards were shown (written by the first
-start and, once per new version, after the first frame). `features::due` takes the entries with `since` newer than that
-and not newer than the running version, at most three, newest first. A device set up before the registry has no
-`seen_version` and counts as `features::BASELINE` (0.1.0, the version of the first entries), so an update never brings
-cards for what was already there. Dev builds report Cargo's version; to see the cards, build with `POCKETUI_VERSION` newer
-than an entry's `since`, use `--snapshot tour-new:<id>`, or (mock runs) `POCKETUI_NEW_IN`. A look worth trying has
-`try_it` (Retro, 0.3.0): in "New in this version" only, while it is off, A says "Try Retro" once the player chose On.
-Every card starts on what is set (`Cards::show`; the owner, 02.12.2026, after a player clicked through the 0.8 cards with A
-and found Home by series): pressing A through the cards never changes anything
-(`clicking_through_every_card_with_a_changes_nothing`).
+**The update tour ("New in this version", 0.9.0).** settings.json keeps `seen_version`, the version whose news was shown
+(written by the first start and, once per new version, after the first frame). `features::due_all` takes the entries with
+`since` newer than that and not newer than the running version, newest first; `update_tour::pages` groups them into at most
+three pages (`src/update_tour.rs`, one consistent tour instead of a card per feature):
+
+1. `Page::Big`: the first *choice* (a `switch` or `values`), or the one named in `update_tour::SHOWPIECE` when it is due
+   (0.9.0: `seasons`): its preview large (painted at 1240 x 1080 by `features::render_preview_full`, scaled into the room
+   the page leaves), its values as pills, the line of the chosen value (`update_tour::VALUE_LINES`) and the way to the
+   setting. While the value isn't the last one ("On"), the picture carries "Preview: On". A choice in
+   `update_tour::LIVE` (0.9.0: `seasons`) shows the player's own Home instead, with the value chosen, painted by the
+   shelf's own code at the screen's size in the frame the value changes (`App::tour_live_preview`, `UpdateTour::wants_live`
+   / `give_live`), so it shows exactly what Home will (no badge then); in a look Seasons doesn't decorate (Split, Easy)
+   the registry's picture stays. `tests/seasons_calm.rs` checks its pieces against Home's.
+2. `Page::Pair`: the next one or two choices as rows with a small preview (Text size shows its two sizes instead).
+3. `Page::Also`: up to `MAX_ALSO` features without a switch, title and `line`, plus choices that did not fit and
+   `update_tour::LINE_ONLY` (ScreenScraper: switched on only on its own page, where it says what it sends). Lines that
+   don't fit whole are left out, never cut.
+
+A page with nothing on it is left out, and with nothing due there is no tour. Every choice starts on what is set, A only
+goes on, Left/Right change the choice in focus at once (the App takes `take_switches` through `App::adopt_switches`), B and
+START close it. A device set up before the registry has no `seen_version` and counts as `features::BASELINE` (0.1.0).
+Dev builds report Cargo's version; to see the tour, build with `POCKETUI_VERSION` newer than an entry's `since`, use
+`--snapshot tour-new:<id>[,<id>...][:<keys>]` (keys d u l r a b s, nothing saved), or (mock runs) `POCKETUI_NEW_IN`.
+`TourUi::shown_this_run` tells other once-only notes (Your year's) to wait for the next start. The single cards of before
+0.9 stay reachable as `--snapshot tour-card:<ids>` (the text-fit test of their ScreenScraper picker); `try_it` is not used
+by the tour.
+**Writing an entry for the tour:** a title a beginner understands, a `line` of one sentence that says what it does (no
+feature names, no emulator names), the place in Settings; a hint-only feature puts its place into `line` if it matters.
+The first start's "How cozy should it be?" shows the first of `setup::COZY_EXTRA` (0.9.0: `seasons`) as a row under its
+levels, on the value set (Off on a new device); Down from the last level reaches it, Up goes back to the last level, A
+there finishes without taking a level (the one the page opened on is lit), and the App takes only that value
+(`Setup::take_cozy_extra`).
+Tests: `update_tour::tests` (pages, A changes nothing, Left/Right, never empty) and `tests/onboarding_share.rs` (every
+first-start and tour page fills the screen on every screen size, measured on the picture).
 
 **Asked elsewhere, notes, builds** (0.8.0). A switch the first start asks on a step of its own (ScreenScraper under Box art,
 Order on the look step) is in `features::FIRST_START_ASKS`: "Choose for yourself" leaves it out, and the setup's copy of

@@ -5,12 +5,18 @@
 //!   pocket-splash --version
 //!   pocket-splash --snapshot OUT.png [--size WxH] [--at SECONDS] [--stop-at SECONDS] [--first-start]
 //!                [--motion full|reduced|off] [--device KEY | --subtitle TEXT] [--after-early]
-//!                            one frame as a PNG, without a screen (the size is the picture's, landscape)
+//!                [--stage card-check[:ELAPSED[:ESTIMATE]] | library]
+//!                            one frame as a PNG, without a screen (the size is the picture's, landscape); --stage: what a
+//!                            long start is doing (`start_stage`), its line from 10 s (use --at 12 or later)
 //!   pocket-splash --early-art OUT.rle --size WxH [--device KEY]
 //!   pocket-splash --early-note OUT.rle --size WxH
 //!                            the early picture's art (deploy/image/early-splash/, scripts/early-splash-art.sh)
 //!   pocket-splash --early-art-all deploy/image/early-splash   every art file the image kit's cards need (its cards.txt)
 //!   pocket-splash --label KEY  the device line for a POCKETUI_DEVICE short name
+//!
+//! A long start says what it does (`start_stage`): the stage file (`/run/pocket-ui-start`, written by the SD image's
+//! games-mount.sh while it checks the GAMES drive) is read once a second, and from 10 s on its line shows with a thin bar
+//! and the time left.
 //!
 //! The device line under the bar names the handheld (`splash::device_label`, from the device tree as everywhere in
 //! pocket-ui); none on an unknown one. When the early picture already shows (`splash::EARLY_MARKER`), the first frame is
@@ -43,7 +49,7 @@ fn main() {
         return;
     }
     if args.iter().any(|a| a == "-h" || a == "--help") {
-        println!("pocket-splash [--version | --android-icon OUT.png | --snapshot OUT.png [--size WxH] [--at S] [--stop-at S] [--first-start] [--motion full|reduced|off] [--device KEY | --subtitle TEXT] [--after-early] | --early-art OUT.rle --size WxH [--device KEY] | --early-note OUT.rle --size WxH | --label KEY]");
+        println!("pocket-splash [--version | --android-icon OUT.png | --snapshot OUT.png [--size WxH] [--at S] [--stop-at S] [--first-start] [--motion full|reduced|off] [--device KEY | --subtitle TEXT] [--after-early] [--stage card-check[:ELAPSED[:ESTIMATE]] | library] | --early-art OUT.rle --size WxH [--device KEY] | --early-note OUT.rle --size WxH | --label KEY]");
         return;
     }
     let size = || arg("--size").and_then(|s| s.split_once('x')).and_then(|(w, h)| Some((w.parse::<u32>().ok()?, h.parse::<u32>().ok()?)));
@@ -108,7 +114,7 @@ fn main() {
         }
     }
     let dir = data_dir();
-    pocket_ui::i18n::set(pocket_ui::settings::language(&dir));
+    pocket_ui::i18n::set_language_only(pocket_ui::settings::language(&dir));
     // The Android app's start picture (`splash::android_icon`, docs/BOOT-SPLASH.md "On Android").
     if let Some(out) = arg("--android-icon") {
         let (side, px) = splash::android_icon();
@@ -133,7 +139,25 @@ fn main() {
         if let Some(s) = secs("--stop-at") {
             timeline.stop(s);
         }
-        let look = timeline.look(secs("--at").unwrap_or(Duration::from_secs(2)));
+        let at = secs("--at").unwrap_or(Duration::from_secs(2));
+        // --stage card-check:40:120: the card check 40 s in of about 120 at the picture's time --at.
+        if let Some(st) = arg("--stage") {
+            let mut parts = st.split(':');
+            let Some(stage) = parts.next().and_then(pocket_ui::start_stage::Stage::from_word) else {
+                eprintln!("pocket-splash: --stage card-check[:ELAPSED[:ESTIMATE]] or library");
+                std::process::exit(2);
+            };
+            let mut num = || parts.next().and_then(|n| n.parse::<u64>().ok()).map(Duration::from_secs);
+            let elapsed = num().unwrap_or(at);
+            let estimate = num().or((stage == pocket_ui::start_stage::Stage::CardCheck).then_some(Duration::from_secs(60)));
+            let status = pocket_ui::start_stage::Status { stage, since: 0, estimate };
+            // ELAPSED at the picture's time --at, the line settled (its fade counted from the start).
+            timeline.set_stage(Some((status, elapsed)), at);
+            if let Some(s) = timeline.stage.as_mut() {
+                s.first_at = Duration::ZERO;
+            }
+        }
+        let look = timeline.look(at);
         let mut buf = vec![0u32; (w * h) as usize];
         Scene::with_subtitle(w, h, subtitle().as_deref()).paint(&mut pocket_ui::gfx::Canvas::new(&mut buf, w, h), &look);
         let rgb: Vec<u8> = buf.iter().flat_map(|p| [(p >> 16) as u8, (p >> 8) as u8, *p as u8]).collect();
@@ -334,7 +358,10 @@ mod fb {
         }
     }
 
-    struct RealWatch;
+    struct RealWatch {
+        /// The stage last written to the log (once per stage).
+        said: Option<pocket_ui::start_stage::Status>,
+    }
 
     impl Watch for RealWatch {
         fn told_to_stop(&mut self) -> bool {
@@ -342,6 +369,16 @@ mod fb {
         }
         fn sway_starting(&mut self) -> bool {
             splash::sway_starting(Path::new("/proc"))
+        }
+        /// The stage file (`start_stage::FILE`) against `/proc/uptime`.
+        fn stage(&mut self) -> Option<(pocket_ui::start_stage::Status, Duration)> {
+            let up = pocket_ui::start_stage::uptime()?;
+            let s = pocket_ui::start_stage::read(&pocket_ui::start_stage::path(), up)?;
+            if self.said != Some(s) {
+                println!("pocket-splash: the start is at {} (estimate {} s)", s.stage.word(), s.estimate.map_or(0, |e| e.as_secs()));
+                self.said = Some(s);
+            }
+            Some((s, s.elapsed(up)))
         }
     }
 
@@ -405,7 +442,7 @@ mod fb {
         // this program never takes it for its own.
         let early_at = std::fs::read_to_string(splash::EARLY_MARKER).ok().and_then(|s| s.split_whitespace().next().map(str::to_string));
         let after_early = std::fs::remove_file(splash::EARLY_MARKER).is_ok();
-        let mut watch = RealWatch;
+        let mut watch = RealWatch { said: None };
         if watch.sway_starting() {
             println!("pocket-splash: sway is starting or running already; nothing to show");
             return 0;

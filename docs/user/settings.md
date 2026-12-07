@@ -3,8 +3,7 @@
 ## Open Settings
 
 Press **START** on Home or inside any console's game list (Settings is a dedicated button, not a shelf entry). It opens
-straight onto the first category, **Connections** (**Look** in Android's Handheld view), with live values on the right and a short description of the selected
-row at the bottom.
+straight onto **Look**, with live values on the right and a short description of the selected row at the bottom.
 
 Across the top sits a bar of icons for all eight categories (showing the active category's name beside its icon) framed
 by **L1** and **R1**: tap L1/R1 to flip categories (wrapping at the ends), or tap an icon on touchscreens. Prefer the
@@ -19,14 +18,14 @@ Rows ending with **›** open a subpage (**A Open**); rows without **›** switc
 
 | Category | What is in it |
 |---|---|
-| **Connections** | Wi-Fi, Bluetooth, Tailscale, Remote access (SSH), Sync, Pocket Sync, Web companion, PC streaming. See [Connections](settings-system.md#connections) |
-| **Look** | Layout, Appearance, Colours, Style, Text size, Motion, Game start animation, Cozy extras, Lived-in shelf. See [Look](#look) |
-| **Screen & sound** | Brightness, Volume, Screen colour, Night light, Menu sounds, Case sounds, Photos of big moments, Screenshots. See [Screen & sound](settings-sound.md#screen--sound) |
-| **Controls** | Buttons, Controller setup, Test buttons, Haptics, Game rumble, LEDs. See [Controls](settings-sound.md#controls) |
-| **Playing** | On start, Continue where I quit, Console boot screen, Remind me where I was, Screen frames, Over the game, Zoom in the pause menu, Performance & fan, RetroAchievements. See [Playing](settings-playing.md#playing) |
-| **Games** | Add games, Box art & downloads, Game check, Emulators, Systems on the shelf, Shelf space, Curator, From EmulationStation, Android games (Android only), RomM. See [Games](settings-playing.md#games) |
-| **System** | Back to EmulationStation (dArkOS only), Updates, Language, View (Android only), Home app (Android only), Android extras (Android only), Sleep & power, Cartridge mode (second card slot only), Battery, Time, Storage, Save backup (Android only), Backup & reset, Run in background (Android only), Kids mode. See [System](settings-system.md#system) |
-| **Help & tools** | Manual, Tour, How you like to play, First-start setup, Tools, Report a problem, About. See [Help & tools](settings-system.md#help--tools) |
+| **Connections** | Wi-Fi, Bluetooth, Pocket Sync. See [Connections](settings-system.md#connections) |
+| **Look** | Layout, Appearance, Colours, Style, Text size, Motion, Game start animation, Cozy extras, Seasons. See [Look](#look) |
+| **Screen & sound** | Brightness, Volume, Night light, Lower screen (RG DS Plus only), Menu sounds, Case sounds, Mono audio. See [Screen & sound](settings-sound.md#screen--sound) |
+| **Controls** | Buttons, Haptics, Game rumble, LEDs. See [Controls](settings-sound.md#controls) |
+| **Playing** | On start, Continue where I quit, Remind me where I was, Screen frames, RetroAchievements. See [Playing](settings-playing.md#playing) |
+| **Games** | Add games, Box art & downloads, Game check, Emulators, Systems on the shelf, Curator, Photos of big moments, Screenshots, Ports & apps (Android only). See [Games](settings-playing.md#games) |
+| **System** | Back to EmulationStation (dArkOS only), Updates, Language, View (Android only), Home app (Android only), Sleep & power, Battery, Time, Storage, Save backup (Android only), Backup & reset, Kids mode, Advanced. See [System](settings-system.md#system) |
+| **Help & tools** | Shortcuts, Manual, Tour, How you like to play, First-start setup, Report a problem, Last restart (after an unexpected restart), Licences, About. See [Help & tools](settings-system.md#help--tools) |
 
 On pocket-ui beta for dArkOS, some rows stay out of the way: Bluetooth, Remote access (SSH) and Time are configured in
 dArkOS itself; Tailscale, Sync, RomM and Screen frames aren't available in that port yet; Wi-Fi displays your dArkOS
@@ -40,16 +39,17 @@ password, scanning a QR code or browsing a list). See
 Any settings page opened via a shortcut, feature card or pause menu returns cleanly to its category list on **B**.
 Throughout this guide, paths read like Settings → System → **Battery**.
 
-First-start screens (Wi-Fi, Add games, Layout) are the exact same pages; opened here, B simply goes back to Settings.
-Re-run the entire welcome flow anytime via Settings → Help & tools → **First-start setup**
-([Getting started](getting-started.md#3-first-start)). A run again starts each page on what you have set, so pressing A
-through it changes nothing: with Wi-Fi off the Wi-Fi page starts on Continue, and "How cozy should it be?" keeps your own
+First-start screens (Wi-Fi, Add games, Layout) are the exact same pages; when opened from Settings, B simply takes you back to Settings.
+You can re-run the welcome flow anytime via Settings → Help & tools → **First-start setup**
+([Getting started](getting-started.md#3-first-start)). Re-running setup opens each screen on your current settings, so pressing A
+through it won't change anything: with Wi-Fi off, the Wi-Fi screen starts on Continue, and "How cozy should it be?" keeps your custom
 mix.
 
 ## Look
 
 Settings → **Look** controls how your shelf looks, reads and moves, from layout and colours to text size, animations and
-cozy visual touches. Brightness, screen colour and audio live under [Screen & sound](settings-sound.md#screen--sound).
+cozy visual touches. Brightness, night light and audio live under [Screen & sound](settings-sound.md#screen--sound)
+(and white-balance Screen colour under Settings → System → [Advanced](settings-system.md#advanced)).
 For a one-switch readability preset (Large text + Reduced motion), see the **Big text** card in [Tour](tour.md) or
 press **L2** during first start.
 
@@ -57,13 +57,13 @@ press **L2** during first start.
 |---|---|
 | **Layout** | Pick Shelf, Easy, Split or Cabinet with a live preview of your own games, and the **Order** of your shelves: **By console** (default) or **By series**. See [Choose a look](#choose-a-look) and [Shelves by series](playing.md#shelves-by-series) |
 | **Appearance** | **Dark** (default), **Light** or **Automatic** (follows time of day). Switch with A or Left/Right. See [Appearance](#appearance) |
-| **Colours** | Colour palette across every screen: Warm, Indigo Cube, Grey Brick, Green X or Blue Station (Cocoa or Pea in Retro style). See [Colours and style](theme.md) |
+| **Colours** | Colour palette across every screen: Warm, Indigo Cube, Grey Brick, Green X, Blue Station, 80s, 90s or 2000s (the last three with their own room behind the shelves; Cocoa or Pea in Retro style). See [Colours and style](theme.md) |
 | **Style** | Crisp Barlow font, or **Retro** (pixel fonts, frames, icons, palettes and blip sounds; **Retro Pixelify** uses rounder pixel letters). See [Colours and style](theme.md#style) |
-| **Text size** | **Normal** (default), **Medium** or **Large** for easier reading on compact screens. See [Text size](#text-size) |
+| **Text size** | **Normal** (default) or **Large** for easier reading. See [Text size](#text-size) |
 | **Motion** | **Full** (default), **Reduced** or **Off** to dial back or disable UI movement. See [Motion](#motion) |
 | **Game start animation** | **Cozy**: watch cartridges and discs slide into your console (and back out on Quit) with gentler transitions. **Quick**: launch straight in with minimal animation. Defaults to Cozy in Shelf and Cabinet, Quick elsewhere. See [Game start animation](#game-start-animation) |
-| **Cozy extras** | Toggle individual touches on or off: cabinet TV (and live preview), case stickers, printed discs, playful cases, old-TV switch-on/off, handheld switch-on, power lights, time-of-day lighting, evening TV glow, shelf decorations, save progress, game connections, Rediscover and GBA model. See [Cozy extras](#cozy-extras) |
-| **Lived-in shelf** | Starts **Off**. Turn **On** in Shelf layout to let occasional cases lean on neighbours, stack sideways at row ends and vary spacing naturally like a real home shelf. See [Lived-in shelf](#lived-in-shelf) |
+| **Cozy extras** | Toggle individual touches on or off: cabinet TV (and live preview), case stickers, printed discs, playful cases, old-TV switch-on/off, handheld switch-on, power lights, time-of-day lighting, evening TV glow, shelf decorations, save progress, game connections, Rediscover, lived-in shelf and GBA model. See [Cozy extras](#cozy-extras) |
+| **Seasons** | Starts **Off**. **On** decorates the Shelf and the Cabinet for the time of year (December to February: a fir garland, a wreath, an advent wreath, candles and a snow globe); **Lights only** keeps just a string of warm lights. See [Seasons](#seasons) |
 
 ### Choose a look
 
@@ -72,10 +72,10 @@ actual consoles and box art (or sample games on an empty card). Flip through the
 live behind Settings, press A to keep it, or B ("Cancel") to revert. See [Playing](playing.md#looks) for a breakdown of
 all four layouts.
 
-At the top right of the page, **Order** picks how Home lines up your games: **By console** (default) gives every console its own
-shelf; **By series** gives every game series its own, with all its games from every console in release order
-([Shelves by series](playing.md#shelves-by-series)). Press Up to reach it and Left/Right to switch; it is used at once,
-and B puts it back with the layout.
+At the top right of the page, **Order** controls how Home groups your games: **By console** (default) gives every console its own
+shelf, while **By series** gives every game series its own shelf, listing games from every console in release order
+([Shelves by series](playing.md#shelves-by-series)). Press Up to highlight it and Left/Right to switch. The change previews right away,
+and pressing B cancels both it and any layout change.
 
 ### Appearance
 
@@ -99,18 +99,18 @@ Settings → Look → **Style** switches between Barlow, Retro and Retro Pixelif
 
 ### Text size
 
-On compact 640×480 screens (like Anbernic H700 handhelds), pocket-ui scales its full layout to fit; bump up **Text size**
-here anytime if labels feel small. Changes apply immediately and persist across reboots and updates:
+**Normal** reads the same size on every handheld: pocket-ui knows each screen's size and pixel density, so a small,
+sharp screen gets more pixels per letter and a large one fewer. Switch to **Large** anytime if labels feel small. Changes
+apply immediately and persist across reboots and updates:
 
-- **Normal** (default): standard proportions.
-- **Medium:** ~12% larger everywhere, a gentle boost without sacrificing much screen room.
+- **Normal** (default on every handheld): the standard size.
 - **Large:** ~25% larger across shelves, lists, Settings, pause menu, Quick settings, game cards, Curator, search,
   console pages, alerts and this manual (giant headers like battery percentages and jump letters stay put).
 
 Larger text means slightly taller rows and earlier scrolling; long text wraps cleanly or ends in "…", and crowded hint
 bars drop lower-priority hints whole (keeping A, B, HOME and START last). Fixed-size graphics (case spine labels,
 cabinet shelf cards, Tour thumbnails and in-game pocket-core overlays) keep their designed size. Safe mode respects your
-Text size too, and **L2** toggles **Big text** on every first-start page.
+Text size too, and **L2** switches between Normal and Large on every first-start page.
 
 ### Motion
 
@@ -142,18 +142,15 @@ After Quit, Cozy plays the return trip: TV shrinking to a glowing dot (when Old-
 going dark, and the cartridge or disc sliding back into its case (left ajar if Continue is waiting). Your shelf is
 live right away, so any button press or tap skips straight to action.
 
-### Lived-in shelf
+### Seasons
 
-Settings → Look → **Lived-in shelf** gives Shelf rows the organic charm of a real game collection at home: occasional
-cases lean slightly against their neighbour, two or three cases at the end (or middle) of long rows stack flat with
-spines facing you (smaller boxes perched on larger ones), and spacing varies subtly. Starts **Off** for crisp, straight
-rows; toggle **On** with A or Left/Right for instant effect.
+Settings → Look → **Seasons** decorates your room for the time of year. Switch it with A or Left/Right:
 
-Every game's pose is deterministic, so nothing shifts randomly as you scroll (adding a game only nudges its immediate
-neighbours). Applies to game rows and Favourites while keeping Home's console row, short rows (<6 games) and open
-Continue cases standing straight, and a row that fits on screen standing up never adds a stack that would force
-scrolling. Highlighting a leaning case lifts it cleanly; highlighting a stacked case slides it out sideways like pulling
-a book from a pile. Leaning and stacked boxes pre-render right after opening a row so scrolling stays silky smooth.
+- **Off** (default): keeps the normal room without seasonal decor.
+- **On**: adds seasonal winter touches. From 1 to 26 December, a fir garland with red bows and warm lights drapes across the cabinet's top board, a lit wreath hangs on the wall, and an advent wreath with candles sits beside the console. From 27 December to 6 January, a jar of sparklers replaces the advent wreath. From 7 January through the end of February, a quiet winter scene takes over with warm string lights, a pine-cone candle and a snow globe. In the Shelf layout, a string of warm lights runs along the shelf's edge. The decorations keep their places while you move between games and shelves; a game you pick passes in front of them.
+- **Lights only**: adds just the string of warm lights along the shelf or cabinet edge, with no other decorations.
+
+Decorations never cover a game box, spine, console, TV or text. They only appear in free wall space so nothing shifts as you scroll. If a shelf is full, any piece that doesn't fit is left out, though the string lights always fit. A highlighted game box always stands in front of the decor. Outside winter months, nothing is shown. All decorations are static, so they never slow down browsing.
 
 ### Cozy extras
 
@@ -179,9 +176,12 @@ toggles (**Case sounds**) live under [Screen & sound](settings-sound.md#screen--
 | **Light by time of day** | Shifts room lighting subtly with your clock: cool morning light, warm evening lamp glow, dim late-night tone while keeping covers and text true (Shelf and Cabinet) | On |
 | **Evening TV glow** | After dark, dims the room slightly while the cabinet TV casts a warm glow onto nearby boards and cases (Cabinet only) | On |
 | **Decorations** | Living shelf mementos: a plant that grows with play hours, a trophy for your first completed game, a framed "100 %" for your first 100% sticker, and a mini figurine for every console you play 10+ hours (where space allows; Shelf and Cabinet) | On |
+| **Trophies** | Displays your RetroAchievements as cups: bronze for a game's first achievement, silver for half the set, and gold for completing all of them. In Cabinet, a **Trophies** shelf (below Continue and Favourites) gathers every cup by console; press A to play its game or X to open its card. In Shelf, a console's cups stand beside its bookend instead of the default trophy and framed "100 %". Uses your cached achievement data, so it works offline ([Achievements](achievements.md#trophies-on-the-shelf)). Shelf and Cabinet | Off |
 | **Progress from saves** | Reads your in-game saves to show real milestones on the box back, beside Continue and on Where was I? ([details](library.md#where-you-are-in-the-game)). Off hides progress and stops reading saves | On |
 | **Game connections** | Turns developer, publisher, series and genre on game cards and box backs into clickable links to matching games in your library ([Connections](library.md#connections)). Off displays them as plain text | On |
 | **Rediscover** | Surfaces games you played a year ago or haven't touched in ages inside Curator | On |
+| **Soft lamp light** | Softens the cabinet lamp's glow across the back wall, brightest above and below its shade, using fine dithering instead of harsh colour rings (Cabinet only) | Off |
+| **Lived-in shelf** | Gives Shelf rows the organic charm of a real shelf at home: occasional cases lean on neighbours, stack sideways at row ends and vary spacing naturally ([details](#lived-in-shelf)). Shelf layout | Off |
 | **GBA console** | Pick **Game Boy Advance** or **Game Boy Advance SP** across shelves, console pages and Cabinet (the SP flips open and loads cartridges into its bottom slot label-down). Persists across reboots without affecting games or emulators | Game Boy Advance |
 | **Mega Drive / Genesis** | Name the Sega console **Mega Drive** or **Genesis** on shelves, console pages and game cards. The games of all its folders (`megadrive`, `genesis`, `megadrive-japan`) share one shelf, and the Mega-CD follows the name (**Mega-CD** or **Sega CD**) ([One console, several folders](systems.md#one-console-several-folders)) | Mega Drive (Genesis in English with an American time zone) |
 | **SNES / Super Famicom** | **SNES**, **SNES (US console)** (every game goes into the US console at launch) or **Super Famicom**. The games of `snes` and `sfc` share one shelf | SNES (SNES (US console) in English with an American time zone) |
@@ -197,6 +197,19 @@ detected progress counts as played, including saves imported from another handhe
 for play time rather than inventing a fake duration; "Where was I?" still needs a known date and resumable moment).
 
 ![A game you have never played: Super Mario Kart's box in its wrap, the cartridge beside it](pictures/sealed-case.webp)
+
+#### Lived-in shelf
+
+Settings → Look → Cozy extras → **Lived-in shelf** gives Shelf rows the organic charm of a real game collection at home:
+occasional cases lean slightly against their neighbour, two or three cases at the end (or middle) of long rows stack flat
+with spines facing you (smaller boxes perched on larger ones), and spacing varies subtly. Starts **Off** for crisp,
+straight rows; toggle **On** with A or Left/Right for instant effect.
+
+Every game's pose is deterministic, so nothing shifts randomly as you scroll (adding a game only nudges its immediate
+neighbours). Applies to game rows and Favourites while keeping Home's console row, short rows (<6 games) and open
+Continue cases standing straight, and a row that fits on screen standing up never adds a stack that would force
+scrolling. Highlighting a leaning case lifts it cleanly; highlighting a stacked case slides it out sideways like pulling
+a book from a pile. Leaning and stacked boxes pre-render right after opening a row so scrolling stays silky smooth.
 
 #### Console colours
 

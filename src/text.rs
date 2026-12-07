@@ -11,8 +11,40 @@
 //! the letters nothing can say are left out (`latinise`): never "?" and never an empty box.
 
 use std::collections::{HashMap, HashSet};
+use std::hash::{BuildHasherDefault, Hasher};
 use std::path::PathBuf;
 use std::sync::{mpsc, Arc};
+
+/// Fast non-cryptographic hasher for internal glyph cache keys (trusted integers/chars only).
+#[derive(Default)]
+struct FastHasher(u64);
+
+impl Hasher for FastHasher {
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 = (self.0.rotate_left(5) ^ b as u64).wrapping_mul(0x517c_c1b7_2722_0a95);
+        }
+    }
+    #[inline]
+    fn write_u8(&mut self, i: u8) {
+        self.0 = (self.0.rotate_left(5) ^ i as u64).wrapping_mul(0x517c_c1b7_2722_0a95);
+    }
+    #[inline]
+    fn write_u32(&mut self, i: u32) {
+        self.0 = (self.0.rotate_left(5) ^ i as u64).wrapping_mul(0x517c_c1b7_2722_0a95);
+    }
+    #[inline]
+    fn write_usize(&mut self, i: usize) {
+        self.0 = (self.0.rotate_left(5) ^ i as u64).wrapping_mul(0x517c_c1b7_2722_0a95);
+    }
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.0
+    }
+}
+
+type FastMap<K, V> = HashMap<K, V, BuildHasherDefault<FastHasher>>;
 
 use fontdue::{Font, FontSettings, Metrics};
 
@@ -72,10 +104,10 @@ pub struct Text {
     pinned: Option<FontStyle>,
     /// `prewarm` has been asked for: asked again when the style changes.
     prewarmed: bool,
-    cache: HashMap<Key, Glyph>,
+    cache: FastMap<Key, Glyph>,
     /// The glyphs of `cache` at half size for a canvas painted natively at 2:1 (`gfx::Canvas::screen`), one per place
     /// within a screen pixel (x and y even or odd, `gfx::half_mask`): (width, height, coverage). Go with `cache`.
-    half: HashMap<(Key, u8), (usize, usize, Vec<u8>)>,
+    half: FastMap<(Key, u8), (usize, usize, Vec<u8>)>,
     /// Which glyphs of `cache` came from the fallback font (`text_fallback`): a library of Japanese names can ask for
     /// thousands, so they are dropped once they pass `FALLBACK_BYTES` (and drawn again as they are needed).
     more: Vec<Key>,
@@ -265,10 +297,14 @@ fn shipped_glyph(font: &Font, scale: f32, grid: f32, tight: Option<u32>, step: u
         return None;
     }
     // In a Japanese interface the Japanese letter forms (`ja`), else the Chinese ones.
-    let sans = if korean_letter { None } else { Some(cjk_font(false, ja, ch)?) };
+    let sans = if korean_letter { korean(false)? } else { cjk_font(false, ja, ch)? };
     if grid > 0.0 {
-        let pixel = if korean_letter { None } else { cjk_font(true, ja, ch).filter(|f| f.has(ch)) };
-        if korean_letter || pixel.is_some() {
+        let pixel = if korean_letter {
+            korean(true).filter(|f| f.has(ch))
+        } else {
+            cjk_font(true, ja, ch).filter(|f| f.has(ch))
+        };
+        if let Some(f) = pixel {
             let sized = px as f32 * scale;
             let sized = match tight {
                 Some(step) => on_screen_grid(sized, grid, step),
@@ -280,20 +316,12 @@ fn shipped_glyph(font: &Font, scale: f32, grid: f32, tight: Option<u32>, step: u
             let cap = font.metrics('H', sized).height as i32;
             let over = (KOREAN_PIXEL_ROWS * n as i32 - cap).max(0);
             let rise = -(over / 2 / n as i32) * n as i32;
-            return match pixel {
-                // Fusion Pixel's letters stand a pixel lower than Galmuri's: up by it, on the same line as hangul.
-                Some(f) => f.raster_pixels(ch, n, rise + CJK_PIXEL_DROP * n as i32),
-                None => korean(true).raster_pixels(ch, n, rise),
-            };
+            // Fusion Pixel's letters stand a pixel lower than Galmuri's: up by it, on the same line as hangul.
+            let drop = if korean_letter { 0 } else { CJK_PIXEL_DROP * n as i32 };
+            return f.raster_pixels(ch, n, rise + drop);
         }
     }
-    match sans {
-        Some(sans) => sans.raster(ch, px, fits(&sans, title, body, scales)[slot]),
-        None => {
-            let sans = korean(false);
-            sans.raster(ch, px, fits(sans, title, body, scales)[slot])
-        }
-    }
+    sans.raster(ch, px, fits(&sans, title, body, scales)[slot])
 }
 
 /// The fallback font in `path` and its fit to the two faces, `None` without one (`text_fallback::open`).
@@ -412,8 +440,8 @@ impl Text {
             letters: RetroLetters::Departure,
             pinned: None,
             prewarmed: false,
-            cache: HashMap::new(),
-            half: HashMap::new(),
+            cache: FastMap::default(),
+            half: FastMap::default(),
             more: Vec::new(),
             more_bytes: 0,
             fallback_path,
@@ -441,6 +469,13 @@ impl Text {
             (load(font_style::BARLOW_TITLE), load(font_style::BARLOW_BODY))
         });
         Self::with_arc_faces(title.clone(), body.clone(), [false; 2], None).pinned_to(FontStyle::Barlow)
+    }
+
+    /// [`Text::builtin`] with the system's CJK font behind it, as [`Text::new`] has (opened when a letter first needs it):
+    /// the boot picture in pocket-ui's own window (`app_start_wait`), whose line may be Chinese, Japanese or Korean.
+    pub fn builtin_with_cjk() -> Self {
+        let b = Self::builtin();
+        Self::with_arc_faces(b.title.clone(), b.body.clone(), [false; 2], crate::text_fallback::path()).pinned_to(FontStyle::Barlow)
     }
 
     /// Follows Settings → Look → Style again (`builtin` holds Barlow): the Android launcher and player, which have the
@@ -552,6 +587,10 @@ impl Text {
 
     fn glyph(&mut self, face: Face, px: u32, ch: char) -> &Glyph {
         self.sync();
+        self.glyph_synced(face, px, ch)
+    }
+
+    fn glyph_synced(&mut self, face: Face, px: u32, ch: char) -> &Glyph {
         let key = (face, px, ch);
         // The fallback glyphs passed their share (with the one drawn last): they go, and are drawn again as needed.
         if self.more_bytes > FALLBACK_BYTES {
@@ -902,6 +941,22 @@ impl Text {
         self.width_raw(face, px, &s)
     }
 
+    /// The width of `s` without running UI-table translation, while still applying `type_scale` and glyph fallback
+    /// (`drawable`): used by `pocket-splash` so LTO does not pull the full 9-language UI tables into the splash binary.
+    pub fn width_drawable(&mut self, face: Face, px: u32, s: &str) -> i32 {
+        let px = crate::type_scale::px(px);
+        let s = self.drawable(crate::i18n::Tr::Same(s));
+        self.width_raw(face, px, &s)
+    }
+
+    /// Draws `s` without running UI-table translation, while still applying `type_scale` and glyph fallback (`drawable`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_drawable(&mut self, c: &mut Canvas, face: Face, px: u32, x: i32, baseline: i32, color: u32, s: &str) -> i32 {
+        let px = crate::type_scale::px(px);
+        let s = self.drawable(crate::i18n::Tr::Same(s));
+        self.draw_raw(c, face, px, x, baseline, color, &s)
+    }
+
     /// The width of `s` exactly as given: not translated, and not counted as a string the page shows (the translation
     /// checks list what is shown). For measuring a word of a longer string that is drawn whole.
     pub fn width_plain(&mut self, face: Face, px: u32, s: &str) -> i32 {
@@ -959,8 +1014,19 @@ impl Text {
     /// How much lower than its `design` distance under `over` the line `under` has to stand so their ink keeps 4 px
     /// apart (both `(face, px, text)` as shown); 0 where it already clears (`line_step`'s rule for two different faces:
     /// a heading over its first line).
+    /// Both measured as painted, in the language in use (`translated`): "Étagère", "Änderungen", Vietnamese marks and
+    /// hanzi reach higher than the English line (Large on the 720x720 square, 06.12.2026).
     pub fn lower_under(&mut self, (fa, pa, over): (Face, u32, &str), (fb, pb, under): (Face, u32, &str), design: i32) -> i32 {
-        let need = self.ink_below(fa, pa, over) + self.ink_above(fb, pb, under);
+        let (over, under) = (self.translated(over).to_string(), self.translated(under).to_string());
+        let need = self.ink_below(fa, pa, &over) + self.ink_above(fb, pb, &under);
+        if need >= design { need + 4 - design } else { 0 }
+    }
+
+    /// `lower_under` for a name painted as it is (`literal`: a system's own name over its translated headline): `over`
+    /// measured as given, `under` in the language in use.
+    pub fn lower_under_name(&mut self, (fa, pa, over): (Face, u32, &str), (fb, pb, under): (Face, u32, &str), design: i32) -> i32 {
+        let under = self.translated(under).to_string();
+        let need = self.ink_below(fa, pa, over) + self.ink_above(fb, pb, &under);
         if need >= design { need + 4 - design } else { 0 }
     }
 
@@ -985,7 +1051,8 @@ impl Text {
     }
 
     fn width_raw(&mut self, face: Face, px: u32, s: &str) -> i32 {
-        s.chars().map(|ch| self.glyph(face, px, ch).0.advance_width).sum::<f32>().round() as i32
+        self.sync();
+        s.chars().map(|ch| self.glyph_synced(face, px, ch).0.advance_width).sum::<f32>().round() as i32
     }
 
     /// Draws `s` with its baseline at `baseline`; returns the advance width.
@@ -1020,7 +1087,7 @@ impl Text {
         let mut pen = x as f32;
         let mut ink = boxes::Ink::new(boxes::on());
         for ch in s.chars() {
-            let (m, bitmap) = self.glyph(face, px, ch);
+            let (m, bitmap) = self.glyph_synced(face, px, ch);
             let gx = pen.round() as i32 + m.xmin;
             let gy = baseline - m.height as i32 - m.ymin;
             ink.add(gx, gy, m.width as i32, m.height as i32);
@@ -1030,13 +1097,12 @@ impl Text {
                 if width > 0 && height > 0 {
                     let (sx, sy, fx, fy) = c.cell(gx, gy);
                     let key = ((face, px, ch), fx | fy << 1);
-                    if !self.half.contains_key(&key) {
-                        let (_, bitmap) = &self.cache[&key.0];
-                        let half = crate::gfx::half_mask(bitmap, width, height, fx, fy);
-                        self.half.insert(key, half);
-                    }
-                    let (w2, h2, half) = &self.half[&key];
-                    c.mask_screen(sx, sy, *w2, *h2, half, color);
+                    let Text { cache, half, .. } = self;
+                    let (w2, h2, mask) = half.entry(key).or_insert_with(|| {
+                        let (_, bitmap) = &cache[&key.0];
+                        crate::gfx::half_mask(bitmap, width, height, fx, fy)
+                    });
+                    c.mask_screen(sx, sy, *w2, *h2, mask, color);
                 }
                 pen += advance;
                 continue;
@@ -1078,9 +1144,12 @@ impl Text {
     pub fn draw_clipped(&mut self, c: &mut Canvas, face: Face, px: u32, x: f32, baseline: i32, color: u32, s: &str, clip: (i32, i32), fade: (i32, i32)) {
         let px = crate::type_scale::px(px);
         let s = self.translated(s);
+        self.sync();
         let mut pen = x;
+        let scaled = c.n() != 1;
+        let mut faded: Vec<u8> = Vec::new();
         for ch in s.chars() {
-            let (m, bitmap) = self.glyph(face, px, ch);
+            let (m, bitmap) = self.glyph_synced(face, px, ch);
             let gx = pen.round() as i32 + m.xmin;
             pen += m.advance_width;
             if gx + m.width as i32 <= clip.0 || gx >= clip.1 {
@@ -1088,7 +1157,10 @@ impl Text {
             }
             let gy = baseline - m.height as i32 - m.ymin;
             // Painted natively (`gfx::Canvas::screen`): the cut and faded glyph as one mask, averaged per screen pixel.
-            let mut faded = (c.n() != 1).then(|| vec![0u8; m.width * m.height]);
+            if scaled {
+                faded.clear();
+                faded.resize(m.width * m.height, 0);
+            }
             for col in 0..m.width {
                 let cx = gx + col as i32;
                 if cx < clip.0 || cx >= clip.1 {
@@ -1097,16 +1169,17 @@ impl Text {
                 let edge = |d: i32, f: i32| if f > 0 { (d * 255 / f).clamp(0, 255) } else { 255 };
                 let k = edge(cx - clip.0, fade.0).min(edge(clip.1 - 1 - cx, fade.1)) as u32;
                 for row in 0..m.height {
-                    let a = bitmap[row * m.width + col] as u32 * k / 255;
-                    if let Some(f) = faded.as_mut() {
-                        f[row * m.width + col] = a as u8;
+                    let v = bitmap[row * m.width + col] as u32 * k;
+                    let a = (v + 1 + (v >> 8)) >> 8;
+                    if scaled {
+                        faded[row * m.width + col] = a as u8;
                     } else if a > 0 {
                         c.blend(cx, gy + row as i32, color, a as u8);
                     }
                 }
             }
-            if let Some(f) = faded {
-                c.mask(gx, gy, m.width, m.height, &f, color);
+            if scaled {
+                c.mask(gx, gy, m.width, m.height, &faded, color);
             }
         }
     }
@@ -1236,7 +1309,12 @@ impl Text {
                 self.broken.insert(piece.clone());
             }
             torn |= cut == piece.len();
-            let rest = piece.split_off(cut);
+            let mut rest = piece.split_off(cut);
+            // A name's mark goes with the "Pocket" it keeps (`i18n::keep_name`), never alone at a line's end.
+            if piece.ends_with(crate::i18n::NAME_MARK) && piece.chars().count() > 1 {
+                piece.pop();
+                rest.insert(0, crate::i18n::NAME_MARK);
+            }
             out.push(std::mem::replace(&mut piece, rest));
             piece.push(ch);
         }
@@ -1862,6 +1940,19 @@ pub mod boxes {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A word torn into pieces (no room for it whole) never leaves a name's mark (`i18n::keep_name`) at a piece's end:
+    /// the "Pocket" after it would lose it and say "Brick" on the Brick.
+    #[test]
+    fn a_torn_word_keeps_a_names_mark_with_its_pocket() {
+        let mut text = Text::builtin();
+        let word = format!("WWWWWWWW{}", crate::i18n::keep_name("Pocket!"));
+        let max = text.width_raw(Face::Body, 28, "WWWWWWWW");
+        let pieces = text.pieces(Face::Body, 28, &word, max);
+        assert!(pieces.len() > 1, "{pieces:?}");
+        assert!(pieces.iter().all(|p| !p.ends_with(crate::i18n::NAME_MARK)), "{pieces:?}");
+        assert!(pieces.iter().any(|p| p.starts_with(&format!("{}P", crate::i18n::NAME_MARK))), "{pieces:?}");
+    }
 
     /// Hangul reaches above a Latin capital (22.11.2026: the pause menu's Korean save notice ran into the game's name);
     /// Latin text, accents included, has no rise, so the pages of the other languages keep every pixel.

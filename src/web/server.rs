@@ -30,7 +30,7 @@ pub struct Server {
     done: Mutex<Receiver<()>>,
 }
 
-/// How long `stop` waits for the supervisor before it lets it end on its own (it never blocks, review F3; this is the
+/// How long `stop` waits for the supervisor before it lets it end on its own (it never blocks; this is the
 /// bound should it ever).
 const STOP_WAIT: Duration = Duration::from_secs(1);
 
@@ -117,7 +117,7 @@ fn worker(ctx: &Ctx, rx: &Mutex<Receiver<(std::net::TcpStream, Conn)>>) {
     loop {
         let job = rx.lock().unwrap_or_else(|e| e.into_inner()).recv();
         match job {
-            // Switched off: what still waits in the queue is closed unanswered (review F7).
+            // Switched off: what still waits in the queue is closed unanswered.
             Ok(_) if ctx.stopped.load(Ordering::Relaxed) => {}
             Ok((stream, conn)) => api::handle(ctx, &conn, stream),
             Err(_) => return,
@@ -126,7 +126,7 @@ fn worker(ctx: &Ctx, rx: &Mutex<Receiver<(std::net::TcpStream, Conn)>>) {
 }
 
 /// "Busy" to a connection the queue has no room for, from the supervisor: one try without waiting, then the socket
-/// closes. A client that reads nothing can't hold the supervisor (review F3).
+/// closes. A client that reads nothing can't hold the supervisor.
 pub fn reply_busy(mut stream: std::net::TcpStream) {
     let _ = stream.set_nonblocking(true);
     let _ = super::http::write_response(&mut stream, &super::http::Response::error(503, "Busy. Try again in a moment.").with("Retry-After", "2"), false);

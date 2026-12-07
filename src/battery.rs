@@ -42,12 +42,30 @@ pub(crate) fn peripheral_supply(dir: &Path) -> bool {
         || std::fs::read_to_string(dir.join("scope")).is_ok_and(|scope| scope.trim() == "Device")
 }
 
-/// The device battery's state, checked against the system's input supplies.
-pub(crate) fn read_charge(dir: &Path) -> Charge {
-    let status = std::fs::read_to_string(dir.join("status")).unwrap_or_default();
-    let charge = parse_charge(&status);
-    let mut has_online_file = false;
+/// The USB-C port's own supply from the kernel's Type-C state machine (`tcpm-source-psy-<port>`). Its `online` says the
+/// port holds a power contract with a partner, not that power reaches the battery: on the Mini V2 (05.12.2026) it read
+/// 1 with a 5 V/3 A contract while the charger (`pm8150b-charger`) read `online` 0 and the level fell from 41 to 33 %.
+pub(crate) fn port_supply(dir: &Path) -> bool {
+    dir.file_name().unwrap_or_default().to_string_lossy().starts_with("tcpm-source-psy")
+}
 
+/// Set while the battery's status and the supplies disagree, so the log names a conflict once, not every read.
+static CONFLICT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The input supplies the charge state goes by, beside the battery `dir`: no battery, no gamepad's, only ones with an
+/// `online` file.
+#[derive(Debug, Default, PartialEq)]
+pub(crate) struct Inputs {
+    /// Each one's `online`: Some(on) when readable, None when there but unreadable (an I/O error says nothing).
+    pub states: Vec<Option<bool>>,
+    /// A USB-C port read online but left out, because a charger answered.
+    pub port_overruled: bool,
+}
+
+/// The chargers (the chip that takes the power in: `pm8150b-charger`, `aw32257`, `axp20x-usb`, …). A USB-C port
+/// ([`port_supply`]) joins them only when no charger can be read: its contract is no proof that power comes in.
+pub(crate) fn inputs(dir: &Path) -> Inputs {
+    let (mut chargers, mut ports) = (Vec::new(), Vec::new());
     let supplies = dir.parent().and_then(|parent| std::fs::read_dir(parent).ok());
     for entry in supplies.into_iter().flatten().flatten() {
         let supply = entry.path();
@@ -57,22 +75,56 @@ pub(crate) fn read_charge(dir: &Path) -> Charge {
         {
             continue;
         }
+        let online = match std::fs::read_to_string(supply.join("online")) {
+            // ROCKNIX 20261001's SMB5 exports the raw USB plug-in bit (BIT(4)).
+            Ok(value) => Some(value.trim() == "1" || (value.trim() == "16" && entry.file_name() == "pm8150b-charger")),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => None,
+        };
+        (if port_supply(&supply) { &mut ports } else { &mut chargers }).push(online);
+    }
+    if chargers.iter().any(Option::is_some) {
+        Inputs { states: chargers, port_overruled: ports.contains(&Some(true)) }
+    } else {
+        chargers.extend(ports);
+        Inputs { states: chargers, port_overruled: false }
+    }
+}
 
-        match std::fs::read_to_string(supply.join("online")) {
-            Ok(value) => {
-                has_online_file = true;
-                // ROCKNIX 20261001's SMB5 exports the raw USB plug-in bit (BIT(4)).
-                let value = value.trim();
-                if value == "1" || (value == "16" && entry.file_name() == "pm8150b-charger") {
-                    return if charge == Charge::Charging { Charge::Charging } else { Charge::Full };
-                }
-            }
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-            Err(_) => has_online_file = true,
+/// The device battery's state, checked against the system's input supplies ([`inputs`]).
+///
+/// One online is plugged in (charging or not by the battery's `status`); all of them off (or unreadable) is the
+/// battery, whatever `status` says. The battery's `status` can stick: ROCKNIX's SM8250 fuel gauge (`qcom_fg`) hands
+/// back the charger status it cached at the charger's last change and kept "Charging" after the unplug (25.11. and
+/// 05.12.2026). A device with no `online` anywhere goes by `status`.
+pub(crate) fn read_charge(dir: &Path) -> Charge {
+    let status = std::fs::read_to_string(dir.join("status")).unwrap_or_default();
+    let charge = parse_charge(&status);
+    let inputs = inputs(dir);
+    if inputs.states.contains(&Some(true)) {
+        note_conflict(false, &status, false);
+        if charge == Charge::Charging { Charge::Charging } else { Charge::Full }
+    } else if !inputs.states.is_empty() {
+        note_conflict(inputs.port_overruled || charge == Charge::Charging, &status, inputs.port_overruled);
+        Charge::Discharging
+    } else {
+        note_conflict(false, &status, false);
+        charge
+    }
+}
+
+/// One log line when the battery says "Charging" (or a port holds a contract) while no charger reads online, and one
+/// when that ends (any other reading): the first sign of a stuck kernel status in a bug report.
+fn note_conflict(now: bool, status: &str, port_online: bool) {
+    use std::sync::atomic::Ordering;
+    if CONFLICT.swap(now, Ordering::Relaxed) != now {
+        if now {
+            let port = if port_online { ", Type-C port online" } else { "" };
+            eprintln!("battery: status \"{}\"{port} but no charger reads online; showing the battery as in use", status.trim());
+        } else {
+            eprintln!("battery: status and chargers agree again");
         }
     }
-
-    if has_online_file { Charge::Discharging } else { charge }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -209,7 +261,7 @@ fn left_phrase(secs: u64) -> String {
 
 /// The headline alone, for a battery that is there: "About 3 h 20 min left", "Full in about 40 min", "Charging",
 /// "Full", "Plugged in", "Not enough data yet". Only the Battery page shows a time: everywhere else (the power menu,
-/// the status corner) shows the percentage alone (Alex, 30.11.2026: an estimate in passing misleads more than it helps).
+/// the status corner) shows the percentage alone (an estimate in passing misleads more than it helps).
 pub fn headline(est: Option<&Estimate>) -> String {
     match est {
         Some(Estimate::Left { secs, .. }) => left_phrase(*secs),
@@ -708,7 +760,125 @@ mod tests {
         assert!(!crate::low_battery::read(&dir).unwrap().external_power, "the low-battery guard watches it");
 
         std::fs::write(port.join("online"), "1\n").unwrap();
+        assert_eq!(read_charge(&dir), Charge::Discharging, "a port contract alone with the charger off: still the battery");
+        std::fs::write(root.join("aw32257-0").join("online"), "1\n").unwrap();
         assert_eq!(read_charge(&dir), Charge::Full, "the cable in: plugged in, not charging");
+    }
+
+    /// Writes one supply folder per (name, files) under a fresh `power_supply` root; returns the root.
+    fn supplies(name: &str, layout: &[(&str, &[(&str, &str)])]) -> TestDir {
+        let root = TestDir::new(name);
+        for (supply, files) in layout {
+            let d = root.join(supply);
+            std::fs::create_dir_all(&d).unwrap();
+            for (f, v) in *files {
+                std::fs::write(d.join(f), format!("{v}\n")).unwrap();
+            }
+        }
+        root
+    }
+
+    /// The Mini V2 (ROCKNIX SM8250 20261001) said "charging" with no charger in. Read on the
+    /// device at 00:04 and 00:05 (uptime 1:18): the battery's `status` "Charging" while its level fell (41 % at 23:35,
+    /// 33 % now) and `current_now` was positive (this gauge: positive = on battery); the charger `pm8150b-charger`
+    /// `online` 0 and "Discharging" ("Apsd not ready" in dmesg); the USB-C port `tcpm-source-psy-…` `online` 1 with a
+    /// 5 V/3 A contract, a partner seen since 521 s and `vbus=0` in its log. ROCKNIX's `qcom_fg` hands back the
+    /// charger status it cached, so "Charging" stuck; the port's contract made pocket-ui believe it. Nothing caught it:
+    /// the 25.11. fixture had the port offline, and the RG Rotate's fixture called the port alone "plugged in".
+    #[test]
+    fn the_mini_v2_with_its_charger_offline_is_on_battery_whatever_the_port_says() {
+        let port = "tcpm-source-psy-c440000.spmi:pmic@2:typec@1500";
+        let root = supplies(
+            "battery-miniv2-0512",
+            &[
+                ("battery", &[("type", "Battery"), ("status", "Charging"), ("capacity", "33"), ("present", "1"), ("current_now", "380859"), ("voltage_now", "3762685"), ("charge_full_design", "3850000")]),
+                ("pm8150b-charger", &[("type", "USB"), ("online", "0"), ("status", "Discharging"), ("current_now", "0"), ("voltage_now", "0"), ("usb_type", "[Unknown] SDP DCP CDP"), ("health", "Good")]),
+                ("ps-controller-battery-00:00:00:00:00:01", &[("type", "Battery"), ("status", "Full"), ("capacity", "100"), ("present", "1"), ("scope", "Device")]),
+                (port, &[("type", "USB"), ("online", "1"), ("current_now", "3000000"), ("voltage_now", "5000000"), ("usb_type", "C [PD] PD_PPS PD_SPR_AVS PD_PPS_SPR_AVS")]),
+            ],
+        );
+        let dir = root.join("battery");
+
+        assert_eq!(read_charge(&dir), Charge::Discharging);
+        let now = read(&dir, 1_000_000).unwrap();
+        assert!(!now.plugged() && now.capacity == 33 && now.ma == 380, "{now:?}");
+        let corner = crate::status_corner::read(&root.join("no-net"), &dir).battery.unwrap();
+        assert_eq!(corner.label(), "33%", "the status corner: no charging mark");
+        let level = crate::low_battery::read(&dir).unwrap();
+        assert!(!level.external_power, "the low-battery warning and auto-off watch it");
+        assert_eq!(crate::auto_off::decide(false, Some(level)), crate::auto_off::Verdict::SwitchOff);
+        assert_eq!(crate::charge_screen::read_battery(&dir).unwrap().plugged, Some(false));
+        // Its 40 minutes as the history has them (41 % to 33 % at about 380 mA): a time left, not "Charging".
+        let history: Vec<Sample> = (0..=40).map(|m| Sample { t: 1_000_000 + m * 60, capacity: 41 - (m / 5) as u8, ..now }).collect();
+        let gauge = crate::battery_estimate::Gauge { full_mah: full_mah(&dir), sleep_tag: None };
+        let est = crate::battery_estimate::estimate_full(&history, history.last().unwrap().t, None, gauge);
+        assert!(matches!(est, Some(Estimate::Left { .. })), "{est:?}");
+        assert!(headline(est.as_ref()).ends_with(" left"), "{}", headline(est.as_ref()));
+
+        // The charger in: charging again, also through the SMB5's raw plug-in bit.
+        for online in ["1", "16"] {
+            std::fs::write(root.join("pm8150b-charger").join("online"), online).unwrap();
+            assert_eq!(read_charge(&dir), Charge::Charging, "pm8150b-charger online {online}");
+            assert!(crate::low_battery::read(&dir).unwrap().external_power);
+        }
+    }
+
+    /// The same rule on every handheld family's real supplies: a charger off is the battery even when the battery's
+    /// `status` is stuck at "Charging"; a charger on is the charger; a Type-C port's contract never outvotes an offline
+    /// charger, and only counts where there is no charger supply to ask.
+    #[test]
+    fn every_familys_charger_decides_over_a_stuck_status_and_the_port() {
+        // (family, battery folder, charger folder, port folder)
+        let families: &[(&str, &str, &str, Option<&str>)] = &[
+            ("Mini V2 / SM8250", "battery", "pm8150b-charger", Some("tcpm-source-psy-c440000.spmi:pmic@2:typec@1500")),
+            ("RG Rotate / T618", "battery", "aw32257-0", Some("tcpm-source-psy-sc2730-pd.6.auto")),
+            ("RG556", "battery", "aw32257", None),
+            ("H700", "battery", "axp20x-usb", None),
+            ("Brick", "axp2202-battery", "axp2202-usb", None),
+            ("RK3566", "rk817-battery", "rk817-charger", None),
+        ];
+        for (k, &(family, battery, charger, port)) in families.iter().enumerate() {
+            let mut layout: Vec<(&str, &[(&str, &str)])> = vec![
+                (battery, &[("type", "Battery"), ("capacity", "50"), ("status", "Charging")]),
+                (charger, &[("type", "USB"), ("online", "0")]),
+            ];
+            if let Some(port) = port {
+                layout.push((port, &[("type", "USB"), ("online", "1")]));
+            }
+            let root = supplies(&format!("battery-family-{k}"), &layout);
+            let dir = root.join(battery);
+            let set = |name: &str, file: &str, v: &str| std::fs::write(root.join(name).join(file), v).unwrap();
+
+            assert_eq!(read_charge(&dir), Charge::Discharging, "{family}: charger off, status stuck at Charging");
+            set(charger, "online", "1");
+            assert_eq!(read_charge(&dir), Charge::Charging, "{family}: charger on");
+            set(battery, "status", "Full");
+            assert_eq!(read_charge(&dir), Charge::Full, "{family}: charger on, full");
+            set(charger, "online", "0");
+            assert_eq!(read_charge(&dir), Charge::Discharging, "{family}: unplugged at full");
+            if let Some(port) = port {
+                set(port, "online", "0");
+                set(battery, "status", "Charging");
+                assert_eq!(read_charge(&dir), Charge::Discharging, "{family}: everything off");
+            }
+        }
+
+        // A charger whose `online` can't be read (an I/O error) says nothing: the port counts again, as before.
+        let root = supplies("battery-charger-unreadable", &[("battery", &[("type", "Battery"), ("capacity", "50"), ("status", "Charging")]), ("pm8150b-charger", &[("type", "USB")]), ("tcpm-source-psy-x", &[("type", "USB"), ("online", "1")])]);
+        std::fs::create_dir(root.join("pm8150b-charger").join("online")).unwrap(); // there, but reading it fails
+        assert_eq!(read_charge(&root.join("battery")), Charge::Charging, "unreadable charger, port online");
+        std::fs::write(root.join("tcpm-source-psy-x").join("online"), "0").unwrap();
+        assert_eq!(read_charge(&root.join("battery")), Charge::Discharging, "unreadable charger, port offline");
+
+        // A device whose only input supply is the Type-C port: its contract is all there is to go by.
+        let root = supplies("battery-port-only", &[("battery", &[("type", "Battery"), ("capacity", "50"), ("status", "Charging")]), ("tcpm-source-psy-x", &[("type", "USB"), ("online", "1")])]);
+        let dir = root.join("battery");
+        assert_eq!(read_charge(&dir), Charge::Charging, "port only, online");
+        std::fs::write(root.join("tcpm-source-psy-x").join("online"), "0").unwrap();
+        assert_eq!(read_charge(&dir), Charge::Discharging, "port only, offline");
+        // No `online` anywhere: the battery's own status.
+        let root = supplies("battery-status-only", &[("battery", &[("type", "Battery"), ("capacity", "50"), ("status", "Charging")])]);
+        assert_eq!(read_charge(&root.join("battery")), Charge::Charging);
     }
 
     #[test]

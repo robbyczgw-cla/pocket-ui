@@ -1,13 +1,14 @@
-Firmware inside SYSTEM (usr/lib/kernel-overlays/base/lib/firmware) and its terms: RK3326 card (Game Console R36S)
-================================================================================================================
+Firmware inside SYSTEM (usr/lib/kernel-overlays/base/lib/firmware) and its terms: the RK3326 cards
+===================================================================================================
 
 ROCKNIX 20261101 puts these 295 files into SYSTEM for its RK3326 family (many handhelds and USB Wi-Fi/Ethernet/Bluetooth
-adapters; the genuine R36S has no Wi-Fi chip and uses few of them). All are unchanged. Listed on 2026-11-15 by md5: 285 are
+adapters; the handhelds of the RK3326 cards have no Wi-Fi chip in ROCKNIX's trees and use few of them). The cards' SYSTEM is
+the same on every RK3326 card (ROCKNIX's images a and b carry the same one). All are unchanged. Listed on 2026-11-15 by md5: 285 are
 the same file, with the same bytes, as in the RK3566 card's list (deploy/image/firmware-licences-rk3566/README.txt, which was
 compared with linux-firmware 20260309 and its WHENCE file); their source and terms are copied from there. The licence texts
 named below are in this folder (from that linux-firmware release) or next to it.
 
-STILL OPEN (the R36S card is a beta): 10 files are not traced (marked NOT TRACED below): the seven Realtek
+STILL OPEN (the RK3326 cards are betas): 10 files are not traced (marked NOT TRACED below): the seven Realtek
 Bluetooth files the RK3566 list also leaves open, and the three ESP8089 Wi-Fi files (ROCKNIX's esp8089-firmware package, for
 clones with that chip), whose terms were not read. And the Mali GPU driver in SYSTEM (libmali, Arm's closed driver as
 Rockchip publishes it) needs its terms read.

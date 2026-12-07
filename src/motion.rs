@@ -404,6 +404,7 @@ impl Transition {
 
 /// One stretch of a line: shifted `dx` and mixed `fade` (0-255) towards `bg`. The mix works on two channels at
 /// once and has no branch, so the compiler can vectorise it: a whole frame costs about a millisecond on the device.
+#[cfg(test)]
 fn slide_fade_row(line: &mut [u32], dx: i32, fade: u32, bg: u32) {
     slide_fade_row_at(line, dx, 1, fade, bg);
 }

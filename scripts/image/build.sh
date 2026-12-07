@@ -9,10 +9,12 @@
 #       /w/info, and pocket-ui from /w/bin on STORAGE. EPOCH (seconds) is the time stamp of every added file.
 # FAMILY=H700, SM8550, RK3566 or RK3326 (scripts/make-image-family.sh): that family's pins instead; strip-system works on its SYSTEM,
 # and assemble takes MODEL (and no boot files from /w/sd-efi): no GRUB; on the H700 the FAT root gets dtb.img, a copy of
-# that model's tree from device_trees/, and on the RK3566 extlinux.conf names that model's tree instead of the X55's. The
+# that model's tree from device_trees/, and on the RK3566 extlinux.conf names that model's tree instead of the X55's (the X55's
+# own card keeps it unchanged). The
 # SM8550 Retroids (pins.sh SM8550_EFI_MODELS) are the exception: they take /w/sd-efi as the SM8250 cards do, next to KERNEL.
-# On the RK3326 extlinux.conf's commented FDT line names the R36S tree, the FAT gets r36s-panels/ (/w/panels) and STORAGE the
-# screen hook; the device-test card (pins.sh is_devtest) also the USB network preset, SSH and /w/devtest/authorized_keys.
+# On the RK3326 extlinux.conf's commented FDT line names the model's tree; a "b" card (pins.sh is_image_b) takes image b's first
+# 16 MiB and boot.scr from /w/base-b.img; the R36S cards' FAT gets r36s-panels/ (/w/panels) and STORAGE the screen hook; the
+# device-test card (pins.sh is_devtest) also the USB network preset, SSH and /w/devtest/authorized_keys.
 set -eu
 . /repo/scripts/image/pins.sh
 FAMILY=${FAMILY:-SM8250}
@@ -184,13 +186,21 @@ assemble() {
     [ "$(head -c $((P1_START * 512)) "$IMG" | md5sum | cut -d' ' -f1)" = "$RK3566_GENERIC_LOADER_MD5" ] || die "the Generic loader did not land on the image"
   elif [ "$FAMILY" = RK3566 ]; then
     # ROCKNIX's extlinux.conf with its one FDT line (the Powkiddy X55's tree) naming this model's tree; the rest unchanged.
+    # The X55's own card (pins.sh is_default_fdt) keeps it byte for byte: its tree is the one that line names.
     mcopy -n -i "$FAT" "::/device_trees/$DTB_NAME.dtb" /tmp/tree.dtb
     [ "$(md5 /tmp/tree.dtb)" = "$DTB_MD5_WANT" ] || die "device_trees/$DTB_NAME.dtb is not the expected tree (md5 $DTB_MD5_WANT)"
     mcopy -n -i "$FAT" ::/extlinux/extlinux.conf /tmp/extlinux.orig
     [ "$(md5 /tmp/extlinux.orig)" = "$RK3566_EXTLINUX_MD5" ] || die "extlinux/extlinux.conf is not ROCKNIX's (md5 $RK3566_EXTLINUX_MD5)"
     [ "$(grep -c "^  FDT $RK3566_DEFAULT_FDT\$" /tmp/extlinux.orig)" = 1 ] || die "extlinux.conf has no single FDT $RK3566_DEFAULT_FDT line"
-    sed "s#^  FDT $RK3566_DEFAULT_FDT\$#  FDT /device_trees/$DTB_NAME.dtb#" /tmp/extlinux.orig >"$W/extlinux.conf"
-    [ "$(diff /tmp/extlinux.orig "$W/extlinux.conf" | grep -c '^[<>]')" = 2 ] || die "extlinux.conf: more than the FDT line changed"
+    if is_default_fdt RK3566 "$MODEL"; then
+      [ "/device_trees/$DTB_NAME.dtb" = "$RK3566_DEFAULT_FDT" ] || die "$MODEL: is_default_fdt, but its tree is not $RK3566_DEFAULT_FDT"
+      cp /tmp/extlinux.orig "$W/extlinux.conf"
+      cmp -s /tmp/extlinux.orig "$W/extlinux.conf" || die "extlinux.conf: the $MODEL card must keep ROCKNIX's unchanged"
+    else
+      [ "/device_trees/$DTB_NAME.dtb" != "$RK3566_DEFAULT_FDT" ] || die "$MODEL names ROCKNIX's default tree but is not is_default_fdt"
+      sed "s#^  FDT $RK3566_DEFAULT_FDT\$#  FDT /device_trees/$DTB_NAME.dtb#" /tmp/extlinux.orig >"$W/extlinux.conf"
+      [ "$(diff /tmp/extlinux.orig "$W/extlinux.conf" | grep -c '^[<>]')" = 2 ] || die "extlinux.conf: more than the FDT line changed"
+    fi
   elif [ "$FAMILY" = RK3326 ]; then
     # ROCKNIX's extlinux.conf (FDTDIR /, the trees in the FAT root) with its commented "# FDT" line made into the model's FDT line,
     # what ROCKNIX's own extlinux.conf.r36s says (boot.scr has no R36S branch). The rest, FDTOVERLAYS /overlays/mipi-panel.dtbo
@@ -199,6 +209,28 @@ assemble() {
     [ "$(md5 /tmp/tree.dtb)" = "$DTB_MD5_WANT" ] || die "$DTB_NAME.dtb is not the expected tree (md5 $DTB_MD5_WANT)"
     mcopy -n -i "$FAT" ::/boot.scr /tmp/boot.scr
     [ "$(md5 /tmp/boot.scr)" = "$RK3326_BOOTSCR_MD5" ] || die "boot.scr is not ROCKNIX's (md5 $RK3326_BOOTSCR_MD5)"
+    if is_image_b RK3326 "$MODEL"; then
+      # A "b" card: the image a card with image b's first 16 MiB (MBR, idbloader, mainline U-Boot) and its boot.scr, both
+      # unchanged. KERNEL, SYSTEM, the trees and extlinux.conf are the same bytes in both images (checked here), so nothing else
+      # differs.
+      [ -f "$W/base-b.img" ] || die "$MODEL needs image b at /w/base-b.img"
+      [ "$(head -c $((P1_START * 512)) "$W/base-b.img" | md5sum | cut -d' ' -f1)" = "$RK3326_B_LOADER_MD5" ] || die "image b's first 16 MiB are not the pinned ones"
+      B="$W/base-b.img@@$((P1_START * 512))"
+      for f in KERNEL SYSTEM extlinux/extlinux.conf; do
+        got=$(mcopy -n -i "$B" "::/$f" - | md5sum | cut -d' ' -f1)
+        want=$(mcopy -n -i "$FAT" "::/$f" - | md5sum | cut -d' ' -f1)
+        [ "$got" = "$want" ] || die "image b's $f (md5 $got) is not image a's ($want): it needs its own build"
+      done
+      [ "$(mdir -/ -b -i "$B" ::/ | sed 's#^::/##' | sort | md5sum)" = "$(mdir -/ -b -i "$FAT" ::/ | sed 's#^::/##' | sort | md5sum)" ] \
+        || die "image b's FAT partition has other files than image a's"
+      for d in $(mdir -b -i "$B" ::/ | sed -n 's#^::/\(.*\.dtb\)$#\1#p'); do
+        [ "$(mcopy -n -i "$B" "::/$d" - | md5sum)" = "$(mcopy -n -i "$FAT" "::/$d" - | md5sum)" ] || die "$d differs between image b and image a"
+      done
+      mcopy -n -i "$B" ::/boot.scr "$W/boot.scr"
+      [ "$(md5 "$W/boot.scr")" = "$RK3326_B_BOOTSCR_MD5" ] || die "image b's boot.scr is not the pinned one (md5 $RK3326_B_BOOTSCR_MD5)"
+      dd if="$W/base-b.img" of="$IMG" bs=512 count="$P1_START" conv=notrunc status=none
+      [ "$(head -c $((P1_START * 512)) "$IMG" | md5sum | cut -d' ' -f1)" = "$RK3326_B_LOADER_MD5" ] || die "image b's loader did not land on the image"
+    fi
     mcopy -n -i "$FAT" ::/extlinux/extlinux.conf /tmp/extlinux.orig
     [ "$(md5 /tmp/extlinux.orig)" = "$RK3326_EXTLINUX_MD5" ] || die "extlinux/extlinux.conf is not ROCKNIX's (md5 $RK3326_EXTLINUX_MD5)"
     [ "$(grep -cxF "$RK3326_FDT_COMMENT" /tmp/extlinux.orig)" = 1 ] && ! grep -q '^ *FDT ' /tmp/extlinux.orig || die "extlinux.conf has no single '$RK3326_FDT_COMMENT' line, or an FDT line"
@@ -206,15 +238,17 @@ assemble() {
     [ "$(diff /tmp/extlinux.orig "$W/extlinux.conf" | grep -c '^[<>]')" = 2 ] || die "extlinux.conf: more than the FDT line changed"
     grep -qx '  FDTOVERLAYS /overlays/mipi-panel.dtbo' "$W/extlinux.conf" || die "extlinux.conf lost its FDTOVERLAYS line"
     ! mdir -b -i "$FAT" ::/overlays/mipi-panel.dtbo >/dev/null 2>&1 || die "ROCKNIX's image already has overlays/mipi-panel.dtbo"
-    mkdir -p "$S/fat/r36s-panels"
-    echo "$RK3326_PANELS" | while read -r p want; do
-      [ -n "$p" ] || continue
-      [ "$(sha256sum "$W/panels/$p.dtbo" | cut -d' ' -f1)" = "$want" ] || die "r36s-panels/$p.dtbo is not the pinned file"
-      cp "$W/panels/$p.dtbo" "$S/fat/r36s-panels/"
-    done
-    cmp -s "$W/panels/README.txt" /repo/deploy/image/r36s-panels-README.txt || die "r36s-panels/README.txt is not deploy/image/r36s-panels-README.txt"
-    cp "$W/panels/README.txt" "$S/fat/r36s-panels/README.txt"
-    install -m 755 /repo/deploy/image/r36s-stock-panel.sh "$S/storage/pocket-ui-r36s-panel"
+    if rk3326_r36s_card "$MODEL"; then
+      mkdir -p "$S/fat/r36s-panels"
+      echo "$RK3326_PANELS" | while read -r p want; do
+        [ -n "$p" ] || continue
+        [ "$(sha256sum "$W/panels/$p.dtbo" | cut -d' ' -f1)" = "$want" ] || die "r36s-panels/$p.dtbo is not the pinned file"
+        cp "$W/panels/$p.dtbo" "$S/fat/r36s-panels/"
+      done
+      cmp -s "$W/panels/README.txt" /repo/deploy/image/r36s-panels-README.txt || die "r36s-panels/README.txt is not deploy/image/r36s-panels-README.txt"
+      cp "$W/panels/README.txt" "$S/fat/r36s-panels/README.txt"
+      install -m 755 /repo/deploy/image/r36s-stock-panel.sh "$S/storage/pocket-ui-r36s-panel"
+    fi
     if is_devtest RK3326 "$MODEL"; then
       [ -s "$W/devtest/authorized_keys" ] || die "$MODEL needs /w/devtest/authorized_keys (make-image-family.sh --authorized-keys)"
       ! grep -q PRIVATE "$W/devtest/authorized_keys" || die "authorized_keys holds a private key"
@@ -294,9 +328,11 @@ assemble() {
   # path never uses it, and flashing it is what this setup avoids, so it is not on the card.
   case $FAMILY in H700 | RK3566 | RK3326) ;; SM4450)
     mdeltree -i "$FAT" ::/openabl
-    # This private beta is for the four-button Classic Rev Q only.
+    # The Classic trees of pins.sh SM4450_TREES stay (OpenABL starts the one its device model names); the others go.
+    [ "$(echo "$SM4450_TREES" | awk 'NF { print $1 }' | sort -u | tr '\n' ' ')" = "sm4450-retroid-pocket-classic sm4450-retroid-pocket-classic-6-revq sm4450-retroid-pocket-classic-revq " ] ||
+      die "pins.sh SM4450_TREES must name exactly the three Classic trees"
     for tree in $(mdir -b -i "$FAT" ::/dtbs/ | sed 's#^.*/##'); do
-      [ "$tree" = "$DTB_NAME.dtb" ] || mdel -i "$FAT" "::/dtbs/$tree"
+      echo "$SM4450_TREES" | awk -v t="${tree%.dtb}" '$1 == t { f = 1 } END { exit !f }' || mdel -i "$FAT" "::/dtbs/$tree"
     done
     ;; *) mdeltree -i "$FAT" ::/rocknix_abl ;; esac
   # SYSTEM without the files in pins.sh SYSTEM_REMOVE (strip-system), and its .md5 in ROCKNIX's format.
@@ -316,6 +352,12 @@ assemble() {
     touch -d "@$EPOCH" "$W/extlinux.conf"
     mdel -i "$FAT" ::/extlinux/extlinux.conf
     mcopy -m -i "$FAT" "$W/extlinux.conf" ::/extlinux/extlinux.conf
+  fi
+  if [ "$FAMILY" = RK3326 ] && is_image_b RK3326 "$MODEL"; then
+    # Image b's boot.scr in place of image a's, stamped like extlinux.conf.
+    touch -d "@$EPOCH" "$W/boot.scr"
+    mdel -i "$FAT" ::/boot.scr
+    mcopy -m -i "$FAT" "$W/boot.scr" ::/boot.scr
   fi
   (cd "$S/fat" && find . -mindepth 1 -type d | sed 's#^\./##' | sort) | while read -r d; do
     mmd -i "$FAT" "::/$d"
@@ -371,6 +413,9 @@ assemble() {
   for u in $QUIET_UNITS; do QUIET_PATHS="$QUIET_PATHS /$UNITS/$u"; done
   SEED=$UNITS/essway.service.d
   GAMES_UNIT=$UNITS/rocknix-automount.service.d
+  if [ -d "$W/bin/hakux" ] && [ "$FAMILY" != SM8250 ] && [ "$FAMILY" != SM8550 ]; then
+    die "hakux/ must not be written into a $FAMILY image (Xbox-capable families only)"
+  fi
   {
     echo "mkdir /pocket-ui"
     echo "mkdir /pocket-ui/releases"
@@ -384,6 +429,7 @@ assemble() {
       echo "write /repo/assets/fonts/$f /$R/fonts/$f"
     done
     [ ! -d "$W/bin/cores" ] || sh /repo/scripts/image/gba-debugfs.sh "$W/bin/cores" "$R" "$EPOCH"
+    [ ! -d "$W/bin/hakux" ] || sh /repo/scripts/image/gba-debugfs.sh "$W/bin/hakux" "$R" "$EPOCH" hakux
     echo "write $S/storage/run-pocket-ui.sh /pocket-ui/run-pocket-ui.sh"
     # The layout scripts/dev.sh and the updater use (docs/UPDATES.md): fixed paths through current.
     echo "symlink /pocket-ui/current releases/$VERSION"
@@ -416,8 +462,8 @@ assemble() {
       echo "write $S/storage/rocknix-automount-games.conf /$GAMES_UNIT/10-pocket-games.conf"
       GAMES_PATHS="$GAMES_PATHS /pocket-ui/games-mount.sh /$GAMES_UNIT/10-pocket-games.conf"
     fi
-    # RK3326: the screen hook (both cards); the device-test card's USB network preset, key, dev-ssh marker and SSH script.
-    if [ "$FAMILY" = RK3326 ]; then
+    # RK3326: the screen hook (the R36S cards); the device-test card's USB network preset, key, dev-ssh marker and SSH script.
+    if [ "$FAMILY" = RK3326 ] && rk3326_r36s_card "$MODEL"; then
       echo "write $S/storage/pocket-ui-r36s-panel /.pocket-seed/.config/autostart/pocket-ui-r36s-panel"
       GAMES_PATHS="$GAMES_PATHS /.pocket-seed/.config/autostart/pocket-ui-r36s-panel"
     fi

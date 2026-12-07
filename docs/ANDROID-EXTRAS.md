@@ -28,7 +28,7 @@ when the view comes back to the front.
 | `Extras.java` | status JSON, actions, the switches (`ExtrasJournal`: Android's old values in `files/extras/before.properties` before pocket-ui first changes a setting, also on Off of the player's own On; Stay awake On for any charger bit; Take back restores only those and keeps the grant when one fails), the grant through Shizuku/root on A (`--user`), Android's accessibility page for the service, `su`, the shell (Shizuku or root), the whole log for `ReportSupport` |
 | `ShizukuLink.java`, `ExtrasProvider.java` | Shizuku's protocol (API 13): binder via the provider `<package>.shizuku` in the `:extras` process, `attachApplication`, permission, `newProcess` |
 | `android/aidl/moe/shizuku/server/*.aidl`, `android/java/moe/shizuku/**` | Shizuku-API's binder interfaces (made by `scripts/android/shizuku-aidl.sh`) and `BinderContainer`; MIT (`android/licences/SHIZUKU-API.txt`; the brief said Apache-2.0, the repository says MIT) |
-| `PadWatch.java`, `PadChord.java`, `PadMenu.java`, `EmulatorKeys.java`, `PressGate.java`, `FrontApp.java` | the accessibility service (key filter + window changes), HOME / SELECT+START, the overlay menu (taken focus, delayed presses only into the app they were meant for; Emulator's own menu is Android's BACK, sent 250 ms after the overlay went and through the same gate, since at once it landed in the overlay still being removed; the BACK itself has no target, so a window that comes in front in that very moment can still get it), F2/F4 per app and `files/extras/keys.txt`, each emulator's state folders and file names (`stateDirs`, `statePattern`), the result line over the game (`say`); the app in front (`FrontApp`) moves only with an activity's window: another app's overlay (the RG556's Control Center puts one up right after an emulator starts, 03.12.2026) stops a press on its way but leaves the menu armed and the emulator the presses' window. Accepted (review, 03.12.2026): the service can't tell a focusable overlay (a booster's dialog) from the Control Center's, so Emulator's own menu chosen over such a dialog may send its BACK into the dialog; Save and Load keep Android's target and focus checks |
+| `PadWatch.java`, `PadChord.java`, `PadMenu.java`, `EmulatorKeys.java`, `PressGate.java`, `FrontApp.java` | the accessibility service (key filter + window changes), HOME / SELECT+START, the overlay menu (taken focus, delayed presses only into the app they were meant for; Emulator's own menu is Android's BACK, sent 250 ms after the overlay went and through the same gate, since at once it landed in the overlay still being removed; the BACK itself has no target, so a window that comes in front in that very moment can still get it), F2/F4 per app and `files/extras/keys.txt`, each emulator's state folders and file names (`stateDirs`, `statePattern`), the result line over the game (`say`); the app in front (`FrontApp`) moves only with an activity's window: another app's overlay (the RG556's Control Center puts one up right after an emulator starts, 03.12.2026) stops a press on its way but leaves the menu armed and the emulator the presses' window. Accepted: the service can't tell a focusable overlay (a booster's dialog) from the Control Center's, so Emulator's own menu chosen over such a dialog may send its BACK into the dialog; Save and Load keep Android's target and focus checks |
 | `OrientationHold.java` | the landscape hold (Android idea 4, 02.12.2026): while `PadWatch.armed` (a game we started is in front) it keeps a 1x1 untouchable accessibility window whose `screenOrientation` is what `Orientation.wanted` asks with a pad (SENSOR_LANDSCAPE; nothing on a square panel or without a pad). Android takes the turn of the first visible non-app window that asks for one (`DisplayArea.Tokens`), for the PS1/PS2 apps only (`holds`: NetherSX2, ARMSX2, DuckStation; Azahar keeps its own portrait choice, Dolphin asks for landscape itself), so they come up in landscape; removed at once when anything else is in front, when the screen goes off or the keyguard is up (back on USER_PRESENT), and on unbind. JVM test `scripts/android/test/OrientationHoldTest.java` |
 | `TargetKey.java` | the key press: run by Shizuku or `su` as `app_process -Djava.class.path=<our APK> /system/bin xyz.pocketui.app.TargetKey <nonce> <uid> <code> <deadline> <wait> <pattern> <dir>…` (no hidden-API rules outside an app). 14+: `IInputManager.injectInputEventToTarget(event, WAIT_FOR_RESULT, uid)`, a mismatch throws and nothing is delivered. 13: the input dispatcher's focused window (its dump through a pipe, `focusedUid`) must belong to `uid` right before the down and again right after it. Deadline in uptime ms, a life limit of its own, only F1 to F12 and app uids; after a save a per-path snapshot of the state folders; one status line `pocket-targetkey <nonce> <status>` that only counts with exit 0 (`outcome`) |
 | `scripts/android/test/ExtrasKeysTest.java` | JVM test of the three pure classes, run by `java-reader-rule.sh` |
@@ -51,29 +51,29 @@ process through the provider. If that process was killed later, the binder comes
 | Overlay focus | taken once no game key is held | the overlay is `TYPE_ACCESSIBILITY_OVERLAY` and takes the focus: built-in pads whose D-pad is a hat send motion events, which never pass a key filter (emulator test 26.11.2026, uinput pad). It waits until every key the emulator saw go down is released there (SELECT of SELECT + START), plus 120 ms. The emulator loses the focus meanwhile; whether it pauses then depends on the app. |
 | Save/load keys | **Android 13+, only RetroArch by default** | 14+: bound to the emulator's uid by Android (`injectInputEventToTarget`). 13: the same call falls back to every window on a mismatch for callers that may inject (shell, root; AOSP android13-release b/228161340, seen on the RG556), so TargetKey checks the dispatcher's focus before and after the down instead (rest risk below). 12 and older: no Save/Load/Teach rows (`PadWatch.canSave`, `Status::can_save`). RetroArch: F2/F4 are its defaults. PPSSPP has no default save key (`Core/KeyMapDefaults.cpp`); Dolphin, Azahar, ARMSX2/NetherSX2, DuckStation, DraStic need their hotkey mapped once (the menu's Teach rows). hakuX: unknown, and its state folder too (never "Saved"). PPSSPP checked in the emulator (Android 15) and TargetKey on the RG556 (Android 13); the others not yet. |
 | "Saved" | **the apps' default state folders** | `EmulatorKeys.stateDirs`: PPSSPP `PSP/PPSSPP_STATE` (shared or app-specific memory stick), Dolphin `StateSaves`, ARMSX2 family `sstates`, Azahar/Lime3DS `states`, DuckStation `savestates`, DraStic `DraStic/savestates`, RetroArch `RetroArch/states`. A folder the player picked elsewhere (Azahar and Lime3DS ask for one) is not found: the line says "Save key sent". The shell and root can read `Android/data`. |
-| Save and quit | **left out** | Review 26.11.2026: a pressed key says nothing about whether the emulator saved, so ending the app after it could lose the game. The emulator's own menu ends a game. |
+| Save and quit | **left out** | A pressed key says nothing about whether the emulator saved, so ending the app after it could lose the game. The emulator's own menu ends a game. |
 | Restricted settings | Android 13+ | a sideloaded app's accessibility service is greyed out until "Allow restricted settings" in its app info; the ADB grant avoids that page entirely. Retroid's Android 13 (Mini V2, 28.11.2026) has no ⋮ menu in app info, so the menu item does not exist; `appops set <pkg> ACCESS_RESTRICTED_SETTINGS allow` (adb, Shizuku or root shell) lifts the grey there (checked on the device), also after an in-app update greyed it again (an adb install does not). Android 15 may use Enhanced Confirmation (CDD §9.8). |
 | Shizuku after reboot | stops | non-root Shizuku needs starting again after every boot (Wireless debugging), except 13.6.0+ on Android 13+ on a trusted Wi-Fi (its release notes, not checked here); with root it can start by itself. A grant given through it stays until taken back. |
 | Logs | Shizuku or root | `READ_LOGS` is not used: Android 13+ asks the player at every read. The report keeps lines tagged `PocketMvp`, warnings and errors of our processes and the emulator apps' (from "Start proc <pid>:<package>/" lines), and crashes that name us or come from those apps. |
 | Root clocks/fan/misc | **scaffold, not on the page** | scripts and parsing are tested (`android_extras::root`); real sysfs nodes, permissions under SELinux and the RG556 block need a device. Most Android handhelds drive their fan in a vendor service (no `hwmon` fan node). |
 
-## Review of 26.11.2026 (QA APK a2002b35d)
+## Checked on 26.11.2026
 
 Done here: no Save and quit; the menu closes when another app or the shelf comes in front, and a delayed key press only
 lands in the app it was meant for (menu session + app in front); the release of a key the emulator saw go down passes
 through while the menu is open (SELECT of SELECT + START), per input device; `pm` with `--user`; no grant behind the
 player's back (Shizuku/root give and take it only on A on its row) and the accessibility service only on Android's page.
-Second round (review of d69eadf3e): a delayed press goes out only if no window at all came in front since (any app, our
+Second round: a delayed press goes out only if no window at all came in front since (any app, our
 shelf, Android's panels; `PressGate`, also A→B→A) and the game we started is still the one in front; the menu takes the
 focus only after SELECT's release reached the emulator. Shown in the emulator with a uinput pad: SELECT held 0.9 s into the
 menu, PPSSPP got its release, then the D-pad moved the menu; Teach then the shelf in front, or Settings and back, within
 1.5 s: "F2 not pressed"; Teach left alone: F2 reached PPSSPP.
-Third round (review of 6aaab4b7c): the gate was checked before the shell started, but `input keyevent` ran globally a
+Third round: the gate was checked before the shell started, but `input keyevent` ran globally a
 moment later, so a window could still take the focus in between (also our shelf: a save lost). Now every press goes
 through `TargetKey`: Android's input dispatcher checks at the moment it hands out the key that the focused window belongs
 to the emulator's uid, else it drops the key (`Dropping injected event`) and the press counts as missed; the menu then says
 "Not saved". PressGate stays in front of it (no process started for a press that is already stale). Root uses the same
-program under `su`, so it binds the same way. Fourth round (review of 82c82f0ba, and the RG556): Android 13's
+program under `su`, so it binds the same way. Fourth round (and the RG556): Android 13's
 InputManagerService answers a mismatch by injecting again into every window when the caller may inject (shell, root;
 14 and 15 throw instead). The lead's decision (27.11.2026): keep Android 13, the main target handhelds (RG556, Mini V2), with a focus check:
 TargetKey reads the input dispatcher's own focused window (the `input` service's dump through a pipe, not `dumpsys`
@@ -86,7 +86,7 @@ before the Mobile view's "any key" steps). The native filter can't tell where a 
 nothing in the native views (they had no action there before either, apart from the "any key" steps); the player's Java
 filter lets a real keyboard's F-keys through to computer cores. Not covered: our dialogs (AlertDialog windows of their own); none of them acts
 on F1 to F12 today.
-Fifth round (the recheck of 058919942, lead 27.11.2026: Android 13 stays best effort): the dump is read strictly
+Fifth round (Android 13 stays best effort): the dump is read strictly
 (`focusedUid`): the focused window's name must hold no quote, comma, `=` or line break (a title is set by the app and printed
 unescaped before the real fields), exactly one window line of that name, its owner from the fixed field run after the name,
 which must occur once; anything else gives no uid and no press. Known and accepted on 13: the focus going A → B → A between
@@ -96,7 +96,7 @@ press belongs to its menu action and game start (`action`, `Extras.playingSince`
 "Saved" means a state file seen new or changed and unchanged over three complete scans in a row; an incomplete scan (an
 unreadable folder, the budget) starts over, an unreadable folder is not taken for a missing one. It is a file seen, not
 proof of the game or slot; the line says so in the manual.
-Sixth round (the recheck of f7df20bc8, lead: specially made multi-line window titles of another app stay part of the
+Sixth round (specially made multi-line window titles of another app stay part of the
 Android 13 rest risk; the parser is not built on further): a dump cut short (read error, size limit) is no dump (`readWhole`, tested). Each press
 has a token file in our own shared folder (`Extras.newPressToken`, `getExternalFilesDir/press/<nonce>`, readable by the
 shell and root); a new menu, window or game start deletes it (`stale`, `Extras.gameStarted`/`gameEnded`), also before the
@@ -104,11 +104,11 @@ program runs, and TargetKey presses only while it exists, looked at right before
 action, game start and gate again after making the token. On the accessibility thread only the token goes; ending the
 process (`Extras.cancelPress`) runs on its own thread, and process handle and busy slot belong to one press each (only
 their owner clears them).
-Seventh round (the recheck of 5a47a70b7): a press never removes another press's token; processes are kept per token
+Seventh round: a press never removes another press's token; processes are kept per token
 (a late one can't displace another's); a press that takes over from one whose time ran out removes the old token first.
 `gameStarted` runs before the emulator's activity starts, writes a new launch id into the playing note and only then
 removes the tokens, and the press compares that id (not a file time). The clock is read once more after the token look.
-Eighth round (the recheck of 38cfee80f): `LaunchNote` writes a lock before the new launch id and removes it after; a
+Eighth round: `LaunchNote` writes a lock before the new launch id and removes it after; a
 launch id that could not be written leaves the lock, and while it is there the menu offers no Save/Load and a press made
 before is refused (no lock possible: the old note goes first; neither possible, a read-only folder: the lock goes into the
 shared press folder; that too impossible: the game is not started, `LaunchNote.Result.FAILED`). `PressSlot` hands the one press slot over by time and ends
@@ -122,9 +122,9 @@ or changed and stopped growing; the status line carries a nonce and counts only 
 The P2s left from that review are done (0.8.1): failed restores are journaled (Take back), the report keeps our lines (tag `PocketMvp`), our
 and the emulators' processes' warnings and errors, and crashes naming us (`ReportSupport.log`), and a root "yes" goes once `su` can't start (`RootMark`). The playing note stays
 on purpose when the game is left through Android's launcher instead of our shelf: coming back to the running game through
-Recents is a normal way and the menu must work then; a leftover note is the smaller evil (lead decision, 29.11.2026).
+Recents is a normal way and the menu must work then; a leftover note is the smaller evil.
 
-## Checked in the Air emulator (26.11.2026, Android 15, QA package, PPSSPP 1.19.3 from F-Droid, Shizuku 13.6.0)
+## Checked in the Android emulator (26.11.2026, Android 15, QA package, PPSSPP 1.19.3 from F-Droid, Shizuku 13.6.0)
 
 - The page: levels Standard → ADB grant (real `pm grant`) → Shizuku (Shizuku's server started over adb, its binder reached
   `ExtrasProvider`, attach, Shizuku's own dialog allowed with the pad, the grant given by Shizuku); Root check without Magisk
@@ -155,7 +155,7 @@ Recents is a normal way and the menu must work then; a leftover note is the smal
 
 ## Not done yet (needs a device or a decision)
 
-- Device runs: the Air emulator covers the page, the grant, the switches and the service; the Mini V2 and RG556 (HOME
+- Device runs: the Android emulator covers the page, the grant, the switches and the service; the Mini V2 and RG556 (HOME
   in the filter, real emulators, Shizuku over Wireless debugging) need a maintainer's go.
 - Root: the page rows for clocks per game and the fan (UI on the game card or pause menu), and the RG556's "Restart in
   pocket-ui OS" (needs the Linux side of DUAL-BOOT.md first; the block code refuses anything without the magic and a

@@ -26,10 +26,9 @@ pub fn system_label(experimental: bool, name: &str) -> String {
 
 pub fn text_size(chosen: pocket_ui::text_size::TextSize, scale: f32) -> pocket_ui::text_size::TextSize {
     use pocket_ui::text_size::TextSize::*;
+    // Two sizes since 05.12.2026; a system font between is the system scale's own (`type_scale::set_system_scale`).
     if scale >= 1.25 || chosen == Large {
         Large
-    } else if scale >= 1.12 || chosen == Medium {
-        Medium
     } else {
         Normal
     }

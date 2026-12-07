@@ -112,6 +112,10 @@ pub struct Preferences {
     /// The apps the player put on the Android shelf (package → its name when marked; Android's list renames it).
     #[serde(deserialize_with = "lenient")]
     pub android_games: std::collections::BTreeMap<String, String>,
+    /// The apps the player took off the handheld view's Ports & apps shelf (`android_games::OFF_KEY`): kept as they are when
+    /// this view writes the file.
+    #[serde(deserialize_with = "lenient")]
+    pub android_games_off: std::collections::BTreeSet<String>,
 }
 
 impl Preferences {
@@ -1444,9 +1448,16 @@ impl Ui {
     }
     /// The own core that starts `game` now: its choice under Plays with, its console's, else the usual one (Settings →
     /// Game Boy core), whatever app may take it (`play_route::selected_own_core`).
+    /// Where armGBA is the default, a game whose moment mGBA made keeps mGBA, and an APK without armGBA keeps mGBA
+    /// (`play_route::own_core_here`), so the card's Continue and slots are the ones the start loads.
     pub fn own_core_of(&self, game: &Game) -> Option<&'static str> {
-        pocket_ui::play_route::selected_own_core(game.system_id, self.prefs.gameboy_gambatte,
-            self.prefs.plays_with_game.get(&game.key).map(String::as_str), self.prefs.plays_with.get(game.system_id).map(String::as_str))
+        let shared = pocket_ui::play_route::armgba_default(game.system_id).then(|| {
+            let name = game.relative.rsplit('/').next().unwrap_or_default();
+            pocket_ui::frozen_phone::base(&super::data_dir(), &game_key(game, self.prefs.gameboy_gambatte), name)
+        });
+        let here = !pocket_ui::play_route::armgba_default(game.system_id) || super::armgba_here();
+        pocket_ui::play_route::own_core_here(game.system_id, self.prefs.gameboy_gambatte,
+            self.prefs.plays_with_game.get(&game.key).map(String::as_str), self.prefs.plays_with.get(game.system_id).map(String::as_str), shared.as_deref(), here)
     }
     fn refresh_card(&mut self) {
         let Some(&index) = self.visible.get(self.selected) else { return };

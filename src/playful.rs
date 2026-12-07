@@ -118,7 +118,7 @@ pub enum Loader {
     /// A lid on top flips up, the disc drops in, the lid closes (GameCube, PlayStation, Saturn, Dreamcast, Sega CD,
     /// PC Engine CD, Neo Geo CD).
     Lid,
-    /// A slot-loading drive or the PSP's UMD door: it slides in (Wii, Wii U, PS3, PSP).
+    /// A slot-loading drive or the PSP's UMD door: it slides in (Wii, Wii U, PS3, PSP), and a computer's floppy drive.
     Slide,
 }
 
@@ -126,7 +126,7 @@ impl Loader {
     pub fn of(system: &str, game: Game) -> Loader {
         match game {
             Game::Card | Game::Card3ds => Loader::Card,
-            Game::Umd => Loader::Slide,
+            Game::Umd | Game::Floppy35 | Game::Floppy525 | Game::Tape => Loader::Slide,
             Game::Disc | Game::MiniDisc => match system {
                 "gamecube" | "gc" | "psx" | "ps1" | "playstation" | "saturn" | "dreamcast" | "segacd" | "megacd" | "pcenginecd" | "tg-cd"
                 | "neogeocd" | "pcfx" => Loader::Lid,

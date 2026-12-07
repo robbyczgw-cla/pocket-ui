@@ -20,6 +20,10 @@ family_pins "$FAMILY"
 # The RK3326 device-test card (pins.sh is_devtest): the USB network preset, SSH on and a public key; never on any other card.
 DEVTEST=0
 [ "$FAMILY" != RK3326 ] || ! is_devtest RK3326 "$MODEL" || DEVTEST=1
+# RK3326: a card on ROCKNIX's image b (pins.sh is_image_b: its U-Boot and boot.scr), and the R36S cards (r36s-panels/, the screen hook).
+IMAGEB=0 R36S=0
+[ "$FAMILY" != RK3326 ] || ! is_image_b RK3326 "$MODEL" || IMAGEB=1
+[ "$FAMILY" != RK3326 ] || ! rk3326_r36s_card "$MODEL" || R36S=1
 # This model's card makes a GAMES drive (pins.sh); every other one is ROCKNIX's layout, with none of its files on it.
 GAMES=0
 has_games_drive "$FAMILY" "$MODEL" && GAMES=1
@@ -116,9 +120,14 @@ elif [ $GENERIC = 1 ]; then
     '[ "$(loader_md5 "$IMG")" = "$RK3566_GENERIC_LOADER_MD5" ]'
 fi
 
-# RK3326: ROCKNIX's legacy U-Boot (image "a") in the 16 MiB before the first partition.
-[ "$FAMILY" != RK3326 ] || check "ROCKNIX's legacy U-Boot and the MBR (the card's first 16 MiB) unchanged, but for p2's size" \
-  '[ "$(loader_md5 "$IMG")" = "$RK3326_LOADER_MD5" ]'
+# RK3326: ROCKNIX's legacy U-Boot (image "a") in the 16 MiB before the first partition; a "b" card: image b's mainline U-Boot.
+if [ "$FAMILY" = RK3326 ] && [ $IMAGEB = 0 ]; then
+  check "ROCKNIX's legacy U-Boot and the MBR (the card's first 16 MiB) unchanged, but for p2's size" \
+    '[ "$(loader_md5 "$IMG")" = "$RK3326_LOADER_MD5" ]'
+elif [ $IMAGEB = 1 ]; then
+  check "image b's mainline U-Boot and MBR (the card's first 16 MiB, $RK3326_B_IMG) unchanged, but for p2's size" \
+    '[ "$(loader_md5 "$IMG")" = "$RK3326_B_LOADER_MD5" ]'
+fi
 
 echo "== FAT partition (/flash)"
 check "label ROCKNIX (boot=LABEL=ROCKNIX)" 'mlabel -i "$FAT" -s :: 2>/dev/null | grep -q "Volume label is ROCKNIX"'
@@ -154,7 +163,8 @@ if [ "$FAMILY" = SM8550 ] || [ "$FAMILY" = SM4450 ]; then
   mv "$W/lists/fat.expected.new" "$W/lists/fat.expected"
 fi
 if [ "$FAMILY" = SM4450 ]; then
-  printf 'dtbs/\ndtbs/%s.dtb\nloader/\nloader/entries/\nloader/entries/rocknix.conf\n' "$DTB_NAME" >>"$W/lists/fat.expected"
+  printf 'dtbs/\nloader/\nloader/entries/\nloader/entries/rocknix.conf\n' >>"$W/lists/fat.expected"
+  echo "$SM4450_TREES" | awk 'NF { print "dtbs/" $1 ".dtb" }' >>"$W/lists/fat.expected"
 fi
 # The SM8550 Retroids: GRUB and what it starts, and OpenABL's entry; no extlinux/ or boot.scr (exact list).
 if [ $EFI = 1 ]; then
@@ -168,12 +178,16 @@ if [ "$FAMILY" = RK3566 ]; then
   printf 'overlays/rk3566-undervolt-cpu-l%s.dtbo\n' 1 2 3 >>"$W/lists/fat.expected.new"
   mv "$W/lists/fat.expected.new" "$W/lists/fat.expected"
 fi
-# RK3326: the trees in the FAT root (FDTDIR /), boot.scr, ROCKNIX's extlinux variants and READMEs, and r36s-panels/; no overlay.
+# RK3326: the trees in the FAT root (FDTDIR /), boot.scr, ROCKNIX's extlinux variants and READMEs, and on the R36S cards
+# r36s-panels/; no overlay.
 if [ "$FAMILY" = RK3326 ]; then
   grep -Ev '^(device_trees/|dtb\.img|overlays/sun50i-)' "$W/lists/fat.expected" >"$W/lists/fat.expected.new"
   printf '%s\n' boot.scr extlinux/README.txt extlinux/extlinux.conf.g350 extlinux/extlinux.conf.r36s extlinux/extlinux.conf.rgb20s \
-    overlays/README.txt stock/ stock/README.txt r36s-panels/ r36s-panels/README.txt >>"$W/lists/fat.expected.new"
-  echo "$RK3326_PANELS" | awk 'NF { print "r36s-panels/" $1 ".dtbo" }' >>"$W/lists/fat.expected.new"
+    overlays/README.txt stock/ stock/README.txt >>"$W/lists/fat.expected.new"
+  if [ $R36S = 1 ]; then
+    printf '%s\n' r36s-panels/ r36s-panels/README.txt >>"$W/lists/fat.expected.new"
+    echo "$RK3326_PANELS" | awk 'NF { print "r36s-panels/" $1 ".dtbo" }' >>"$W/lists/fat.expected.new"
+  fi
   mdir -b -i "$FAT" ::/ 2>/dev/null | sed -n 's#^::/\(.*\.dtb\)$#\1#p' >>"$W/lists/fat.expected.new"
   mv "$W/lists/fat.expected.new" "$W/lists/fat.expected"
 fi
@@ -195,7 +209,8 @@ check "exactly the expected files (ROCKNIX's, dtb.img, the hooks, pocket-ui-info
 check "rocknix-licenses/: ROCKNIX's LICENSE.md and its licenses folder ($ROCKNIX_LICENSE_FILES files)" \
   '[ "$(grep -c "^pocket-ui-info/rocknix-licenses/.*[^/]$" "$W/lists/fat")" = "$ROCKNIX_LICENSE_FILES" ] && grep -qx "pocket-ui-info/rocknix-licenses/LICENSE.md" "$W/lists/fat" && grep -qx "pocket-ui-info/rocknix-licenses/licenses/GPL-2.0-only.txt" "$W/lists/fat"'
 for f in KERNEL KERNEL.md5 SYSTEM.md5 dtb.img extlinux/extlinux.conf mount-storage.sh post-flash.sh games-first-start.sh \
-  pocket-ui-info/README.txt pocket-ui-info/pocket-ui-os.txt boot.scr extlinux/extlinux.conf.r36s; do
+  pocket-ui-info/README.txt pocket-ui-info/pocket-ui-os.txt boot.scr extlinux/extlinux.conf.r36s extlinux/extlinux.conf.g350 \
+  extlinux/extlinux.conf.rgb20s; do
   mkdir -p "$W/fat/$(dirname "$f")"
   mcopy -n -i "$FAT" "::/$f" "$W/fat/$f" 2>/dev/null
 done
@@ -279,16 +294,23 @@ check_tree_firmware() {
 }
 boot_sm4450() {
   mkdir -p "$W/fat/dtbs" "$W/fat/loader/entries"
-  mcopy -n -i "$FAT" "::/dtbs/$DTB_NAME.dtb" "$W/fat/dtbs/$DTB_NAME.dtb" 2>/dev/null
   mcopy -n -i "$FAT" ::/loader/entries/rocknix.conf "$W/fat/loader/entries/rocknix.conf" 2>/dev/null
-  tree="$W/fat/dtbs/$DTB_NAME.dtb"
   bls="$W/fat/loader/entries/rocknix.conf"
   check "KERNEL has the ARM64 EFI-stub header" '[ "$(od -An -tx1 -N2 "$W/fat/KERNEL" | tr -d "[:space:]")" = 4d5a ] && [ "$(od -An -tx1 -j56 -N4 "$W/fat/KERNEL" | tr -d "[:space:]")" = 41524d64 ]'
-  check "the Classic Rev Q DTB is the pinned November tree" '[ "$(md5 "$tree")" = "$DTB_MD5_WANT" ] && [ "$(fdtget -t s "$tree" / model)" = "$DT_MODEL" ]'
-  check "Classic internal eMMC is disabled; removable SD is enabled" '[ "$(fdtget -t s "$tree" /soc@0/mmc@7c4000 status)" = disabled ] && [ "$(fdtget -t s "$tree" /soc@0/mmc@8804000 status)" = okay ]'
+  # Every Classic tree of pins.sh SM4450_TREES: OpenABL starts whichever the device model names, so each must be safe.
+  echo "$SM4450_TREES" | while read -r t want m; do [ -n "$t" ] && echo "$t $want $m"; done >"$W/lists/sm4450-trees"
+  # A shortened pin list must not shrink the check with it: the three Classic trees of 20261101, each once.
+  check "dtbs/ holds the three Classic trees (Classic, Rev Q, 6 Rev Q)" '[ "$(awk "{ print \$1 }" "$W/lists/sm4450-trees" | sort -u | tr "\n" " ")" = "sm4450-retroid-pocket-classic sm4450-retroid-pocket-classic-6-revq sm4450-retroid-pocket-classic-revq " ] && [ "$(grep -c "^dtbs/..*\.dtb\$" "$W/lists/fat")" = 3 ]'
+  while read -r t want m; do
+    mcopy -n -i "$FAT" "::/dtbs/$t.dtb" "$W/fat/dtbs/$t.dtb" 2>/dev/null
+    tree="$W/fat/dtbs/$t.dtb" DT_MODEL=$(echo "$m" | tr _ ' ') DTB_MD5_WANT=$want
+    check "$t: the pinned November tree ($DT_MODEL)" '[ "$(md5 "$tree")" = "$DTB_MD5_WANT" ] && [ "$(fdtget -t s "$tree" / model)" = "$DT_MODEL" ]'
+    check "$t: internal eMMC is disabled; removable SD is enabled" '[ "$(fdtget -t s "$tree" /soc@0/mmc@7c4000 status)" = disabled ] && [ "$(fdtget -t s "$tree" /soc@0/mmc@8804000 status)" = okay ]'
+    check_tree_firmware "$tree"
+  done <"$W/lists/sm4450-trees"
+  DT_MODEL=$(echo "$FAM_MODELS" | awk -v m="$MODEL" '$1 == m { print $4 }' | tr _ ' ')
   check "BLS is the pinned November entry for /KERNEL and the card labels" '[ "$(md5 "$bls")" = "$SM4450_BLS_MD5" ] && grep -Eq "^linux +/KERNEL$" "$bls" && grep -Eq "^options +boot=LABEL=ROCKNIX disk=LABEL=STORAGE " "$bls" && ! grep -Eq "( |^)ssh( |$)" "$bls"'
   check "no OpenABL payload, GRUB or added boot helper on FAT" '! grep -Eq "^(openabl|rocknix_abl|EFI|boot)/" "$W/lists/fat"'
-  check_tree_firmware "$tree"
 }
 boot_sm8550() {
   # ROCKNIX's ABL starts KERNEL, an Android boot image: the words after boot= are its kernel command line.
@@ -340,34 +362,57 @@ $RK3566_GENERIC_TREES
 TREES
 return
 fi
-# ROCKNIX's U-Boot reads extlinux/extlinux.conf. Ours is ROCKNIX's with one line changed: the FDT names this model's tree.
+# ROCKNIX's U-Boot reads extlinux/extlinux.conf. Ours is ROCKNIX's with one line changed: the FDT names this model's tree;
+# on the X55's card (pins.sh is_default_fdt) ROCKNIX's as it is, since that line already names the X55's tree.
 check "extlinux.conf: LINUX /KERNEL, FDT /device_trees/$DTB_NAME.dtb, boot=LABEL=ROCKNIX disk=LABEL=STORAGE" \
   'grep -qx "  LINUX /KERNEL" "$X" && grep -qx "  FDT /device_trees/$DTB_NAME.dtb" "$X" && grep -Eq "^  APPEND boot=LABEL=ROCKNIX disk=LABEL=STORAGE " "$X"'
+if is_default_fdt RK3566 "$MODEL"; then
+check "extlinux.conf is ROCKNIX's, unchanged (md5 $RK3566_EXTLINUX_MD5, FDT $RK3566_DEFAULT_FDT)" \
+  '[ "$(md5 "$X")" = "$RK3566_EXTLINUX_MD5" ] && [ "/device_trees/$DTB_NAME.dtb" = "$RK3566_DEFAULT_FDT" ]'
+else
 check "extlinux.conf is ROCKNIX's with only that line changed (back from $RK3566_DEFAULT_FDT)" \
   '[ "$(sed "s#^  FDT /device_trees/$DTB_NAME.dtb\$#  FDT $RK3566_DEFAULT_FDT#" "$X" | md5sum | cut -d" " -f1)" = "$RK3566_EXTLINUX_MD5" ]'
+fi
 check "the kernel command line does not turn SSH on (no ssh word)" '! grep -Eq "^ *APPEND .* ssh( |$)" "$X"'
 check "no GRUB, no EFI folder, no boot/ folder, no dtb.img (ROCKNIX's U-Boot boots it)" '! grep -Eq "^(EFI|boot)/|^dtb\.img$" "$W/lists/fat"'
 mcopy -n -i "$FAT" "::/device_trees/$DTB_NAME.dtb" "$W/fat/tree.dtb" 2>/dev/null
+# The model compared without letter case: the X55's tree says "Powkiddy x55" (the installers' lists hold that exact string).
 check "device_trees/$DTB_NAME.dtb is ROCKNIX's (md5 $DTB_MD5_WANT), model $DT_MODEL" \
-  '[ "$(md5 "$W/fat/tree.dtb")" = "$DTB_MD5_WANT" ] && [ "$(fdtget -t s "$W/fat/tree.dtb" / model)" = "$DT_MODEL" ]'
+  '[ "$(md5 "$W/fat/tree.dtb")" = "$DTB_MD5_WANT" ] && [ "$(fdtget -t s "$W/fat/tree.dtb" / model | tr A-Z a-z)" = "$(echo "$DT_MODEL" | tr A-Z a-z)" ]'
 }
 boot_rk3326() {
 X=$W/fat/extlinux/extlinux.conf
 # ROCKNIX's legacy U-Boot runs boot.scr (no R36S branch), then extlinux.conf. Ours is ROCKNIX's with its "# FDT" comment made into
-# the R36S's FDT line, which is what ROCKNIX's own extlinux.conf.r36s says.
-check "boot.scr is ROCKNIX's (md5 $RK3326_BOOTSCR_MD5)" '[ "$(md5 "$W/fat/boot.scr")" = "$RK3326_BOOTSCR_MD5" ]'
+# the model's FDT line, which is what ROCKNIX's own extlinux.conf.r36s says. A "b" card: image b's U-Boot runs image b's boot.scr.
+if [ $IMAGEB = 1 ]; then
+  check "boot.scr is image b's (md5 $RK3326_B_BOOTSCR_MD5)" '[ "$(md5 "$W/fat/boot.scr")" = "$RK3326_B_BOOTSCR_MD5" ]'
+else
+  check "boot.scr is ROCKNIX's (md5 $RK3326_BOOTSCR_MD5)" '[ "$(md5 "$W/fat/boot.scr")" = "$RK3326_BOOTSCR_MD5" ]'
+fi
 check "extlinux.conf: LINUX /KERNEL, FDT /$DTB_NAME.dtb (no space after it), FDTOVERLAYS /overlays/mipi-panel.dtbo, ROCKNIX's APPEND" \
   'grep -qx "  LINUX /KERNEL" "$X" && [ "$(grep -c "^ *FDT " "$X")" = 1 ] && grep -qx "  FDT /$DTB_NAME.dtb" "$X" && grep -qx "  FDTOVERLAYS /overlays/mipi-panel.dtbo" "$X" && grep -Eq "^  APPEND boot=\\\$\{partition_boot\} disk=\\\$\{partition_storage\} " "$X"'
 check "extlinux.conf is ROCKNIX's with only that line changed (back to \"$RK3326_FDT_COMMENT\")" \
   '[ "$(awk -v n="  FDT /$DTB_NAME.dtb" -v c="$RK3326_FDT_COMMENT" "\$0 == n { print c; next } { print }" "$X" | md5sum | cut -d" " -f1)" = "$RK3326_EXTLINUX_MD5" ]'
-check "that FDT line is the one in ROCKNIX's extlinux.conf.r36s" 'grep -qx "  FDT /$DTB_NAME.dtb" "$W/fat/extlinux/extlinux.conf.r36s"'
+# ROCKNIX's own choice for the tree: its extlinux.conf.<dev> where it makes one (R36S, G350, RGB20S: no boot.scr branch), else the
+# tree image b's boot.scr picks (EE clone, RGB10X).
+XDEV=$W/fat/extlinux/extlinux.conf.${DTB_NAME##*-}
+if [ -f "$XDEV" ]; then
+  check "that FDT line is the one in ROCKNIX's extlinux.conf.${DTB_NAME##*-}" 'grep -qx "  FDT /$DTB_NAME.dtb" "$XDEV"'
+else
+  check "that tree is one boot.scr itself picks ($DTB_NAME.dtb)" 'grep -aq "setenv fdtfile \"$DTB_NAME.dtb\"" "$W/fat/boot.scr"'
+fi
 check "the kernel command line does not turn SSH on (no ssh word)" '! grep -Eq "^ *APPEND .* ssh( |$)" "$X"'
 check "no GRUB, no EFI folder, no boot/ folder, no dtb.img, no overlays/mipi-panel.dtbo (the 2023 screen needs none)" \
   '! grep -Eq "^(EFI|boot)/|^dtb\.img$|^overlays/mipi-panel\.dtbo$" "$W/lists/fat"'
 mcopy -n -i "$FAT" "::/$DTB_NAME.dtb" "$W/fat/tree.dtb" 2>/dev/null
-check "$DTB_NAME.dtb is ROCKNIX's (md5 $DTB_MD5_WANT), model $DT_MODEL, pad r36s_Gamepad" \
-  '[ "$(md5 "$W/fat/tree.dtb")" = "$DTB_MD5_WANT" ] && [ "$(fdtget -t s "$W/fat/tree.dtb" / model)" = "$DT_MODEL" ] && [ "$(fdtget -t s "$W/fat/tree.dtb" /odroidgo3-joypad joypad-name)" = r36s_Gamepad ]'
+# The pad: ROCKNIX's rocknix-singleadc-joypad, as on the R36S (FN as BTN_MODE); the RG351V/M trees have none (pins-rk3326.sh).
+check "$DTB_NAME.dtb is ROCKNIX's (md5 $DTB_MD5_WANT), model $DT_MODEL, with ROCKNIX's ADC pad (rocknix-singleadc-joypad)" \
+  '[ "$(md5 "$W/fat/tree.dtb")" = "$DTB_MD5_WANT" ] && [ "$(fdtget -t s "$W/fat/tree.dtb" / model)" = "$DT_MODEL" ] && dtc -q -I dtb -O dts "$W/fat/tree.dtb" 2>/dev/null | grep -q "compatible = \"rocknix-singleadc-joypad\""'
 check_tree_firmware "$W/fat/tree.dtb" none-ok
+if [ $R36S = 0 ]; then
+  check "no r36s-panels/ (the R36S's screen files) on this card" '! grep -q "^r36s-panels/" "$W/lists/fat"'
+  return 0
+fi
 mkdir -p "$W/fat/r36s-panels"
 while read -r p want; do
   [ -n "$p" ] || continue
@@ -444,12 +489,18 @@ check "pocket-ui-info/pocket-ui-os.txt: $POCKET_OS_NAME $VERSION, for Settings >
 echo "== notes on the card (pocket-ui-info/README.txt)"
 R=$W/fat/pocket-ui-info/README.txt
 if [ $GENERIC = 1 ]; then
-check "names the handhelds it is for, and that U-Boot picks the tree" 'grep -q "for the $DT_MODEL: SD card image" "$R" && grep -q "RG353M, RG353P, RG353PS, RG353V, RG353VS and RG503, Powkiddy RGB30" "$R" && grep -q "picks its device tree by itself" "$R"'
+check "names the handhelds it is for, and that U-Boot picks the tree" 'grep -q "for the $DT_MODEL: SD card image" "$R" && grep -q "RG353M, RG353P, RG353PS, RG353V, RG353VS, RG503, RG ARC-D and RG ARC-S," "$R" && grep -q "Powkiddy RGB30, RGB20 Pro, RGB10 Max 3 and RK2023" "$R" && grep -q "picks its device tree by itself" "$R"'
 check "clearly labels the card Experimental or a test image" 'image_test_warning "$R"'
-check "says the RG353M/P/V start it only with Android wiped from the eMMC, and that the card never writes there" \
-  'grep -q "only once Android has been wiped" "$R" && grep -q "never writes to the internal memory" "$R"'
-check "says where HOME is: the F key, the right stick on the RGB30 and RK2023" 'grep -q "F key on the Anbernics" "$R" && grep -q "right stick on the RGB30 and RK2023" "$R"'
+check "says the RG353M/P/V and RG ARC-D start it only with Android wiped from the eMMC, and that the card never writes there" \
+  'grep -q "RG353M, RG353P, RG353V and RG ARC-D: these have Android" "$R" && grep -q "only once Android has been wiped" "$R" && grep -q "never writes to the internal memory" "$R"'
+check "says where HOME is: the F key on the Anbernics, the right stick on the Powkiddys" 'grep -q "F key on the Anbernics" "$R" && grep -q "right stick on the Powkiddy handhelds" "$R"'
 check "says nothing of the RG DS Plus's charging or of two screens" '! grep -q "3539" "$R" && ! grep -q "lower screen" "$R"'
+check "says the firmware not traced and the Mali driver's terms are open" 'grep -q "not traced" "$R" && grep -q "Mali" "$R"'
+elif [ "$FAMILY" = RK3566 ] && is_default_fdt RK3566 "$MODEL"; then
+check "names the model: $DT_MODEL, and that extlinux.conf names its tree device_trees/$DTB_NAME.dtb unchanged" 'grep -q "for the $DT_MODEL: SD card image" "$R" && grep -q "device_trees/$DTB_NAME.dtb" "$R" && grep -q "already names the" "$R" && grep -q "ROCKNIX.s, unchanged (FDT /device_trees/$DTB_NAME.dtb)" "$R"'
+check "clearly labels the card Experimental or a test image, not started on the handheld yet" 'image_test_warning "$R" && grep -q "has not been started on the $DT_MODEL yet" "$R"'
+check "says HOME is the right stick, and that the card never writes to the eMMC" 'grep -q "The pause menu (HOME) is a press on the right stick." "$R" && grep -q "never writes to the internal memory" "$R"'
+check "says nothing of the RG DS Plus's charging or screens, nor of a changed extlinux.conf" '! grep -q "3539" "$R" && ! grep -q "upper screen" "$R" && ! grep -q "one line changed" "$R"'
 check "says the firmware not traced and the Mali driver's terms are open" 'grep -q "not traced" "$R" && grep -q "Mali" "$R"'
 elif [ "$FAMILY" = RK3566 ]; then
 check "names the model: $DT_MODEL, and that extlinux.conf names its tree device_trees/$DTB_NAME.dtb" 'grep -q "for the $DT_MODEL: SD card image" "$R" && grep -q "device_trees/$DTB_NAME.dtb" "$R"'
@@ -460,7 +511,19 @@ elif [ "$FAMILY" = RK3326 ]; then
 check "names the model: $DT_MODEL, and that extlinux.conf names its tree $DTB_NAME.dtb" 'grep -q "for the $DT_MODEL: SD card image" "$R" && grep -q "$DTB_NAME.dtb" "$R"'
 check "says it is a beta and where to report" 'grep -q "This card is a beta" "$R" && grep -q "report" "$R"'
 check "no Wi-Fi: says how to update from a card (the update file onto TF2 or the ROCKNIX drive, Look on the card)" 'grep -q "pocket-ui-update-<version>-rocknix.zip" "$R" && grep -q "Look on the card" "$R"'
+if [ $R36S = 1 ]; then
 check "black screen: points to r36s-panels/ and overlays/mipi-panel.dtbo, and to stock/ for the original card's .dtb" 'grep -q "r36s-panels" "$R" && grep -q "overlays/mipi-panel.dtbo" "$R" && grep -q "stock/" "$R"'
+else
+check "names no R36S screen files (r36s-panels/) and says nobody has started this card on the handheld yet" '! grep -q "r36s-panels" "$R" && grep -q "nobody has started this card" "$R"'
+fi
+if [ $IMAGEB = 1 ]; then
+check "says the U-Boot and boot.scr come from ROCKNIX's image b, and that nothing writes the internal memory" \
+  'grep -q "\"b\" image" "$R" && grep -q "never writes to the internal memory" "$R"'
+fi
+if [ "$DTB_NAME" = rk3326-gameconsole-eeclone ]; then
+check "EE clone: ROCKNIX reads the screen from the stock card's tree (stock/ or the stock card in TF2) and starts again once" \
+  'grep -q "stock/" "$R" && tr "\n" " " <"$R" | grep -q "starts again *once" && grep -q "rocknix.org/devices/unbranded/EE-clones" "$R"'
+fi
 check "says there is no Wi-Fi: games by a second card or the computer, no updates over the air" 'grep -q "no Wi-Fi" "$R"'
 check "says the firmware not traced and the Mali driver's terms are open" 'grep -q "not traced" "$R" && grep -q "Mali" "$R"'
 if [ $DEVTEST = 1 ]; then
@@ -473,9 +536,9 @@ RAMW=DDR4
 [ $DDR3 = 0 ] || RAMW=DDR3
 check "names the model: $DT_MODEL, $RAMW, dtb.img from device_trees/$DTB_NAME.dtb" 'grep -q "for the $DT_MODEL: SD card image" "$R" && grep -q "$RAMW" "$R" && grep -q "device_trees/$DTB_NAME.dtb" "$R"'
 elif [ "$FAMILY" = SM4450 ]; then
-check "names the Classic Rev Q and November base" 'grep -q "for the $DT_MODEL: SD card image" "$R" && grep -q "ROCKNIX 20261101" "$R"'
+check "names the Classic and November base" 'grep -q "for the $DT_MODEL: SD card image" "$R" && grep -q "ROCKNIX 20261101" "$R"'
 check "first line requires an already installed bootloader; no flashing for this beta" 'head -1 "$R" | grep -q "Needs ROCKNIX.*bootloader (ABL) already installed.*this card does not install it"'
-check "states OpenABL EFI/BLS prerequisite, unsupported six-button variant and no hardware test" 'grep -q "EFI/BLS" "$R" && grep -q "releases/tag/v1.2" "$R" && grep -q "six-button" "$R" && grep -q "never booted or played" "$R"'
+check "states OpenABL EFI/BLS prerequisite, the device model setting, the unsupported six-button Classic without Rev Q and no hardware test" 'grep -q "EFI/BLS" "$R" && grep -q "releases/tag/v1.2" "$R" && grep -q "Device model" "$R" && grep -q "six-button Classic without Rev Q" "$R" && grep -q "never booted or played" "$R"'
 check "explains internal eMMC isolation and Android return" 'grep -q "disables internal eMMC" "$R" && grep -q "choose Android" "$R"'
 elif [ $EFI = 1 ]; then
 check "names the model: $DT_MODEL" 'grep -q "for the $DT_MODEL: SD card image" "$R"'
@@ -608,7 +671,7 @@ if [ $GAMES = 1 ]; then
 755 0:0 f ./pocket-ui/games-mount.sh
 GAMESFILES
 fi
-if [ "$FAMILY" = RK3326 ]; then
+if [ $R36S = 1 ]; then
   echo "755 0:0 f ./.pocket-seed/.config/autostart/pocket-ui-r36s-panel" >>"$W/lists/storage.expected"
   sort -u -o "$W/lists/storage.expected" "$W/lists/storage.expected"
 fi
@@ -644,6 +707,22 @@ if [ -f "$S/pocket-ui/releases/$V/cores/armgba_libretro.so" ] || LC_ALL=C grep -
   sh /repo/scripts/armgba-files.sh --expected "$V" "$S/pocket-ui/releases/$V/cores" >>"$W/lists/storage.expected"
   sort -u -o "$W/lists/storage.expected" "$W/lists/storage.expected"
 fi
+# hakuX (Xbox): SM8550 is Xbox-capable and must carry it; H700/RK3566/RK3326/SM4450 must never carry it.
+if [ "$FAMILY" = SM8550 ]; then
+  if [ -d "$S/pocket-ui/releases/$V/hakux" ] || LC_ALL=C grep -a -q 'hakux_libretro.so' "$S/pocket-ui/releases/$V/pocket-ui"; then
+    check "hakuX Xbox core is intact on SM8550 card (scripts/hakux-files.sh --check)" \
+      'sh /repo/scripts/hakux-files.sh --check "$S/pocket-ui/releases/$V/hakux"'
+    if [ -d "$S/pocket-ui/releases/$V/hakux" ]; then
+      sh /repo/scripts/hakux-files.sh --expected "$V" "$S/pocket-ui/releases/$V/hakux" >>"$W/lists/storage.expected"
+      sort -u -o "$W/lists/storage.expected" "$W/lists/storage.expected"
+    fi
+  fi
+else
+  check "no hakuX Xbox core on $FAMILY card (Xbox-capable families only)" \
+    '[ ! -e "$S/pocket-ui/releases/$V/hakux" ] && [ ! -e "$S/pocket-ui/hakux" ]'
+fi
+check "no GPL source.tar.gz on STORAGE (written SOURCE-OFFER.txt replaces bundled source archives)" \
+  '[ -z "$(find "$S" -name "source.tar.gz")" ]'
 # 25.11.2026: the font files every package carries (scripts/shipped-fonts.sh, as scripts/image/build.sh puts them in), byte for
 # byte; the 0.7.1 cards failed "exactly the expected files" because this list did not know the fonts/ folder
 SHIPPED_FONTS=$(sed -n 's/^FONTS="\(.*\)"$/\1/p' /repo/scripts/shipped-fonts.sh 2>/dev/null)
@@ -672,7 +751,7 @@ check "first-start settings waiting in .pocket-seed are deploy/image/image-defau
   'same "$S/.pocket-seed/.config/autostart/pocket-ui-image-defaults" "$W/lists/image-defaults.expected" && grep -qx "NAME=$HOST" "$S/.pocket-seed/.config/autostart/pocket-ui-image-defaults" && printf %s "$HOST" | grep -Eq "^[a-z][a-z0-9-]{0,23}\$" && [ "$HOST" != ROCKNIX ]'
 check "licence texts: STORAGE links to the FAT partition's copy, which has the repository's LICENSE and NOTICE.md, the fonts' OFL, the crates' texts" \
   '[ "$(readlink "$S/pocket-ui/licences")" = /flash/pocket-ui-info/licences ] && same "$W/fat/pocket-ui-info/licences/LICENSE" /repo/LICENSE && same "$W/fat/pocket-ui-info/licences/NOTICE.md" /repo/NOTICE.md && same "$W/fat/pocket-ui-info/licences/FONTS-OFL.txt" /repo/assets/fonts/OFL.txt && [ -s "$W/fat/pocket-ui-info/licences/THIRD-PARTY-CRATES.md" ] && grep -q "^adler2 " "$W/fat/pocket-ui-info/licences/THIRD-PARTY-LICENSES.txt"'
-[ "$FAMILY" != RK3326 ] || check "the screen hook waiting in .pocket-seed is deploy/image/r36s-stock-panel.sh (ROCKNIX's importpanel.py, screen only)" \
+[ $R36S = 0 ] || check "the screen hook waiting in .pocket-seed is deploy/image/r36s-stock-panel.sh (ROCKNIX's importpanel.py, screen only)" \
   'same "$S/.pocket-seed/.config/autostart/pocket-ui-r36s-panel" /repo/deploy/image/r36s-stock-panel.sh && grep -q "generic-dsi/importpanel.py" "$S/.pocket-seed/.config/autostart/pocket-ui-r36s-panel" && grep -q -- "-O dtbo" "$S/.pocket-seed/.config/autostart/pocket-ui-r36s-panel"'
 if [ $DEVTEST = 1 ]; then
   check "device test: ROCKNIX's USB gadget preset USB_MODE=cdc (081-usbgadget's usbgadget --start reads it)" \

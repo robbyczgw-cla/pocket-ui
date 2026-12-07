@@ -116,7 +116,7 @@ impl App {
     /// no recorded use, save/state/RTC/memory-card file or known progress (`App::play_evidence`).
     pub(crate) fn sealed(&self, rom: &Path) -> bool {
         // A game's file, never the made-up "ROM" of Curator's boxes or Just Play (`case_info`: "curator/…", "just-play"), which
-        // has no play history and stood in film on the home shelf (Air emulator, 14.11.).
+        // has no play history and stood in film on the home shelf (Android emulator, 14.11.).
         if !rom.is_absolute() || !pocket_ui::cozy_extras::on(pocket_ui::cozy_extras::Extra::ShrinkWrap) || !pocket_ui::cozy_extras::Extra::ShrinkWrap.built() {
             return false;
         }

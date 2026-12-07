@@ -178,6 +178,20 @@ impl AchievementsPage {
         self.account.as_ref().is_some_and(|a| a.hardcore)
     }
 
+    /// The bar: B Back and A's action; nothing while signing in, which waits for its answer and takes no key (audit
+    /// 04.12.2026: "B Back" stood there and B did nothing).
+    pub fn hints(&self) -> Vec<(&'static str, &'static str)> {
+        if matches!(self.view, View::SigningIn) {
+            return Vec::new();
+        }
+        let action = match self.signed_in() {
+            true if self.sel == 1 => "Change",
+            true => "Log out",
+            false => "Sign in",
+        };
+        vec![("B", "Back"), ("A", action)]
+    }
+
     pub fn signed_in(&self) -> bool {
         self.account.is_some()
     }
@@ -487,6 +501,7 @@ mod tests {
         assert!(matches!(p.view, View::SigningIn));
         assert_eq!(p.status().1, Tone::Busy);
         assert_eq!(press(&mut p, CANCEL), Action::Nothing, "waits for the answer");
+        assert!(p.hints().is_empty(), "signing in: the bar promises no key");
         p.event(Event::LoggedIn(Ok(Account {
             username: "Alex".into(),
             token: "Tk".into(),

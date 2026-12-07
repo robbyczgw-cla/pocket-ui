@@ -24,10 +24,10 @@ PixelLab i2p x2 (strength 300). Medium sticks out behind the top edge (behind:tr
 
 ## gba-sp
 
-All four rig PNGs are **CC0 1.0**, **modified via PixelLab** (two photo conversions plus a masked empty-port edit):
+`base.png`, `over.png` and `under.png` are **CC0 1.0**, **modified via PixelLab** (photo conversions plus a masked empty-port edit); `top.png` is **CC BY-SA 3.0** since 04.12.2026 (see the clean-ups below):
 `base.png`, `over.png` and `under.png` derive from Evan-Amos's public-domain
 [Gameboy-Advance-SP-Mk2.jpg](https://commons.wikimedia.org/wiki/File:Gameboy-Advance-SP-Mk2.jpg)
-(PD-self; photo retouch SerhioMagpie). `top.png` derives from Benoît Prieur's **CC0 1.0**
+(PD-self; photo retouch SerhioMagpie). `top.png` (until 04.12.2026, see below) derived from Benoît Prieur's **CC0 1.0**
 [Game Boy Advance SP Tribal Edition - 1.JPG](https://commons.wikimedia.org/wiki/File:Game_Boy_Advance_SP_Tribal_Edition_-_1.JPG).
 The open photo supplies the actual lower shell, hinge, inner bezel and screen. The outer-lid photo is
 straightened, its tribal decoration removed using adjacent photographed plastic, and recoloured Pearl Blue.
@@ -37,7 +37,7 @@ The cartridge approaches the **bottom/front** slot contacts first, label facing 
 its in-plane turn rotates both axes together, never mirrors the picture. The same geometry is used in Quick.
 The GBA rear cartridge retains its separate CC BY-SA 4.0 licence: [game sources](../game/SOURCES.md).
 
-The SP source photograph contains a flush inserted cartridge. A masked PixelLab inpaint removes it from the system picture and `base.png`. `over.png` retains the photographed lower shell and blue rim, with the empty mouth transparent: the moving cartridge is drawn between the dark recess and the shell. All five SP assets are individually credited and dedicated CC0 1.0 in NOTICE.md.
+The SP source photograph contains a flush inserted cartridge. A masked PixelLab inpaint removes it from the system picture and `base.png`. `over.png` retains the photographed lower shell and blue rim, with the empty mouth transparent: the moving cartridge is drawn between the dark recess and the shell. All SP assets are individually credited in NOTICE.md; all are CC0 1.0 except the rig's `top.png` (CC BY-SA 3.0).
 
 Physical references (orientation only, no art copied): [Nintendo SP instruction booklet, section 5](https://csassets.nintendo.com/noaext/image/private/t_KA_PDF/agsmanual_english?_a=DATC1RAAZAA0),
 [iFixit bottom-shell replacement, step 1](https://www.ifixit.com/Guide/Nintendo+Game+Boy+Advance+SP+Bottom+Shell+Replacement/12735)
@@ -202,6 +202,20 @@ kept), hue and saturation taken back from the photo with PixelLab's value kept, 
 `neogeo/over.png` is new: the console in front of its slot's front edge, so the cartridge goes into the slot. After
 conversion: the GBC's glass 15 % darker (an unlit screen; the photo's studio-lit one left no room for its light), a few light
 specks left of the lettering on the Lynx's and the NGPC's bezel given the plastic's colour round them. The DS was converted
-too and not kept (review: no better). Game Gear's and DS's `display.fuzz` 16: at 24 their light ran onto the bezel.
+too and not kept (no better). Game Gear's and DS's `display.fuzz` 16: at 24 their light ran onto the bezel.
 PixelLab: 23 credits (3 of them for the DS not kept). The conversion script and its lettering boxes are kept with the
 working files, outside the repository.
+
+## Clean-ups 04.12.2026: gamegear, gamecube, psp, gba-sp
+- gamegear `base.png`: the logo's red, green and blue stripes on the bezel given the bezel's colour round them.
+- gamecube `under.png`: its rim had a comb of stripes (pixels repeated past the photo's edge when it was warped); those
+  columns are now the rim's colour, smoothed across the columns and darker towards the edge. Test: `insert_rig::tests::no_rig_picture_has_a_comb_of_repeated_edge_pixels_along_its_rim`.
+- psp `front.png`: the blown-out white glare on its four shoulder corners toned to the plastic, an orange patch at the bottom
+  right given its neighbours' colour; `base.png`: the open UMD bay darker and calmer (less contrast and colour), skin-coloured
+  pixels on the bottom edge and light fringes on the top corners removed; light rim pixels all round toned to the plastic. No new conversion.
+- gba-sp `top.png` (the closed lid's outside): converted again from
+  [Game Boy Advance SP Close.jpg](https://commons.wikimedia.org/wiki/File:Game_Boy_Advance_SP_Close.jpg), PiaCarrot,
+  **[CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/)** (Commons API, 2026-12-04), modified: the lid's face perspective-warped onto the old lid's shape (the corner
+  with the Nintendo plate left out of the source area), recoloured from pink to the SP's own Pearl Blue (hue and saturation of
+  `under.png`, brightness raised to the SP's top), PixelLab image-to-pixelart v2, three seeds, seed 2 kept, 3 credits. The
+  derived `top.png` is CC BY-SA 3.0.

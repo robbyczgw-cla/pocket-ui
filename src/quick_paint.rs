@@ -34,6 +34,18 @@ fn row() -> i32 {
     crate::type_scale::row(66, FONT)
 }
 
+/// The explanation under the Night light row in Quick settings (backend-aware like `app_night_light`).
+fn night_light_line(mode: crate::night_light::Mode, backend: crate::display::Backend) -> &'static str {
+    match mode {
+        crate::night_light::Mode::Off => "Off: normal screen colours. Press A or Left/Right for On or Scheduled.",
+        crate::night_light::Mode::On if backend == crate::display::Backend::Soft => {
+            "On: warmer, low-blue tint in menus and pocket-core games. Strength: Settings › Screen & sound › Night light."
+        }
+        crate::night_light::Mode::On => "On: warmer, low-blue tint in menus and games. Strength: Settings › Screen & sound › Night light.",
+        crate::night_light::Mode::Scheduled => "Scheduled: warmer colours each evening. Hours and strength: Settings › Screen & sound › Night light.",
+    }
+}
+
 /// The Volume row's value: "45 %"; "Muted" at 0; "5 %, muted" while the output is muted at a level (Left/Right still
 /// move the level, which shows).
 pub fn volume_label(vol: u8, muted: bool) -> String {
@@ -365,6 +377,7 @@ impl Sys {
                     v.note = Some(sound_label(self.view.sound.as_ref()));
                     v
                 }
+                Row::NightLight => RowView::new(Row::NightLight.label(), self.night_prefs.summary()),
                 Row::Wifi => RowView::new(Row::Wifi.label(), self.switch_value(self.view.busy_wifi, self.view.wifi)),
                 Row::Bluetooth => RowView::new(Row::Bluetooth.label(), self.switch_value(self.view.busy_bt, self.view.bluetooth)),
                 // A page over the panel: its angle, as every row that opens a page (0.5.1).
@@ -377,7 +390,7 @@ impl Sys {
                 v.gap = 18;
             }
             // The levels and the switches change with Left/Right: ‹ › round the selected one's value, as in Settings.
-            if matches!(row, Row::Brightness | Row::Volume | Row::Wifi | Row::Bluetooth) {
+            if matches!(row, Row::Brightness | Row::Volume | Row::NightLight | Row::Wifi | Row::Bluetooth) {
                 v.arrows = true;
             }
             views.push(v);
@@ -385,6 +398,7 @@ impl Sys {
         let top = crate::kit::header_bottom(c.h) + 12;
         let (desc, color) = match rows[sel] {
             Row::Brightness | Row::Volume => (level_line(rows[sel], crate::device::android_profile()).to_string(), pal().text),
+            Row::NightLight => (night_light_line(self.night_prefs.mode, self.backend).to_string(), pal().text),
             // A switch that did not work says so here, in the alert colour, until the next try or the panel closes.
             Row::Wifi if self.wifi_failed.is_some() => (self.wifi_failed.as_ref().map_or(String::new(), |n| n.line(false).to_string()), pal().alert),
             Row::Wifi => ("Press A to toggle Wi-Fi. File sharing and updates need Wi-Fi on.".to_string(), pal().text),
@@ -403,7 +417,7 @@ impl Sys {
             // A dimmed profile row (not available here) changes with no key: none offered (the navigation explorer, 2026-11-07).
             Row::Performance if !self.profiles.available(Which::Performance) => &[("B", "Close")],
             Row::Fan if !self.profiles.available(Which::Fan) => &[("B", "Close")],
-            Row::Performance | Row::Fan => &[("< >", "Change"), ("B", "Close"), ("A", "Next")],
+            Row::NightLight | Row::Performance | Row::Fan => &[("< >", "Change"), ("B", "Close"), ("A", "Next")],
             _ => &[("B", "Close"), ("A", "Choose")],
         };
         // The rows stop over the explanation as it stands (up to four lines beside the hints): a fixed 140 lines over the
@@ -516,10 +530,13 @@ impl Sys {
             let fg = if selected { INK } else { 0xf2f2f2 };
             paint_mark(c, rx + MARK_W / 2 + 8, mid, choice.mark(), fg, bg);
             text.draw(c, Face::Body, FONT, label_x, mid + crate::type_scale::mid(FONT), fg, label);
-            // A line a little too long for the row (a wide face, a long translation) steps down up to 4 px before it is cut.
+            // A line a little too long for the row (a wide face, a long translation) steps down up to 4 px before it is cut;
+            // on a screen with type at the Brick's millimetres down to the size it had there before them (the square's
+            // Large Sleep line at 43 px, `type_scale::undense`).
             let room = rx + rw - BTN_PAD / 2 - label_x;
+            let least = crate::type_scale::undense(|| crate::type_scale::px(HINT_SIZE - 4));
             let mut hint_px = HINT_SIZE;
-            while hint_px > HINT_SIZE - 4 && text.width(Face::Body, hint_px, line(i, *choice)) > room {
+            while hint_px > 12 && (hint_px > HINT_SIZE - 4 || crate::type_scale::px(hint_px - 1) >= least) && text.width(Face::Body, hint_px, line(i, *choice)) > room {
                 hint_px -= 1;
             }
             let hint = text.fit(Face::Body, hint_px, line(i, *choice), room);
@@ -657,19 +674,17 @@ impl Sys {
                 self.header(c, text, &heading);
                 if rows.is_empty() {
                     text.draw(c, Face::Body, FONT, PAD + BTN_PAD, top + 60, pal().text, "No time zone matches that.");
-                    text.draw(
-                        c,
-                        Face::Body,
-                        SMALL,
-                        PAD + BTN_PAD,
-                        top + 110,
-                        pal().dust,
-                        "Try part of a city name, such as vie or york.",
-                    );
+                    // On two lines where one is wider than the page (German and Spanish in Large text on the Brick ran
+                    // off its right edge).
+                    let width = c.w - 2 * (PAD + BTN_PAD);
+                    let step = crate::type_scale::line(SMALL, 10);
+                    for (i, l) in text.wrap_prose_at_most(Face::Body, SMALL, "Try part of a city name, such as vie or york.", width, 2).iter().enumerate() {
+                        text.draw(c, Face::Body, SMALL, PAD + BTN_PAD, top + 110 + i as i32 * step, pal().dust, l);
+                    }
                 } else {
                     self.paint_rows(c, text, top, &rows, sel, crate::kit::hint_bar_top(c.h) - 30);
                 }
-                self.hints(c, text, &[("L1 R1", "Page"), ("B", "Back"), ("A", "Set")]);
+                self.hints(c, text, zone_hints(rows.is_empty()));
             }
             TimePage::SetClock(picker) => {
                 let picker = *picker;
@@ -883,9 +898,21 @@ pub fn level_line(row: Row, android: bool) -> &'static str {
     }
 }
 
+/// The time zone list's bar: with no zone matching the search only B goes anywhere (audit 04.12.2026: "L1 R1 Page ·
+/// A Set" stood over an empty list).
+fn zone_hints(empty: bool) -> &'static [(&'static str, &'static str)] {
+    if empty { &[("B", "Back")] } else { &[("L1 R1", "Page"), ("B", "Back"), ("A", "Set")] }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_empty_zone_search_names_only_b() {
+        assert_eq!(zone_hints(true), [("B", "Back")]);
+        assert!(zone_hints(false).contains(&("A", "Set")));
+    }
 
     #[cfg(feature = "brick")]
     #[test]

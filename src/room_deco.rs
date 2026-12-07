@@ -45,12 +45,14 @@ pub struct Earned {
     pub hundred: bool,
     /// The systems (folder names) with a figurine, sorted.
     pub figures: Vec<String>,
+    /// The cups for RetroAchievements progress (`trophies`, Cozy extras → Trophies; empty with it off), in their order.
+    pub cups: Vec<crate::trophies::Cup>,
 }
 
 impl Earned {
     /// Everything at once: what a player with a long history sees (the look step's previews, snapshots).
     pub fn all(systems: &[&str]) -> Earned {
-        Earned { plant: 3, trophy: true, hundred: true, figures: systems.iter().map(|s| s.to_string()).collect() }
+        Earned { plant: 3, trophy: true, hundred: true, figures: systems.iter().map(|s| s.to_string()).collect(), cups: Vec::new() }
     }
 
     /// For the caches of shelf pictures.
@@ -59,7 +61,15 @@ impl Earned {
         for s in &self.figures {
             h = s.bytes().fold(h.wrapping_mul(1_000_003), |h, b| h.wrapping_mul(31) ^ b as u64);
         }
+        for c in &self.cups {
+            h = c.rom.to_string_lossy().bytes().fold(h.wrapping_mul(1_000_033), |h, b| h.wrapping_mul(31) ^ b as u64) ^ c.tier as u64;
+        }
         h
+    }
+
+    /// The cups of `system`'s games (its shelf's folder name), best first.
+    pub fn cups_of<'a>(&'a self, system: &'a str) -> impl Iterator<Item = &'a crate::trophies::Cup> + 'a {
+        self.cups.iter().filter(move |c| c.system == system)
     }
 
     pub fn figure(&self, system: &str) -> Option<Figure> {

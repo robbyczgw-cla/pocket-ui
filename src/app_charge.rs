@@ -114,8 +114,8 @@ struct ChargeApp {
     power_off_failed: Arc<AtomicBool>,
     /// `charge-keep-wifi`: the radios are left alone.
     keep_wifi: bool,
-    /// The input device whose Power press started the hold: when it goes away the hold ends, never a start (review
-    /// 30.11.: its release never comes, so the hold would reach its length and open the shelf).
+    /// The input device whose Power press started the hold: when it goes away the hold ends, never a start
+    /// (its release never comes, so the hold would reach its length and open the shelf).
     power_source: Option<usize>,
     exit_code: i32,
 }

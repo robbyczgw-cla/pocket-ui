@@ -14,6 +14,7 @@ use crate::cabinet_art::{self as art, Look, Pic};
 use crate::gfx::mix;
 use crate::image::Image;
 use crate::room_deco::Figure;
+use crate::trophies::Tier;
 use crate::system_art::Sprite;
 use crate::text::Text;
 
@@ -340,6 +341,17 @@ impl Medium {
     }
 }
 
+/// The floppy disk an old computer's games came on, by its ROCKNIX system name: a DOS PC's, an Amiga's and an Atari ST's
+/// 3.5-inch, a Commodore 64's (its 1541 drive), an Apple II's and an X68000's 5.25-inch. None for every other system
+/// (the CD32 is an Amiga with a disc drive; the MSX's games were mostly cartridges; the ZX Spectrum's tapes, `Game::Tape`).
+pub fn floppy_of(system: &str) -> Option<Game> {
+    match system {
+        "pc" | "dos" | "amiga" | "amiga500" | "amiga1200" | "atarist" => Some(Game::Floppy35),
+        "c64" | "c128" | "apple2" | "x68000" => Some(Game::Floppy525),
+        _ => None,
+    }
+}
+
 /// The systems whose games come on no medium of their own (ports, fantasy consoles, engines, downloads): pocket-ui's
 /// small case with a memory card inside.
 pub fn is_digital(system: &str) -> bool {
@@ -636,7 +648,7 @@ pub fn spine_photo_rect(m: Medium, k: f32) -> (i32, i32, i32, i32) {
             (x0, y0, (lx + lw).max(bx + bw) - x0, (ly + lh).max(by + bh) - y0)
         }
         // A plastic case whose paper insert runs the spine's whole height (DS, 3DS, PlayStation, DVD cases): from as
-        // near the top as the sides, so the case's own drawn head never stands over the real one (review 26.11.2026).
+        // near the top as the sides, so the case's own drawn head never stands over the real one.
         None => {
             let top = lx.min(ly);
             (lx, top, lw, ly + lh - top)
@@ -644,10 +656,10 @@ pub fn spine_photo_rect(m: Medium, k: f32) -> (i32, i32, i32, i32) {
     }
 }
 
-/// An upright spine photo fitted whole into `w` x `h` (Alex 26.11.2026: never cut, never stretched): as large as fits
-/// with its shape kept, centred, the rest of the spine carrying on the photo's own edge (each row's outermost pixel at
-/// the sides, each column's above and below), so it reads as the box's printed card. None only for an empty picture or
-/// spine.
+/// An upright spine photo fitted whole into `w` x `h` (never cut, never stretched): as large as fits
+/// with its shape kept, centred, the rest of the spine carrying on the photo's own edge tones (each row's at the sides,
+/// each column's above and below, [`edge_tones`]), so it reads as the box's printed card. None only for an empty picture
+/// or spine.
 pub fn spine_photo_fit(img: &Image, w: i32, h: i32) -> Option<Image> {
     if img.w == 0 || img.h == 0 || w <= 0 || h <= 0 {
         return None;
@@ -659,29 +671,112 @@ pub fn spine_photo_fit(img: &Image, w: i32, h: i32) -> Option<Image> {
         (((iw * h as u64) / ih).clamp(1, w as u64) as u32, h as u32)
     };
     let body = resample(img, (0.0, 0.0, img.w as f32, img.h as f32), fw, fh);
-    // The room beside (or above and below) the photo carries on each row's (column's) own edge pixel: a two-tone spine
+    if (fw, fh) == (w as u32, h as u32) {
+        return Some(body);
+    }
+    // The room beside (or above and below) the photo carries on each row's (column's) own edge tone: a two-tone spine
     // (a light logo band over a dark body, a disc case's) keeps its tones out to the slot's sides instead of one grey
     // averaged from all its edges (a look at the disc spines, 03.12.2026). Nothing of the photo is stretched.
     let (ox, oy) = ((w as u32 - fw) / 2, (h as u32 - fh) / 2);
+    let sideways = fw < w as u32;
+    let (near, far) = if sideways { edge_tones(img, fh, false) } else { edge_tones(img, fw, true) };
     let mut px = vec![0u32; (w * h) as usize];
     for y in 0..h as u32 {
-        let by = y.saturating_sub(oy).min(fh - 1);
         for x in 0..w as u32 {
-            let bx = x.saturating_sub(ox).min(fw - 1);
-            px[(y * w as u32 + x) as usize] = body.px[(by * fw + bx) as usize];
+            let (bx, by) = (x.wrapping_sub(ox), y.wrapping_sub(oy));
+            px[(y * w as u32 + x) as usize] = if bx < fw && by < fh {
+                body.px[(by * fw + bx) as usize]
+            } else if sideways {
+                if x < ox { near[by.min(fh - 1) as usize] } else { far[by.min(fh - 1) as usize] }
+            } else if y < oy {
+                near[bx.min(fw - 1) as usize]
+            } else {
+                far[bx.min(fw - 1) as usize]
+            };
         }
     }
     Some(Image { w: w as u32, h: h as u32, px })
 }
 
+/// The tones a spine photo's edges carry on beside it, `n` of them along each edge (left and right, or with `across`
+/// top and bottom). A real photo's outermost pixels are often a cut line or a sliver of the front cover's art
+/// (ScreenScraper's Animal Crossing: two green columns beside a black band, Patapon: an orange one beside white), and a
+/// logo's box can end a pixel or two short of the edge (the PS2's PlayStation box); at the size the shelf keeps a photo
+/// ([`SPINE_PHOTO_EDGE`], a 55 px spine is 33 px there) no fixed inset misses both. So of the four pixels nearest the
+/// edge, each tone comes from the two neighbours that agree best (the inner pair on a tie), then the middle of the tones
+/// around it along the edge (about a seventh of its length), so a logo that runs to the edge or its box ending a pixel
+/// short of it doesn't pull out into streaks or blocks while a band's edge stays sharp (real disc spines, a look,
+/// 04.12.2026).
+fn edge_tones(img: &Image, n: u32, across: bool) -> (Vec<u32>, Vec<u32>) {
+    let (thick, long) = if across { (img.h, img.w) } else { (img.w, img.h) };
+    // Each side looks only at its own half of a very thin photo.
+    let k = (thick / 2).clamp(1, 4);
+    let side = |from: u32, inward: bool| {
+        let strip = if across {
+            resample(img, (0.0, from as f32, long as f32, k as f32), n, k)
+        } else {
+            resample(img, (from as f32, 0.0, k as f32, long as f32), k, n)
+        };
+        let tones: Vec<u32> = (0..n)
+            .map(|i| {
+                // The k pixels across the edge at i, from the edge inward.
+                let at = |d: u32| {
+                    let d = if inward { d } else { k - 1 - d };
+                    strip.px[if across { d * n + i } else { i * k + d } as usize]
+                };
+                let diff = |d: u32| -> u32 { [16, 8, 0].iter().map(|s| (at(d) >> s & 0xff).abs_diff(at(d + 1) >> s & 0xff)).sum() };
+                // The innermost pair within a small step of the best agreement (two blacks a shade apart are a tie).
+                let pairs = k.saturating_sub(1);
+                let least = (0..pairs).map(diff).min().unwrap_or(0);
+                let d = (0..pairs).rev().find(|&d| diff(d) <= least + 24).unwrap_or(0);
+                let (a, b) = (at(d), at((d + 1).min(k - 1)));
+                [16, 8, 0].iter().map(|s| ((a >> s & 0xff) + (b >> s & 0xff)) / 2 << s).sum::<u32>()
+            })
+            .collect();
+        // Over about a seventh of the spine's length: a logo's box (the PS2's PlayStation box, some 6 % of it) reaching
+        // within a pixel of the edge is outvoted beside the photo, a longer band keeps its sharp step.
+        median_along(&tones, (n as usize * 7 / 100).max(3))
+    };
+    (side(0, true), side(thick - k, false))
+}
+
+/// Each tone replaced by the middle one, by brightness, of the `2k + 1` around it (fewer only when there are fewer): always
+/// a tone the photo has, never a blend of several (a per-channel middle of red, blue and white rows made a violet one beside
+/// Gran Turismo 4's stripes). At the ends the window moves inward instead of shrinking, so a
+/// mark near an end is outvoted as well as one in the middle.
+fn median_along(tones: &[u32], k: usize) -> Vec<u32> {
+    const MAX: usize = 63;
+    let n = tones.len();
+    if n == 0 {
+        return Vec::new();
+    }
+    let mut len = k.min(MAX / 2).saturating_mul(2).saturating_add(1).min(n);
+    if len % 2 == 0 {
+        len -= 1;
+    }
+    let luma = |c: u32| (c >> 16 & 0xff) * 299 + (c >> 8 & 0xff) * 587 + (c & 0xff) * 114;
+    (0..n)
+        .map(|i| {
+            let lo = i.saturating_sub(len / 2).min(n - len);
+            let mut win = [(0u32, 0u32); MAX];
+            for (d, &c) in win.iter_mut().zip(&tones[lo..lo + len]) {
+                *d = (luma(c), c);
+            }
+            let win = &mut win[..len];
+            win.sort_unstable();
+            win[len / 2].1
+        })
+        .collect()
+}
+
 /// A spine with ScreenScraper's photo of the real one (`photo`, from [`upright_spine`]) in its printed part
 /// ([`spine_photo_rect`]), whole ([`spine_photo_fit`]): the case's template, edge and top as on a painted spine, the photo
-/// instead of the print, and nothing written over it (Alex 26.11.2026: the real spine has its own printed title; ours
+/// instead of the print, and nothing written over it (the real spine has its own printed title; ours
 /// over it read as text on text; the selected game's name stands large above the shelf anyway).
 pub fn photo_spine(m: Medium, k: f32, look: Look, photo: &Image) -> Option<Pic> {
     let (px_, py, pw, ph) = spine_photo_rect(m, k);
     let fitted = spine_photo_fit(photo, pw, ph)?;
-    // The case round a real spine in a neutral dark grey, not the cover's colour (the owner, 26.11.2026: a red or yellow
+    // The case round a real spine in a neutral dark grey, not the cover's colour (a red or yellow
     // frame round a green spine has nothing to do with the box); a plastic case keeps its own plastic.
     let look = Look { color: PHOTO_FRAME, band: PHOTO_FRAME, ..look };
     let t = m.template();
@@ -713,7 +808,7 @@ fn note_spine(m: Medium, title: &str, lines: &[String], px: u32) {
 
 /// The cut edge of a cardboard box: one template pixel all round in the same warm grey on every box, whatever its
 /// print. A box in the cover's colour has its edge in that colour otherwise, so a dark one melted into the dark page and
-/// looked smaller than a white one beside it (the owner, 2026-10-29: "same platform, different sizes?").
+/// looked smaller than a white one beside it ("same platform, different sizes?").
 const CARD_EDGE: u32 = 0x8a8074;
 
 fn card_edge(p: &mut Pic, m: Medium, f: f32) {
@@ -730,7 +825,7 @@ fn card_edge(p: &mut Pic, m: Medium, f: f32) {
 /// The printed spine a system's cases share, whatever the game (paper, band; no paper = the cover's own colour): the
 /// band at the top reads the same on every box of the system. The Super Nintendo's, the Game Boy's and the Game Boy
 /// Advance's spine in the cover's colour under the system's band (they were printed grey and white on every box, as the
-/// real ones; a shelf of them was a white or grey wall, the owner on the R36S 2026-11-24); the Nintendo 64's the same
+/// real ones; a shelf of them was a white or grey wall, on the R36S); the Nintendo 64's the same
 /// with the red block at its top that carries the white logo square (US boxes; `n64_badge`); the NES's black box; and
 /// the PS2 case's black insert spine.
 fn spine_print(m: Medium) -> Option<(Option<u32>, u32)> {
@@ -1077,6 +1172,12 @@ pub enum Game {
     MiniDisc,
     /// The PSP's UMD, painted round (`cabinet_art::umd`).
     Umd,
+    /// A 3.5-inch floppy disk: a DOS PC's, an Amiga's, an Atari ST's games (`Game::of`).
+    Floppy35,
+    /// A 5.25-inch floppy disk: a Commodore 64's (on its 1541 drive), an Apple II's, an X68000's games.
+    Floppy525,
+    /// A cassette tape: a ZX Spectrum's games (its +2 has the deck built in).
+    Tape,
 }
 
 /// A cartridge's or card's template: its size and where its label is (template pixels), and whether it is drawn in grey
@@ -1090,7 +1191,7 @@ struct GameTemplate {
 // BEGIN GAME TABLE (assets/media/game/tools/table.py)
 /// The games' pictures, in the order of `Game::DRAWN`.
 #[rustfmt::skip]
-const GAME_TEMPLATES: [GameTemplate; 15] = [
+const GAME_TEMPLATES: [GameTemplate; 18] = [
     // snes
     GameTemplate { size: (150, 98), label: (10, 2, 130, 46), tint: false },
     // snes-us
@@ -1121,9 +1222,15 @@ const GAME_TEMPLATES: [GameTemplate; 15] = [
     GameTemplate { size: (151, 142), label: (3, 13, 138, 98), tint: false },
     // memory
     GameTemplate { size: (24, 32), label: (3, 8, 18, 21), tint: true },
+    // floppy35
+    GameTemplate { size: (120, 129), label: (13, 50, 94, 68), tint: false },
+    // floppy525
+    GameTemplate { size: (142, 142), label: (13, 4, 90, 28), tint: false },
+    // tape
+    GameTemplate { size: (128, 81), label: (8, 8, 112, 19), tint: false },
 ];
 
-const GAME_PNGS: [&[u8]; 15] = [
+const GAME_PNGS: [&[u8]; 18] = [
     include_bytes!("../assets/media/game/snes.png"),
     include_bytes!("../assets/media/game/snes-us.png"),
     include_bytes!("../assets/media/game/n64.png"),
@@ -1139,11 +1246,14 @@ const GAME_PNGS: [&[u8]; 15] = [
     include_bytes!("../assets/media/game/neogeo.png"),
     include_bytes!("../assets/media/game/ds.png"),
     include_bytes!("../assets/media/game/memory.png"),
+    include_bytes!("../assets/media/game/floppy35.png"),
+    include_bytes!("../assets/media/game/floppy525.png"),
+    include_bytes!("../assets/media/game/tape.png"),
 ];
 
 impl Game {
     /// The ones with a picture of their own (the rest stand in for each other, `drawn`, or are painted round).
-    const DRAWN: [Game; 15] = [Game::Snes, Game::SnesUs, Game::N64, Game::Nes, Game::Gb, Game::Gbc, Game::Gba, Game::Cart, Game::MegaDrive, Game::MasterSystem, Game::GameGear, Game::HuCard, Game::NeoGeo, Game::Card, Game::Memory];
+    const DRAWN: [Game; 18] = [Game::Snes, Game::SnesUs, Game::N64, Game::Nes, Game::Gb, Game::Gbc, Game::Gba, Game::Cart, Game::MegaDrive, Game::MasterSystem, Game::GameGear, Game::HuCard, Game::NeoGeo, Game::Card, Game::Memory, Game::Floppy35, Game::Floppy525, Game::Tape];
 }
 // END GAME TABLE
 
@@ -1176,8 +1286,22 @@ impl Game {
             "wonderswan" | "wonderswancolor" => Game::WonderSwan,
             "atarilynx" | "lynx" => Game::Lynx,
             "atarijaguar" | "jaguar" => Game::Cart,
-            _ => Medium::of(system).game(),
+            // Old computers' games came on floppy disks: the size their machine's drive took (`insert_scene` puts it into
+            // the drive on the machine's picture).
+            "zxspectrum" => Game::Tape,
+            _ => floppy_of(system).unwrap_or_else(|| Medium::of(system).game()),
         }
+    }
+
+    /// A floppy disk (`Floppy35`, `Floppy525`).
+    pub fn is_floppy(self) -> bool {
+        matches!(self, Game::Floppy35 | Game::Floppy525)
+    }
+
+    /// An old computer's floppy disk or tape: it goes into its drive or deck all the way, and without its own label it has
+    /// its name written on by hand, as a copied one had.
+    pub fn is_disk_or_tape(self) -> bool {
+        self.is_floppy() || self == Game::Tape
     }
 
     /// A disc or a UMD: painted round, not from a template.
@@ -1208,6 +1332,9 @@ impl Game {
             Game::Disc => (120.0, 120.0),
             Game::MiniDisc => (80.0, 80.0),
             Game::Umd => (64.0, 65.0),
+            Game::Floppy35 => (90.0, 94.0),
+            Game::Floppy525 => (133.0, 133.0),
+            Game::Tape => (100.0, 64.0),
         }
     }
 
@@ -1326,6 +1453,15 @@ pub fn game_pic_labelled(text: &mut Text, g: Game, h: i32, look: Look, title: &s
                 for x in 0..lw.min(fitted.w as i32) {
                     p.px[((ly + y) * p.w + lx + x) as usize] = 0xff00_0000 | fitted.px[(y as u32 * fitted.w + x as u32) as usize];
                 }
+            }
+        }
+        // A floppy disk or a tape without its own label or box art: its paper label written on by hand, as a copied one
+        // was (too small for letters: a stroke of ink, as a name looks from afar).
+        _ if g.is_disk_or_tape() => {
+            if lh >= 24 && lw >= 40 {
+                crate::tape_label::write_on(text, &mut p, (lx, ly, lw, lh), title, 2);
+            } else {
+                crate::tape_label::scribble(&mut p, (lx, ly, lw, lh), title);
             }
         }
         // No box art: a blank cartridge, its label recess bare, a strip of tape on it with the name in marker (too
@@ -1879,7 +2015,7 @@ fn band_zones(g: Game) -> &'static [(u8, f32, f32, Option<f32>)] {
 /// is (as on the real labels), not a band through the middle; every other label the middle (`cabinet_art::cover_fill`).
 fn label_part(img: &Image, g: Game, w: i32, h: i32) -> Image {
     let rows = (img.w as i64 * h.max(1) as i64 / w.max(1) as i64) as u32;
-    if g != Game::Gba || rows == 0 || rows >= img.h {
+    if !matches!(g, Game::Gba | Game::Floppy525 | Game::Tape) || rows == 0 || rows >= img.h {
         return img.clone();
     }
     Image { w: img.w, h: rows, px: img.px[..(img.w * rows) as usize].to_vec() }
@@ -2075,6 +2211,10 @@ pub fn apart(c: u32, bg: u32) -> u32 {
     }
 }
 
+/// The trophies' cups and plaques (`trophies`) against the other props: their pixel art is bigger, so a pixel of theirs is
+/// this much of a prop's.
+pub const CUP_SCALE: f32 = 0.6;
+
 /// The empty paper in `frame_100.png` (x, y, w, h in its pixels) and the picture's width: where the app paints "100 %".
 pub const FRAME_PAPER: (i32, i32, i32, i32, i32) = (3, 4, 19, 16, 26);
 
@@ -2095,10 +2235,25 @@ pub enum Prop {
     Trophy,
     Hundred,
     Figure(crate::room_deco::Figure),
+    // The 80s room's own pieces (`era_room`; Settings → Look → Colours → 80s): its lamp, a record player, a crate of
+    // records. They stand where the plant, the lamp or the cactus would.
+    Era80Lamp,
+    Era80Turntable,
+    Era80Records,
+    // The 90s room's: a desk lamp, a mini hi-fi, headphones.
+    Era90Lamp,
+    Era90Hifi,
+    Era90Headphones,
+    // The 2000s room's: a lava lamp, a silver micro stereo, a white ceramic planter.
+    Era00Lava,
+    Era00Stereo,
+    Era00Planter,
+    /// A game's cup for its RetroAchievements progress (`trophies`, Cozy extras → Trophies).
+    Cup(crate::trophies::Tier),
 }
 
 impl Prop {
-    pub const ALL: [Prop; 15] = [
+    pub const ALL: [Prop; 27] = [
         Prop::Plant,
         Prop::Lamp,
         Prop::Cactus,
@@ -2114,13 +2269,27 @@ impl Prop {
         Prop::Figure(Figure::Cat),
         Prop::Figure(Figure::Rocket),
         Prop::Figure(Figure::Owl),
+        Prop::Era80Lamp,
+        Prop::Era80Turntable,
+        Prop::Era80Records,
+        Prop::Era90Lamp,
+        Prop::Era90Hifi,
+        Prop::Era90Headphones,
+        Prop::Era00Lava,
+        Prop::Era00Stereo,
+        Prop::Era00Planter,
+        Prop::Cup(Tier::Bronze),
+        Prop::Cup(Tier::Silver),
+        Prop::Cup(Tier::Gold),
     ];
 
     /// The picture at the Cabinet's size (`SHELF_SCALE` screen pixels a pixel), decoded on first use.
     pub fn pic(self) -> &'static Pic {
-        static DECODED: [std::sync::OnceLock<Pic>; 15] = [const { std::sync::OnceLock::new() }; 15];
+        static DECODED: [std::sync::OnceLock<Pic>; Prop::ALL.len()] = [const { std::sync::OnceLock::new() }; Prop::ALL.len()];
         let i = Prop::ALL.iter().position(|p| *p == self).unwrap_or(0);
-        DECODED[i].get_or_init(|| crate::system_art::decode(self.png()).map_or_else(|| Pic::new(1, 1, 0), |s| scaled(&s, SHELF_SCALE, None)))
+        // The cups are drawn finer than the other props (their pixel art is bigger): a gold cup about half a case's height.
+        let k = if matches!(self, Prop::Cup(_)) { CUP_SCALE } else { 1.0 };
+        DECODED[i].get_or_init(|| crate::system_art::decode(self.png()).map_or_else(|| Pic::new(1, 1, 0), |s| scaled(&s, SHELF_SCALE * k, None)))
     }
 
     fn png(self) -> &'static [u8] {
@@ -2140,6 +2309,18 @@ impl Prop {
             Prop::Figure(Figure::Cat) => include_bytes!("../assets/media/props/figure_cat.png"),
             Prop::Figure(Figure::Rocket) => include_bytes!("../assets/media/props/figure_rocket.png"),
             Prop::Figure(Figure::Owl) => include_bytes!("../assets/media/props/figure_owl.png"),
+            Prop::Era80Lamp => include_bytes!("../assets/media/room/era80-lamp.png"),
+            Prop::Era80Turntable => include_bytes!("../assets/media/room/era80-turntable.png"),
+            Prop::Era80Records => include_bytes!("../assets/media/room/era80-vinyl.png"),
+            Prop::Era90Lamp => include_bytes!("../assets/media/room/era90-lamp.png"),
+            Prop::Era90Hifi => include_bytes!("../assets/media/room/era90-hifi.png"),
+            Prop::Era90Headphones => include_bytes!("../assets/media/room/era90-headphones.png"),
+            Prop::Era00Lava => include_bytes!("../assets/media/room/era00-lava.png"),
+            Prop::Era00Stereo => include_bytes!("../assets/media/room/era00-stereo.png"),
+            Prop::Era00Planter => include_bytes!("../assets/media/room/era00-planter.png"),
+            Prop::Cup(Tier::Bronze) => include_bytes!("../assets/media/props/cup_bronze.png"),
+            Prop::Cup(Tier::Silver) => include_bytes!("../assets/media/props/cup_silver.png"),
+            Prop::Cup(Tier::Gold) => include_bytes!("../assets/media/props/cup_gold.png"),
         }
     }
 
@@ -2155,6 +2336,26 @@ impl Prop {
 
     /// The prop that stands further along a shelf with room, after its bookend: a plant, a lamp or a cactus, picked by a
     /// number the shelf keeps (the same one every time), the tallest that fits `room_h` if the pick doesn't.
+    /// Whether it is a lamp: it lights the wall behind it (`app_room_extras::lamp_glow`).
+    pub fn glows(self) -> bool {
+        matches!(self, Prop::Lamp | Prop::Era80Lamp | Prop::Era90Lamp | Prop::Era00Lava)
+    }
+
+    /// `beside` in an era theme's room (`era_room`): one of that room's own pieces instead of the plant, the lamp or the
+    /// cactus, the same for a shelf every time.
+    pub fn beside_in(era: Option<crate::era_room::Era>, seed: u32, room_h: i32) -> Option<Prop> {
+        let Some(era) = era else { return Prop::beside(seed, room_h) };
+        // The room's lamp stands on the top board (`app_cabinet::era_lamp_spot`), once: the shelves get its other pieces.
+        let pieces = match era {
+            crate::era_room::Era::Eighties => [Prop::Era80Turntable, Prop::Era80Records],
+            crate::era_room::Era::Nineties => [Prop::Era90Hifi, Prop::Era90Headphones],
+            crate::era_room::Era::TwoThousands => [Prop::Era00Stereo, Prop::Era00Planter],
+        };
+        let h = seed.wrapping_mul(2654435761) >> 7;
+        let first = (h % 2) as usize;
+        (0..2).map(|i| pieces[(first + i) % 2]).find(|p| p.pic().h <= room_h)
+    }
+
     pub fn beside(seed: u32, room_h: i32) -> Option<Prop> {
         let h = seed.wrapping_mul(2654435761) >> 7;
         let pick = [Prop::Plant, Prop::Lamp, Prop::Cactus, Prop::Plant][(h % 4) as usize];
@@ -2408,6 +2609,30 @@ mod tests {
         assert!(top > bottom + p.w as usize / 10, "straight end up ({top} px wide), rounded end down ({bottom} px wide)");
     }
 
+    /// 0.9: a floppy disk or a tape without its own label or box art has its name written on its paper label by hand, and
+    /// at a size too small for letters a stroke of ink (the Spectrum's tape showed a blank label in the
+    /// Cabinet); its label is never blank paper.
+    #[test]
+    fn a_disk_or_tape_without_art_has_its_name_written_on_its_label() {
+        let mut text = Text::new();
+        let look = Look { color: 0x3a2a6a, band: 0x7a6cb0, plastic: 0x141416, tape: false };
+        for g in [Game::Floppy35, Game::Floppy525, Game::Tape] {
+            let ((_, th), (lx, ly, lw, lh)) = label_cell(g).unwrap();
+            for h in [40, 70, 140, 300] {
+                // Against the same disk with no name on it: what the writing (or its stroke) put on the paper.
+                let (p, bare) = (game_pic(&mut text, g, h, look, "Turrican II", None, None).unwrap(), game_pic(&mut text, g, h, look, "", None, None).unwrap());
+                let f = p.h as f32 / th as f32;
+                let (x0, y0, x1, y1) = ((lx as f32 * f) as i32, (ly as f32 * f) as i32, ((lx + lw) as f32 * f) as i32, ((ly + lh) as f32 * f) as i32);
+                let ink = (y0..y1).flat_map(|y| (x0..x1).map(move |x| (x, y))).filter(|&(x, y)| {
+                    let (a, b) = (p.get(x, y), bare.get(x, y));
+                    let d = |s: u32| ((a >> s & 0xff) as i32 - (b >> s & 0xff) as i32).abs();
+                    d(16) + d(8) + d(0) > 150
+                });
+                assert!(ink.count() >= 3, "{g:?} {h} px high: a blank label");
+            }
+        }
+    }
+
     /// A printed disc shows the cover in its print and the title on its ring when large enough; no cover, the title
     /// on the cover's colour; nothing of the template's print colour is left, and the hole stays clear.
     #[test]
@@ -2638,7 +2863,7 @@ mod tests {
         }
     }
 
-    /// Review 26.11.2026: on a DS case our drawn head (its grey cap) stood over the real spine's own head. On the plastic
+    /// On a DS case our drawn head (its grey cap) stood over the real spine's own head. On the plastic
     /// cases whose insert runs the whole spine the photo starts as near the top as the sides; nothing of the template's
     /// head shows between.
     #[test]
@@ -2680,6 +2905,132 @@ mod tests {
         for y in [40, 90] {
             assert_eq!(fitted.px[(y * 12 + 11) as usize], 0x141418, "row {y}: the body's dark out to the side");
         }
+    }
+
+
+
+
+    /// `spine_photo_fit` with what holds for every fit: the photo itself is untouched (every pixel as the plain box filter
+    /// gives it, centred), and the same photo lying in a lying slot gives the same picture turned (the room above and below
+    /// a photo thicker than its slot follows the same rule as the room beside one).
+    fn fit_checked(photo: &Image, w: i32, h: i32) -> Image {
+        let fitted = spine_photo_fit(photo, w, h).unwrap();
+        let (fw, fh) = if photo.w as i64 * h as i64 > photo.h as i64 * w as i64 {
+            (w as u32, (photo.h as u64 * w as u64 / photo.w as u64) as u32)
+        } else {
+            ((photo.w as u64 * h as u64 / photo.h as u64) as u32, h as u32)
+        };
+        let body = resample(photo, (0.0, 0.0, photo.w as f32, photo.h as f32), fw, fh);
+        let (ox, oy) = ((w as u32 - fw) / 2, (h as u32 - fh) / 2);
+        for y in 0..fh {
+            let at = ((oy + y) * w as u32 + ox) as usize;
+            assert_eq!(&fitted.px[at..at + fw as usize], &body.px[(y * fw) as usize..((y + 1) * fw) as usize], "photo row {y} untouched");
+        }
+        let turn = |i: &Image| Image { w: i.h, h: i.w, px: (0..i.w * i.h).map(|n| i.px[((n % i.h) * i.w + n / i.h) as usize]).collect() };
+        assert!(spine_photo_fit(&turn(photo), h, w).unwrap().px == turn(&fitted).px, "lying, the same picture turned");
+        fitted
+    }
+
+    /// Real ScreenScraper spines (04.12.2026) often end in a sliver of something else: Animal Crossing's GameCube spine
+    /// has two columns of the front cover's green beside its black logo band, Patapon's PSP spine an orange one beside
+    /// white, Gran Turismo 4's PS2 spine a light cut line. Pulled out to the slot's sides, that sliver stood as a coloured
+    /// bar beside the photo. The room beside it takes the tone from a little inside; the photo keeps every pixel.
+    #[test]
+    fn a_sliver_at_a_real_spines_edge_is_not_pulled_out_beside_it() {
+        for (w, slot_w) in [(55u32, 17u32), (8, 9)] {
+            let h = w * 20;
+            // A black spine (two blacks a shade apart, as a photo has); its last two columns the front cover's green, its
+            // first one a light cut line.
+            let px = (0..w * h).map(|i| match i % w { 0 => 0xe0e0e0, x if x >= w - 2 => 0x32ac2f, x if x % 2 == 1 => 0x010101, _ => 0x000000 }).collect();
+            // As the shelf keeps it: at most SPINE_PHOTO_EDGE long (20 x 400 for the 55 x 1100 one).
+            let photo = upright_spine(&Image { w, h, px }).unwrap();
+            let fitted = fit_checked(&photo, slot_w as i32, 144);
+            let fw = photo.w * 144 / photo.h;
+            let ox = (slot_w - fw) / 2;
+            let beside: Vec<u32> = (0..slot_w).filter(|&x| x < ox || x >= ox + fw).collect();
+            assert!(beside.len() >= 2, "{w} px: room on both sides");
+            for y in 0..144u32 {
+                for &x in &beside {
+                    let c = fitted.px[(y * slot_w + x) as usize];
+                    assert!([16, 8, 0].iter().all(|s| c >> s & 0xff < 0x18), "{w} px: row {y} x {x}: black beside a black spine, not {c:06x}");
+                }
+            }
+        }
+    }
+
+    /// A logo that runs to a real spine's edge (Burnout 3's on the PS2) left horizontal streaks of its letters in the room
+    /// beside the photo, one per row. A thin mark at the edge stays in the photo; beside it the spine's own tone runs on.
+    #[test]
+    fn a_logo_at_a_real_spines_edge_does_not_streak_beside_it() {
+        let (w, h) = (55u32, 680u32);
+        // A dark red spine; across it, edge to edge, white letters a few photo rows high, every 60 rows.
+        let px = (0..w * h).map(|i| if (30..35).contains(&((i / w) % 60)) { 0xffffff } else { 0x601010 }).collect();
+        let fitted = fit_checked(&upright_spine(&Image { w, h, px }).unwrap(), 17, 144);
+        for y in 0..144u32 {
+            for x in [0u32, 16] {
+                assert_eq!(fitted.px[(y * 17 + x) as usize], 0x601010, "row {y}: the spine's red beside it, no white streak");
+            }
+        }
+        assert!((0..144u32).any(|y| fitted.px[(y * 17 + 8) as usize] >> 8 & 0xff > 0x80), "the letters stay in the photo");
+    }
+
+    /// A light first or last row (a cut line across the top of a photo) is no tone of the spine: the room beside the photo
+    /// stays the spine's own colour right to its ends.
+    #[test]
+    fn a_line_across_a_real_spines_end_does_not_streak_beside_it() {
+        let (w, h) = (8u32, 160u32);
+        let px = (0..w * h).map(|i| if i / w == 0 || i / w == h - 1 { 0xffffff } else { 0x101820 }).collect();
+        let fitted = fit_checked(&Image { w, h, px }, 17, 160);
+        for y in [0u32, 1, 158, 159] {
+            assert_eq!(fitted.px[(y * 17) as usize], 0x101820, "row {y}: the spine's colour beside it, not the line's white");
+        }
+    }
+
+    /// Gran Turismo 4's spine has red and blue stripes running to its edge between white: the room beside it shows those
+    /// colours as they are, never a violet or pink blended from them.
+    #[test]
+    fn stripes_at_a_real_spines_edge_never_blend_into_a_colour_it_lacks() {
+        let (w, h) = (52u32, 680u32);
+        let px = (0..w * h).map(|i| match (i / w) % 24 { 0..=7 => 0xd02020, 8..=15 => 0x2040c0, _ => 0xffffff }).collect();
+        let photo = upright_spine(&Image { w, h, px }).unwrap();
+        let fitted = fit_checked(&photo, 17, 150);
+        // The colours the drawn photo has (its own rows across a stripe's edge included).
+        let fw = photo.w * 150 / photo.h;
+        let ox = (17 - fw) / 2;
+        let drawn: Vec<u32> = (0..150u32).flat_map(|y| (ox..ox + fw).map(move |x| (x, y))).map(|(x, y)| fitted.px[(y * 17 + x) as usize]).collect();
+        let dist = |a: u32, b: u32| -> u32 { [16, 8, 0].iter().map(|s| (a >> s & 0xff).abs_diff(b >> s & 0xff)).sum() };
+        for y in 0..150u32 {
+            for x in [0u32, 16] {
+                let c = fitted.px[(y * 17 + x) as usize];
+                assert!(drawn.iter().any(|&d| dist(c, d) <= 24), "row {y} x {x}: {c:06x} is no colour of the photo");
+            }
+        }
+    }
+
+    /// The PS2's PlayStation box at the top of a real spine reaches close to its edges inside the black header (Gran
+    /// Turismo 4: white to 2 px of the right edge; Shadow of the Colossus: to 4 px). Beside the photo the header stays
+    /// black, at the top as further down, and the white box shows only in the photo.
+    #[test]
+    fn a_logo_box_near_a_real_spines_edge_stays_inside_the_photo() {
+        let (w, h) = (52u32, 680u32);
+        // As Gran Turismo 4's: a black header (rows 0..200) with the white box (rows 10..48, columns 8..50), then a light
+        // body.
+        let px = (0..w * h)
+            .map(|i| match (i % w, i / w) {
+                (x, y) if (10..48).contains(&y) && (8..50).contains(&x) => 0xfcfcfc,
+                (_, y) if y < 200 => 0x000000,
+                _ => 0xe8e8e8,
+            })
+            .collect();
+        let fitted = fit_checked(&upright_spine(&Image { w, h, px }).unwrap(), 17, 150);
+        let header = 200 * 150 / 680;
+        for y in 0..header - 2 {
+            for x in [0u32, 1, 15, 16] {
+                assert_eq!(fitted.px[(y * 17 + x) as usize], 0x000000, "row {y} x {x}: the header's black, not the box's white");
+            }
+        }
+        assert!((0..header).any(|y| fitted.px[(y * 17 + 8) as usize] == 0xfcfcfc), "the box in the photo");
+        assert_eq!(fitted.px[(100 * 17) as usize], 0xe8e8e8, "the light body beside it below");
     }
 
     /// A SNES box's black side strip (and a case front's margin) is not put on a cartridge's label.
@@ -2812,7 +3163,7 @@ mod tests {
     }
 
     /// A GBA, SNES or Game Boy box's spine is in its cover's colour, with its system's band at the top: a red cover
-    /// gives a red spine, not the white or grey print every box of the system shared (the owner on the R36S,
+    /// gives a red spine, not the white or grey print every box of the system shared (on the R36S:
     /// 2026-11-24: nearly every European GBA and SNES spine on the shelf was white or grey).
     #[test]
     fn a_nintendo_box_spine_wears_its_covers_colour() {
@@ -2892,7 +3243,7 @@ mod tests {
         assert_eq!(lines, ["Omega Factor"]);
         // A short title stays at the size asked for.
         assert_eq!(spine_fit(&mut text, "F-Zero", thick, len, 30.0), (vec!["F-Zero".to_string()], 30, crate::text::Face::Title));
-        // A short number at the end never stands alone on the second line (review 26.11.2026: "Super Mario
+        // A short number at the end never stands alone on the second line ("Super Mario
         // Bros." over a lone "3" on the 640 x 480 shelf).
         for (title, room) in [("Super Mario Bros. 3", "Super Mario Bros."), ("Final Fantasy VI", "Final Fantasy")] {
             for px in [21u32, 24, 30] {
@@ -2981,7 +3332,9 @@ mod tests {
     fn props_are_small() {
         for p in Prop::ALL {
             let pic = p.pic();
-            assert!(pic.w > 25 && pic.h > 40 && pic.h <= 160 && pic.w < 125, "{p:?} {}x{}", pic.w, pic.h);
+            // A hi-fi is wider than a plant: the era rooms' stereos may take a little more of the shelf.
+            let max_w = if matches!(p, Prop::Era90Hifi | Prop::Era00Stereo) { 155 } else { 125 };
+            assert!(pic.w > 25 && pic.h > 40 && pic.h <= 160 && pic.w < max_w, "{p:?} {}x{}", pic.w, pic.h);
         }
     }
 

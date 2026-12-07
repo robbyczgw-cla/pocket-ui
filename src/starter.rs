@@ -392,6 +392,18 @@ mod tests {
         }
     }
 
+    /// A game whose release plays no sound at all says so on the list, so a player doesn't take the silence for broken
+    /// audio. Attack on Voxelburg's jam ROM is silent (measured in mGBA for 60 s, 04.12.2026; upstream builds without
+    /// sound by default since then).
+    #[test]
+    fn a_game_without_sound_says_so() {
+        let p = pack();
+        for id in ["attack-on-voxelburg"] {
+            let g = p.games.iter().find(|g| g.id == id).unwrap_or_else(|| panic!("{id} in the pack"));
+            assert!(g.description.ends_with("No sound in this game."), "{id}: {}", g.description);
+        }
+    }
+
     #[test]
     fn the_card_finds_its_author_and_licence() {
         let g = find("gb", "tobu tobu girl.GB").expect("case does not matter");

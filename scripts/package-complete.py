@@ -7,6 +7,7 @@
   python3 -I scripts/package-complete.py tree    ROOT --cores REL --system REL   (an unpacked image or a device's files)
   python3 -I scripts/package-complete.py rocknix PACKAGE   (install zip, card zip or its pocket-ui-seed.tar.gz, OTA
                                                             pocket-ui-*-aarch64.tar.gz, offline update zip, or a folder)
+  python3 -I scripts/package-complete.py rocknix-hakux ARCHIVE   (companion pocket-ui-hakux-*-aarch64.tar.gz)
 
 Runs without a device and without a build: it only reads a finished card folder, zip or APK. Exit 0 = complete,
 1 = something is missing (each gap on its own line), 2 = wrong call.
@@ -118,8 +119,23 @@ def rocknix_xbox_files(pkg):
             if 'hakux' in Path(name).parts or Path(name).name == 'hakux_libretro.so']
 
 
+def bundled_source_tarballs(files, include_brick_network=False):
+    bad = []
+    for name in sorted(files):
+        p = Path(name)
+        if p.name == 'source.tar.gz' and 'cores' in p.parts:
+            bad.append('bundled GPL source tarball in package (must be SOURCE-OFFER.txt only): ' + name)
+        elif include_brick_network and 'sources' in p.parts and 'network' in p.parts and (
+                p.name.endswith('.tar.gz') or p.name.endswith('.tar.xz') or p.name.endswith('.tar.bz2')):
+            bad.append('bundled Brick network source archive in package (must be SOURCE-OFFER.txt only): ' + name)
+    return bad
+
+
 def check_brick(pkg):
-    problems = rocknix_xbox_files(pkg)
+    # Public release cards (BRICK_SOURCES_APART=1) ship network sources in the separate sources zip, never in app/sources/network/.
+    sources_apart = any(n.endswith('sources/network/SOURCE-OFFER.txt') for n in pkg.files) or not any(
+        'pocket-ui/sources/cores/' in n for n in pkg.files)
+    problems = rocknix_xbox_files(pkg) + bundled_source_tarballs(pkg.files, include_brick_network=sources_apart)
     cores = pkg.cores(r'(.*?app/)cores/([^/]+)_libretro\.so')
     if not cores:
         return ['no app/cores/*_libretro.so: not a Brick card or update'], []
@@ -164,7 +180,7 @@ DARKOS_HOST = ('ppsspp', 'flycast', 'mupen64plus_next')
 
 
 def check_darkos(pkg):
-    problems = rocknix_xbox_files(pkg)
+    problems = rocknix_xbox_files(pkg) + bundled_source_tarballs(pkg.files)
     cores = pkg.cores(r'(.*?bin/)cores/([^/]+)_libretro\.so')
     if not cores:
         return ['no bin/cores/*_libretro.so: not a dArkOS port'], []
@@ -186,16 +202,25 @@ def check_tree(pkg, cores_rel, system_rel):
     return problems, sorted(cores)
 
 
-# What every ROCKNIX package carries beside the programs (pocket-ui, pocket-core): path, and what it is. hakuX sits beside
-# the programs (seed, OTA) or beside their files/ folder (install zip: hakux/ next to files/).
+# What every ROCKNIX package carries beside the programs (pocket-ui, pocket-core): path, and what it is.
+# Corresponding GPL source archives live on GitHub Releases; every device package carries SOURCE-OFFER.txt instead.
 ROCKNIX_BUNDLE = [
-    ('hakux/hakux_libretro.so', 'hakuX (Xbox)'), ('hakux/hakux_libretro.info', 'hakuX (Xbox)'),
-    ('cores/gpsp_libretro.so', 'gpSP (H700 GBA)'), ('cores/gpsp/source.tar.gz', 'gpSP (H700 GBA)'),
-    ('cores/dsperate_libretro.so', 'DSperate (DS)'), ('cores/dsperate/source.tar.gz', 'DSperate (DS)'),
-    ('cores/bsnes_hd_beta_libretro.so', 'bsnes-hd (Mode 7 HD)'), ('cores/bsnes-hd/source.tar.gz', 'bsnes-hd (Mode 7 HD)'),
+    ('cores/gpsp_libretro.so', 'gpSP (H700 GBA)'), ('cores/gpsp/SOURCE-OFFER.txt', 'gpSP (H700 GBA)'),
+    ('cores/dsperate_libretro.so', 'DSperate (DS)'), ('cores/dsperate/SOURCE-OFFER.txt', 'DSperate (DS)'),
+    ('cores/bsnes_hd_beta_libretro.so', 'bsnes-hd (Mode 7 HD)'), ('cores/bsnes-hd/SOURCE-OFFER.txt', 'bsnes-hd (Mode 7 HD)'),
     ('cores/bsnes-hd/LICENSE', 'bsnes-hd (Mode 7 HD)'),
-    ('cores/armgba_libretro.so', 'armGBA (GBA, Game Boy)'), ('cores/armgba/source.tar.gz', 'armGBA (GBA, Game Boy)'),
+    ('cores/armgba_libretro.so', 'armGBA (GBA, Game Boy)'), ('cores/armgba/SOURCE-OFFER.txt', 'armGBA (GBA, Game Boy)'),
     ('cores/armgba/LICENSE', 'armGBA (GBA, Game Boy)'),
+]
+# hakuX (Xbox) sits in install zip (hakux/ next to files/), card seed (releases/<v>/hakux/), and as its own companion
+# archive pocket-ui-hakux-*-aarch64.tar.gz on GitHub Releases and inside the offline update zip; never inside the base OTA tar.
+HAKUX_BUNDLE = [
+    ('hakux/hakux_libretro.so', 'hakuX (Xbox)'), ('hakux/hakux_libretro.info', 'hakuX (Xbox)'),
+]
+HAKUX_COMPANION_REQUIRED = [
+    ('hakux/hakux_libretro.so', 'hakuX (Xbox)'), ('hakux/hakux_libretro.info', 'hakuX (Xbox)'),
+    ('hakux/SOURCE.txt', 'hakuX (Xbox)'), ('hakux/licenses/COPYING', 'hakuX (Xbox)'),
+    ('hakux/SHA256SUMS', 'hakuX (Xbox)'),
 ]
 
 
@@ -216,7 +241,7 @@ def rocknix_files(path):
         for i in z.infolist():
             if i.is_dir():
                 continue
-            # Only a tarball at the top (the card's seed, the offline update's app): a source.tar.gz is a file of the package.
+            # Only a tarball at the top (the card's seed, the offline update's app and companion hakux).
             if '/' not in i.filename and i.filename.endswith(('.tar.gz', '.tgz')):
                 files.update(from_tar(z.read(i), i.filename + '!/'))
             else:
@@ -224,31 +249,64 @@ def rocknix_files(path):
     return files
 
 
-def check_rocknix(path):
+def check_rocknix_hakux(path):
     files = rocknix_files(path)
+    problems = [f'{what}: {rel}' for rel, what in HAKUX_COMPANION_REQUIRED if files.get(rel, 0) <= 0]
+    return problems
+
+
+def check_rocknix(path):
+    p = Path(path)
+    files = rocknix_files(p)
     homes = sorted({n[:-len('pocket-ui')] for n in files if n.endswith('pocket-ui') and n[:-len('pocket-ui')] + 'pocket-core' in files
                     and (n == 'pocket-ui' or n.endswith('/pocket-ui'))})
     if not homes:
         return ['no pocket-ui and pocket-core side by side: not a ROCKNIX package'], []
-    problems = []
+    problems = bundled_source_tarballs(files)
+    is_base_ota = p.is_file() and p.name.endswith(('.tar.gz', '.tgz')) and not p.name.startswith('pocket-ui-seed')
+    is_offline_update = p.is_file() and p.name.endswith('.zip') and any(
+        h.endswith('-aarch64.tar.gz!/') and not h.startswith('pocket-ui-hakux-') for h in homes)
+    hakux_tars = sorted({n.split('!/', 1)[0] + '!/' for n in files if n.startswith('pocket-ui-hakux-') and '!/' in n})
     for home in homes:
         parent = home[:home.rstrip('/').rfind('/') + 1] if '/' in home.rstrip('/') else ''
         for rel, what in ROCKNIX_BUNDLE:
-            where = [home + rel] + ([parent + rel] if rel.startswith('hakux/') else [])
-            if not any(files.get(w, 0) > 0 for w in where):
+            if files.get(home + rel, 0) <= 0:
                 problems.append(f'{what}: {home + rel} (beside {home or "./"}pocket-ui)')
+        if is_base_ota or (is_offline_update and home.endswith('-aarch64.tar.gz!/')):
+            leaked = [n for n in sorted(files) if n.startswith(home + 'hakux/') or n == home + 'hakux_libretro.so']
+            for n in leaked:
+                problems.append(f'hakuX (Xbox): base ROCKNIX OTA must not carry {n} (ships as companion archive)')
+        else:
+            for rel, what in HAKUX_BUNDLE:
+                where = [home + rel, parent + rel]
+                if not any(files.get(w, 0) > 0 for w in where):
+                    problems.append(f'{what}: {home + rel} (beside {home or "./"}pocket-ui)')
+    if is_offline_update:
+        if len(hakux_tars) != 1:
+            problems.append(f'hakuX (Xbox): expected exactly one companion pocket-ui-hakux-*-aarch64.tar.gz in offline update, found {len(hakux_tars)}')
+        else:
+            ht = hakux_tars[0]
+            for rel, what in HAKUX_BUNDLE:
+                if files.get(ht + rel, 0) <= 0:
+                    problems.append(f'{what}: companion {ht}{rel} missing from offline update')
     return problems, homes
 
 
 def main(argv):
     args = argv[1:]
-    if len(args) < 2 or args[0] not in ('brick', 'android', 'darkos', 'tree', 'rocknix'):
+    if len(args) < 2 or args[0] not in ('brick', 'android', 'darkos', 'tree', 'rocknix', 'rocknix-hakux'):
         print(__doc__.strip(), file=sys.stderr)
         return 2
     kind, path = args[0], args[1]
     if not Path(path).exists():
         print(f'package-complete: {path} does not exist', file=sys.stderr)
         return 2
+    if kind == 'rocknix-hakux':
+        problems = check_rocknix_hakux(path)
+        for line in problems:
+            print('MISSING ' + line)
+        print(f'rocknix-hakux {Path(path).name}: ' + ('complete hakuX companion archive' if not problems else f'{len(problems)} gaps'))
+        return 1 if problems else 0
     if kind == 'rocknix':
         problems, homes = check_rocknix(path)
         for line in problems:

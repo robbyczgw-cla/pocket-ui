@@ -225,7 +225,7 @@ fn the_id_is_unpacked_as_build_rs_packs_it_and_absent_builds_have_no_screenscrap
     }
     // Only a build with the id has the feature (the gate's and every developer's build: none).
     assert_eq!(available(), !include_str!(concat!(env!("OUT_DIR"), "/screenscraper_dev.txt")).trim().is_empty());
-    // build.rs never prints it, not even masked: a `cargo:` line stays in the build's output file (review 26.11.2026).
+    // build.rs never prints it, not even masked: a `cargo:` line stays in the build's output file.
     let script = include_str!("../build.rs");
     let body = &script[script.find("fn screenscraper_dev").unwrap()..script.find("/// Everything the script does").unwrap()];
     assert!(!body.contains("rustc-env") && !body.contains("println!(\"{") && !body.contains("eprintln"), "the id goes into a file, never into a printed line");
@@ -353,7 +353,7 @@ fn a_game_is_asked_for_by_its_checksum_and_its_pictures_land_on_the_card() {
     let server = Server::usual();
     let clock = FakeClock::default();
     let r = run(&server, &clock, &c, std::slice::from_ref(&game), &Face::ALL, &never);
-    assert_eq!(r, Run { asked: 1, found: 1, pictures: 9, no_checksum: 0, held: 0, ended: Ended::Done });
+    assert_eq!(r, Run { asked: 1, found: 1, pictures: 8, no_checksum: 0, held: 0, ended: Ended::Done });
     let asked = server.asked();
     assert_eq!(server.endpoints()[..2], ["ssuserInfos.php", "jeuInfos.php"]);
     let crc = crate::rom_id::checksums("gba", &game.1).unwrap().unwrap().crc;
@@ -369,7 +369,7 @@ fn a_game_is_asked_for_by_its_checksum_and_its_pictures_land_on_the_card() {
         assert_eq!((a.query["ssid"].as_str(), a.query["sspassword"].as_str()), ("player", "p&w d"), "the login with every request");
     }
     // The ROM is European: the European box, back and label; what has no European one, its fallback.
-    assert_eq!(server.media(), ["box-2D(eu)", "ss(wor)", "sstitle(wor)", "box-2D-back(eu)", "box-2D-side(us)", "box-texture(jp)", "support-2D(wor)", "support-texture(eu)", "wheel(wor)"]);
+    assert_eq!(server.media(), ["box-2D(eu)", "ss(wor)", "sstitle(wor)", "box-2D-back(eu)", "box-2D-side(us)", "box-texture(jp)", "support-2D(wor)", "support-texture(eu)"]);
     for a in asked.iter().filter(|a| a.endpoint == "mediaJeu.php") {
         assert_eq!((a.query["jeuid"].as_str(), a.query["systemeid"].as_str(), a.query["outputformat"].as_str()), ("19512", "12", "png"));
         assert!(a.query["maxwidth"].parse::<u32>().unwrap() <= 2048);
@@ -382,30 +382,6 @@ fn a_game_is_asked_for_by_its_checksum_and_its_pictures_land_on_the_card() {
     // Shown by the library as it is: the cover is the one the shelf reads.
     assert_eq!(crate::covers::active_cover_path(&c.data, "gba", &game.1), path(&c.data, Face::Cover, "gba", &game.1));
     assert!(matches!(Index::load(&c.data, "gba").get("Test Quest (Europe)", &identity("gba", &game.1, None).unwrap()), Some(Entry::Found { game: 19512, .. })));
-}
-
-/// The shelf by series' logos (`series_logo_games`): one game per series, never all of them; a series with its logo on
-/// the card asks nothing more.
-#[test]
-fn a_series_logo_comes_from_one_game_only() {
-    let c = card("logos");
-    let zelda = vec![c.game("gba", "Zelda One (Europe).gba", &[3; 64]), c.game("gba", "Zelda Two (Europe).gba", &[4; 64])];
-    let server = Server::usual();
-    let clock = FakeClock::default();
-    // Nothing in the index yet: the first game (key games first), looked up once.
-    assert_eq!(series_logo_games(&c.data, std::slice::from_ref(&zelda)), vec![zelda[0].clone()]);
-    // The spines' pass knew both, each lists a logo: still the first alone.
-    run(&server, &clock, &c, &zelda, &[Face::BoxSide], &never);
-    let pick = series_logo_games(&c.data, std::slice::from_ref(&zelda));
-    assert_eq!(pick, vec![zelda[0].clone()]);
-    let r = run(&server, &clock, &c, &pick, &[Face::Wheel], &never);
-    assert_eq!(r.pictures, 1);
-    assert_eq!(server.media().iter().filter(|m| m.starts_with("wheel")).count(), 1, "{:?}", server.media());
-    assert!(path(&c.data, Face::Wheel, "gba", &zelda[0].1).exists());
-    // Its logo on the card: nothing more for this series.
-    assert!(series_logo_games(&c.data, std::slice::from_ref(&zelda)).is_empty());
-    // Real spines Off: no logos either.
-    assert!(!Show { spines: false, ..Show::default() }.fetches(Face::Wheel));
 }
 
 #[test]
@@ -772,7 +748,7 @@ fn file_source_rule_screenscraper_login_index_and_state() {
                     std::fs::write(d.join("day.json"), &seeds[2].1).unwrap();
                 }
                 _ => {
-                    // Review 26.11.2026: a day's file that is there and can't be read holds every request back (a broken
+                    // A day's file that is there and can't be read holds every request back (a broken
                     // card must not start the day afresh); none at all is a new day.
                     let why = day_over(&c.data, Some(&player()), now_unix());
                     match label.as_str() {
@@ -1021,9 +997,9 @@ fn the_shelf_gets_spines_for_recognized_games_without_replacing_their_fronts() {
         "the later passes use the index, including the hack that was not found");
 }
 
-/// Alex 26.11.2026: a guest looks up at most `GUEST_GAMES_PER_DAY` games a day on one handheld, whatever the server
-/// would allow, and a new run or a new start the same day goes on counting (review: the count lived in one run). Only
-/// new look-ups wait for tomorrow: the pictures of games already known still come (review, second round).
+/// A guest looks up at most `GUEST_GAMES_PER_DAY` games a day on one handheld, whatever the server
+/// would allow, and a new run or a new start the same day goes on counting (the count lived in one run). Only
+/// new look-ups wait for tomorrow: the pictures of games already known still come (second round).
 #[test]
 fn a_guest_looks_up_at_most_a_thousand_games_a_day_and_known_games_pictures_go_on() {
     let c = card("guest-games");
@@ -1074,14 +1050,14 @@ fn a_guest_uses_at_most_half_of_the_days_requests_and_the_count_only_grows() {
     assert_eq!(server.endpoints().len(), 4, "jeuInfos and both pictures of the first, the second's jeuInfos: {:?}", server.endpoints());
     let day = Ledger::load(&c.data, "guest", now_unix()).unwrap();
     assert_eq!((day.requests, day.per_day), (5000, 10000));
-    // An account has its whole day (Alex: no 50 % and no game brake with a login).
+    // An account has its whole day (no 50 % and no game brake with a login).
     let account = Ledger { requests: 5000, per_day: 20000, ..Ledger::default() };
     assert_eq!(account.limit(false), None);
     assert!(account.game_allowed(false) && !Ledger { games: GUEST_GAMES_PER_DAY, ..Ledger::default() }.game_allowed(true));
     assert_eq!(Ledger { requests: 20000, per_day: 20000, ..Ledger::default() }.limit(false), Some(Refusal::QuotaToday));
 }
 
-/// Review 26.11.2026: a stop while a picture downloads (Off, a game) ended as "no picture", which took the picture off
+/// A stop while a picture downloads (Off, a game) ended as "no picture", which took the picture off
 /// the game's list for good. A stop gives the download up and keeps the list; only ScreenScraper's own NOMEDIA or 404
 /// takes a picture off it, and a 404 counts as a miss of the day.
 #[test]
@@ -1135,7 +1111,7 @@ fn a_pictures_403_asks_the_account_which_id_it_is() {
     }
 }
 
-/// Review 26.11.2026, second round: a day's file that is there and can't be read (a broken card) holds every quota back
+/// Second round: a day's file that is there and can't be read (a broken card) holds every quota back
 /// for the rest of the day and starts tomorrow afresh; nothing is written over it while it can't be read.
 #[test]
 fn a_broken_days_file_holds_every_request_back_until_tomorrow() {
@@ -1155,7 +1131,7 @@ fn a_broken_days_file_holds_every_request_back_until_tomorrow() {
     }
 }
 
-/// Every request is on the card before it goes (review: one cut off after its answer was lost), and the day turns over
+/// Every request is on the card before it goes (one cut off after its answer was lost), and the day turns over
 /// at midnight in France for the counts, not only at a run's start.
 #[test]
 fn a_request_is_counted_on_the_card_before_it_goes_and_the_day_turns_at_midnight() {
@@ -1184,7 +1160,7 @@ fn a_request_is_counted_on_the_card_before_it_goes_and_the_day_turns_at_midnight
     assert_eq!((tomorrow.requests, tomorrow.games, tomorrow.per_day), (0, 0, 10000), "a new day keeps only the limits");
 }
 
-/// Review 26.11.2026: a PNG whose header is right and whose picture is broken passed as saved, and the shelf could never
+/// A PNG whose header is right and whose picture is broken passed as saved, and the shelf could never
 /// show it. It is decoded whole first; a broken one is left for the next run, and the picture stays listed.
 #[test]
 fn a_broken_png_is_not_kept_and_comes_again_next_run() {
@@ -1203,7 +1179,7 @@ fn a_broken_png_is_not_kept_and_comes_again_next_run() {
 }
 
 /// A limit nobody has said yet is never spent on a guess: no picture at all, and at most `PROBES` requests a day that
-/// bring the limit, counted in the day's file, so a new start or a new client gets no fresh five (review, round 3). A
+/// bring the limit, counted in the day's file, so a new start or a new client gets no fresh five (round 3). A
 /// limit of one leaves a guest nothing (half of it rounds to nought).
 #[test]
 fn an_unknown_day_limit_is_never_spent_on_a_guess_and_its_probes_are_counted_on_the_card() {
@@ -1619,7 +1595,7 @@ fn arcade_guesses_leave_half_of_the_days_unknown_games() {
 }
 
 /// An arcade set ScreenScraper knew (in the index) whose picture is still missing: its picture is not asked on a day
-/// the account says is half spent on unknown games, even when this handheld's own count was low (recheck: a
+/// the account says is half spent on unknown games, even when this handheld's own count was low (a
 /// picture's 404 counts as an unknown game too).
 #[test]
 fn a_known_arcade_sets_picture_waits_when_the_account_says_the_day_is_half_spent() {
@@ -1639,7 +1615,7 @@ fn a_known_arcade_sets_picture_waits_when_the_account_says_the_day_is_half_spent
 }
 
 /// A signed-in arcade-only library whose account read failed once (no limits known, a probe spent) is not held back
-/// for the day: the next pass reads the account again and asks (recheck).
+/// for the day: the next pass reads the account again and asks.
 #[test]
 fn a_failed_account_read_doesnt_hold_an_arcade_folder_back_for_the_day() {
     let c = card("arcade-retry");
@@ -1791,10 +1767,10 @@ fn the_disc_with_a_serial_goes_before_the_ones_without() {
 
 #[test]
 fn look_up_again_takes_screenscrapers_part_of_the_game_away() {
-    // review/review 03.12.2026: "Wrong pictures? Look up again" left a wrong match's spine, back, labels and facts behind.
+    // "Wrong pictures? Look up again" left a wrong match's spine, back, labels and facts behind.
     let c = card("forget-all");
     let game = c.game("gba", "Test Quest (Europe).gba", &[7; 64]);
-    let faces = [Face::BoxSide, Face::BoxBack, Face::Support, Face::SupportTexture, Face::Wheel];
+    let faces = [Face::BoxSide, Face::BoxBack, Face::Support, Face::SupportTexture];
     let clock = FakeClock::default();
     run(&Server::usual(), &clock, &c, std::slice::from_ref(&game), &faces, &never);
     for f in faces {
@@ -1814,7 +1790,7 @@ fn look_up_again_takes_screenscrapers_part_of_the_game_away() {
     assert!(path(&c.data, Face::BoxSide, "gba", &other.1).exists(), "another game's spine stays");
 }
 
-/// review 03.12.2026: a disc whose serial ScreenScraper didn't know, on a day already half spent on unknown games,
+/// A disc whose serial ScreenScraper didn't know, on a day already half spent on unknown games,
 /// must not be noted as unknown for good: its name questions were never asked, so a later day asks it again.
 #[test]
 fn a_disc_whose_name_questions_wait_for_another_day_is_not_noted_as_unknown() {

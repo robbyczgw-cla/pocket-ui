@@ -36,7 +36,7 @@ const MAX_DEPTH: usize = 8;
 pub const NOT_A_BACKUP: &str = "This file is not a pocket-ui save backup.";
 pub const NEWER_BACKUP: &str = "This backup was made by a newer pocket-ui. Update the app first.";
 pub const EMPTY_BACKUP: &str = "This backup holds no saves.";
-/// A zip that ends before every file its list names: an export cut off on the way (review 03.12.2026 #1).
+/// A zip that ends before every file its list names: an export cut off on the way.
 pub const INCOMPLETE_BACKUP: &str = "This backup is incomplete and was not used. Nothing was changed.";
 pub const NOTHING_YET: &str = "No saves yet. They appear here after you have played.";
 
@@ -267,7 +267,7 @@ pub fn read_backup(data: &Path, manifest: Option<&str>, names: &[String], known:
     }
     // The manifest is the zip's first entry and lists every file the export wrote: a zip that was cut off between two
     // entries still reads as a zip, but lacks some of them. Such a backup is never used, also not partly: "use the
-    // backup's saves" would remove a game's slots here for a backup that lost them (review 03.12.2026 #1).
+    // backup's saves" would remove a game's slots here for a backup that lost them.
     let listed: BTreeSet<&str> = names.iter().map(String::as_str).collect();
     if manifest.files.keys().any(|name| entry_parts(name).is_some() && !listed.contains(name.as_str())) {
         return Err(INCOMPLETE_BACKUP);
@@ -714,7 +714,7 @@ mod tests {
         assert!(!fresh.path().join("import.part").exists());
     }
 
-    /// review 03.12.2026 #1: an export killed between two entries (the zip's order: manifest, then each file) still
+    /// An export killed between two entries (the zip's order: manifest, then each file) still
     /// reads as a zip. Cut at every such point, the backup is refused, so "use the backup's saves" never takes this
     /// phone's slots away for a backup that lost them.
     #[test]

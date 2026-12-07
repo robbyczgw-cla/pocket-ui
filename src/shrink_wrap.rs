@@ -126,17 +126,29 @@ struct Outline {
 impl Outline {
     fn of(shape: &Pic) -> Self {
         let (w, h) = (shape.w, shape.h);
-        let rows = shape.px.chunks(w as usize).map(|row| match row.iter().position(|p| p >> 24 >= 128) {
-            Some(a) => (a as i32, row.iter().rposition(|p| p >> 24 >= 128).unwrap() as i32), None => (w, -1),
-        }).collect();
-        let cols = (0..w).map(|x| {
-            let mut a = 0;
-            while a < h && shape.px[(a * w + x) as usize] >> 24 < 128 { a += 1; }
-            if a == h { return (h, -1); }
-            let mut b = h - 1;
-            while b > a && shape.px[(b * w + x) as usize] >> 24 < 128 { b -= 1; }
-            (a, b)
-        }).collect();
+        let (wu, hu) = (w as usize, h as usize);
+        let mut rows = Vec::with_capacity(hu);
+        let mut cols = vec![(h, -1i32); wu];
+        for y in 0..h {
+            let row = &shape.px[y as usize * wu..(y as usize + 1) * wu];
+            let mut a = w;
+            let mut b = -1i32;
+            for (x, &p) in row.iter().enumerate() {
+                if p >> 24 >= 128 {
+                    let xi = x as i32;
+                    if a == w {
+                        a = xi;
+                    }
+                    b = xi;
+                    let c = &mut cols[x];
+                    if c.0 == h {
+                        c.0 = y;
+                    }
+                    c.1 = y;
+                }
+            }
+            rows.push((a, b));
+        }
         Self { w, h, rows, cols }
     }
 }

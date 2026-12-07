@@ -31,6 +31,10 @@ case " $* " in *" -- --ignored --list every_snapshot_state_names_the_page_it_pai
         [ "$t" = "${GATE_FIXTURE_TEXT_LANE_MISSING:-}" ] || echo "$t: test"; done; exit 0 ;;
 esac
 case " $* " in *" -- --ignored every_snapshot_state_names_the_page_it_painted "*) [ "${GATE_FIXTURE_TEXT_LANE_FAIL:-0}" = 0 ] || exit 1 ;; esac
+case " $* " in *" --test nav_explorer -q -- --ignored --list --exact "*)
+    [ -n "${GATE_FIXTURE_NAV_MISSING:-}" ] || echo "quick_settings_power_menu_pause_menu_and_update_card_in_android_s_handheld_view: test"; exit 0 ;;
+esac
+case " $* " in *" --test nav_explorer -q -- --ignored --exact "*) [ "${GATE_FIXTURE_NAV_FAIL:-0}" = 0 ] || exit 1 ;; esac
 case " $* " in *"check "*) [ "${GATE_FIXTURE_COMPILE_FAIL:-0}" = 0 ] || exit 1 ;; esac
 case " $* " in *" doc_checks:: "*) [ "${GATE_FIXTURE_DOC_FAIL:-0}" = 0 ] || exit 1 ;; esac
 case " $* " in *" i18n:: "*) [ "${GATE_FIXTURE_I18N_FAIL:-0}" = 0 ] || exit 1 ;; esac
@@ -104,10 +108,17 @@ check() {
         # Compile everything, then unit + selected integration tests and doctests; the timing tier is nightly.
         if grep -q timing_ "$T/cargo"; then echo "FAIL $label: fast tier ran the timing tier"; exit 1; fi
         grep -q -- '--lib --bins' "$T/cargo" && grep -q -- '--doc' "$T/cargo" || { echo "FAIL $label: fast tier lost unit tests or doctests"; exit 1; }
-        calls=4 ;;
+        # Plus the Android navigation case where the paths pick it (gate-parts.py NAV_ANDROID; a gate script change does).
+        nav=$(grep -c -- '--test nav_explorer -q -- --ignored' "$T/cargo" || true)
+        [ "$nav" = 0 ] || [ "$nav" = 2 ] || { echo "FAIL $label: the Android navigation case ran $nav times"; cat "$T/cargo"; exit 1; }
+        calls=$((4 + nav)) ;;
     full)
         grep -q 'timing_ -- --ignored --test-threads=1' "$T/cargo" || { echo 'FAIL timing tier missing'; exit 1; }
-        calls=3 ;;
+        # A complete gate chosen by its paths also runs the Android navigation case (05.12.2026: its name check and its run);
+        # GATE_FULL=1 (nightly, release check) leaves it to the release extras, which run it with the whole explorer.
+        nav=$(grep -c -- '--test nav_explorer -q -- --ignored' "$T/cargo" || true)
+        [ "$nav" = 0 ] || [ "$nav" = 2 ] || { echo "FAIL $label: the Android navigation case ran $nav times"; cat "$T/cargo"; exit 1; }
+        calls=$((3 + nav)) ;;
     esac
     [ "$(wc -l <"$T/cargo")" -eq "$calls" ] || { echo "FAIL $label: timing tier retried or regular tests skipped"; cat "$T/cargo"; exit 1; }
     pass=$((pass + 1))
@@ -530,6 +541,22 @@ echo 'ok a red text lane turns the gate red'
     || { echo "FAIL a text lane check that matched nothing passed (rc=$rc)"; cat "$T/out"; exit 1; }
 pass=$((pass + 1))
 echo 'ok a text lane check that matches no test turns the gate red'
+# The Android handheld view's explorer case (05.12.2026): a change to the hint bar runs it, red is red, a renamed case too.
+[ -f "$T/tree/tests/nav_explorer.rs" ] || : >"$T/tree/tests/nav_explorer.rs"
+printf '%s\n' src/kit.rs >"$T/tree/.gate-changed"; : >"$T/cargo"
+rc=0; GATE_RUNNER=cargo sh "$T/tree/scripts/gate.sh" "$T/tree" >"$T/out" 2>&1 || rc=$?
+[ "$rc" = 0 ] && grep -q -- '--test nav_explorer -q -- --ignored --exact quick_settings_power_menu_pause_menu_and_update_card_in_android_s_handheld_view' "$T/cargo" \
+    && grep -q 'gate: Android navigation (src/kit.rs): explorer case' "$T/out" \
+    || { echo "FAIL src/kit.rs did not run the Android navigation case (rc=$rc)"; cat "$T/out"; exit 1; }
+: >"$T/cargo"; rc=0; GATE_FIXTURE_NAV_FAIL=1 GATE_RUNNER=cargo sh "$T/tree/scripts/gate.sh" "$T/tree" >"$T/out" 2>&1 || rc=$?
+[ "$rc" != 0 ] || { echo 'FAIL a red Android navigation case left the gate green'; cat "$T/out"; exit 1; }
+: >"$T/cargo"; rc=0; GATE_FIXTURE_NAV_MISSING=1 GATE_RUNNER=cargo sh "$T/tree/scripts/gate.sh" "$T/tree" >"$T/out" 2>&1 || rc=$?
+[ "$rc" != 0 ] && grep -q 'GATE: Android navigation: no test named' "$T/out" || { echo "FAIL a renamed Android navigation case passed (rc=$rc)"; cat "$T/out"; exit 1; }
+printf '%s\n' src/app_sync.rs >"$T/tree/.gate-changed"; : >"$T/cargo"
+rc=0; GATE_RUNNER=cargo sh "$T/tree/scripts/gate.sh" "$T/tree" >"$T/out" 2>&1 || rc=$?
+! grep -q -- '--test nav_explorer -q -- --ignored --exact' "$T/cargo" || { echo 'FAIL another page ran the Android navigation case'; exit 1; }
+pass=$((pass + 1))
+echo 'ok the hint bar runs the Android navigation case, red or renamed is red, another page leaves it to the nightly run'
 # GATE_FULL=1 (nightly, release check) leaves these #[ignore] checks to scripts/pre-release.sh and runs every language anyway.
 : >"$T/cargo"; : >"$T/cargo.alllangs"
 GATE_FULL=1 GATE_RUNNER=cargo sh "$T/tree/scripts/gate.sh" "$T/tree" >"$T/out" 2>&1 || { echo "FAIL GATE_FULL text gate"; cat "$T/out"; exit 1; }
@@ -721,6 +748,15 @@ out=$(printf 'scripts/check-changelog.py\nscripts/test-check-changelog.py\nscrip
 case $out in *"shell_tests=1"*|*"heavy='"[a-z]*) echo "FAIL the CHANGELOG guard picked shells or slow suites: $out"; exit 1 ;; esac
 pass=$((pass + 1))
 echo 'ok the CHANGELOG guard and its record run neither the shell lanes nor the slow suites'
+# The Android handheld view's explorer case (05.12.2026): the hint bar, the card and the notices run it; another page doesn't.
+for changed_path in src/kit.rs src/game_card.rs src/app_card.rs src/main.rs src/game_box.rs src/app_nav_probe.rs tests/nav_explorer.rs; do
+    out=$(printf '%s\n' "$changed_path" | python3 "$ROOT/scripts/gate-parts.py" "$T/names")
+    case $out in *"nav_android=1"*) ;; *) echo "FAIL $changed_path did not pick the Android navigation case: $out"; exit 1 ;; esac
+done
+out=$(printf 'src/app_sync.rs\n' | python3 "$ROOT/scripts/gate-parts.py" "$T/names")
+case $out in *"nav_android=0"*) ;; *) echo "FAIL src/app_sync.rs picked the Android navigation case: $out"; exit 1 ;; esac
+pass=$((pass + 1))
+echo 'ok the hint bar, the card and the notices run the Android navigation case; other pages leave it to the nightly run'
 # Every source the input lists name is a real file (a misspelt or renamed one would quietly pick nothing), and every suite
 # they name is a HEAVY one.
 python3 - "$ROOT" <<'PY' || exit 1

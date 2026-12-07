@@ -37,8 +37,12 @@ rm -rf /dev/input
 # The screen as sway shows it, the touch panel's portrait size, and the device tree pocket-ui reads to tell the
 # devices apart (src/device.rs): the strings of ROCKNIX's sm8250-retroidpocket-*.dts.
 SOC=qcom,sm8250
+OUTPUTS=1
 export VDEV_TOUCH_ROT=90 VDEV_TOUCH=1
 case "${VDEV_DEVICE:-miniv2}" in
+  # Two screens (docs/DUAL-SCREEN.md): two 1024x768 outputs, HEADLESS-1 above HEADLESS-2 as the RG DS Plus's DSI-2 above
+  # DSI-1, the touch panel on the lower one (landscape, not turned), and the lid.
+  rgdsplus) SCREEN=1024x768 PANEL=1024x768 MODEL="Anbernic RG DS Plus" COMPAT="anbernic,rg-ds-plus" LID=1 SOC=rockchip,rk3568 OUTPUTS=2; export VDEV_TOUCH_ROT=0 ;;
   odin2mini) SCREEN=1920x1080 PANEL=1080x1920 MODEL="AYN Odin 2 Mini" COMPAT="ayn,odin2mini" LID=0 SOC=qcom,qcs8550; export VDEV_TOUCH_ROT=270 ;;
   odin2) SCREEN=1920x1080 PANEL=1080x1920 MODEL="AYN Odin 2" COMPAT="ayn,odin2" LID=0 SOC=qcom,qcs8550; export VDEV_TOUCH_ROT=270 ;;
   odin2portal) SCREEN=1920x1080 PANEL=1080x1920 MODEL="AYN Odin 2 Portal" COMPAT="ayn,odin2portal" LID=0 SOC=qcom,qcs8550 ;;
@@ -72,6 +76,18 @@ mkdir -p /storage/.config/pocket-ui /storage/.config/emulationstation /storage/.
 [ -f /storage/.config/emulationstation/es_systems.cfg ] || \
   cp /usr/config/emulationstation/es_systems.cfg /storage/.config/emulationstation/es_systems.cfg
 sed "s/mode --custom 1240x1080@60Hz/mode --custom ${SCREEN}@60Hz/" /vdev/sway-config >/storage/.config/sway/config
+if [ "$OUTPUTS" = 2 ]; then
+  # The lower screen right under the upper one, as on the device; pocket-ui's panel table names the headless outputs.
+  H=${SCREEN#*x}
+  cat >>/storage/.config/sway/config <<EOS
+output HEADLESS-1 position 0 0
+output HEADLESS-2 mode --custom ${SCREEN}@60Hz position 0 $H
+output HEADLESS-2 bg #000000 solid_color
+EOS
+  touch /storage/pocket-ui/dev.env
+  grep -v '^POCKETUI_DUAL_PANELS=' /storage/pocket-ui/dev.env >/tmp/dev.env.$$ 2>/dev/null; mv /tmp/dev.env.$$ /storage/pocket-ui/dev.env
+  echo "POCKETUI_DUAL_PANELS=top=HEADLESS-1 bottom=HEADLESS-2" >>/storage/pocket-ui/dev.env
+fi
 if [ $DT_OK = 0 ]; then
   touch /storage/pocket-ui/dev.env
   grep -v '^POCKETUI_DEVICE=' /storage/pocket-ui/dev.env >/tmp/dev.env.$$ 2>/dev/null; mv /tmp/dev.env.$$ /storage/pocket-ui/dev.env
@@ -107,7 +123,7 @@ say "audio started"
 export WLR_BACKENDS=headless
 export WLR_RENDERER=pixman
 export WLR_LIBINPUT_NO_DEVICES=1
-export WLR_HEADLESS_OUTPUTS=1
+export WLR_HEADLESS_OUTPUTS=$OUTPUTS
 $CLEAN -u WAYLAND_DISPLAY -u SWAYSOCK /usr/bin/sway -c /storage/.config/sway/config >/var/log/sway.log 2>&1 &
 SWAY=$!
 # ROCKNIX's sway is built to use these fixed names (wayland-1, sway-ipc.0.sock), as run-pocket-ui.sh expects

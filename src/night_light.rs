@@ -129,6 +129,16 @@ impl Prefs {
         crate::fsutil::write_json(&data_dir.join(FILE), self).is_ok()
     }
 
+    /// Queues an ordered write on the shared card writer (`fsutil::write_json_checked_soon`), so Quick settings and
+    /// the Night light page cannot overtake each other and normal exit settles the last choice to disk.
+    pub fn save_soon(
+        &self,
+        data_dir: &Path,
+        done: impl FnOnce(std::io::Result<crate::fsutil::WriteStatus>) + Send + 'static,
+    ) -> std::io::Result<()> {
+        crate::fsutil::write_json_checked_soon(&data_dir.join(FILE), self, done)
+    }
+
     /// Times on the 30-minute grid inside the day, strength 1 to 5.
     pub fn clamped(mut self) -> Prefs {
         let snap = |m: u16| (m.min(DAY_MINUTES - 1) / STEP_MINUTES) * STEP_MINUTES;
@@ -741,5 +751,16 @@ mod tests {
             }
         }
         assert_eq!(last, 0, "it ends where the last choice says");
+    }
+
+    #[test]
+    fn save_soon_preserves_order_and_settles_on_exit() {
+        let dir = TestDir::new("night-soon");
+        let first = Prefs { mode: Mode::On, strength: 2, ..Prefs::default() };
+        let second = Prefs { mode: Mode::Scheduled, from: 22 * 60, until: 6 * 60, strength: 5 };
+        first.save_soon(&dir, |_| {}).expect("queue first save");
+        second.save_soon(&dir, |_| {}).expect("queue second save");
+        assert!(crate::fsutil::settle(), "card writer settles queued writes before exit");
+        assert_eq!(Prefs::load(&dir), second, "newest queued Night light choice wins on disk");
     }
 }

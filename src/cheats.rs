@@ -685,7 +685,7 @@ impl CheatMenu {
         Self::load_in(data_dir, system, rom, &roots, true)
     }
 
-    #[cfg(not(all(target_os = "android", not(feature = "handheld"))))]
+    #[cfg(feature = "brick")]
     fn pending(request: crate::cheat_download::Request) -> Self {
         let mut menu = Self::empty();
         menu.download = Some(crate::cheat_download::Page::new(request.clone()));

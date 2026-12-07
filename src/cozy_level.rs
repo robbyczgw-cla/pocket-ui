@@ -1,5 +1,5 @@
 //! "How cozy should it be?": one page of the first start (after the look) that sets the cozy switches together, instead
-//! of each new touch hiding in Settings (Alex, 19.11.2026: 0.6 brings many of them). Three levels:
+//! of each new touch hiding in Settings (0.6 brings many of them). Three levels:
 //!
 //! - **Plain**: Quick starts, none of the cozy extras that are seen or heard (sounds of the cases, light by time of day,
 //!   the evening TV glow, decorations, stickers, printed discs, playful cases, sealed new games, the old-TV switch-on and
@@ -8,7 +8,7 @@
 //!   shelf tidy.
 //! - **Everything**: Cozy, every extra on (the cabinet's TV playing games too).
 //!
-//! The lived-in shelf is off in every level (Alex, 19.11.2026: a messy shelf is a choice of its own, Settings › Look ›
+//! The lived-in shelf is off in every level (a messy shelf is a choice of its own, Settings › Look ›
 //! Lived-in shelf only).
 //!
 //! Every switch stays in Settings on its own (Look › Cozy extras, Look › Game start animation);
@@ -30,7 +30,7 @@ pub enum CozyLevel {
 /// The page's title and the sentence under it.
 pub const TITLE: &str = "How cozy should it be?";
 /// The row under the levels while the switches are a mix of the player's own (`CozyLevel::of` is None): selected as the
-/// page opens, A on it keeps every switch as it is (the owner, 02.12.2026: A pressed through the first start, run again,
+/// page opens, A on it keeps every switch as it is (A pressed through the first start, run again,
 /// never overwrites a setting).
 pub const AS_NOW: &str = "As now";
 pub const AS_NOW_LINE: &str = "Every touch stays as you set it.";
@@ -38,6 +38,8 @@ pub const SENTENCE: &str = "One choice for all the little touches. Each one stay
 
 /// The extras that are only seen or heard (Plain leaves them out); the others inform and stay on in every level.
 /// The Window is not among them: it is taken off for 0.6 (`Extra::built`), and a level leaves a choice made for it alone.
+/// Nor are Trophies: off until the player switches them on themselves (0.9: nothing new starts by itself, not even with
+/// "Everything").
 const SEEN_OR_HEARD: [Extra; 14] = [
     Extra::CaseSounds,
     Extra::CrtOn,
@@ -139,7 +141,10 @@ use crate::text::{Face, Text};
 /// The page, `sel` the selected row: the title, its sentence, a row a level (name and line), "As now" after them while
 /// `as_now` (a mix of the player's own), and what the selected level brings. Rows as "How do you like to play?" has them
 /// (`features::paint_profiles`), so the two read as one family.
-pub fn paint(c: &mut Canvas, text: &mut Text, sel: usize, as_now: bool) -> Hits {
+/// `extra_h`: the height of a row the caller paints under the page (the first start's Seasons row; 0 for none). It stands
+/// where three lines of what a level brings would end, the same place whichever level is chosen, and never lower than the
+/// hint bar allows; the level's lines stay above it. Returns the hits and that row's top.
+pub fn paint(c: &mut Canvas, text: &mut Text, sel: usize, as_now: bool, extra_h: i32) -> (Hits, i32) {
     c.clear(pal().void);
     let mut hits = Hits { sel, ..Default::default() };
     let short = crate::kit::short_screen(c.h);
@@ -151,8 +156,10 @@ pub fn paint(c: &mut Canvas, text: &mut Text, sel: usize, as_now: bool) -> Hits 
     let (pitch, row_h) = (pitch + extra, row_h + extra);
     let full = c.w - 2 * MARGIN;
     let (px, title) = text.fit_sizes(Face::Title, &[67, 60, 54, 46], TITLE, full);
+    // Keep the title clear of the first start's top-right strip (L2 Aa + dots, `Setup::paint_step_count`) even in Large text.
+    let head = head.max(crate::setup::STEP_COUNT_BOTTOM + 6 + crate::type_scale::px(px) as i32 * 3 / 4);
     text.draw(c, Face::Title, px, MARGIN, head, pal().chalk, &title);
-    let mut y = head + if short { 40 } else { 52 };
+    let mut y = head + if short { 36 } else { 52 };
     for l in text.wrap_prose_at_most(Face::Body, 25, SENTENCE, full, 2) {
         text.draw(c, Face::Body, 25, MARGIN, y, pal().dust, &l);
         y += crate::type_scale::line(25, 8);
@@ -167,6 +174,40 @@ pub fn paint(c: &mut Canvas, text: &mut Text, sel: usize, as_now: bool) -> Hits 
     } else {
         (row_h, pitch)
     };
+    // The caller's row under the page (`extra_h`) is kept first: where the levels and it would not fit above the hint bar
+    // (the Smart Pro in Large text), the levels stand closer and get lower, never under it.
+    let gap = if short { 12 } else { 30 };
+    let mut names_only = as_now;
+    // Rows lower than a name's usual height needs (`least` below): names a size smaller.
+    let mut squeezed = false;
+    let (row_h, pitch) = if extra_h > 0 {
+        // Two lines of what the chosen level brings stay between the levels and that row (with only the
+        // levels reserved, the lines were cut with "…" on the Brick).
+        let lines = 2 * crate::type_scale::line(24, 8) + 24;
+        let room = crate::kit::hint_bar_top(c.h) - 8 - extra_h - 12 - gap - first - lines;
+        let n = rows.len().max(1) as i32;
+        let most = room / n;
+        if pitch > most {
+            // Rows lower than their name and line need show their names only, as the four rows of "As now" do (the chosen
+            // level's lines come under them); a row's line ran into its name (Brick in Large).
+            names_only = true;
+            // Where even rows of names don't fit with those two lines kept, the lines give way (they are whole or not at
+            // all, below): the rows never reach into the row under them (nightly 06.12.2026: the four rows of "As now" ran
+            // 31 px into Seasons in your room, 1280x720 in Large text).
+            let floor = crate::type_scale::row(56, 46) + 6;
+            // Never lower than a name of the smallest size below needs (an unusual canvas).
+            let least = crate::type_scale::px(34) as i32 + 18;
+            // The lowest the rows may reach: 8 px above that row at its lowest (`extra_top`), a row's 6-px gap under it.
+            let fits = (crate::kit::hint_bar_top(c.h) - 8 - extra_h - 8 - first + 6) / n;
+            let pitch = if most >= floor { most } else { floor.min(fits).max(least) };
+            squeezed = pitch < floor;
+            (pitch - 6, pitch)
+        } else {
+            (row_h, pitch)
+        }
+    } else {
+        (row_h, pitch)
+    };
     for (i, &(name, line)) in rows.iter().enumerate() {
         let y = first + i as i32 * pitch;
         let selected = i == sel;
@@ -175,8 +216,14 @@ pub fn paint(c: &mut Canvas, text: &mut Text, sel: usize, as_now: bool) -> Hits 
             crate::game_card::lift_shadow(c, MARGIN, y + row_h, full, pal().t);
         }
         let (fg, dim) = if selected { (pal().ink, pal().label_dust) } else { (pal().chalk, pal().dust) };
-        if as_now {
-            let (npx, shown) = text.fit_sizes(Face::Title, &[46, 40], name, full - 56);
+        if names_only {
+            // In a row lower than the name's size needs, a size smaller: its capitals stay inside the row.
+            let sizes: Vec<u32> = if squeezed {
+                [46u32, 40, 34].into_iter().filter(|&p| p == 34 || crate::type_scale::px(p) as i32 * 3 / 4 + 8 <= row_h * 70 / 100).collect()
+            } else {
+                vec![46, 40]
+            };
+            let (npx, shown) = text.fit_sizes(Face::Title, &sizes, name, full - 56);
             text.draw(c, Face::Title, npx, MARGIN + 28, y + row_h * 70 / 100, fg, &shown);
         } else {
             text.draw(c, Face::Title, 46, MARGIN + 28, y + (row_h - extra) * 50 / 112 + extra / 2, fg, name);
@@ -190,29 +237,36 @@ pub fn paint(c: &mut Canvas, text: &mut Text, sel: usize, as_now: bool) -> Hits 
     }
     // What the selected level brings, in three lines at most above the hint bar (Large text in German needs them): whole,
     // a size smaller where it would not fit. The lines that ran under the bar were left out, the sentence broken off with
-    // no sign of it ("…Spiele in Folie, alter", German in Large on the Brick, review 20.11.). With four rows the selected
+    // no sign of it ("…Spiele in Folie, alter", German in Large on the Brick). With four rows the selected
     // row's own line first ("As now" says only that), then a level's lines where they fit whole.
-    let mut y = first + rows.len() as i32 * pitch + if short { 18 } else { 30 };
-    let bottom = crate::kit::hint_bar_top(c.h) - 8;
+    let mut y = first + rows.len() as i32 * pitch + gap;
+    let extra_top = if extra_h > 0 { (y + 3 * crate::type_scale::line(24, 8) + 24 + 20).min(crate::kit::hint_bar_top(c.h) - 8 - extra_h) } else { crate::kit::hint_bar_top(c.h) };
+    let bottom = if extra_h > 0 { extra_top - 12 } else { crate::kit::hint_bar_top(c.h) - 8 };
     if as_now {
         let line = rows.get(sel).map_or("", |r| r.1);
         let lines = text.wrap_prose_at_most(Face::Body, 24, line, full, 2);
         let step = crate::type_scale::line(24, 8);
+        // Only lines that end above the room's bottom (the caller's row under them on a short screen).
         for l in &lines {
+            if y + 24 + step / 3 > bottom {
+                break;
+            }
             text.draw(c, Face::Body, 24, MARGIN, y + 24, pal().chalk, l);
             y += step;
         }
     }
-    let Some(level) = CozyLevel::ALL.get(sel) else { return hits };
+    let Some(level) = CozyLevel::ALL.get(sel) else { return (hits, extra_top) };
     let (px, lines) = includes_lines(text, level.includes(), full, bottom - y);
-    if as_now && lines.last().is_none_or(|l| l.ends_with('…')) {
-        return hits;
+    // Whole or not at all where the page has more than the three levels (As now, the caller's row under them): the level
+    // is named in its row, and a sentence broken off with "…" says less than none.
+    if (as_now || extra_h > 0) && lines.last().is_none_or(|l| l.ends_with('…')) {
+        return (hits, extra_top);
     }
     let step = crate::type_scale::line(px, 8);
     for (i, l) in lines.iter().enumerate() {
         text.draw(c, Face::Body, px, MARGIN, y + i as i32 * step + 24, pal().chalk, l);
     }
-    hits
+    (hits, extra_top)
 }
 
 /// What a level brings, `room` pixels high and `width` wide: the largest of the sizes at which it is whole in three lines at
@@ -255,7 +309,7 @@ mod tests {
         assert!(cozy.extras.get(Extra::EveningGlow) && cozy.extras.get(Extra::CrtOff) && !cozy.extras.get(Extra::TvPlaysGame) && !cozy.lived_in);
         let all = CozyLevel::Everything.apply(Extras::default());
         assert!(all.extras.get(Extra::TvPlaysGame) && all.extras.get(Extra::EveningGlow));
-        // Alex's look at it (19.11.2026): the messy shelf is no level's, not even Everything's.
+        // The messy shelf is no level's, not even Everything's.
         for l in CozyLevel::ALL {
             assert!(!l.apply(Extras::default()).lived_in, "{l:?} leaves the lived-in shelf off");
         }
@@ -284,7 +338,9 @@ mod tests {
                 assert!(!l.apply(x).extras.get(e), "{l:?} leaves {e:?} alone");
             }
         }
-        let informs = [Extra::Connections, Extra::Rediscover, Extra::ProgressFromSaves];
+        // Trophies and Soft lamp light too: only the player's own switch turns them on (`SEEN_OR_HEARD`; the soft lamp is a
+        // choice of the lamp's look, the rings stay as they were).
+        let informs = [Extra::Connections, Extra::Rediscover, Extra::ProgressFromSaves, Extra::Trophies, Extra::SoftLamp];
         for e in Extra::ALL.into_iter().filter(|e| e.built() && !informs.contains(e)) {
             assert!(SEEN_OR_HEARD.contains(&e), "{e:?} is seen or heard: the levels set it");
         }

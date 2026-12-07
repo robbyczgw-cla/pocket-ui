@@ -158,7 +158,7 @@ fn an_unpacked_update_folder_counts_the_same_and_is_removed_after() {
     assert!(!folder.exists());
 }
 
-/// A player who unpacked the update into a folder that also holds a hand-copied save (review #8): after the install
+/// A player who unpacked the update into a folder that also holds a hand-copied save: after the install
 /// only the package's own files go; the save, an exported saves zip and the folder that holds them stay. The old cleanup
 /// unlinked every file in the folder and in its `assets/`; the folder test above had nothing but package files in it.
 #[test]
@@ -204,7 +204,7 @@ fn an_unpacked_update_folder_keeps_the_players_own_files_beside_it() {
     assert!(matches!(look_here(&places, "9.2.0"), Look::Nothing));
 }
 
-/// recheck: the cleanup read the app tarball's `asset-packages.json` a second time (hash and decompress, tens of MB
+/// The cleanup read the app tarball's `asset-packages.json` a second time (hash and decompress, tens of MB
 /// on the Brick's card) before the worker could finish. It takes what the installer reported (`note_named`): an
 /// installer that named nothing leaves every package in place, whatever the tarball says.
 #[test]
@@ -232,7 +232,7 @@ fn the_cleanup_takes_the_installers_package_list_and_reads_no_archive_again() {
     NAMED.with(|n| assert!(n.borrow().is_empty(), "the next install on this thread starts with none"));
 }
 
-/// review: an `assets` folder that is a link let the cleanup unlink files elsewhere (it read through the link). Now
+/// An `assets` folder that is a link let the cleanup unlink files elsewhere (it read through the link). Now
 /// nothing behind a linked `assets` or a linked update folder is removed.
 #[test]
 fn the_cleanup_never_follows_a_linked_assets_folder() {
@@ -483,16 +483,26 @@ fn the_release_kits_update_file_is_what_the_device_takes() {
     }
     let package = b"a component package".to_vec();
     let package_sha = crate::store::sha256_hex(&package);
+    let hakux = b"hakux companion archive".to_vec();
+    let hakux_sha = crate::store::sha256_hex(&hakux);
     let assets = dir.join("release");
     std::fs::create_dir_all(&assets).unwrap();
     std::fs::write(assets.join(format!("asset-{package_sha}.tar.gz")), &package).unwrap();
+    std::fs::write(assets.join("pocket-ui-hakux-0.38.0-aarch64.tar.gz"), &hakux).unwrap();
     std::fs::write(assets.join("unrelated.tar.gz"), b"not named").unwrap();
     std::fs::write(src.join("asset-packages.json"), serde_json::to_vec(&serde_json::json!({"format": 1, "assets": [{"path": "cores/x.so", "size": 1,
         "sha256": "00", "package": {"version": "9.5.0", "url": format!("https://h/asset-{package_sha}.tar.gz"), "sha256": package_sha, "size": package.len()}}]})).unwrap()).unwrap();
     let tar = channel.join("pocket-ui-9.5.0-aarch64.tar.gz");
     assert!(Command::new("tar").arg("-czf").arg(&tar).arg("-C").arg(&src).args(["pocket-ui", "pocket-core", "asset-packages.json"]).status().unwrap().success());
     let app = std::fs::read(&tar).unwrap();
-    let json = list("9.5.0", &app, Target::Rocknix);
+    let mut doc: serde_json::Value = serde_json::from_slice(&list("9.5.0", &app, Target::Rocknix)).unwrap();
+    doc["hakux"] = serde_json::json!({
+        "version": "0.38.0",
+        "url": "https://github.com/o/pocket-ui/releases/download/v9.5.0/pocket-ui-hakux-0.38.0-aarch64.tar.gz",
+        "sha256": hakux_sha,
+        "size": hakux.len(),
+    });
+    let json = serde_json::to_vec(&doc).unwrap();
     std::fs::write(channel.join("update.json"), &json).unwrap();
     std::fs::write(channel.join("update.json.sig"), sign(&json, &key())).unwrap();
     let make = |out: &Path| {
@@ -507,6 +517,7 @@ fn the_release_kits_update_file_is_what_the_device_takes() {
     let file = places[1].join("pocket-ui-update-9.5.0-rocknix.zip");
     let bundle = Bundle::open(&file).unwrap();
     assert!(bundle.find(package.len() as u64, &package_sha).is_some_and(|e| e.name == format!("assets/asset-{package_sha}.tar.gz")), "the package rides along");
+    assert!(bundle.find(hakux.len() as u64, &hakux_sha).is_some_and(|e| e.name == "pocket-ui-hakux-0.38.0-aarch64.tar.gz"), "the hakux companion rides along");
     assert!(bundle.entry("assets/unrelated.tar.gz").is_none() && bundle.entry("README.txt").is_some());
     let Look::Offer(found) = look_here(&places, "9.0.0") else { panic!("{:?}", look_here(&places, "9.0.0")) };
     let root = dir.join("app");

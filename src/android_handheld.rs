@@ -27,21 +27,41 @@ pub fn player_title(name: &str, path: &Path) -> String {
 /// Where `PocketActivity.launchApp` keeps why another emulator app wasn't opened after it said "" (a word: `storage`, `open`).
 pub const APP_START_ERROR: &str = "app-start-error";
 
-/// What the shelf says when the Activity couldn't hand `name` to another emulator app after the start's scene (lead 27.11.2026:
+/// What the shelf says when the Activity couldn't hand `name` to another emulator app after the start's scene (before,
 /// that start only went to the log). `storage`: pocket-ui couldn't write its note of the game that plays (`LaunchNote`
 /// FAILED), also when even the word couldn't be kept; `open`: Android refused to open the app; `files`: the RetroArch on the
 /// device can't open a game by its path (`EmulatorIntents.readsSharedFiles`: the Google Play build uses Android's Storage
 /// Access Framework since 2026), so it would only have shown a black screen; `nethersx2`: NetherSX2 without All files
 /// access, which boots no disc from our content URI ("Please insert a … disc", RG556 02.12.2026); `duckstation`: DuckStation
 /// without All files access and a game of several files (.cue with its .bin tracks, .m3u), which it can't put together from a
-/// content URI (`FileAccess.wantsPath`).
+/// content URI (`FileAccess.wantsPath`). Said by `launchApp` at once (`start_refused_word`): `read`, the game's file can't be
+/// read; `missing`, no app of the game's Runs on choice or its console is on the device any more; `busy`, a start before
+/// it is still on its way; anything else is `open`.
 pub fn app_start_failed(name: &str, why: Option<&str>) -> String {
     match why.map(str::trim) {
         Some("open") => format!("{name} didn't start: Android couldn't open the emulator app. Open it once from Android, then try again."),
         Some("files") => format!("{name} didn't start: this RetroArch can't open games from your folders. Allow it All files access in Android's settings, or install RetroArch from retroarch.com."),
         Some("nethersx2") => format!("{name} didn't start: NetherSX2 can't open games from your folders. Allow it All files access in Android's settings, or choose ARMSX2 on the game's Runs on page."),
         Some("duckstation") => format!("{name} didn't start: DuckStation can't open games made of several files (.cue, .m3u) from your folders. Allow it All files access in Android's settings, or choose another emulator on the game's Runs on page."),
+        Some("read") => format!("{name} didn't start: pocket-ui can't read the game's file any more. Check that the storage it is on is still there, then try again."),
+        Some("busy") => format!("{name} didn't start: another game is still on its way to its emulator app. Try again in a moment."),
+        Some("missing") => format!("{name} didn't start: the emulator app for it isn't on this device any more. Install it again, or choose another emulator on the game's Runs on page."),
         _ => format!("{name} didn't start: pocket-ui couldn't write to the device's storage. Make some room and try again."),
+    }
+}
+
+/// The word for `app_start_failed` when `PocketActivity.launchApp` refused the start at once (its answer: "Can't read <path>",
+/// or why no app could take the game: "No compatible emulator installed (…)", "Install and configure the emulator first: …").
+/// Before, that answer went only to the log and the shelf guessed at a missing BIOS (an Android analysis 02.12.2026).
+pub fn start_refused_word(said: &str) -> &'static str {
+    if said.starts_with("Can't read") {
+        "read"
+    } else if said.starts_with("Already opening a game") {
+        "busy"
+    } else if ["No compatible emulator installed", "Install and configure the emulator first", "No emulator profile"].iter().any(|w| said.starts_with(w)) {
+        "missing"
+    } else {
+        "open"
     }
 }
 
@@ -63,10 +83,23 @@ pub const AZAHAR_SETUP: &str = "Azahar closed right away. If it isn't set up yet
 /// A game back from Azahar sooner than this counts as one Azahar didn't open (the start's scene is counted in).
 pub const AZAHAR_QUICK_RETURN: std::time::Duration = std::time::Duration::from_secs(20);
 
-/// The sentence for a game back from another emulator app after `played`, if its app is Azahar and it was back that soon.
+/// Any other emulator app back this soon (the start's scene counted in): most likely the game never came up (NetherSX2
+/// without its BIOS, hakuX without its games folder, ARMSX2's first start), and that looked like a normal short session.
+/// The line says the player is back, not that the app closed: coming back by Home or Recents leaves it running (RG Rotate
+/// on Android, 05.12.2026).
+pub const APP_SETUP: &str = "Back from the emulator app after a few seconds. If the game didn't start there, open that app once and finish its setup (BIOS, games folder), or choose another emulator on the game's Runs on page.";
+
+/// A game back from an app other than Azahar sooner than this counts as one that didn't come up.
+pub const APP_QUICK_RETURN: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// The sentence for a game back from another emulator app after `played`, if it was back that soon: Azahar's own (its
+/// setup), any other app's general one. None for no app (`package` empty).
 pub fn quick_return_hint(package: &str, played: std::time::Duration) -> Option<&'static str> {
     let azahar = matches!(package, "org.azahar_emu.azahar" | "io.github.lime3ds.android" | "io.github.azaharplus.android");
-    (azahar && played < AZAHAR_QUICK_RETURN).then_some(AZAHAR_SETUP)
+    if azahar {
+        return (played < AZAHAR_QUICK_RETURN).then_some(AZAHAR_SETUP);
+    }
+    (!package.is_empty() && played < APP_QUICK_RETURN).then_some(APP_SETUP)
 }
 
 #[cfg(test)]
@@ -102,6 +135,15 @@ mod app_start_tests {
         let files = app_start_failed("Mars3D", Some("files"));
         let nether = app_start_failed("Mars3D", Some("nethersx2"));
         let duck = app_start_failed("Mars3D", Some("duckstation"));
+        let read = app_start_failed("Mars3D", Some(start_refused_word("Can't read /storage/1234-ABCD/ROMs/n3ds/Mars3D.3ds")));
+        let missing = app_start_failed("Mars3D", Some(start_refused_word("Install and configure the emulator first: org.ppsspp.ppsspp")));
+        assert!(read.contains("can't read the game's file"), "{read}");
+        assert!(missing.contains("isn't on this device") && missing.contains("Runs on"), "{missing}");
+        assert_eq!(start_refused_word("No compatible emulator installed (com.armsx2)"), "missing");
+        assert_eq!(start_refused_word("Already opening a game"), "busy");
+        assert_eq!(start_refused_word("Invalid RetroArch core"), "open", "anything else: Android couldn't open it");
+        let busy = app_start_failed("Mars3D", Some("busy"));
+        assert!(busy.contains("still on its way"), "{busy}");
         assert!(duck.starts_with("Mars3D didn't start") && duck.contains("DuckStation") && duck.contains(".cue") && duck.contains("All files access"), "{duck}");
         assert!(nether.contains("NetherSX2") && nether.contains("ARMSX2") && nether.contains("All files access"), "{nether}");
         assert!(files.starts_with("Mars3D didn't start") && files.contains("All files access") && files.contains("retroarch.com"), "{files}");
@@ -110,21 +152,27 @@ mod app_start_tests {
         assert_eq!(app_start_failed("Mars3D", None), storage, "even the word not kept: storage");
         for lang in crate::i18n::Lang::ALL.iter().copied().filter(|l| *l != crate::i18n::Lang::En) {
             let _l = crate::i18n::for_this_thread(lang);
-            for line in [storage.as_str(), open.as_str(), files.as_str(), nether.as_str(), duck.as_str(), AZAHAR_SETUP] {
+            for line in [storage.as_str(), open.as_str(), files.as_str(), nether.as_str(), duck.as_str(), read.as_str(), missing.as_str(), busy.as_str(), AZAHAR_SETUP, APP_SETUP] {
                 let said = crate::i18n::tr(line);
                 assert_ne!(said, line, "{lang:?} has no line for {line}");
-                if line != AZAHAR_SETUP { assert!(said.contains("Mars3D"), "{lang:?}: the game's name stays in {said}"); }
+                if line != AZAHAR_SETUP && line != APP_SETUP { assert!(said.contains("Mars3D"), "{lang:?}: the game's name stays in {said}"); }
             }
         }
     }
 
     #[test]
-    fn only_a_quick_return_from_azahar_asks_for_its_setup() {
+    fn a_quick_return_from_an_emulator_app_asks_for_its_setup() {
         for package in ["org.azahar_emu.azahar", "io.github.lime3ds.android", "io.github.azaharplus.android"] {
             assert_eq!(quick_return_hint(package, Duration::from_secs(2)), Some(AZAHAR_SETUP), "{package}");
             assert_eq!(quick_return_hint(package, Duration::from_secs(5 * 60)), None, "{package}: a real session");
         }
-        assert_eq!(quick_return_hint("org.ppsspp.ppsspp", Duration::from_secs(2)), None);
+        // Any other app back at once: NetherSX2 without a BIOS, hakuX without its games folder looked like a short session
+        // (an Android analysis 02.12.2026).
+        for package in ["xyz.aethersx2.android", "come.nanodata.armsx2", "com.rfandango.haku_x", "org.ppsspp.ppsspp", "com.github.stenzek.duckstation"] {
+            assert_eq!(quick_return_hint(package, Duration::from_secs(4)), Some(APP_SETUP), "{package}");
+            assert_eq!(quick_return_hint(package, Duration::from_secs(16)), None, "{package}: a short real session");
+        }
+        assert_eq!(quick_return_hint("", Duration::from_secs(2)), None, "no app");
     }
 }
 
@@ -190,13 +238,58 @@ pub fn is_card(volume: &str) -> bool {
     b.len() == 9 && b[4] == b'-' && b.iter().enumerate().all(|(i, c)| i == 4 || c.is_ascii_hexdigit())
 }
 
-/// The `ROMs` folders under `storage` (`/storage`): internal storage's first, then each card's in name order.
+/// A card or drive under /storage with a longer id than `is_card`'s: an ext4 card's UUID (dashes), an NTFS card's 16-digit
+/// serial. AYN's and Retroid's Android show a card that isn't FAT by such a name (Discord #testers 05.12.2026, Odin 2 Portal
+/// and Thor: "the launcher won't detect my SD cards" with a ROMs folder moved onto the card).
+pub fn is_long_volume(volume: &str) -> bool {
+    !is_card(volume)
+        && (8..=36).contains(&volume.len())
+        && volume.bytes().all(|c| c.is_ascii_hexdigit() || c == b'-')
+        && volume.bytes().filter(u8::is_ascii_hexdigit).count() >= 8
+}
+
+/// A ROCKNIX card's games partition: ROCKNIX's /storage has `.config` with its `system` settings, and `.update` for its
+/// updates. Its games are ROCKNIX's on a dual-boot handheld, often copies of the ones here, and are left to it (the first
+/// start offers them). A `.config` alone (other apps make one) is no ROCKNIX card.
+pub fn is_rocknix_storage(volume: &Path) -> bool {
+    child_ci(volume, ".config").is_some_and(|c| child_ci(&c, "system").is_some()) || (child_ci(volume, ".config").is_some() && child_ci(volume, ".update").is_some())
+}
+
+/// Why each entry of `storage` is or isn't read for games, one line each, for the log (a tester's report says which card
+/// was seen and why it was left out).
+pub fn storage_report(storage: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(storage)
+        .map(|d| d.filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().into_owned()).collect())
+        .unwrap_or_default();
+    names.sort();
+    names
+        .iter()
+        .map(|name| {
+            let path = storage.join(name);
+            let top = if name == "emulated" { storage.join("emulated/0") } else { path.clone() };
+            let roms = || child_ci(&top, "roms");
+            let why = match name.as_str() {
+                "self" => "skipped: Android's link to internal storage".to_string(),
+                "emulated" => roms().map_or("internal storage, no ROMs folder".to_string(), |r| format!("internal storage, reads {}", r.display())),
+                n if is_card(n) => roms().map_or("card (FAT/exFAT), no ROMs folder at its top".to_string(), |r| format!("card (FAT/exFAT), reads {}", r.display())),
+                n if is_long_volume(n) && is_rocknix_storage(&path) => "card with a long id and ROCKNIX's .config: left to ROCKNIX (the first start offers its games)".to_string(),
+                n if is_long_volume(n) => roms().map_or("card with a long id (ext4/NTFS), no ROMs folder at its top".to_string(), |r| format!("card with a long id (ext4/NTFS), reads {}", r.display())),
+                _ if !path.is_dir() => "skipped: not a folder".to_string(),
+                _ => "skipped: not a card's name".to_string(),
+            };
+            format!("{name}: {why}")
+        })
+        .collect()
+}
+
+/// The `ROMs` folders under `storage` (`/storage`): internal storage's first, then each card's in name order: FAT/exFAT
+/// cards (`1234-ABCD`) and cards with a longer id (ext4, NTFS) except a ROCKNIX card's partition (`is_rocknix_storage`).
 pub fn roms_roots(storage: &Path) -> Vec<PathBuf> {
     let mut roots: Vec<PathBuf> = child_ci(&storage.join("emulated/0"), "roms").into_iter().collect();
     let mut cards: Vec<PathBuf> = std::fs::read_dir(storage)
         .map(|d| d.filter_map(|e| e.ok()).map(|e| e.path()).collect())
         .unwrap_or_default();
-    cards.retain(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(is_card));
+    cards.retain(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| is_card(n) || (is_long_volume(n) && !is_rocknix_storage(p))));
     cards.sort();
     roots.extend(cards.iter().filter_map(|card| child_ci(card, "roms")));
     roots
@@ -226,7 +319,7 @@ pub fn game_key(path: &Path, system: &str, gambatte: bool) -> Option<String> {
 
 /// Whether a game started with `core` gets Gambatte's key ([`game_key`]): Gambatte's, and armGBA's while Settings → Game
 /// Boy core says Gambatte, as the Mobile view keys every Game Boy game by that setting (`ui::game_key`). So armGBA shares
-/// the in-game save of the core the setting starts, and both views find its moments in one folder (review P0, 01.12.2026).
+/// the in-game save of the core the setting starts, and both views find its moments in one folder.
 pub fn gambatte_key(core: &str, gambatte_setting: bool) -> bool {
     core == "gambatte" || (core == crate::armgba::CORE && gambatte_setting)
 }
@@ -240,7 +333,7 @@ fn fnv(start: u64, s: &str) -> u64 {
 /// for `<states>/<system>/<stem>` (`slots::base_at`); this answers with the player's folder of that game, so the open case,
 /// Continue and the card's slots read what the player wrote, and the other way round. The key is the player's own
 /// ([`game_key`] of the file): asked with the ROM, two files with one name in a system (internal storage and the card) are
-/// two games (review 03.12.2026 #14: the shelf kept the first one's key for both). Asked by name only, a name two
+/// two games (the shelf kept the first one's key for both). Asked by name only, a name two
 /// files share answers None: no moment is better than the other game's.
 #[derive(Debug, Default)]
 pub struct StateKeys {
@@ -332,10 +425,10 @@ pub fn launch_settings(launcher: &str, view: &serde_json::Value, picture: Option
     prefs.to_string()
 }
 
-/// The handheld view's settings (`settings.json`) that the player shows too: its language, the look of its menus and Console
-/// boot screen (`boot_screen`). The
+/// The handheld view's settings (`settings.json`) that the player shows too: its language, the look of its menus, Console
+/// boot screen (`boot_screen`), Mono audio (`mono_audio`), and where the pads' A sits in games (`game_buttons`). The
 /// same names and shapes as the Mobile view's file (`Preferences`), so a value copies as it is.
-const VIEW_KEYS: [&str; 10] = ["language", "text_size", "colours", "font", "retro_colours", "prompts", "motion", "extras", "gba_model", "boot_screen"];
+const VIEW_KEYS: [&str; 12] = ["language", "text_size", "colours", "font", "retro_colours", "prompts", "motion", "extras", "gba_model", "boot_screen", "mono_audio", "game_buttons"];
 
 /// A game's settings for the player (`launch_settings`): their effective values (`options::GameSettings::effective`) and
 /// the folder and ROM whose `game_settings` files hold them.
@@ -457,14 +550,30 @@ mod tests {
         }
     }
 
-    /// A card's games were not read at all (only /storage/emulated/0/ROMs, review of 12.11.2026, #3): every card with a ROMs
+    /// A card's games were not read at all (only /storage/emulated/0/ROMs): every card with a ROMs
     /// folder is a root, after internal storage.
     #[test]
     fn the_roms_folders_on_internal_storage_and_on_every_card_are_roots() {
         let s = TestDir::new("android-roots");
-        dirs(&s, &["emulated/0/ROMs/gba", "1234-ABCD/roms/snes", "5678-EF01/Music", "self/primary", "416aa52f-5e6c-43bf-a961-0131731c1bef/roms/gba"]);
+        dirs(&s, &["emulated/0/ROMs/gba", "1234-ABCD/roms/snes", "1234-ABCD/.config/someapp", "5678-EF01/Music", "self/primary", "416aa52f-5e6c-43bf-a961-0131731c1bef/roms/gba", "416aa52f-5e6c-43bf-a961-0131731c1bef/.config/system", "9b2f1e3d-4a5b-6c7d-8e9f-0a1b2c3d4e5f/roms/nes", "9b2f1e3d-4a5b-6c7d-8e9f-0a1b2c3d4e5f/.config/otherapp"]);
         let roots = roms_roots(&s);
-        assert_eq!(roots, vec![s.join("emulated/0/ROMs"), s.join("1234-ABCD/roms")], "a Linux partition's roms (a long UUID) is another system's");
+        assert_eq!(roots, vec![s.join("emulated/0/ROMs"), s.join("1234-ABCD/roms"), s.join("9b2f1e3d-4a5b-6c7d-8e9f-0a1b2c3d4e5f/roms")], "ROCKNIX's partition (.config/system) is ROCKNIX's; another app's .config makes no card ROCKNIX's");
+    }
+
+    /// Discord #testers 05.12.2026 (Odin 2 Portal, Thor): a ROMs folder moved onto the SD card was never read. A card that
+    /// isn't FAT shows under a long id (ext4 UUID, NTFS serial); without ROCKNIX's .config it is the player's card now. The
+    /// log line for each /storage entry says what was read and why something wasn't.
+    #[test]
+    fn a_card_with_a_long_id_is_read_unless_it_is_rocknix_s() {
+        let s = TestDir::new("android-roots-long");
+        dirs(&s, &["emulated/0/", "9c1f2e3d-4a5b-6c7d-8e9f-0a1b2c3d4e5f/ROMs/psx", "0123456789ABCDEF/Roms/gba", "self/primary", "abc"]);
+        let roots = roms_roots(&s);
+        assert_eq!(roots, vec![s.join("0123456789ABCDEF/Roms"), s.join("9c1f2e3d-4a5b-6c7d-8e9f-0a1b2c3d4e5f/ROMs")]);
+        let report = storage_report(&s).join("\n");
+        for want in ["0123456789ABCDEF: card with a long id (ext4/NTFS), reads", "emulated: internal storage, no ROMs folder", "self: skipped", "abc: skipped: not a card's name"] {
+            assert!(report.contains(want), "{want}:\n{report}");
+        }
+        assert!(!is_long_volume("--------") && !is_long_volume("1234-ABCD") && is_long_volume("0123456789ABCDEF"));
     }
 
     const MANIFEST: &str = include_str!("../android/AndroidManifest.xml");
@@ -493,7 +602,7 @@ mod tests {
         }
         assert!(FONTS.contains("\"fonts\"") && FONTS.contains("assets.list(\"fonts\")") && FONTS.contains("renameTo"));
         assert!(BUILD.contains("scripts/shipped-fonts.sh \"$OUT/apk/assets\""));
-        for f in ["FusionPixel12-zh_hans-CJK.otf", "NotoSansSC-Regular-CJK.otf", "FusionPixel12-ja-CJK.otf", "NotoSansJP-Regular-CJK.otf"] {
+        for f in ["FusionPixel12-zh_hans-CJK.otf", "NotoSansSC-Regular-CJK.otf", "FusionPixel12-ja-CJK.otf", "NotoSansJP-Regular-CJK.otf", "Galmuri11-KSX1001.ttf", "NotoSansKR-Regular-KSX1001.otf"] {
             assert!(AUDIT.contains(&format!("assets/fonts/{f}")), "{f}");
             assert!(include_str!("../scripts/shipped-fonts.sh").contains(f), "{f}");
         }
@@ -515,7 +624,7 @@ mod tests {
     }
 
     /// Android can't take a view down and make it again in its process (its native loop never ends): a pad paired, a new
-    /// language or keyboard is followed by the view itself (review of 12.11.2026, #2: an ANR when a pad was paired).
+    /// language or keyboard is followed by the view itself (an ANR when a pad was paired).
     #[test]
     fn both_views_follow_a_paired_pad_and_a_new_language_themselves() {
         for name in ["PocketActivity", "HandheldActivity"] {
@@ -560,7 +669,7 @@ mod tests {
         assert!(HANDHELD.contains("extends PocketBase"));
     }
 
-    /// A view that ends ends its process before NativeActivity's onDestroy waits for the native loop (review #1 and #2: the
+    /// A view that ends ends its process before NativeActivity's onDestroy waits for the native loop (before: the
     /// Mobile view after a switch, the handheld view taken down by Android).
     #[test]
     fn both_views_end_their_process_before_native_activity_s_on_destroy() {
@@ -574,7 +683,7 @@ mod tests {
             "the handheld view ends its process whether it was finished or taken down");
     }
 
-    /// The launcher's icon or Home while a game of the handheld view is paused brings that task back as it was (review #5:
+    /// The launcher's icon or Home while a game of the handheld view is paused brings that task back as it was (before,
     /// starting the singleTask view cleared the player away).
     #[test]
     fn the_launcher_entry_brings_the_handheld_view_s_task_back_instead_of_starting_it() {
@@ -600,7 +709,7 @@ mod tests {
         ]
     }
 
-    /// Review #8: the shelf looked for moments in `/storage/roms/savestates/<system>/`, the player writes them in
+    /// The shelf looked for moments in `/storage/roms/savestates/<system>/`, the player writes them in
     /// `states/<key>/`: every case stayed closed and the card had no slots, Continue only worked by the player's own key.
     /// What the player wrote is what the Linux pages read (the open case, Continue, the card's slots), and what they write
     /// is where the player looks.
@@ -628,7 +737,7 @@ mod tests {
 
     /// armGBA's Game Boy key follows Settings → Game Boy core as the Mobile view's does (`ui::game_key`): under Gambatte it
     /// shares Gambatte's folder (its in-game save) and the shelf finds its moments where the player wrote them; otherwise
-    /// mGBA's (review P0 01.12.2026: the handheld view keyed it without Gambatte, the Mobile view with it).
+    /// mGBA's (the handheld view keyed it without Gambatte, the Mobile view with it).
     #[test]
     fn armgba_s_game_boy_key_follows_the_setting_in_both_views() {
         assert!(gambatte_key("gambatte", true) && gambatte_key("gambatte", false));
@@ -647,7 +756,7 @@ mod tests {
         }
     }
 
-    /// Game Boy's key follows Settings → Game Boy core, as the player's does (review #4): the moments move with it.
+    /// Game Boy's key follows Settings → Game Boy core, as the player's does: the moments move with it.
     #[test]
     fn game_boy_moments_follow_the_gambatte_choice() {
         let data = TestDir::new("handheld-states-gb");
@@ -657,7 +766,7 @@ mod tests {
         assert!(plain.base(&data, "gb", "Tetris", None).is_some() && gambatte.base(&data, "gba", "Ace Combat Advance", None) == plain.base(&data, "gba", "Ace Combat Advance", None));
     }
 
-    /// review 03.12.2026 #14: `Tetris.gb` in the Game Boy folder of internal storage and of the card are two games
+    /// `Tetris.gb` in the Game Boy folder of internal storage and of the card are two games
     /// with two keys in the player. The shelf kept the first one's key for both, so the card's copy showed the other's
     /// moment (and Continue then opened a fresh game). Each file finds its own moments; by name only, a shared name
     /// finds none rather than the wrong one. The keys are the player's as before: nothing on disk moves.
@@ -700,7 +809,7 @@ mod tests {
         let launcher = r#"{"language":"de","colours":"Cool","text_size":"large","gameboy_gambatte":true,"muted":true,"cozy":false}"#;
         let out: serde_json::Value = serde_json::from_str(&launch_settings(
             launcher,
-            &view(r#"{"language":"es","font":"Pixel","animations":"Cozy","boot_screen":true}"#),
+            &view(r#"{"language":"es","font":"Pixel","animations":"Cozy","boot_screen":true,"mono_audio":true,"game_buttons":"nintendo"}"#),
             Some(GamePicture { values: [("scaling".to_string(), "native".to_string()), ("effect".to_string(), "crt".to_string())].into_iter().collect(), dir: "/data/files/handheld".into(), rom: "/storage/emulated/0/ROMs/gba/Golden Sun.gba".into() }),
             "cheat0_desc = \"x\"",
             true,
@@ -717,6 +826,8 @@ mod tests {
         assert_eq!(out["picture"], serde_json::json!({"scaling": "native", "effect": "crt"}));
         assert_eq!((out["settings_dir"].as_str(), out["settings_rom"].as_str()), (Some("/data/files/handheld"), Some("/storage/emulated/0/ROMs/gba/Golden Sun.gba")));
         assert_eq!(out["boot_screen"], true, "Console boot screen: the player runs it (`boot_screen`)");
+        assert_eq!(out["mono_audio"], true, "Settings › Screen & sound › Mono audio: the player mixes to mono (`mono_audio`)");
+        assert_eq!(out["game_buttons"], "nintendo", "Settings › Controls › Buttons › Game buttons: the player's pads follow it");
         assert_eq!(out["cheat_text"], "cheat0_desc = \"x\"");
         assert_eq!(out["frozen_shown"], true, "the shelf showed the case open: no old-TV switch-on in the player");
         // A launcher file nobody wrote yet (a first start in this view) is still a start of the game.
@@ -808,7 +919,7 @@ mod tests {
     }
 
     /// RetroAchievements' tallies: the handheld view and the player used two folders, so the shelf never saw what the player
-    /// scored (review #8). One folder; what the view had is moved over.
+    /// scored. One folder; what the view had is moved over.
     #[test]
     fn the_tallies_are_one_folder_for_the_view_and_the_player() {
         let d = TestDir::new("handheld-ra");
@@ -835,7 +946,7 @@ mod tests {
         assert_eq!(std::fs::read(vd.join("achievements/account.json")).unwrap(), b"player");
     }
 
-    /// Review #8: the sign-in and the lookups went through curl, which a handheld may not have; the Mobile view and the player
+    /// The sign-in and the lookups went through curl, which a handheld may not have; the Mobile view and the player
     /// use Android's HTTPS. The page asks for the platform's way, never for curl by name.
     #[test]
     fn the_achievements_page_reaches_the_server_the_platform_s_way() {

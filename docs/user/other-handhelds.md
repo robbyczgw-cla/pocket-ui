@@ -14,13 +14,14 @@ tested them directly on hardware yet.
   then add pocket-ui with the ROCKNIX install package
   ([install guide](../INSTALL-DUAL-BOOT.md#install-on-a-rocknix-card-you-already-use)). The installer detects your model
   and notes its experimental status.
-- **Beta cards for Pocket 5 and Flip 2:** ready-to-flash images live in the
-  [latest release](https://github.com/robbyczgw-cla/pocket-ui/releases/latest). Hold Volume Down + Power to check
+- **Beta cards for Pocket 5 and Flip 2:** ready-to-flash images are on the
+  [install page](https://pocketui.xyz/install.html#rp5). Hold Volume Down + Power to check
   Retroid's boot menu: if it shows **Loader**, boot the card right there (nothing gets flashed). If it only shows
   **Android** and **UEFI**, install OpenABL once using the `openabl` folder from a ROCKNIX SM8250 card (20261101 or
   newer). It replaces `abl_a` and `abl_b`. Follow the backup steps in the install guide before flashing. Then boot with
-  **Boot mode: Linux** and **Boot source: SD card**. Original screens only: 12 GB models with the Visionox screen stay
-  black. Full steps and the risk: [install guide](../INSTALL-DUAL-BOOT.md#installing-openabl-once).
+  **Boot mode: Linux** and **Boot source: SD card**. Match the card to your screen: 12 GB models with the Visionox screen
+  take the dedicated Visionox beta card, while all other models take the standard card (flashing the wrong one simply
+  leaves the screen black). Full steps and the risk: [install guide](../INSTALL-DUAL-BOOT.md#installing-openabl-once).
 - **What's different:** first start shows a one-time untested-device note (unless already hardware-tested in
   [DEVICES](../DEVICES.md)), and Settings → Help & tools → About tags it "(experimental)". On the wider Pocket 5 and
   Flip 2 displays, Shelf centres cleanly and Settings stretches across the screen in larger type; closing the Flip 2's
@@ -30,13 +31,13 @@ tested them directly on hardware yet.
 ### Experimental SM8550 handhelds
 
 The **Retroid Pocket 6** (including TOP-DPAD), **Retroid Pocket Nova**, **AYN Odin 2 Mini**, **AYN Odin 2** and **AYN
-Odin 2 Portal** are experimental. Only the Odin 2 Mini has been played on real hardware so far (a smoke check on 2026-10-27:
-installer, first start, shelf, GBA game + pause menu, screen off/wake via command pipe, without live buttons, touch, Bluetooth
-or sleep tested); the other four are virtual-tested only. Install ROCKNIX's **SM8550 aarch64 image** (20261001), boot it
-once, then add pocket-ui via the install package. Never use the Mini V2 image on these devices.
+Odin 2 Portal** are experimental. Only the Odin 2 Mini has been played on real hardware so far (install, first start,
+shelf, a GBA game, the pause menu, and screen off and wake started by a command; the buttons, touch, Bluetooth and sleep
+are still untested); the other four haven't been tried on a real device yet. Install ROCKNIX's **SM8550 aarch64 image**
+(20261001), boot it once, then add pocket-ui via the install package. Never use the Mini V2 image on these devices.
 
-**Beta cards for Pocket 6 and Nova** live in the
-[latest release](https://github.com/robbyczgw-cla/pocket-ui/releases/latest). Try Retroid's **UEFI** entry (Volume Down +
+**Beta cards for Pocket 6 and Nova** are on the
+[install page](https://pocketui.xyz/install.html#rp6). Try Retroid's **UEFI** entry (Volume Down +
 Power) with **Secure Boot** off first; nothing gets flashed (it worked for one tester with another Linux card, not yet
 with ours). If your unit drops back to the boot menu, install OpenABL once using the `openabl` folder from a ROCKNIX SM8550
 card (20261101 or newer), as ROCKNIX's "Flashing OpenABL" section says
@@ -53,11 +54,11 @@ apply). Touch, stick LEDs, rumble, standby drain, 120 Hz pacing and Zink still n
 Portal default to Xbox menu layout (A bottom), while the original Odin 2 defaults to Nintendo (A right); your own choice
 always wins. See [device notes](../DEVICES.md).
 
-## Anbernic H700 handhelds (experimental)
+## Anbernic H700 handhelds
 
-pocket-ui supports the full Anbernic H700 lineup covered by ROCKNIX's **H700 image** as **experimental**, with per-model
+pocket-ui supports the full Anbernic H700 lineup covered by ROCKNIX's **H700 image**, with per-model
 profiles for screen size, inputs and hardware. The **RG35XX Plus** and **RG35XX SP** have been played on real hardware; the
-rest are off-device tested so far. The **RG CubeXX** (square 720×720) gets a tailored square layout (performance measured on the
+rest haven't been played on real hardware yet. The **RG CubeXX** (square 720×720) gets a tailored square layout (performance measured on the
 same-chip RG35XX Plus). Use Settings → Help & tools → Report a problem if anything acts up.
 
 | Model | Screen | Wi-Fi | Sticks | Lid | Lights |
@@ -78,6 +79,22 @@ same-chip RG35XX Plus). Use Settings → Help & tools → Report a problem if an
 All H700 models have 1 GB RAM, no touchscreen and no fan. RG40XX RGB rings stay under ROCKNIX control.
 
 ### Install
+
+1. Pick your model on the [install page](https://pocketui.xyz/install.html#anbernic) and download its ready-made SD
+   card image (`.img.xz`).
+2. Flash it to a spare microSD card (8 GB or larger; 16 GB or larger for the RG28XX and RG35XX 2024, so the first
+   start can make their GAMES drive) with balenaEtcher or Raspberry Pi Imager. No need to unzip it.
+   Flashing wipes that card; keep your stock card safe. Windows says "You need to format the disk"? Choose **Cancel**.
+3. Slide the card into the first slot (TF1) and power on. The first start sets up the card and restarts once on its
+   own, then asks for your language, Wi-Fi and look.
+4. Picture garbled, shifted or black? Some models have a second image beside the download on the install page, for a
+   newer screen or DDR3 memory. Start with the main one.
+
+To go back to stock, power off and swap your original card back in.
+
+### Your own ROCKNIX card (advanced)
+
+Only if you build the ROCKNIX card yourself or want pocket-ui beside ROCKNIX's own menu:
 
 1. **Use a spare microSD card and leave your stock card untouched.** H700 handhelds boot entirely from slot 1, so you
    can always swap back to stock by swapping cards. Back up your ROM card before inserting it.
@@ -181,11 +198,11 @@ Settings → Help & tools → Report a problem (or grab `pocket-ui/logs` off the
 
 ## Retroid Pocket Classic beta
 
-Experimental and untested on hardware. Features a 1240×1080 touchscreen, four face buttons and no sticks (stick LEDs
-hidden; ROCKNIX manages the fan). Sleep, audio, touch and inputs still need live testing. Six-button Classic models and
-other revisions aren't supported by this beta card.
+Beta and untested on hardware. Covers the original Retroid Pocket Classic, Classic Rev Q and Classic 6 Rev Q (not for the
+six-button Classic without Rev Q). Features a 1240×1080 touchscreen and no sticks (stick LEDs hidden; ROCKNIX manages the
+fan). Sleep, audio, touch and inputs still need live testing.
 
 Requires ROCKNIX 20261101's compatible OpenABL (v1.2) bootloader already installed on your Classic; never flash a
 bootloader from this beta or follow Pocket 5 Loader steps. Use a spare microSD card only. Internal eMMC access is
 disabled and no ABL payload is included, so Android stays safe on internal storage (pick Android in your bootloader to
-return). Boot and safety checks have been verified offline only.
+return). Boot and safety checks haven't been tried on a real Classic yet.

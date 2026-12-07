@@ -109,7 +109,8 @@ pub struct Failure {
 /// a log stays out: the plain sentence and the one thing to press.
 pub fn failure(name: &str, system: &str, notice: &str) -> Failure {
     let plain = if system == "ports" { "It may need files that aren't on the card." } else { "The game file may be damaged, or a file it needs isn't on the card." }.to_string();
-    if notice.contains("BIOS files come from") {
+    // Also the shelf's short line since 0.9 (`start_failed::bios_line`): Easy keeps its Add games.
+    if notice.contains("BIOS files come from") || notice.contains("needs a BIOS file from your own console") {
         return Failure { says: notice.to_string(), detail: None, fix: Fix::AddGames };
     }
     if crate::start_failed::why(name, notice) == crate::start_failed::Why::NoGpu {
@@ -129,7 +130,7 @@ mod tests {
 
     #[test]
     fn a_failure_says_it_plainly_and_names_no_emulator() {
-        let f = failure("Metroid", "psx", "Metroid didn't start. The file may be damaged, or the system needs a BIOS file (Settings › Games › Add games).");
+        let f = failure("Metroid", "psx", "Metroid didn't start. The file may be damaged, or the system needs a BIOS file.");
         assert_eq!((f.fix, f.detail), (Fix::GameCheck, None));
         assert!(!f.says.contains("Settings"), "{}", f.says);
         let f = failure("Metroid", "psx", "Metroid didn't start. scph.bin is missing. BIOS files come from your own console.");
@@ -144,6 +145,8 @@ mod tests {
         let f = failure("Metroid", "psx", "This ROM set isn't one the core takes");
         assert_eq!(f.detail.as_deref(), Some("This ROM set isn't one the core takes"), "pocket-core's own reason, small");
         assert_eq!(failure("Metroid", "psx", "BIOS scph.bin missing").fix, Fix::AddGames);
+        let short = crate::start_failed::bios_line("Metroid", "PlayStation");
+        assert_eq!(failure("Metroid", "psx", &short), Failure { says: short.clone(), detail: None, fix: Fix::AddGames });
         let no_gpu = failure("Mario Kart 64", "n64", &crate::fallback::no_gpu_notice("Mario Kart 64"));
         assert_eq!(no_gpu.fix, Fix::Dismiss);
         assert!(no_gpu.says.contains("no graphics driver") && !no_gpu.says.contains("damaged"), "{no_gpu:?}");

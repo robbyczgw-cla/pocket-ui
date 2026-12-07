@@ -39,7 +39,7 @@ pub struct PhonePage {
     demo: Option<(String, Status)>,
 }
 
-/// The warning under the code, always shown whole (security review L2): what plain HTTP on a Wi-Fi means, in plain words.
+/// The warning under the code, always shown whole: what plain HTTP on a Wi-Fi means, in plain words.
 /// One calm line: three of warning read as a reason not to use it at home, where it is meant (first-start walk
 /// 2026-11-06); the manual says what "not encrypted" means (docs/user/phone-upload.md).
 pub const HELP: &str = "Not encrypted, so use it on your own Wi-Fi at home. Nothing can be downloaded from the Pocket. B ends it.";
@@ -325,7 +325,7 @@ mod tests {
         assert_eq!(p.press(Button::South), Action::Close);
     }
 
-    /// Security review L2: the warning is shown whole, in English and German, at Large text on every screen, and the
+    /// The warning is shown whole, in English and German, at Large text on every screen, and the
     /// QR code stays large enough to scan.
     #[test]
     fn the_warning_is_shown_whole_and_the_code_stays_scannable() {

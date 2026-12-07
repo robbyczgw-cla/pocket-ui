@@ -95,6 +95,6 @@ the strings are in `android/res/values*/strings.xml` for every language of the a
   shortcuts, the tile, Dolphin warm and cold. It found the cold-tap way back from an emulator app (`back_from_app`) and the
   wide card's empty top (the ledge is now part of the case picture, centred), both fixed.
 - Open: the Mini V2 with its pad.
-- Known limits (recheck): an app may still start the exported `HandheldActivity` directly, as before this feature;
+- Known limits: an app may still start the exported `HandheldActivity` directly, as before this feature;
   the tile's subtitle may stay cached by SystemUI when its process dies with the shade open; at 200 % font size the
   smallest empty card can clip its second line.

@@ -25,7 +25,7 @@ final class EmulatorKeys {
         "xyz.aethersx2.tturnip", "xyz.aethersx2.cturnip", "io.github.azaharplus.android",
         "org.dolphinemu.dolphinemu", "org.ppsspp.ppsspp", "org.ppsspp.ppssppgold",
         "com.github.stenzek.duckstation", "org.azahar_emu.azahar", "io.github.lime3ds.android",
-        "com.dsemu.drastic", "com.rfandango.haku_x",
+        "com.dsemu.drastic", "com.rfandango.haku_x", "info.cemu.cemu", "info.cemu.Cemu",
     };
 
     final String save, load;
@@ -94,7 +94,7 @@ final class EmulatorKeys {
     /**
      * A key our pause menu presses for an emulator (`TargetKey`: F1..F12 from Android's virtual keyboard, device -1) that
      * reached one of pocket-ui's own windows instead: on Android 13 a press whose window lost the focus can be delivered to
-     * whatever is in front (ANDROID-EXTRAS.md), so the shelf and the player drop such keys (lead, 27.11.2026). A real
+     * whatever is in front (ANDROID-EXTRAS.md), so the shelf and the player drop such keys. A real
      * keyboard's F-keys (device 0 or more) still reach a computer core.
      */
     static boolean strayEmulatorKey(int code, int deviceId) {

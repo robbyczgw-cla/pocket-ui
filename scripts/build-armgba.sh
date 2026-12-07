@@ -8,7 +8,7 @@
 set -eu
 OUT=${1:?output directory}; WORK=${2:?work directory}
 HERE=$(cd "$(dirname "$0")" && pwd)
-# In the repository: scripts/; in a release's cores/armgba/ the builder lies beside this recipe (armgba-files.sh, review P1).
+# In the repository: scripts/; in a release's cores/armgba/ the builder lies beside this recipe (armgba-files.sh).
 BUILDER=$HERE/brick-build-cores.sh
 [ -f "$BUILDER" ] || BUILDER=$HERE/../scripts/brick-build-cores.sh
 mkdir -p "$WORK/sysroot"

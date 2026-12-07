@@ -113,6 +113,57 @@ const fn w(file: &'static str, name: &'static str, group: Group, about: &'static
     Known { file, name, group, about, warn: Some(warn) }
 }
 
+/// Whether a tool is shown in the calm cozy default list or tucked behind "Show all system tools".
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Visibility {
+    /// Everyday cozy utility (gamepad calibration, file manager, macOS dot-underscore cleaner, Store tools).
+    Always,
+    /// Relevant when the player has games for at least one of these system IDs (`&[]` = any game at all).
+    ForSystems(&'static [&'static str]),
+    /// Out-of-focus emulator, root shell, cloud/NFS/Steam/Heroic script, pocket-ui duplicate, or unknown script.
+    AllOnly,
+}
+
+/// Whether `tool` appears in the cozy default list when the player's library contains `present_systems`.
+pub fn shown_by_default(tool: &Tool, present_systems: &[String]) -> bool {
+    if tool.group == Group::Store {
+        return true;
+    }
+    let file = tool.script.file_name().and_then(|f| f.to_str()).unwrap_or("");
+    match default_visibility(file) {
+        Visibility::Always => true,
+        Visibility::AllOnly => false,
+        Visibility::ForSystems(systems) if systems.is_empty() => !present_systems.is_empty(),
+        Visibility::ForSystems(systems) => present_systems.iter().any(|p| {
+            let low = p.to_lowercase();
+            systems.iter().any(|s| *s == low)
+        }),
+    }
+}
+
+/// Cozy default visibility of each known ROCKNIX script (`KNOWN`).
+pub fn default_visibility(file: &str) -> Visibility {
+    match file {
+        "GPcal.sh" | "commander.sh" | "Remove ._ Files.sh" => Visibility::Always,
+        "Start 64bit Retroarch.sh" => Visibility::ForSystems(&[]),
+        "Start Dolphin.sh" => Visibility::ForSystems(&["gc", "gamecube", "wii"]),
+        "Start PPSSPP.sh" => Visibility::ForSystems(&["psp"]),
+        "Start Azahar.sh" => Visibility::ForSystems(&["3ds"]),
+        "Start ARMSX2.sh" | "Start AetherSX2.sh" => Visibility::ForSystems(&["ps2"]),
+        "Start Duckstation.sh" => Visibility::ForSystems(&["psx", "ps1"]),
+        "Start MelonDS.sh" => Visibility::ForSystems(&["nds"]),
+        "Start Flycast.sh" => Visibility::ForSystems(&["dreamcast", "naomi", "atomiswave"]),
+        "Start ScummVM.sh" | "Scan ScummVM Games.sh" => Visibility::ForSystems(&["scummvm"]),
+        "Start SkyEmu.sh" => Visibility::ForSystems(&["gb", "gbc", "gba", "nds"]),
+        "Start DaedalusX64.sh" => Visibility::ForSystems(&["n64"]),
+        "Start HATARISA.sh" => Visibility::ForSystems(&["atarist"]),
+        "Start BigPEmu.sh" => Visibility::ForSystems(&["atarijaguar"]),
+        "Start Xemu.sh" => Visibility::ForSystems(&["xbox"]),
+        "Scan id Tech Games.sh" => Visibility::ForSystems(&["doom", "quake", "ports"]),
+        _ => Visibility::AllOnly,
+    }
+}
+
 /// ROCKNIX 20261001's tools on the SM8250 image (`/usr/config/modules`), in the order the list shows them within a
 /// group. Descriptions say what each is for in pocket-ui's words; the files and what they do were read in the image.
 const KNOWN: &[Known] = &[
@@ -596,5 +647,21 @@ mod tests {
             assert!(d.iter().any(|t| t.group == g), "{g:?}");
         }
         assert!(d.iter().any(|t| matches!(t.risk, Risk::Warn(_))));
+    }
+
+    #[test]
+    fn cozy_default_filters_out_of_focus_scripts_and_duplicates() {
+        let d = demo();
+        let present = vec!["gba".to_string(), "ps2".to_string()];
+        let shown: Vec<&str> = d.iter().filter(|t| shown_by_default(t, &present)).map(|t| t.name.as_str()).collect();
+        for keep in ["RetroArch", "ARMSX2", "Calibrate gamepad", "File manager", "Remove ._ files", "Storage report"] {
+            assert!(shown.contains(&keep), "{keep} should show by default: {shown:?}");
+        }
+        for hide in ["Dolphin", "PPSSPP", "Azahar", "Test gamepad", "Terminal", "Cloud backup", "Hello script"] {
+            assert!(!shown.contains(&hide), "{hide} should stay hidden by default: {shown:?}");
+        }
+        for file in ["Start RPCS3.sh", "Start CEMU.sh", "Start Vita3K.sh", "Start touchHLE.sh", "Start FEXConfig.sh", "Start Moonlight.sh", "Start PortMaster.sh", "Start M8C.sh", "Mount NFS.sh", "Install Steam.sh", "Install Heroic Games Launcher.sh"] {
+            assert_eq!(default_visibility(file), Visibility::AllOnly, "{file} stays behind Show all");
+        }
     }
 }

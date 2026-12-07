@@ -342,9 +342,9 @@ for SH in $SHELLS; do
   inst --check
   rc=$?
   check "$SH: the tested ROCKNIX passes without the newer-note" '[ $rc = 0 ] && ! said "is newer"'
-  for experimental in 'Retroid Pocket Classic Rev Q' 'Retroid Pocket 5' 'Retroid Pocket 5 Visionox' 'Retroid Pocket Flip2' 'Retroid Pocket Flip2 Visionox' 'Retroid Pocket Mini' 'Retroid Pocket 6' 'Retroid Pocket 6 TOP-DPAD' 'Retroid Pocket Nova' 'AYN Odin 2' 'AYN Odin 2 Mini' 'AYN Odin 2 Portal'; do
+  for experimental in 'Retroid Pocket Classic' 'Retroid Pocket Classic Rev Q' 'Retroid Pocket Classic 6 Rev Q' 'Retroid Pocket 5' 'Retroid Pocket 5 Visionox' 'Retroid Pocket Flip2' 'Retroid Pocket Flip2 Visionox' 'Retroid Pocket Mini' 'Retroid Pocket 6' 'Retroid Pocket 6 TOP-DPAD' 'Retroid Pocket Nova' 'AYN Odin 2' 'AYN Odin 2 Mini' 'AYN Odin 2 Portal'; do
     make_root
-    case "$experimental" in 'Retroid Pocket Classic Rev Q') sed -i 's/SM8250/SM4450/' "$r/etc/os-release" ;; 'Retroid Pocket 6'*|'Retroid Pocket Nova'|'AYN Odin 2'*) sed -i 's/SM8250/SM8550/' "$r/etc/os-release" ;; esac
+    case "$experimental" in 'Retroid Pocket Classic'*) sed -i 's/SM8250/SM4450/' "$r/etc/os-release" ;; 'Retroid Pocket 6'*|'Retroid Pocket Nova'|'AYN Odin 2'*) sed -i 's/SM8250/SM8550/' "$r/etc/os-release" ;; esac
     printf '%s\000' "$experimental" >"$r/sys/firmware/devicetree/base/model"
     inst --check
     rc=$?
@@ -355,11 +355,12 @@ for SH in $SHELLS; do
     esac
   done
   # No fallback to Mini V2 geometry on another SM4450 board, even with an override.
-  for other in 'Anbernic RG55G1' 'Retroid Pocket Classic 6 Rev Q'; do
+  # The six-button Classic WITHOUT Rev Q has no tree in ROCKNIX 20261101; a made-up name stands for any unknown Classic string.
+  for other in 'Anbernic RG55G1' 'Retroid Pocket Classic 6'; do
     make_root
     sed -i 's/SM8250/SM4450/' "$r/etc/os-release"
     printf '%s\000' "$other" >"$r/sys/firmware/devicetree/base/model"
-    refused "unsupported SM4450 '$other'" "no supported Classic Rev Q profile" --allow-other-device
+    refused "unsupported SM4450 '$other'" "no supported Retroid Pocket Classic profile" --allow-other-device
   done
   # ROCKNIX's H700 image: exactly the Anbernic models pocket-ui has a profile for.
   for h700 in 'Anbernic RG28XX' 'Anbernic RG35XX 2024' 'Anbernic RG35XX Plus' 'Anbernic RG35XX H' 'Anbernic RG35XX Pro' 'Anbernic RG35XX SP' 'Anbernic RG40XX H' 'Anbernic RG40XX V' 'Anbernic RG34XX' 'Anbernic RG34XX-SP' 'Anbernic RG-SP' 'Anbernic RG CubeXX'; do
@@ -379,7 +380,35 @@ for SH in $SHELLS; do
   printf 'Anbernic RG28XX\000' >"$r/sys/firmware/devicetree/base/model"
   inst
   rc=$?
-  check "$SH: an RG28XX installs for real: current, start entry, restart" '[ $rc = 0 ] && [ "$(readlink "$r/$APP/current")" = "releases/$V" ] && [ -f "$r/$DROPIN" ] && grep -q "restart essway" "$r/calls"'
+  check "$SH: an RG28XX installs for real without hakuX: current, start entry, restart" '[ $rc = 0 ] && [ "$(readlink "$r/$APP/current")" = "releases/$V" ] && [ -f "$r/$DROPIN" ] && [ ! -e "$r/$APP/current/hakux" ] && [ ! -e "$r/$APP/hakux" ] && grep -q "restart essway" "$r/calls"'
+  make_root
+  sed -i 's/SM8250/SM8550/' "$r/etc/os-release"
+  printf 'AYN Odin 2 Mini\000' >"$r/sys/firmware/devicetree/base/model"
+  inst --no-restart
+  rc=$?
+  check "$SH: an Odin 2 Mini (SM8550) gets the hakuX bundle" '[ $rc = 0 ] && diff -r "$T/pkg/hakux" "$r/$APP/current/hakux"'
+  make_root
+  mv "$T/pkg/hakux" "$T/pkg/hakux.bak"
+  refused "SM8250 package missing hakux/" "hakux/ is missing from this package"
+  mv "$T/pkg/hakux.bak" "$T/pkg/hakux"
+  make_root
+  sed -i 's/SM8250/SM4450/' "$r/etc/os-release"
+  printf 'Retroid Pocket Classic Rev Q\000' >"$r/sys/firmware/devicetree/base/model"
+  inst --no-restart
+  rc=$?
+  check "$SH: a Classic Rev Q (SM4450) installs without hakuX" '[ $rc = 0 ] && [ ! -e "$r/$APP/current/hakux" ] && [ ! -e "$r/$APP/hakux" ]'
+  make_root
+  sed -i 's/SM8250/RK3566/' "$r/etc/os-release"
+  printf 'Anbernic RG DS Plus\000' >"$r/sys/firmware/devicetree/base/model"
+  inst --no-restart
+  rc=$?
+  check "$SH: an RG DS Plus (RK3566) installs without hakuX" '[ $rc = 0 ] && [ ! -e "$r/$APP/current/hakux" ] && [ ! -e "$r/$APP/hakux" ]'
+  make_root
+  sed -i 's/SM8250/RK3326/' "$r/etc/os-release"
+  printf 'Game Console R36S\000' >"$r/sys/firmware/devicetree/base/model"
+  inst --no-restart
+  rc=$?
+  check "$SH: an R36S (RK3326) installs without hakuX" '[ $rc = 0 ] && [ ! -e "$r/$APP/current/hakux" ] && [ ! -e "$r/$APP/hakux" ]'
   make_root
   sed -i 's/SM8250/H700/' "$r/etc/os-release"
   printf 'Anbernic RG CubeXX\000' >"$r/sys/firmware/devicetree/base/model"
@@ -409,7 +438,7 @@ for SH in $SHELLS; do
   rc=$?
   check "$SH: the RG DS Plus (RK3566 image) passes as experimental, without an option" '[ $rc = 0 ] && said "ROCKNIX 20261001 for RK3566" && said "device: Anbernic RG DS Plus, experimental" && said "hasn'"'"'t been tested on one yet"'
   # The one-screen handhelds of src/device_model.rs RK3566_BOARDS pass too (the RG353M by its model, on the RG353P's tree).
-  for one in 'Anbernic RG353M' 'Anbernic RG353V' 'Anbernic RG503' 'Powkiddy RGB30' 'Powkiddy RK2023' 'MINILOONG Pocket1'; do
+  for one in 'Anbernic RG353M' 'Anbernic RG353V' 'Anbernic RG503' 'Powkiddy RGB30' 'Powkiddy RK2023' 'MINILOONG Pocket1' 'Anbernic RG ARC-D' 'Anbernic RG ARC-S' 'Powkiddy RGB10MAX3' 'Powkiddy RGB20 Pro' 'Powkiddy x55'; do
     make_root
     sed -i 's/SM8250/RK3566/' "$r/etc/os-release"
     printf '%s\000' "$one" >"$r/sys/firmware/devicetree/base/model"
@@ -425,7 +454,7 @@ for SH in $SHELLS; do
   inst --check
   rc=$?
   check "$SH: the MiniLoong Pocket 1 on AURKNIX 20261125 passes as experimental" '[ $rc = 0 ] && said "ROCKNIX 20261125 for RK3566" && said "your ROCKNIX is newer" && said "device: MINILOONG Pocket1, experimental"'
-  for other in 'Anbernic RG DS' 'Powkiddy x35s' 'Powkiddy x55' 'Retroid Pocket Mini V2'; do
+  for other in 'Anbernic RG DS' 'Powkiddy x35s' 'Retroid Pocket Mini V2'; do
     make_root
     sed -i 's/SM8250/RK3566/' "$r/etc/os-release"
     printf '%s\000' "$other" >"$r/sys/firmware/devicetree/base/model"
@@ -439,11 +468,19 @@ for SH in $SHELLS; do
   inst --check
   rc=$?
   check "$SH: the R36S (RK3326 image) passes as experimental, without an option" '[ $rc = 0 ] && said "ROCKNIX 20261001 for RK3326" && said "device: Game Console R36S, experimental"'
-  for other in 'Game Console R33S' 'Anbernic RG351M'; do
+  for b in 'BatleXP G350' 'Generic EE clone' 'Powkiddy RGB20S' 'Powkiddy RGB10X'; do
+    make_root
+    sed -i 's/SM8250/RK3326/' "$r/etc/os-release"
+    printf '%s\000' "$b" >"$r/sys/firmware/devicetree/base/model"
+    inst --check
+    rc=$?
+    check "$SH: the $b (RK3326 image b) passes as experimental, without an option" '[ $rc = 0 ] && said "device: $b, experimental"'
+  done
+  for other in 'Game Console R33S' 'Anbernic RG351M' 'Anbernic RG351V'; do
     make_root
     sed -i 's/SM8250/RK3326/' "$r/etc/os-release"
     printf '%s\000' "$other" >"$r/sys/firmware/devicetree/base/model"
-    refused "an RK3326 card of '$other' (no profile)" "this RK3326 handheld is '$other'; pocket-ui knows only the R36S"
+    refused "an RK3326 card of '$other' (no profile)" "this RK3326 handheld is '$other'; pocket-ui knows the R36S, the BatleXP G350"
     refused "an RK3326 card of '$other', even with --allow-other-device" "has no profile yet" --allow-other-device
   done
   make_root

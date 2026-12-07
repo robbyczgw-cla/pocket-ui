@@ -34,6 +34,9 @@ pub const CAPPED_SUMMARY: &str = "First 50,000 files checked";
 pub enum Group {
     /// Android: a folder the player chose that can't be read any more (`document_check`).
     Access,
+    /// A game the player just saw fail to start, opened from its notice, that the check itself finds nothing about (a
+    /// damaged dump, an emulator that crashes on it): the notice's reason, on its own row (`game_check_page::Focus`).
+    NotStarted,
     Bios,
     Discs,
     Empty,
@@ -49,11 +52,12 @@ pub enum Group {
 }
 
 impl Group {
-    pub const ALL: [Group; 11] = [Group::Access, Group::Bios, Group::Discs, Group::Empty, Group::Zips, Group::Twice, Group::Place, Group::Stronger, Group::Emulator, Group::NotHere, Group::Tips];
+    pub const ALL: [Group; 12] = [Group::Access, Group::NotStarted, Group::Bios, Group::Discs, Group::Empty, Group::Zips, Group::Twice, Group::Place, Group::Stronger, Group::Emulator, Group::NotHere, Group::Tips];
 
     pub fn name(self) -> &'static str {
         match self {
             Group::Access => "Folders that can't be read",
+            Group::NotStarted => "Didn't start last time",
             Group::Bios => "BIOS files",
             Group::Discs => "Discs missing a file",
             Group::Empty => "Empty files",
@@ -259,6 +263,8 @@ const NOT_ON_H700: &[(&str, &str)] = &[
 const SAY_NOTHING: &[&str] = &["zip", "7z", "bin", "iso", "img", "rom", "cue", "chd", "m3u", "gdi", "pbp", "cso", "dsk", "sh", "squashfs", "exe", "bat", "com", "txt"];
 /// Packed files nothing opens: unpack first.
 const PACKED: &[&str] = &["rar", "tar", "gz", "tgz", "bz2", "xz", "ace", "arj", "cab"];
+/// What a scraper or an emulator keeps beside a game under the game's whole name ("Game.gb.png"): no second file type.
+const SIDECARS: &[&str] = &["png", "jpg", "jpeg", "gif", "bmp", "webp", "svg", "mp4", "mkv", "xml", "json", "cfg", "pdf"];
 /// What a copy or a download leaves when it stopped.
 const UNFINISHED: &[&str] = &["part", "crdownload", "tmp", "download", "partial", "opdownload"];
 /// Never a game, on top of what zips call clutter (`archive::is_clutter`), saves and states: what emulators and scrapers
@@ -567,7 +573,7 @@ impl Run<'_> {
             let dirs = self.bios_dirs();
             match crate::systems_grid::details(&info, &dirs).1 {
                 Bios::Needed { missing: Some(message), .. } => {
-                    // Not on Android: its player's Saturn core needs the BIOS (`document_library::SATURN_BIOS_MISSING`, review 03.12.).
+                    // Not on Android: its player's Saturn core needs the BIOS (`document_library::SATURN_BIOS_MISSING`).
                     let optional = crate::hostsys::find(&id).is_some_and(|s| s.plays_without_bios(crate::device::android_profile()));
                     let message = match line.and_then(|l| l.tip).filter(|_| optional) {
                         Some(tip) => format!("{tip} Put {} into roms/bios.", wanted.first().unwrap_or(&"")),
@@ -696,7 +702,7 @@ impl Run<'_> {
             if is_litter(&path) || !meta.is_file() || !files.iter().any(|k| k.size == meta.len()) {
                 continue;
             }
-            // Only a file the start reads: on the Brick a good syscard2.pce is no PC Engine CD BIOS (review 02.12.2026: it
+            // Only a file the start reads: on the Brick a good syscard2.pce is no PC Engine CD BIOS (it
             // said "Rename syscard2.pce to syscard2.pce").
             let read = |k: &&Known| wanted.iter().any(|w| w.rsplit('/').next().is_some_and(|b| b.eq_ignore_ascii_case(k.name)));
             if let Some(k) = crc_of(&path, self.stop)?.and_then(|crc| known_as(files, meta.len(), crc)).filter(read) {
@@ -775,7 +781,7 @@ impl Run<'_> {
             if n > MAX_ENTRIES {
                 self.found.capped = true;
             }
-            if n > MAX_ENTRIES || !all.contains(&ext) || not_a_game_file(&path, &ext) || crate::library::computer_litter(&file_of(&path)) {
+            if n > MAX_ENTRIES || !all.contains(&ext) || not_a_game_file(&path, &ext) || crate::library::computer_litter(&file_of(&path)) || belongs_in_roms(&file_of(&path)) {
                 continue;
             }
             let todo = match owner(&catalog, &ext, HANDHELD.popular) {
@@ -1275,6 +1281,52 @@ pub(crate) fn not_a_game_file(path: &Path, ext: &str) -> bool {
     crate::archive::is_clutter(ext) || NOT_GAMES.contains(&ext) || crate::game_files::is_save(path)
 }
 
+/// A file in a system's folder meant as a game that nothing reads as it is: packed in a format nothing opens (`.rar`), a
+/// copy that stopped (`.part`), or a file type one typing slip off one the folder takes (`.gbb` for `.gb`). `wrong_file`
+/// says what to do with each; Home's count of unread files counts them too (`library::misfiled_count`), so a card with
+/// only such files doesn't look as if the copy never happened (beginner journeys 05.12.2026).
+/// The same rules, in the same order, as `wrong_file` for the cases no other system explains; a system that takes no file
+/// type is not looked at, as in Game check.
+pub(crate) fn unreadable_as_is(path: &Path, ext: &str, takes: &[&str]) -> bool {
+    if takes.is_empty() || takes.contains(&ext) {
+        return false;
+    }
+    if UNFINISHED.contains(&ext) {
+        return true;
+    }
+    if crate::game_files::is_save(path) {
+        return false;
+    }
+    let inner = path.file_stem().map(|s| extension(Path::new(s))).unwrap_or_default();
+    if !inner.is_empty() && takes.contains(&inner.as_str()) && !game_tag_ext(&inner) && !SIDECARS.contains(&ext) {
+        return true;
+    }
+    if PACKED.contains(&ext) {
+        return true;
+    }
+    if not_a_game_file(path, ext) {
+        return false;
+    }
+    if ext.is_empty() {
+        return std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() >= 32 << 10);
+    }
+    takes.iter().any(|e| e.len() >= 2 && ext.len() >= 2 && one_slip(ext, e))
+}
+
+/// A file straight in `roms` that belongs there and is no game: a pocket-ui update file (the card's update looks for it
+/// there, `update::card::PREFIX`) or a BIOS file by its known name. Game check and Home's count leave both alone
+/// (before, an update file on a card with no games pointed Home at Game check).
+pub(crate) fn belongs_in_roms(name: &str) -> bool {
+    // Any case, as the update's own look at the card reads names (`update::card::candidates`).
+    if name.to_ascii_lowercase().starts_with("pocket-ui-update") {
+        return true;
+    }
+    #[cfg(not(all(target_os = "android", not(feature = "handheld"))))]
+    return KNOWN_BIOS.iter().any(|b| b.files.iter().any(|k| k.name.eq_ignore_ascii_case(name)));
+    #[cfg(all(target_os = "android", not(feature = "handheld")))]
+    false
+}
+
 /// One typing slip: one letter wrong, one too many, one too few or two swapped.
 fn one_slip(a: &str, b: &str) -> bool {
     let (x, y): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
@@ -1306,7 +1358,8 @@ pub(crate) fn wrong_file(files: &dyn Files, words: &Words, info: &SysInfo, catal
     if crate::game_files::is_save(path) {
         return None;
     }
-    if !inner.is_empty() && exts.contains(&inner) && !game_tag_ext(&inner) {
+    // A picture or a scraper's file beside the game ("Game.gb.png") is no game with two types.
+    if !inner.is_empty() && exts.contains(&inner) && !game_tag_ext(&inner) && !SIDECARS.contains(&ext) {
         let right = path.file_stem()?.to_string_lossy().into_owned();
         return Some((format!("{file} has two file types, so it isn't read."), format!("Rename it to {right}.")));
     }
@@ -1350,6 +1403,11 @@ fn is_litter(path: &Path) -> bool {
 /// into `roms/bios` on a second card where the model has a slot.
 #[cfg(not(all(target_os = "android", not(feature = "handheld"))))]
 fn bios_copy_way() -> &'static str {
+    // Android's handheld view reads the BIOS from the bios folder beside the games (`android_handheld::bios_files`); it has
+    // no file sharing and no second card of its own (an Android analysis 02.12.2026).
+    if crate::device::android_profile() {
+        return "Copy them into the bios folder in your ROMs folder (ROMs/bios).";
+    }
     let d = crate::device::current();
     match (d.has_wifi(), d.has_second_card_slot()) {
         (true, true) => "Copy them into the bios folder over file sharing (Settings › Games › Add games). Or copy them into roms/bios on a second SD card in your computer.",
@@ -1519,7 +1577,7 @@ mod tests {
         assert_eq!((r.total, r.ready), (1, 1));
     }
 
-    /// Release review 0.1.12: a folder longer than the look at files reads is not "All good".
+    /// A folder longer than the look at files reads is not "All good".
     #[test]
     fn a_folder_past_the_cap_is_not_all_good() {
         let c = Card::new("capped");

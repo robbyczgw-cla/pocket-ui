@@ -13,6 +13,7 @@
 #     --ds-core      portable ARM64 DSperate build, including notices and corresponding source
 #     --gba-core     pinned ARM64 gpSP build folder, including licence and corresponding source
 #     --armgba       pinned ARM64 armGBA build (scripts/build-armgba.sh), with licences and corresponding source; needed when pocket-ui offers it
+#     --hakux        pinned hakuX Xbox core build folder (scripts/hakux-files.sh); SM8550 only (refused on other families)
 #     --models       image names from pins.sh <FAMILY>_MODELS (default: all of them)
 #     --source, --release-url   as for scripts/make-image.sh
 #     --out          output directory (default build/image-<family>, gitignored)
@@ -26,7 +27,8 @@
 # adds files: two initramfs hooks (deploy/image/), the notes, the source offer and the licence texts (pocket-ui-info/),
 # pocket-ui on STORAGE, on the H700 dtb.img (the model's device tree); on the RK3566 extlinux.conf names the model's tree (a
 # "generic" RK3566 card takes the Generic image's U-Boot and extlinux.conf instead, which pick the tree themselves; on the RK3326
-# extlinux.conf names the R36S tree, and r36s-panels/ holds ROCKNIX's prebuilt screen overlays, pinned in pins-rk3326.sh); the
+# extlinux.conf names the model's tree, a "b" card takes image b's U-Boot and boot.scr, and the R36S cards' r36s-panels/ holds
+# ROCKNIX's prebuilt screen overlays, pinned in pins-rk3326.sh); the
 # SM8550 Retroids (pins.sh SM8550_EFI_MODELS) also get GRUB, the Image, their tree and a BLS entry (scripts/make-sd-efi.sh). SYSTEM is repacked without the few files in pins.sh <FAMILY>_SYSTEM_REMOVE; the
 # partition table (but p1's type on the SM8550 Retroids: EFI system partition), KERNEL and what boots the card (the H700's
 # U-Boot 8 KiB in) stay as shipped.
@@ -48,6 +50,7 @@ SYSTEM_FILE=
 GBA_CORE_DIR=
 ARMGBA_DIR=
 DS_CORE_DIR=
+HAKUX_DIR=
 SOURCE=
 RELEASE_URL=
 MODELS=
@@ -64,6 +67,7 @@ while [ $# -gt 0 ]; do
     --gba-core) GBA_CORE_DIR=$2; shift ;;
     --armgba) ARMGBA_DIR=$2; shift ;;
     --ds-core) DS_CORE_DIR=$2; shift ;;
+    --hakux) HAKUX_DIR=$2; shift ;;
     --models) MODELS=$2; shift ;;
     --source) SOURCE=$2; shift ;;
     --release-url) RELEASE_URL=$2; shift ;;
@@ -77,6 +81,9 @@ while [ $# -gt 0 ]; do
   shift
 done
 case $FAMILY in H700 | SM8550 | SM4450 | RK3566 | RK3326) ;; *) echo "--family must be H700, SM8550, SM4450, RK3566 or RK3326, not '$FAMILY'" >&2; exit 2 ;; esac
+if [ -n "$HAKUX_DIR" ] && [ "$FAMILY" != SM8550 ]; then
+  echo "--hakux is only for Xbox-capable families (SM8550; not $FAMILY)" >&2; exit 2
+fi
 family_pins "$FAMILY"
 [ -n "$FAM_IMG" ] || { echo "this tree has no pins for the $FAMILY family" >&2; exit 2; }
 FAM=$(echo "$FAMILY" | tr 'A-Z' 'a-z')
@@ -171,9 +178,24 @@ for m in $MODELS; do
   fi
 done
 
-# RK3326: ROCKNIX's prebuilt R36S screen overlays (pins-rk3326.sh RK3326_PANELS), downloaded once into the cache, checked by sha256.
+# RK3326 "b" models (pins.sh, "b" as the fifth field): the image "a" card with image b's first 16 MiB and boot.scr
+# (scripts/image/build.sh), so image b too is only read.
+for m in $MODELS; do
+  if is_image_b "$FAMILY" "$m"; then
+    say "ROCKNIX $ROCKNIX_TAG ($RK3326_B_IMG), for $m"
+    fetch_base "$RK3326_B_IMG" "$RK3326_B_URL" "$RK3326_B_GZ_SHA256" "$RK3326_B_IMG_SHA256" "$W/base-b.img"
+    break
+  fi
+done
+
+# RK3326: ROCKNIX's prebuilt R36S screen overlays (pins-rk3326.sh RK3326_PANELS), downloaded once into the cache, checked by sha256;
+# only for the R36S cards (rk3326_r36s_card).
 rm -rf "$W/panels" "$W/devtest"
+PANEL_MODELS=
 if [ "$FAMILY" = RK3326 ]; then
+  for m in $MODELS; do ! rk3326_r36s_card "$m" || PANEL_MODELS="$PANEL_MODELS $m"; done
+fi
+if [ -n "$PANEL_MODELS" ]; then
   say "R36S screen overlays ($(echo "$RK3326_PANELS" | grep -c .) files, $RK3326_PANELS_URL)"
   mkdir -p "$ROCKNIX_CACHE/panels" "$W/panels"
   echo "$RK3326_PANELS" | while read -r p want; do
@@ -225,6 +247,13 @@ fi
 [ -z "$ARMGBA_DIR" ] || sh "$ROOT/scripts/armgba-files.sh" "$ARMGBA_DIR" "$W/bin/cores"
 if LC_ALL=C grep -a -q 'cores/armgba_libretro.so' "$W/bin/pocket-ui"; then
   sh "$ROOT/scripts/armgba-files.sh" --check "$W/bin/cores" || die "armGBA core, source and licences required: pass --armgba BUILD_DIR (scripts/build-armgba.sh)"
+fi
+# hakuX (Xbox): SM8550 only; refused on weaker families above.
+if [ "$FAMILY" = SM8550 ]; then
+  [ -z "$HAKUX_DIR" ] || sh "$ROOT/scripts/hakux-files.sh" "$HAKUX_DIR" "$W/bin/hakux"
+  if LC_ALL=C grep -a -q 'hakux_libretro.so' "$W/bin/pocket-ui"; then
+    sh "$ROOT/scripts/hakux-files.sh" --check "$W/bin/hakux" || die "hakuX bundle required on SM8550 image: pass --hakux DIR"
+  fi
 fi
 
 # ROCKNIX's LICENSE.md and licenses folder at the pinned tag (not inside SYSTEM), checked against the commit.
@@ -291,7 +320,9 @@ for MODEL in $MODELS; do
       -e "s|@RAM@|$RAM|g" -e "s|@GRUB_VERSION@|$GRUB_VERSION|g" -e "s|@GRUB_SOURCE_URL@|$GRUB_SOURCE_URL|g" \
       -e "s|@EFI_DTB_FILE@|${EFI_DTB_FILE:-}|g" -e "s|@HOSTNAME@|$(image_hostname "$MODEL")|g" \
       "$ROOT/deploy/image/$f-$FAM.txt.in" | notes_blocks "$(has_games_drive "$FAMILY" "$MODEL" && echo 1 || echo 0)" "$EFI" \
-      "$(is_generic "$FAMILY" "$MODEL" && echo 1 || echo 0)" "$(is_devtest "$FAMILY" "$MODEL" && echo 1 || echo 0)" >"$W/info/$f.txt"
+      "$(is_generic "$FAMILY" "$MODEL" && echo 1 || echo 0)" "$(is_devtest "$FAMILY" "$MODEL" && echo 1 || echo 0)" \
+      "$(is_image_b "$FAMILY" "$MODEL" && echo 1 || echo 0)" "$([ "$DTB_NAME" = rk3326-gameconsole-eeclone ] && echo 1 || echo 0)" \
+      "$(is_default_fdt "$FAMILY" "$MODEL" && echo 1 || echo 0)" >"$W/info/$f.txt"
     if [ "$RAM" = DDR3 ] && [ "$f" = README ]; then
       { printf '%s\n\n' "Test build for $MODEL_NAME units with DDR3 memory (if the normal image stays black). Not tested on hardware yet."; cat "$W/info/$f.txt"; } >"$W/info/$f.new"
       mv "$W/info/$f.new" "$W/info/$f.txt"
@@ -320,13 +351,13 @@ for MODEL in $MODELS; do
   in_tools sh /repo/scripts/image/build.sh assemble "$VERSION" "$EPOCH"
   say "compressing $NAME"
   rm -f "$OUT/$NAME.img.xz"
-  in_tools sh -c "nice -n 19 xz -T${XZ_THREADS:-4} -6 -c /w/image.img >/w/out.img.xz"
+  in_tools sh -c 'nice -n 19 xz -T"$1" -1 -c /w/image.img >/w/out.img.xz' _ "${XZ_THREADS:-4}"
   in_tools chown -R "$(id -u):$(id -g)" /w 2>/dev/null || true
   mv "$W/out.img.xz" "$OUT/$NAME.img.xz"
   cp "$W/info/README.txt" "$OUT/$NAME.txt"
   NAMES="$NAMES $NAME"
 done
-rm -rf "$W/image.img" "$W/base-ddr3.img" "$W/base-generic.img" "$W/grub" "$W/sd-efi" "$W/devtest"
+rm -rf "$W/image.img" "$W/base-ddr3.img" "$W/base-generic.img" "$W/base-b.img" "$W/grub" "$W/sd-efi" "$W/devtest"
 (cd "$OUT" && for n in $NAMES; do shasum -a 256 "$n.img.xz" "$n.txt"; done >SHA256SUMS)
 [ $KEEP = 1 ] || rm -rf "$W"
 for n in $NAMES; do ls -l "$OUT/$n.img.xz" "$OUT/$n.txt"; done

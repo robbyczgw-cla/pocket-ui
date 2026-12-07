@@ -53,8 +53,13 @@ impl App {
         self.text.draw(c, pocket_ui::text::Face::Title, 50, super::MARGIN, 300 + dy, pocket_ui::palette::pal().chalk, "No ports yet");
         let card = pocket_ui::ports_card::offered() && pocket_ui::device::no_wifi_chip();
         let line = if card { "Add PC and indie games from portmaster.games via SD card. Press A to see how." } else { "Get PC and indie games from PortMaster in Settings › Games › Box art & downloads." };
-        for (i, line) in self.text.wrap_prose(pocket_ui::text::Face::Body, 28, line, c.w - 2 * super::MARGIN).iter().enumerate() {
-            self.text.draw(c, pocket_ui::text::Face::Body, 28, super::MARGIN, 350 + dy + i as i32 * 40, pocket_ui::palette::pal().dust, line);
+        // The lines clear the title and step with their type (`Text::lower_under`, `type_scale::line`: 50 and 40 at the
+        // design's size; Large on the 720x720 square in Vietnamese ran the title into the first line).
+        let lines = self.text.wrap_prose(pocket_ui::text::Face::Body, 28, line, c.w - 2 * super::MARGIN);
+        let face = pocket_ui::text::Face::Body;
+        let clear = lines.first().map_or(0, |l| self.text.lower_under((pocket_ui::text::Face::Title, 50, "No ports yet"), (face, 28, l), 50));
+        for (i, line) in lines.iter().enumerate() {
+            self.text.draw(c, face, 28, super::MARGIN, 350 + dy + clear + i as i32 * pocket_ui::type_scale::line(28, 12), pocket_ui::palette::pal().dust, line);
         }
         if with_hints { self.paint_hint_row(c, &[("A", if card { "Open" } else { "Get PortMaster" }), ("B", "Back")]); }
     }

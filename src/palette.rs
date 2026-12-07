@@ -243,10 +243,16 @@ pub enum Colours {
     GreenX,
     /// Grey plastic with a deep blue.
     BlueStation,
+    /// The 1980s den: umber plaster over honey-teak wainscoting (`era_room`).
+    Eighties,
+    /// The 1990s late evening: midnight slate, a black-ash hi-fi rack (`era_room`).
+    Nineties,
+    /// The 2000s studio: sky-pearl walls, a brushed-aluminium cabinet (`era_room`).
+    TwoThousands,
 }
 
 impl Colours {
-    pub const ALL: [Colours; 5] = [Colours::Warm, Colours::IndigoCube, Colours::GreyBrick, Colours::GreenX, Colours::BlueStation];
+    pub const ALL: [Colours; 8] = [Colours::Warm, Colours::IndigoCube, Colours::GreyBrick, Colours::GreenX, Colours::BlueStation, Colours::Eighties, Colours::Nineties, Colours::TwoThousands];
 
     /// The value on the Theme page.
     pub fn label(self) -> &'static str {
@@ -256,6 +262,9 @@ impl Colours {
             Colours::GreyBrick => "Grey Brick",
             Colours::GreenX => "Green X",
             Colours::BlueStation => "Blue Station",
+            Colours::Eighties => "80s",
+            Colours::Nineties => "90s",
+            Colours::TwoThousands => "2000s",
         }
     }
 
@@ -267,20 +276,42 @@ impl Colours {
             Colours::GreyBrick => "Grey handheld plastic with its dark green.",
             Colours::GreenX => "Bright green on black.",
             Colours::BlueStation => "Grey plastic with a deep blue.",
+            Colours::Eighties => "An 80s den: teak panels, a warm lamp, records.",
+            Colours::Nineties => "A 90s late evening: slate walls, a desk lamp, a hi-fi.",
+            Colours::TwoThousands => "A 2000s studio: sky-pearl walls, brushed aluminium, a lava lamp.",
+        }
+    }
+
+    /// The era room this set paints behind the Cabinet and the Shelf, if it is one of the era themes.
+    pub fn era(self) -> Option<crate::era_room::Era> {
+        match self {
+            Colours::Eighties => Some(crate::era_room::Era::Eighties),
+            Colours::Nineties => Some(crate::era_room::Era::Nineties),
+            Colours::TwoThousands => Some(crate::era_room::Era::TwoThousands),
+            _ => None,
         }
     }
 
     pub fn step(self, forward: bool) -> Colours {
-        let i = Colours::ALL.iter().position(|c| *c == self).unwrap_or(0);
-        let n = Colours::ALL.len();
-        Colours::ALL[if forward { (i + 1) % n } else { (i + n - 1) % n }]
+        // The Mobile view (android/Cargo.toml, no `handheld` feature) paints no room; Linux and Android's handheld view do.
+        self.step_on(forward, cfg!(all(target_os = "android", not(feature = "handheld"))))
+    }
+
+    /// `step` among the sets this app offers: the Mobile view leaves out the era sets, whose room only the Shelf and the
+    /// Cabinet paint (Linux and Android's handheld view, `app_cabinet::paint_backdrop_at`).
+    pub fn step_on(self, forward: bool, no_room: bool) -> Colours {
+        let offered: Vec<Colours> = Colours::ALL.into_iter().filter(|c| !no_room || c.era().is_none()).collect();
+        let n = offered.len();
+        // An era set chosen in the handheld view, read by the Mobile view: the next is the first set, the one before the last.
+        let Some(i) = offered.iter().position(|c| *c == self) else { return offered[if forward { 0 } else { n - 1 }] };
+        offered[if forward { (i + 1) % n } else { (i + n - 1) % n }]
     }
 
     fn from_u8(v: u8) -> Colours {
         Colours::ALL.get(v as usize).copied().unwrap_or(Colours::Warm)
     }
 
-    /// `POCKETUI_COLOURS=warm|indigo-cube|grey-brick|green-x|blue-station`: the snapshots' choice over settings.json's.
+    /// `POCKETUI_COLOURS=warm|indigo-cube|grey-brick|green-x|blue-station|eighties|nineties|two-thousands`: the snapshots' choice over settings.json's.
     pub fn from_env() -> Option<Colours> {
         let v = std::env::var("POCKETUI_COLOURS").ok()?;
         serde_json::from_str(&format!("\"{}\"", v.trim().to_ascii_lowercase())).ok()
@@ -293,6 +324,9 @@ impl Colours {
             Colours::GreyBrick => &GREY_BRICK,
             Colours::GreenX => &GREEN_X,
             Colours::BlueStation => &BLUE_STATION,
+            Colours::Eighties => &EIGHTIES,
+            Colours::Nineties => &NINETIES,
+            Colours::TwoThousands => &TWO_THOUSANDS,
         }
     }
 }
@@ -311,6 +345,14 @@ pub fn set_colours(c: Colours) {
     COLOURS.store(c as u8, std::sync::atomic::Ordering::Relaxed);
     #[cfg(test)]
     COLOURS.with(|v| v.store(c as u8, std::sync::atomic::Ordering::Relaxed));
+}
+
+/// The era room in use (`era_room`): the colour set's, while the Retro style (which brings its own palettes) is off.
+pub fn era_now() -> Option<crate::era_room::Era> {
+    if crate::retro::on() {
+        return None;
+    }
+    colours().era()
 }
 
 pub fn colours() -> Colours {
@@ -589,6 +631,157 @@ pub const BLUE_STATION: Scheme = Scheme {
     lamp: 0xcfe0ff,
 };
 
+/// The 80s den (05.12.2026 era-room review): umber plaster, cream text, honey teak; by day cream linen and golden oak.
+/// The selected name stays on light paper with dark letters, as the label it shares `ink` with.
+pub const EIGHTIES: Scheme = Scheme {
+    dark: Palette {
+        void: 0x181711,
+        text: 0xf5ead4,
+        chalk: 0xdfd2b8,
+        dust: 0xa8987e,
+        pill: 0x2a1d13,
+        soft: 0xe8dac0,
+        chip: 0xc78a44,
+        select: 0xf2e2c2,
+        label: 0xf2e2c2,
+        ink: 0x1a120a,
+        band: 0x302216,
+        amber: 0xffb84d,
+        split_bg: 0x1d1a12,
+        ..DARK
+    },
+    light: Palette {
+        void: 0xe8dec9,
+        text: 0x23180e,
+        chalk: 0x352516,
+        dust: 0x4e3e2e,
+        pill: 0xdfd0b6,
+        soft: 0x2d1f12,
+        chip: 0x4a311c,
+        band: 0xcbb999,
+        amber: 0x944e06,
+        label: 0xfffcf5,
+        select: 0xfffcf5,
+        ink: 0x23180e,
+        split_bg: 0xe8dfcc,
+        ..LIGHT
+    },
+    wood: [0xb07a3e, 0xd9ab6c],
+    stain: 170,
+    holder: 0xba8648,
+    card: 0xf2e4cc,
+    card_ink: 0x3a210f,
+    lamp: 0xffe39c,
+};
+
+/// The 90s late evening (05.12.2026 era-room review, refined 07.12.2026): midnight indigo-charcoal, cool silver text,
+/// a matte black-ash rack; by afternoon overcast cool pewter grey with a deep midnight-slate selection pill.
+pub const NINETIES: Scheme = Scheme {
+    dark: Palette {
+        void: 0x0f0f18,
+        spine: 0x1c1d2a,
+        keycap: 0x262838,
+        text: 0xf0f1f8,
+        chalk: 0xd3d5e4,
+        dust: 0x9497b0,
+        quiet: 0xa7aac2,
+        pill: 0x1b1c2c,
+        soft: 0xdde0ef,
+        chip: 0x9e9cc8,
+        select: 0xeaeaf5,
+        label: 0xeaeaf5,
+        ink: 0x11121f,
+        label_dust: 0x454760,
+        band: 0x272940,
+        amber: 0xffc259,
+        split_bg: 0x131420,
+        split_dim: 0xaeb2ca,
+        ..DARK
+    },
+    light: Palette {
+        void: 0xdedfe3,
+        spine: 0xcfd1d8,
+        keycap: 0xc2c5ce,
+        text: 0x161824,
+        chalk: 0x232638,
+        dust: 0x34384c,
+        quiet: 0x41455c,
+        pill: 0xcaccd4,
+        soft: 0x1b1e2e,
+        chip: 0x363a52,
+        band: 0xb8bbc8,
+        amber: 0x854904,
+        label: 0x2a2e45,
+        select: 0x2a2e45,
+        ink: 0xf7f8fc,
+        label_dust: 0xcfd3e6,
+        split_bg: 0xd5d7de,
+        split_dim: 0x3e4257,
+        ..LIGHT
+    },
+    wood: [0x2e2e36, 0x626570],
+    stain: 235,
+    holder: 0x525466,
+    card: 0xebecf2,
+    card_ink: 0x161824,
+    lamp: 0xffc259,
+};
+
+/// The 2000s studio (05.12.2026 era-room review, refined 07.12.2026): luminous pearl and brushed steel with a teal-cyan
+/// studio accent by day, deep ocean-teal steel with aqua highlights by night; the cabinet is brushed aluminium
+/// (`era_room::metal`), so its wood colours here only tint what is still wood.
+pub const TWO_THOUSANDS: Scheme = Scheme {
+    dark: Palette {
+        void: 0x071a21,
+        spine: 0x112b35,
+        keycap: 0x183844,
+        text: 0xedf9fc,
+        chalk: 0xcce8f0,
+        dust: 0x86b2bf,
+        quiet: 0x9ec4d0,
+        pill: 0x0e2a36,
+        soft: 0xdbf2f8,
+        chip: 0x4dd5e8,
+        select: 0xdff7fb,
+        label: 0xdff7fb,
+        ink: 0x061b23,
+        label_dust: 0x24515e,
+        band: 0x143b4a,
+        amber: 0x4be6f5,
+        split_bg: 0x0a212a,
+        split_dim: 0x9bc4d0,
+        ..DARK
+    },
+    light: Palette {
+        void: 0xc6e9f2,
+        spine: 0xb2dce8,
+        keycap: 0x9ecfe0,
+        text: 0x07202a,
+        chalk: 0x0e2d3a,
+        dust: 0x1b4351,
+        quiet: 0x204856,
+        pill: 0xb0d9e6,
+        soft: 0x092430,
+        chip: 0x064f63,
+        band: 0x86c4d8,
+        amber: 0x05546a,
+        alert: 0x9c3222,
+        label: 0x065166,
+        select: 0x065166,
+        ink: 0xffffff,
+        label_dust: 0xd4f2f8,
+        split_bg: 0xbce3ee,
+        split_dim: 0x1d4654,
+        ..LIGHT
+    },
+    wood: [0x5a7888, 0x9fd0df],
+    stain: 210,
+    holder: 0x4b879c,
+    card: 0xecf8fb,
+    card_ink: 0x082834,
+    lamp: 0x80eaf7,
+};
+
 /// WCAG 2 relative luminance of a 0RGB colour.
 pub fn luminance(c: u32) -> f64 {
     let ch = |s: u32| {
@@ -736,7 +929,13 @@ mod tests {
             assert_eq!(serde_json::from_str::<Colours>(&json).unwrap(), c, "{json}");
         }
         assert_eq!(serde_json::to_string(&Colours::IndigoCube).unwrap(), "\"indigo-cube\"");
-        assert_eq!(Colours::Warm.step(false), Colours::BlueStation);
+        assert_eq!(Colours::Warm.step_on(false, false), Colours::TwoThousands);
+        // The Mobile view doesn't offer the era sets (it paints no room); Android's handheld view does, as Linux.
+        assert_eq!(Colours::Warm.step_on(false, true), Colours::BlueStation);
+        assert_eq!(Colours::BlueStation.step_on(true, true), Colours::Warm);
+        // An era set the handheld view chose, stepped in the Mobile view: on to Warm (or back to the last offered).
+        assert_eq!(Colours::Eighties.step_on(true, true), Colours::Warm);
+        assert_eq!(Colours::TwoThousands.step_on(false, true), Colours::BlueStation);
     }
 
     #[test]
@@ -771,6 +970,55 @@ mod tests {
             assert_eq!(LIGHT.pick(0x111111, 0xeeeeee), 0xeeeeee);
         });
         h.join().unwrap();
+    }
+
+    /// The 90s and 2000s era palettes stay clearly distinct in both appearances (including perceptual CIELAB ΔE on the
+    /// light walls exceeding the dark pair's) and keep their focused row pill (`select` on `void`) and focus text
+    /// (`ink` on `select`) at 4.5:1 or better.
+    #[test]
+    fn nineties_and_two_thousands_are_distinct_with_high_contrast_focus() {
+        let lab = |c: u32| -> [f64; 3] {
+            let lin = |s: u32| {
+                let v = ((c >> s) & 0xff) as f64 / 255.0;
+                if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+            };
+            let (r, g, b) = (lin(16), lin(8), lin(0));
+            let f = |t: f64| if t > 0.008856 { t.cbrt() } else { 7.787 * t + 16.0 / 116.0 };
+            let fx = f((r * 0.4124564 + g * 0.3575761 + b * 0.1804375) / 0.95047);
+            let fy = f(r * 0.2126729 + g * 0.7151522 + b * 0.0721750);
+            let fz = f((r * 0.0193339 + g * 0.1191920 + b * 0.9503041) / 1.08883);
+            [116.0 * fy - 16.0, 500.0 * (fx - fy), 200.0 * (fy - fz)]
+        };
+        let delta_e = |a: u32, b: u32| -> f64 {
+            let (la, lb) = (lab(a), lab(b));
+            ((la[0] - lb[0]).powi(2) + (la[1] - lb[1]).powi(2) + (la[2] - lb[2]).powi(2)).sqrt()
+        };
+        let band_of = |w: &crate::era_room::WallSpec| match w.lower {
+            crate::era_room::Lower::Panels { band, .. }
+            | crate::era_room::Lower::Grooves { band, .. }
+            | crate::era_room::Lower::Tint { band, .. } => band,
+        };
+        for (name, p) in [
+            ("90s dark", &NINETIES.dark),
+            ("90s light", &NINETIES.light),
+            ("2000s dark", &TWO_THOUSANDS.dark),
+            ("2000s light", &TWO_THOUSANDS.light),
+        ] {
+            let focus = contrast(p.select, p.void);
+            let ink = contrast(p.ink, p.select);
+            assert!(focus >= 4.5, "{name}: focus pill {:06x} on page {:06x} is {focus:.2}:1 (< 4.5:1)", p.select, p.void);
+            assert!(ink >= 4.5, "{name}: ink {:06x} on focus pill {:06x} is {ink:.2}:1 (< 4.5:1)", p.ink, p.select);
+        }
+        // Clear perceptual separation between 90s (midnight/cool grey) and 2000s (ocean-teal / frosted aqua-sky),
+        // with the light pair's ΔE exceeding the dark pair's across page, wall top, and lower band.
+        assert!(delta_e(NINETIES.dark.chip, TWO_THOUSANDS.dark.chip) >= 35.0);
+        assert!(delta_e(NINETIES.light.select, TWO_THOUSANDS.light.select) >= 20.0);
+        assert!(delta_e(NINETIES.light.void, TWO_THOUSANDS.light.void) > delta_e(NINETIES.dark.void, TWO_THOUSANDS.dark.void));
+        assert!(delta_e(crate::era_room::NINETIES_LIGHT.top[0], crate::era_room::TWO_THOUSANDS_LIGHT.top[0]) > delta_e(crate::era_room::NINETIES_DARK.top[0], crate::era_room::TWO_THOUSANDS_DARK.top[0]));
+        assert!(delta_e(crate::era_room::NINETIES_LIGHT.top[1], crate::era_room::TWO_THOUSANDS_LIGHT.top[1]) > delta_e(crate::era_room::NINETIES_DARK.top[1], crate::era_room::TWO_THOUSANDS_DARK.top[1]));
+        assert!(delta_e(band_of(&crate::era_room::NINETIES_LIGHT), band_of(&crate::era_room::TWO_THOUSANDS_LIGHT)) > delta_e(band_of(&crate::era_room::NINETIES_DARK), band_of(&crate::era_room::TWO_THOUSANDS_DARK)));
+        assert!(delta_e(NINETIES.light.void, TWO_THOUSANDS.light.void) >= 10.0);
+        assert!(delta_e(crate::era_room::NINETIES_LIGHT.top[1], crate::era_room::TWO_THOUSANDS_LIGHT.top[1]) >= 16.0);
     }
 
     #[test]

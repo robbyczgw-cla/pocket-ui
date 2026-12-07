@@ -1,0 +1,21 @@
+{
+ "size": [
+  82,
+  60
+ ],
+ "pictures": [
+  [
+   13,
+   7,
+   13,
+   10
+  ],
+  [
+   56,
+   7,
+   13,
+   10
+  ]
+ ],
+ "note": "pictures = the insides of the two outlined boxes (x, y, w, h): a screenshot or the title screen can go there"
+}

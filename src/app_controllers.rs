@@ -89,6 +89,16 @@ impl App {
                 assert!(self.controller_setup.capture.is_none(), "no press within 8 s: the capture ended");
                 assert_eq!(bindings::Profiles::load(&self.data_dir).layout("bt:demo-pad-one"), Layout::default(), "nothing changed");
             }
+            // Left and Right on an action's row and on Reset do nothing (asserted here, `tests/live_fixes.rs`).
+            Some("sideways") => {
+                let n = BUTTONS.len() + 2;
+                for sel in [1, n - 1] {
+                    for b in [Button::Left, Button::Right] {
+                        self.controllers_input(sel, b);
+                        assert!(self.controller_setup.capture.is_none() && !self.controller_setup.saving, "row {sel}: {b:?} started nothing");
+                    }
+                }
+            }
             Some("swapped") => self.controller_setup.note = "Buttons swapped. Every action still has a button.".into(),
             Some("disconnected") => { self.pad.merge(PadEvent::Disconnected { source:901 }); self.controller_setup.note = "Controller disconnected. Reconnect and try again.".into(); }
             _ => {}
@@ -186,7 +196,7 @@ impl App {
         if self.controller_setup.capture.is_some() { return Some(SettingsPage::Controllers(sel)); }
         // B leaves while a layout is still being written: the worker's note just isn't seen.
         if b == CANCEL {
-            return if self.controller_setup.pause { None } else { Some(SettingsPage::List(super::settings_row(super::app_buttons::CONTROLLERS_NAME))) };
+            return if self.controller_setup.pause { None } else { Some(super::settings_back(super::app_buttons::CONTROLLERS_NAME)) };
         }
         let n = BUTTONS.len() + 2;
         let sel = sel.min(n - 1);
@@ -196,7 +206,9 @@ impl App {
             _ => {}
         }
         if self.controller_setup.saving { return Some(SettingsPage::Controllers(sel)); }
-        if b == CONFIRM || matches!(b, Button::Left | Button::Right) {
+        // Left/Right only change the controller (row 0); on an action's row and on Reset only A acts (found in the 0.9 hint-bar check:
+        // an unnamed Left started a capture, and on Reset it wiped the layout at once).
+        if b == CONFIRM || (sel == 0 && matches!(b, Button::Left | Button::Right)) {
             let pads: Vec<_> = self.pad.controllers().into_iter().filter(|c| c.gamepad).collect();
             if sel == 0 && !pads.is_empty() {
                 let at = pads.iter().position(|c| c.key == self.controller_setup.key).unwrap_or(0);
@@ -226,10 +238,21 @@ impl App {
         else { "Choose a controller, then an action. A captures its button.\nAn occupied button swaps with the previous one.".into() };
         // With one controller its row has nothing to change to: no A there (A and Left/Right would do nothing).
         let one = pads.iter().filter(|c| c.gamepad).count() < 2;
-        let hints: &[(&str, &str)] = if sel == 0 && one { &[("B", "Back")] } else { &[("B", "Back"), ("A", "Change")] };
+        // While a button is awaited, B and A are the target pad's buttons to bind: only HOME (any pad) cancels (since 0.9).
+        let n = BUTTONS.len() + 2;
+        let hints: &[(&str, &str)] = if self.controller_setup.capture.is_some() {
+            &[("HOME", "Cancel")]
+        } else if sel == 0 && one {
+            &[("B", "Back")]
+        } else if sel == 0 {
+            &[("B", "Back"), ("< >", "Change")]
+        } else if sel == n - 1 {
+            &[("B", "Back"), ("A", "Reset")]
+        } else {
+            &[("B", "Back"), ("A", "Change")]
+        };
         let bottom = pocket_ui::kit::footer(c, &mut self.text, &mut self.hits, hints, &note, 4, pal().text);
         let (pad, top, row, font) = (NU_PAD, pocket_ui::kit::header_bottom(c.h) + 12, pocket_ui::type_scale::row(66, 36), 36);
-        let n = BUTTONS.len() + 2;
         let visible = ((bottom - top) / row).max(1) as usize;
         let first = super::window_start(sel, visible, n);
         let identity = if controller.is_some_and(|c| c.is_builtin()) { "Pocket".to_string() } else {

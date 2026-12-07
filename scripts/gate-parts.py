@@ -14,6 +14,8 @@ translation lines the change touched (optional; without it a translation change 
   i18n_matrix=0|1          German/Spanish snapshot matrix
   android=0|1              the Android page tests of the library (android_02_tests, android_eject_tests); android_skip='a b' names
                            the ones this gate leaves to the nightly run
+  nav_android=0|1 why_nav=<path> nav_test=<name>   the navigation explorer's case for Android's handheld view (#[ignore], a
+                           release check): the hint bar, the game card and the notices over it changed (NAV_ANDROID)
   text_lane=0|1 why_text=<path> text_suites='a b' text_tests='x y'   visible text changed (a translation table, an Android page, a Settings page, the manual, the
                            state lists): the Android fit tests in all three languages, the Brick text-fit cases (Smart Pro Large
                            text) and the cheap release text checks (TEXT_LANE_TESTS) run in this gate, not first in the release's pre
@@ -123,6 +125,14 @@ TEXT_LANE_TESTS = ["every_snapshot_state_names_the_page_it_painted", "every_stat
                    "every_page_on_a_handheld_without_wifi",
                    "every_language_in_large_text_on_every_panel_size_nothing_overlaps_or_runs_off_the_picture"]
 TEXT_LANE_SUITES = ["where_states", "small_screen", "no_wifi_walk", "text_size"]
+# The navigation explorer in Android's handheld view (05.12.2026): 374b854a4 let the bar show up to six hints, the explorer
+# reached the game card's pages with them, and its pad findings came up only in the nightly release extras (2 min a run, ~20 s
+# when green). A change to the hint bar, the card, its box and sheets, the notices over it, the frame the explorer reads or the
+# test driver that paints it (main.rs: paint_headless) runs that one case in the merge gate.
+NAV_ANDROID = re.compile(r"^(src/(kit|game_card|game_card_model|game_box|app_card|app_curator|app_messages|app_where|app_update_hint|"
+                         r"notice|nav_probe|app_nav_probe|main)\.rs|"
+                         r"tests/nav_explorer\.rs)$")
+NAV_ANDROID_TEST = "quick_settings_power_menu_pause_menu_and_update_card_in_android_s_handheld_view"
 # Paths that define the gate, the build or every test: these run the complete gate.
 FULL = re.compile(r"^(Cargo\.(toml|lock)|build\.rs|rust-toolchain(\.toml)?|\.cargo/|\.config/|tests/common/|"
                   r"scripts/(gate|test-gate|test-timing)[^/]*$)")
@@ -196,6 +206,7 @@ def touches_android(name, modules):
 def parts(root, names):
     heavy, why_shell, shell = set(), "", 0
     why_text, text_brick = "", 0
+    why_nav = ""
     brick = i18n = android = 0
     modules = android_modules(root)
     keys = changed_keys(root)
@@ -239,6 +250,8 @@ def parts(root, names):
                 heavy.add(suite)
         if BRICK.search(name):
             brick = 1
+        if NAV_ANDROID.match(name):
+            why_nav = why_nav or name
         if TEXT_LANE.match(name) or (TEXT_SOURCE.match(name) and not name.startswith("tests/")):
             why_text = why_text or name
             # Text only the Android app draws never reaches the Brick's screens.
@@ -256,7 +269,8 @@ def parts(root, names):
                 "brick_full": 1, "brick_text": 1, "i18n_matrix": 1, "android": 1, "android_skip": "",
                 "text_lane": 1 if why_text else 0, "why_text": why_text,
                 "text_suites": " ".join(sorted(present & set(TEXT_LANE_SUITES))) if why_text else "",
-                "text_tests": " ".join(TEXT_LANE_TESTS) if why_text else ""}
+                "text_tests": " ".join(TEXT_LANE_TESTS) if why_text else "",
+                "nav_android": 1, "why_nav": why_nav or "complete gate", "nav_test": NAV_ANDROID_TEST}
     # The text lane runs the Brick's text-fit cases (Smart Pro Large text, 30.11.2026) when the text can reach the Brick; the
     # Android page tests keep their own rule above (a translation line Android never draws leaves them to the nightly run).
     brick_text = 1 if text_brick else brick
@@ -266,7 +280,7 @@ def parts(root, names):
             "android_skip": "" if android else " ".join(n for n in ANDROID_TESTS),
             "text_lane": 1 if why_text else 0, "why_text": why_text,
             "text_suites": " ".join(sorted(present & set(TEXT_LANE_SUITES))) if why_text else "",
-            "text_tests": " ".join(TEXT_LANE_TESTS) if why_text else ""}
+            "text_tests": " ".join(TEXT_LANE_TESTS) if why_text else "", "nav_android": 1 if why_nav else 0, "why_nav": why_nav, "nav_test": NAV_ANDROID_TEST}
 
 
 if __name__ == "__main__":

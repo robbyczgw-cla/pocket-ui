@@ -258,7 +258,7 @@ impl ManualView {
                 centre(c, text, kit::ROW_FONT, room_h / 2 - 20, light, &self.title);
                 centre(c, text, SMALL, room_h / 2 + 30, soft, &line);
                 // Loading: how much came so far, and a bar whose bright part moves on with every piece that comes, so a
-                // slow Wi-Fi never looks frozen (review 26.11.2026). The size isn't known ahead: no percent.
+                // slow Wi-Fi never looks frozen. The size isn't known ahead: no percent.
                 if matches!(wait, Wait::Loading) {
                     let (bw, bh) = (c.w / 3, 8);
                     let (bx, by) = ((c.w - bw) / 2, room_h / 2 + 70);
@@ -305,23 +305,34 @@ pub fn megabytes(bytes: u64) -> String {
 /// Decodes a kept page for the view, at most [`MAX_EDGE`] on its longest side (the JPEG's own 1/2, 1/4 steps).
 /// Runs on the loading thread.
 pub fn decode(path: &std::path::Path) -> Option<Image> {
+    decode_for(path, crate::device::small_memory())
+}
+
+fn decode_for(path: &std::path::Path, small_memory: bool) -> Option<Image> {
     let bytes = crate::background_io::read(path).ok()?;
     let mut d = jpeg_decoder::Decoder::new(bytes.as_slice());
     d.read_info().ok()?;
     let info = d.info()?;
-    // The header's size before anything is decoded (review 26.11.2026: jpeg-decoder sizes a progressive picture's
-    // buffers from it before its own check).
-    if !crate::image::size_ok(info.width as u32, info.height as u32) {
+    // Guard against absurd headers before anything is decoded (jpeg-decoder sizes a progressive
+    // picture's buffers from it before its own check), while still allowing genuine high-DPI manual scans to scale down.
+    if !crate::image::size_ok_for(info.width as u32, info.height as u32, false) {
         return None;
     }
+    let cap = if small_memory { MAX_EDGE.min(2048) } else { MAX_EDGE };
     let long = info.width.max(info.height) as u32;
-    if long > MAX_EDGE {
-        let f = long.div_ceil(MAX_EDGE);
-        let _ = d.scale((info.width as u32 / f) as u16, (info.height as u32 / f) as u16);
+    if long > cap {
+        let f = long.div_ceil(cap);
+        if let Ok((sw, sh)) = d.scale((info.width as u32 / f) as u16, (info.height as u32 / f) as u16) {
+            // `jpeg-decoder` rounds scale requests up to a supported DCT ratio (1/2, 1/4, 1/8); step down once more if
+            // the rounded-up dimensions still exceed the small-memory pixel cap (e.g. 4097x4095 -> 2049x2048).
+            if !crate::image::size_ok_for(sw as u32, sh as u32, small_memory) {
+                let _ = d.scale((sw / 2).max(1), (sh / 2).max(1));
+            }
+        }
     }
     let data = d.decode().ok()?;
     let info = d.info()?;
-    if !crate::image::size_ok(info.width as u32, info.height as u32) {
+    if !crate::image::size_ok_for(info.width as u32, info.height as u32, small_memory) {
         return None;
     }
     let px: Vec<u32> = match info.pixel_format {

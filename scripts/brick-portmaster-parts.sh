@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-or-later
-# Build on the Air: pinned GNU Bash plus our chroot launcher, glibc <= stock's 2.33.
+# Build on the aarch64 build machine: pinned GNU Bash plus our chroot launcher, glibc <= stock's 2.33.
 # Usage: scripts/brick-portmaster-parts.sh OUT [WORK]; pass OUT as BRICK_PORTMASTER_PARTS to the card builder.
 set -eu
 out=${1:?output}; work=${2:-$out/work}

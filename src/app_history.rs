@@ -2,12 +2,14 @@
 //! this thread), the numbers `pocket_ui::play_history`, the pages' presses and painting `pocket_ui::history_page`;
 //! this is the App's side:
 //! - after the first frame: the log's writer thread starts, and the totals from before are handed over once;
-//! - the History and "Year in review" rows of the Curator list (with the Lens off, History stands on Home once
-//!   something was played). The review never opens by itself and has no row on Home: only the player opens it;
+//! - the History and "Your 2026" rows of the Curator list (with the Lens off, History stands on Home once
+//!   something was played). The review never opens by itself; from 15 December to 15 January its row stands on Home
+//!   too, with one gentle toast the first time (`app_year`);
 //! - the History page and the review as Curator pages. Their numbers are counted on a thread of their own
 //!   (`count`), never on this one: the page shows its title at once and the numbers a moment later
-//!   (`UserEvent::Curator(Event::History(_))`). The genres and merged versions come from Curator's index, the
-//!   "You might like next" card from Echoes; A opens a game's card from either page, and B on it comes back;
+//!   (`UserEvent::Curator(Event::History(_))`). The genres and merged versions come from Curator's index; the review's
+//!   photos of big moments and RetroAchievements tally are read there too. A opens a game's card from either page, and
+//!   B on it comes back. The review's cards are "Your year on pocket-ui" (`year_shelf`, `app_year`);
 //! - `--snapshot curator:history…` with made-up history (counted right here, as a snapshot has one frame).
 //!
 //! main.rs carries three one-line hooks (a game's start and end, `play_log::settle` at exit) and the Item variants.
@@ -44,7 +46,10 @@ pub(crate) struct HistoryUi {
 /// What a thread counted for a page; a page takes it only if it still shows that period (`HistoryPage::set`).
 pub(crate) enum Counted {
     Summary(Box<ph::Summary>),
-    Review(Box<ph::Review>),
+    /// The review and the pictures of its photos of big moments (read on the thread).
+    Review(Box<ph::Review>, Vec<Option<pocket_ui::image::Image>>),
+    /// The year's posters were written (or not): `app_year::year_saved`.
+    Saved(super::app_year::Saved),
 }
 
 /// What to count.
@@ -90,18 +95,20 @@ impl Describe for Tags {
     }
 }
 
-/// A period's review with "You might like next": an Echoes pick for the top game (Echoes on).
-fn make_review(log: &Log, period: Period, today: i64, tags: &Tags, echoes: bool) -> ph::Review {
+/// A period's review with what needs the data folder: the photos of big moments taken in it (and their pictures, at
+/// most three, read here on the counting thread) and the RetroAchievements tally of its games.
+fn make_review(log: &Log, period: Period, today: i64, tags: &Tags, data_dir: &Path) -> (ph::Review, Vec<Option<pocket_ui::image::Image>>) {
     let mut r = ph::review(log, period, today, tags);
-    let ix = tags.index.as_deref().filter(|_| echoes);
-    let next = r.summary.games.first().zip(ix).and_then(|(top, ix)| {
-        let g = ix.find(Path::new(&top.path))?;
-        let e = ix.next_echo(g)?;
-        let f = ix.game(e.game);
-        Some(Card::Next { name: f.name.clone(), system: f.system.clone(), path: f.path.to_string_lossy().into_owned(), reason: e.reason })
-    });
-    r.cards.extend(next);
-    r
+    let photos = ph::photos_in(&data_dir.join("album"), period, today, &pocket_ui::appearance::utc_offset_now);
+    let (unlocked, with) = ph::achievements_of(data_dir, &ph::played_files(log, period, today));
+    r.add_achievements(unlocked, with);
+    r.add_photos(photos);
+    let pictures = r
+        .cards
+        .iter()
+        .find_map(|c| if let Card::Photos { photos, .. } = c { Some(photos.iter().map(|p| pocket_ui::image::load_image(Path::new(&p.file))).collect()) } else { None })
+        .unwrap_or_default();
+    (r, pictures)
 }
 
 /// A recent game, as the migration needs it.
@@ -191,6 +198,7 @@ impl App {
         if self.running.is_some() {
             self.curator.history.aside = None;
         }
+        self.year_tick();
     }
 
     /// The totals pocket-ui kept before the log: library.json's time and sessions, the recent games' last play.
@@ -213,18 +221,22 @@ impl App {
     /// and get the result back.
     fn count(&mut self, ask: Ask, today: i64) -> Option<Counted> {
         let tags = self.tags();
-        let echoes = self.curator.prefs.echoes;
+        let data_dir = self.data_dir.clone();
         let job = move || {
             let t = Instant::now();
             // A page opened in the first moments waits here (not on the UI thread) for the writer to have read the file.
             let log = play_log::view().or_else(|| play_log::view_within(Duration::from_secs(2))).unwrap_or_default();
             let counted = match ask {
                 Ask::Summary(period) => Counted::Summary(Box::new(ph::summarise(&log, period, today, &tags))),
-                Ask::Review(period) => Counted::Review(Box::new(make_review(&log, period, today, &tags, echoes))),
+                Ask::Review(period) => {
+                    let (r, pictures) = make_review(&log, period, today, &tags, &data_dir);
+                    Counted::Review(Box::new(r), pictures)
+                }
             };
             let what = match &counted {
                 Counted::Summary(s) => s.label.clone(),
-                Counted::Review(r) => format!("review of {} ({} cards)", r.title, r.cards.len()),
+                Counted::Review(r, _) => format!("review of {} ({} cards)", r.title, r.cards.len()),
+                Counted::Saved(_) => String::new(),
             };
             println!("history: {what} from {} sessions in {:.1} ms", log.sessions.len(), t.elapsed().as_secs_f64() * 1000.0);
             counted
@@ -248,8 +260,14 @@ impl App {
             (Counted::Summary(s), Some(Page::History(p))) => {
                 p.set(*s);
             }
-            (Counted::Review(r), Some(Page::Review(p))) => {
-                p.set(*r);
+            (Counted::Review(r, pictures), Some(Page::Review(p))) => {
+                if p.set(*r) {
+                    self.year_photos(pictures);
+                }
+            }
+            (Counted::Saved(saved), _) => {
+                self.year_saved(saved);
+                return;
             }
             _ => return,
         }
@@ -298,7 +316,7 @@ impl App {
                     12 | 1 => format!("Your {year}: the games, the hours, the streaks"),
                     _ => format!("Your {year} so far, card by card"),
                 };
-                ("Year in review".into(), "curator".into(), year.to_string(), meta)
+                (format!("Your {year}"), "curator".into(), year.to_string(), meta)
             }
             _ => Default::default(),
         }
@@ -330,6 +348,7 @@ impl App {
         let (_, _, today) = self.history_now();
         self.curator.history.review_from = from;
         self.curator.page = Some(Page::Review(Box::new(ReviewPage::new(period, today))));
+        self.year.photos.clear();
         if let Some(c) = self.count(Ask::Review(period), today) {
             self.history_counted(c);
         }
@@ -394,9 +413,15 @@ impl App {
                 self.history_card(&path, Page::Review(p))
             }
             ReviewOut::Period(period) => {
-                if let Some(Counted::Review(r)) = self.count(Ask::Review(period), p.today) {
-                    p.set(*r);
+                if let Some(Counted::Review(r, pictures)) = self.count(Ask::Review(period), p.today) {
+                    if p.set(*r) {
+                        self.year_photos(pictures);
+                    }
                 }
+                Some(Page::Review(p))
+            }
+            ReviewOut::Posters => {
+                self.year_posters(&p);
                 Some(Page::Review(p))
             }
         }
@@ -427,10 +452,11 @@ impl App {
 
     pub(crate) fn paint_review_page(&mut self, c: &mut pocket_ui::gfx::Canvas, p: &ReviewPage) {
         let corner = self.status_corner();
-        let cover = p.current().and_then(hp::card_game).and_then(|g| self.history_item(&g.path)).and_then(|item| self.cover(item, 340, 460));
+        let stage = self.year_stage(p, c.w, c.h);
+        let t = self.year_t(p);
         let systems = &self.systems;
         let names = |id: &str| (system_label(systems, id), system_short(systems, id));
-        let hits = hp::paint_review(c, &mut self.text, p, &names, Some(&corner), cover.as_deref());
+        let hits = hp::paint_review(c, &mut self.text, p, &names, Some(&corner), &stage, t);
         self.take_hits(hits, 0, 0);
         self.paint_hint_row(c, &p.hints());
     }
@@ -446,12 +472,14 @@ impl App {
     /// the Lens: u d l r, L R for L1 R1, a, y, b.
     pub(crate) fn history_snapshot(&mut self, what: &str, parts: &[&str]) {
         self.curator.history.here = true;
+        // The cases' covers are read right here, as the Cabinet's snapshots do (one frame, no thread to wait for).
+        self.cabinet.inline = true;
         // A snapshot never reads the real clock: its text (the game "Back after a long break" names, the periods' labels)
         // depends on today's date, and a gate that goes red when the date changes is no gate. 23 October 2026, 20:00 UTC;
         // the year's review is on 10 December of that year.
         let y = 2026;
         self.curator.history.now = Some((ph::day_of(y, 10, 23) * ph::DAY + 20 * 3600) as u64);
-        if what == "review" && parts.get(1).is_none_or(|s| *s == "year") {
+        if what == "review" && parts.get(1).is_none_or(|s| matches!(*s, "year" | "short" | "zero")) {
             // 10 December, 20:00 UTC.
             self.curator.history.now = Some((ph::day_of(y, 12, 10) * ph::DAY + 20 * 3600) as u64);
         }
@@ -462,8 +490,17 @@ impl App {
         if games.is_empty() {
             games = ph::demo_games();
         }
+        let review_kind = if what == "review" { parts.get(1).copied() } else { None };
         let log = match what {
             "history-empty" => Log::default(),
+            // `curator:review:zero`: nothing played yet; `curator:review:short`: a new player's two evenings.
+            "review" if review_kind == Some("zero") => Log::default(),
+            "review" if review_kind == Some("short") => {
+                let game = games.iter().find(|g| g.system == "megadrive").or(games.first()).cloned().unwrap_or_default();
+                let at = |d: i64, h: i64| (d * ph::DAY + h * 3600 - tz as i64) as u64;
+                let s = |start: u64, secs: u64| play_log::Session { game: 0, start, tz, secs, ended: true, emulator: "pocket-core".into(), ..Default::default() };
+                play_log::build(vec![game], vec![s(at(today - 2, 20), 1800), s(at(today - 1, 21), 1320)], Vec::new(), Vec::new())
+            }
             // pocket-ui stopped while the game ran (a crash, the battery): a session today without a recorded end,
             // alone (`history-cutoff`) or after made-up history (`history-mixed`).
             _ if matches!(what, "history-cutoff" | "history-mixed") || (what == "history-hub" && parts.get(1) == Some(&"cutoff")) => {
@@ -527,6 +564,9 @@ impl App {
                 }
             }
             _ => {
+                // `curator:review:<year|month|short|zero>:<card>[:<seconds>]`: at that card, at rest or so many seconds into
+                // its animation (a frame series for a clip).
+                self.year.at = parts.get(3).and_then(|t| t.parse::<f32>().ok());
                 let span = if parts.get(1) == Some(&"month") { Span::Month } else { Span::Year };
                 let period = Period::of(span, if span == Span::Month { today - 30 } else { today });
                 self.open_review(period, None);
@@ -543,7 +583,7 @@ impl App {
 mod tests {
     use super::*;
 
-    /// Review #7: the migration's seed is made from copies, off the UI thread, without a library
+    /// The migration's seed is made from copies, off the UI thread, without a library
     /// scan; with nothing played before it is empty (only the "migrated" mark).
     #[test]
     fn the_seed_is_made_from_copies_without_a_library_scan() {

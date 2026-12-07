@@ -11,8 +11,8 @@ const CURL_BAD_OPTION: i32 = 2;
 
 /// How long curl waits for a server to answer the connection, in seconds. Without it a network that drops the packets
 /// (a hotel's before its sign-in, a router without internet) held every cover for the whole `--max-time`: three covers
-/// in a row (`covers::GIVE_UP_AFTER`) were 3 minutes of the cover worker holding the optional data lock (review
-/// 21.11.2026). A server that answers gets its 60 s.
+/// in a row (`covers::GIVE_UP_AFTER`) were 3 minutes of the cover worker holding the optional data lock.
+/// A server that answers gets its 60 s.
 pub(crate) const CONNECT_TIMEOUT: &str = "15";
 
 pub(crate) fn curl_with(url: &str, out: Option<&Path>, extra: &[&str]) -> Option<Vec<u8>> {

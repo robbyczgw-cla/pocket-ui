@@ -618,7 +618,7 @@ fn put_in_place(ctx: &Ctx, staged: &Path, target: &Path, replace: bool, stop: &d
                     // may be elsewhere: then relative to `/`.
                     let storage = ctx.roots.roms.parent().and_then(|p| p.canonicalize().ok()).filter(|s| target.starts_with(s)).unwrap_or_else(|| PathBuf::from("/"));
                     let rel = target.strip_prefix(&storage).map_err(|_| Some(Refused::Io("The save's place can't be named.".into())))?.to_string_lossy().into_owned();
-                    let item = crate::backup_saves::Item { path: rel.clone(), stored: String::new(), bytes: m.len(), modified: seconds(&m) };
+                    let item = crate::backup_saves::Item { path: rel.clone(), stored: String::new(), bytes: m.len(), modified: seconds(&m), sha256: None };
                     let made = crate::backup_saves::create(
                         &storage,
                         &backup_root(&ctx.roots),

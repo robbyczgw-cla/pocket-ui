@@ -1,4 +1,4 @@
-"""recolour.py: two corrections after the first review (2026-10-30), run from the repository's root.
+"""recolour.py: two corrections after a first look, run from the repository's root.
 - umd.png: the window ring round the label was a saturated blue (the photo's label edge); a real UMD shows the disc's
   dark edge through its clear window, so the blue becomes dark grey at the same brightness steps.
 - ps2.png: the hub came out cream from the photo's white; it becomes the clear, slightly blue grey of the other hubs."""

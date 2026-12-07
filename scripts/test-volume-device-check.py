@@ -4,6 +4,7 @@ import copy
 import fcntl
 import hashlib
 import importlib.util
+import json
 import math
 import os
 from pathlib import Path
@@ -173,6 +174,28 @@ class VolumeCheckTests(unittest.TestCase):
             good=subprocess.run(['sh',str(root/'scripts/release-check.sh')],env=env,capture_output=True,text=True)
             self.assertEqual(good.returncode,0,good.stderr+good.stdout)
             self.assertTrue(marker.exists())
+
+
+    def test_mixer_properties_takes_the_node_from_a_mixed_pw_dump(self):
+        # 0.8.2 release (02.12.): pipewire 1.2.6 on the Plus answered 'pw-dump 53' with a Client first (no 'params' ->
+        # KeyError) and appended an update document while dumping ("Extra data"). The Node with the sink's id wins.
+        # 'pw-dump 53' also matches a Client whose object.serial is 53: the check asks for the whole dump.
+        client = {'id':41,'type':'PipeWire:Interface:Client','info':{'props':{'object.serial':53}}}
+        stale = {'id':53,'type':'PipeWire:Interface:Node','info':{'params':{'Props':[{'softVolumes':[0.1]}]}}}
+        other = {'id':54,'type':'PipeWire:Interface:Node','info':{'params':{'Props':[{'softVolumes':[0.9]}]}}}
+        update = {'id':53,'type':'PipeWire:Interface:Node','info':{'params':{'Props':[{'softVolumes':[0.5]}]}}}
+        dump = json.dumps([client,stale,other],indent=2)+'\n'+json.dumps([update],indent=2)+'\n'
+        dev = object.__new__(check.H700)
+        dev.node = '53'
+        asked = []
+        dev.run = lambda *args: asked.append(args) or dump
+        self.assertEqual(dev.mixer_properties(),{'softVolumes':[0.5]})
+        self.assertEqual(asked,[('pw-dump',)])
+        dev.run = lambda *args: json.dumps([client])
+        with self.assertRaises(AssertionError): dev.mixer_properties()
+        # The sink went away after its last update: no stale Props.
+        dev.run = lambda *args: dump+json.dumps([{'id':53,'info':None}])
+        with self.assertRaises(AssertionError): dev.mixer_properties()
 
 
 if __name__=='__main__': unittest.main()

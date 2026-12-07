@@ -1,6 +1,6 @@
 //! Settings → Plays with in the phone layout. Every system that has pocket-ui's own player and an emulator app on the
 //! phone that pocket-ui knows (`EmulatorIntents.java`) gets a row: A steps through the own player and the installed
-//! apps. DS also offers the two bundled cores, the Game Boys armGBA beside their usual core (never the default). A game of a system set to an app starts there like the systems that have no
+//! apps. DS also offers the two bundled cores, the Game Boys armGBA beside their usual core (Game Boy Advance: armGBA is the default, mGBA by name). A game of a system set to an app starts there like the systems that have no
 //! player of ours (play time, shelf, start picture and the way back as ever); Continue and the pause menu are the
 //! app's then, and the page says so in words above the rows.
 //!
@@ -14,7 +14,7 @@ pub const ABOUT: &str = "Another app starts the game and brings you back here. C
 /// What stands there when there is nothing to choose.
 pub const NONE: &str = "Nothing to choose yet: none of your systems has another emulator app on this phone (RetroArch, PPSSPP and DuckStation work). Until then pocket-ui's own player starts every game.";
 /// What stands there for the Game Boys, which offer armGBA beside their usual core.
-pub const ARMGBA: &str = "armGBA is an optional emulator for the Game Boys in pocket-ui's player. Saved moments stay with their emulator; in-game saves are shared.";
+pub const ARMGBA: &str = "armGBA plays Game Boy Advance in pocket-ui's player and is a choice for the Game Boys. Saved moments stay with their emulator; in-game saves are shared.";
 /// The own player's name in a row; the apps keep the name the phone gives them.
 const OWN: &str = "pocket-ui";
 
@@ -117,6 +117,8 @@ impl Ui {
                     Some(app) => app.label.clone(),
                     None if o.system_id=="nds"=>pocket_ui::ds::label(pocket_ui::play_route::selected_own_core("nds",false,None,self.prefs.plays_with.get("nds").map(String::as_str)).unwrap_or("melondsds")).to_string(),
                     None if self.prefs.plays_with.get(&o.system_id).map(String::as_str)==Some(pocket_ui::armgba::OWN_CHOICE) => pocket_ui::armgba::LABEL.to_string(),
+                    // mGBA by name where armGBA is the Game Boy Advance default (`play_route::MGBA_CHOICE`).
+                    None if self.prefs.plays_with.get(&o.system_id).map(String::as_str)==Some(pocket_ui::play_route::MGBA_CHOICE) => "mGBA".to_string(),
                     None => OWN.to_string(),
                 };
                 MenuRow { label: o.system.clone(), value, check: None, stepper: false }

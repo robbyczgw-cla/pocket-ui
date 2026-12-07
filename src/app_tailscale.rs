@@ -104,14 +104,14 @@ impl App {
         let (proxy, tools) = (self.proxy.clone(), self.tailscale.tools.clone());
         let hostname = self.tailscale.prefs.hostname.clone();
         let Some(page) = self.tailscale.page.as_mut() else {
-            return Some(SettingsPage::List(super::settings_row("Tailscale")));
+            return Some(super::settings_back("Tailscale"));
         };
         let action = page.press(b, CONFIRM, CANCEL);
         match action {
             Action::Nothing => {}
             Action::Close => {
                 self.tailscale.page = None;
-                return Some(SettingsPage::List(super::settings_row("Tailscale")));
+                return Some(super::settings_back("Tailscale"));
             }
             Action::SetEnabled(on) => {
                 let tx = proxy.clone();

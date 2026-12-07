@@ -166,7 +166,10 @@ pub fn player_bios(documents: &[Document]) -> Vec<Part> {
 /// Common ES-DE and Daijisho aliases. An ancestor system wins over a generic disc/archive extension.
 pub fn system(id: &str) -> Option<(&'static str, &'static str, &'static str, u32)> {
     let normalized = id.to_ascii_lowercase();
-    let id = normalized.as_str();
+    // Another name for a system ("GCN", "Nintendo Wii", "MAME"): the ids `layouts` gives it, the first one known here.
+    known(&normalized).or_else(|| crate::layouts::system_ids(&normalized).into_iter().find_map(known))
+}
+fn known(id: &str) -> Option<(&'static str, &'static str, &'static str, u32)> {
     Some(match id {
         "gb" | "gameboy" => ("gb", "Game Boy", "retroarch:gambatte", 0x80a878),
         "gbc" | "gameboycolor" => ("gbc", "Game Boy Color", "retroarch:gambatte", 0x80a878),
@@ -185,6 +188,9 @@ pub fn system(id: &str) -> Option<(&'static str, &'static str, &'static str, u32
         "3ds" | "n3ds" | "cci" | "cxi" | "3dsx" => ("3ds", "Nintendo 3DS", "3ds", 0xa49bc7),
         // No file type of its own: an Xbox disc is an `.iso` (or `.xiso.iso`) in a folder named for it.
         "xbox" => ("xbox", "Xbox", "xbox", 0x80a878),
+        // Cemu's Android build (info.cemu.cemu), started as ES-DE does with the game as the intent's data (Discord #testers
+        // 05.12.2026). The one-file formats only: a .rpx game is a folder a single file's address can't carry.
+        "wua" | "wud" | "wux" | "wuhb" | "wiiu" => ("wiiu", "Wii U", "wiiu", 0x7ca9c1),
         "vita" | "psvita" => ("psvita", "PlayStation Vita", "vita", 0x6999bf),
         "saturn" => ("saturn", "Sega Saturn", "retroarch:yabause", 0x6999bf),
         "dreamcast" | "cdi" => ("dreamcast", "Dreamcast", "retroarch:flycast", 0xb8a6cc),
@@ -197,22 +203,19 @@ pub fn system(id: &str) -> Option<(&'static str, &'static str, &'static str, u32
         "lnx" | "lynx" | "atarilynx" => ("atarilynx", "Atari Lynx", "retroarch:handy", 0xc97468),
         "a26" | "atari2600" => ("atari2600", "Atari 2600", "retroarch:stella", 0xc97468),
         "neogeo" | "arcade" | "fbneo" => ("neogeo", "Neo Geo / Arcade", "retroarch:mame", 0x80a878),
-        _ => {
-            let id = crate::layouts::system_ids(id).into_iter().find(|alias| *alias != id && SYSTEM_IDS.contains(alias))?;
-            return system(id);
-        },
+        _ => return None,
     })
 }
 /// What a player calls the system with folder or id `id`: "Super Nintendo" for "snes". An id this list doesn't know is its
-/// own name, as before. A raw folder name must never reach the screen where a system is named (polish review 12.11.:
+/// own name, as before. A raw folder name must never reach the screen where a system is named (it once read
 /// "snes, just now" under a game's title).
 pub fn system_name(id: &str) -> String {
     system(id).map_or_else(|| id.to_string(), |s| s.1.to_string())
 }
 /// The canonical id of every system above.
-pub const SYSTEM_IDS: [&str; 28] = [
+pub const SYSTEM_IDS: [&str; 29] = [
     "gb", "gbc", "gba", "nes", "snes", "mastersystem", "gamegear", "megadrive", "n64", "nds", "ps2", "psp", "psx", "gamecube", "3ds", "psvita", "saturn", "dreamcast", "segacd", "pcengine", "wonderswan",
-    "wonderswancolor", "ngp", "ngpc", "atarilynx", "atari2600", "neogeo", "xbox",
+    "wonderswancolor", "ngp", "ngpc", "atarilynx", "atari2600", "neogeo", "xbox", "wiiu",
 ];
 /// The file types a system's players open, as far as the shelf lists them (`shelf_type`): its bundled core's or its
 /// emulator app's. Used by the Game check: another type in its folder won't start.
@@ -232,6 +235,7 @@ pub fn takes(id: &str) -> &'static [&'static str] {
         "gamecube" => &["rvz", "gcm", "iso"],
         "3ds" => &["3ds", "cci", "cxi", "3dsx"],
         "xbox" => &["iso"],
+        "wiiu" => &["wua", "wud", "wux", "wuhb"],
         "psvita" => &["vpk"],
         "saturn" => &["cue", "chd", "iso", "m3u"],
         "dreamcast" => &["gdi", "cue", "chd", "cdi", "m3u"],
@@ -247,7 +251,7 @@ pub fn takes(id: &str) -> &'static [&'static str] {
 }
 /// A file type the shelf lists at all.
 pub fn shelf_type(ext: &str) -> bool {
-    matches!(ext, "gb" | "gbc" | "gba" | "nes" | "sfc" | "smc" | "sms" | "gg" | "md" | "gen" | "z64" | "n64" | "v64" | "nds" | "zip" | "7z" | "iso" | "chd" | "cue" | "gdi" | "cdi" | "m3u" | "pbp" | "cso" | "rvz" | "gcm" | "3ds" | "cci" | "cxi" | "3dsx" | "vpk" | "ngp" | "ngc" | "ngpc" | "lnx" | "pce" | "bin" | "ws" | "wsc" | "a26")
+    matches!(ext, "gb" | "gbc" | "gba" | "nes" | "sfc" | "smc" | "sms" | "gg" | "md" | "gen" | "z64" | "n64" | "v64" | "nds" | "zip" | "7z" | "iso" | "chd" | "cue" | "gdi" | "cdi" | "m3u" | "pbp" | "cso" | "rvz" | "gcm" | "3ds" | "cci" | "cxi" | "3dsx" | "vpk" | "ngp" | "ngc" | "ngpc" | "lnx" | "pce" | "bin" | "ws" | "wsc" | "a26" | "wua" | "wud" | "wux" | "wuhb")
 }
 fn extension(path: &str) -> String {
     Path::new(path).extension().unwrap_or_default().to_string_lossy().to_ascii_lowercase()
@@ -435,6 +439,20 @@ mod tests {
             root_name: String::new(),
             sheet: sheet.into(),
         }
+    }
+    #[test]
+    fn a_system_s_other_folder_names_are_that_system_and_ngc_stays_neo_geo_pocket_color() {
+        // "GCN" was a tester's GameCube folder (Discord #testers 05.12.2026); the full names are Android frontends' lists.
+        for (folder, expected) in [
+            ("GCN", "gamecube"), ("gcn", "gamecube"), ("Nintendo GameCube", "gamecube"), ("Nintendo Wii", "gamecube"), ("wii", "gamecube"),
+            ("Nintendo Wii U", "wiiu"), ("WiiU", "wiiu"), ("Nintendo 3DS", "3ds"), ("N3DS", "3ds"), ("Microsoft Xbox", "xbox"),
+            ("Sony PlayStation 2", "ps2"), ("Sony PSP", "psp"), ("PlayStation Portable", "psp"), ("Sony PlayStation", "psx"),
+        ] {
+            assert_eq!(system(folder).map(|s| s.0), Some(expected), "{folder}");
+        }
+        assert_eq!(system("ngc").map(|s| s.0), Some("ngpc"));
+        assert_eq!(system("NGC").map(|s| s.0), Some("ngpc"));
+        assert_eq!(system("bios"), None);
     }
     #[test]
     fn selecting_a_system_folder_keeps_its_system_and_identity() {

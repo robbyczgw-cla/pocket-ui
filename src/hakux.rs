@@ -45,7 +45,7 @@ fn installed_in(dir: &Path, retroarch: &Path) -> bool {
 }
 
 /// These ROCKNIX Snapdragon handhelds have Vulkan 1.3 through Turnip and enough RAM for hakuX.
-/// The RG556 (Unisoc T820) is in for Alex's own device test of hakuX on it (27.11.).
+/// The RG556 (Unisoc T820) is included for on-device hakuX testing.
 pub fn supported(device: &crate::device::Device) -> bool {
     use crate::device::Model;
     device.is_sm8550() || matches!(device.model, Some(Model::MiniV1 | Model::MiniV2 | Model::Pocket5 | Model::Flip2 | Model::Rg556))
@@ -64,50 +64,95 @@ pub fn seed_running_release(root: &Path) -> std::io::Result<()> {
 }
 
 #[cfg(target_os = "linux")]
+fn bundle_version(dir: &Path) -> Option<String> {
+    let info = std::fs::read_to_string(dir.join(INFO_FILE)).ok()?;
+    info.lines().find_map(|line| {
+        let (key, value) = line.split_once('=')?;
+        (key.trim() == "display_version").then(|| value.trim().trim_matches('"').to_string())
+    })
+}
+
+#[cfg(target_os = "linux")]
+fn bundle_usable(dir: &Path) -> bool {
+    use std::io::Read;
+    let mut header = [0; 4];
+    std::fs::File::open(dir.join(CORE_FILE)).and_then(|mut f| f.read_exact(&mut header)).is_ok()
+        && header == *b"\x7fELF"
+        && dir.join(INFO_FILE).is_file()
+}
+
+#[cfg(target_os = "linux")]
+fn bundle_sums_match(dir: &Path, sums: &Path) -> bool {
+    Command::new("sha256sum").arg("-c").arg(sums).current_dir(dir)
+        .stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null())
+        .status().is_ok_and(|s| s.success())
+}
+
+/// Verifies a staged hakuX bundle before activation: `.info` has a `display_version`, `.so` is an ELF,
+/// and `SHA256SUMS` is present and matches every listed file.
+#[cfg(target_os = "linux")]
+pub(crate) fn verify_bundle(source: &Path) -> std::io::Result<()> {
+    use std::io;
+    bundle_version(source).ok_or_else(|| io::Error::other("hakuX bundle has no version"))?;
+    let sums = source.join("SHA256SUMS");
+    if !bundle_usable(source) || !sums.is_file() || !bundle_sums_match(source, &sums) {
+        return Err(io::Error::other("hakuX bundle failed its checksum"));
+    }
+    Ok(())
+}
+
+/// True when `root/hakux` is missing, unusable, lacks a verified `SHA256SUMS` (so truncated legacy
+/// binaries that kept the 4-byte ELF header never evade repair), or is older than `offered_version`.
+/// Preserves a usable manually-installed newer core.
+#[cfg(target_os = "linux")]
+pub fn needs_update(root: &Path, offered_version: &str) -> bool {
+    let target = root.join("hakux");
+    if !bundle_usable(&target) { return true; }
+    let cur = bundle_version(&target);
+    if cur.as_deref().is_some_and(|v| crate::update::newer(offered_version, v)) {
+        return true;
+    }
+    let old_sums = target.join("SHA256SUMS");
+    if !offered_version.is_empty() && cur.as_deref().is_some_and(|v| crate::update::newer(v, offered_version)) {
+        return old_sums.is_file() && !bundle_sums_match(&target, &old_sums);
+    }
+    !old_sums.is_file() || !bundle_sums_match(&target, &old_sums)
+}
+
+#[cfg(target_os = "linux")]
 fn seed_bundle(source: &Path, root: &Path) -> std::io::Result<()> {
+    seed_bundle_checked(source, root, false)
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn seed_bundle_checked(source: &Path, root: &Path, verify_existing: bool) -> std::io::Result<()> {
     use std::fs;
-    use std::io::{self, Read};
+    use std::io;
     use std::os::unix::ffi::OsStrExt;
-
-    fn version(dir: &Path) -> Option<String> {
-        let info = fs::read_to_string(dir.join(INFO_FILE)).ok()?;
-        info.lines().find_map(|line| {
-            let (key, value) = line.split_once('=')?;
-            (key.trim() == "display_version").then(|| value.trim().trim_matches('"').to_string())
-        })
-    }
-
-    fn usable(dir: &Path) -> bool {
-        let mut header = [0; 4];
-        fs::File::open(dir.join(CORE_FILE)).and_then(|mut f| f.read_exact(&mut header)).is_ok()
-            && header == *b"\x7fELF"
-            && dir.join(INFO_FILE).is_file()
-    }
-
-    fn sums_match(dir: &Path, sums: &Path) -> bool {
-        Command::new("sha256sum").arg("-c").arg(sums).current_dir(dir)
-            .stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null())
-            .status().is_ok_and(|s| s.success())
-    }
 
     if !source.is_dir() { return Ok(()); }
     let target = root.join("hakux");
-    let current = version(&target);
-    let bundled = version(source).ok_or_else(|| io::Error::other("hakuX bundle has no version"))?;
+    let current = bundle_version(&target);
+    let bundled = bundle_version(source).ok_or_else(|| io::Error::other("hakuX bundle has no version"))?;
     let old_sums = target.join("SHA256SUMS");
     let sums = source.join("SHA256SUMS");
     let older = current.as_deref().is_some_and(|v| crate::update::newer(&bundled, v));
+    let newer_live = current.as_deref().is_some_and(|v| crate::update::newer(v, &bundled));
     let same = current.as_deref() == Some(bundled.as_str());
-    if !older && usable(&target) {
-        // Check listed checksums on an actual upgrade, including older installs whose installer
-        // removed SHA256SUMS. Preserve an unversioned/manual core when its files are usable.
-        let pending = root.join("update-pending").is_file();
-        if !pending || if old_sums.is_file() { sums_match(&target, &old_sums) }
-            else { !same || sums_match(&target, &sums) } {
+    if !older && bundle_usable(&target) {
+        // Check listed checksums on an actual upgrade, including older/unversioned installs without
+        // SHA256SUMS. When `verify_existing` is set and SHA256SUMS is missing on a non-newer install
+        // (same version or unversioned legacy core), replace it with the verified bundle so
+        // `needs_update` and `seed_bundle_checked` agree and future checks verify locally.
+        // Preserve a manually installed strictly newer core when its files are usable.
+        let check_now = verify_existing || root.join("update-pending").is_file();
+        if !check_now || if old_sums.is_file() { bundle_sums_match(&target, &old_sums) }
+            else if verify_existing { newer_live }
+            else { !same || bundle_sums_match(&target, &sums) } {
             return Ok(());
         }
     }
-    if !usable(source) || !sums_match(source, &sums) {
+    if !bundle_usable(source) || !bundle_sums_match(source, &sums) {
         return Err(io::Error::other("hakuX bundle failed its checksum"));
     }
     let stage = root.join(format!(".hakux-seed-{}", std::process::id()));

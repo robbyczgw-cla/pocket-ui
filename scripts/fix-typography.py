@@ -3,7 +3,7 @@
 
 19.11.2026: an apostrophe no person sees must not stop anything. These rules were Rust tests (tests/french.rs,
 tests/italian.rs, tests/portuguese.rs) and turned 20-minute merge gates red. Now they live here: the nightly run prints the
-list (tools/nightly-gate.sh), and the nightly or release agent runs --write. What users really notice stays in the tests:
+list (tools/nightly-gate.sh), and the nightly or release run uses --write. What users really notice stays in the tests:
 cut or overlapping text, missing translations, page names the code looks for, crashes.
 
     scripts/fix-typography.py              the warning list (exit 0)

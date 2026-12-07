@@ -120,7 +120,7 @@ impl WebUi {
     }
 
     /// Starts the server (once): `install` puts the App's ends into the shared state first. Never calls back into
-    /// the App's loop functions (`web_sync` once recursed into this, review F1).
+    /// the App's loop functions (`web_sync` once recursed into this).
     fn start(&mut self, install: impl FnOnce(&Shared)) {
         if self.server.is_some() {
             return;
@@ -159,7 +159,7 @@ impl WebUi {
     }
 
     /// One loop turn of the App (`App::web_sync` calls exactly this): starts the server when it is due, then stores
-    /// what changed for it. Starting never comes back here (review F1: the old `web_start` called `web_sync`, which
+    /// what changed for it. Starting never comes back here (the old `web_start` called `web_sync`, which
     /// called `web_start` again, until the stack ran out).
     fn turn(&mut self, since_start: Duration, install: impl FnOnce(&Shared), game: Option<Playing>, index: Option<&Arc<pocket_ui::curator::Index>>, private: bool) {
         if !self.prefs.enabled {
@@ -212,7 +212,7 @@ impl WebUi {
     }
 
     /// Makes a pairing code. The screen counts as private before the code is there: no screenshot ever shows it
-    /// (review F4; `publish` says so every loop turn too).
+    /// (`publish` says so every loop turn too).
     fn start_pairing(&mut self) {
         let shared = self.shared();
         shared.screen_private.store(true, Ordering::Relaxed);
@@ -231,7 +231,7 @@ impl WebUi {
         let shared = self.shared();
         *shared.prefs.lock().unwrap() = prefs;
         if prefs.trust_tailnet != was.trust_tailnet {
-            // Who was let in by Tailscale is asked again (review F14).
+            // Who was let in by Tailscale is asked again.
             shared.trust_changed();
         }
         if prefs.enabled && !was.enabled {
@@ -314,7 +314,7 @@ impl App {
     }
 
     /// Stores the game, Curator's index and whether the screen is private (any Settings page: the pairing code,
-    /// passwords, keys; the first-start steps: Wi-Fi passwords; review F4) for the server.
+    /// passwords, keys; the first-start steps: Wi-Fi passwords) for the server.
     fn web_publish(&mut self) {
         let game = self.running.as_ref().map(|r| Playing { system: &r.system, name: &r.name, path: &r.path, started: r.started });
         let private = self.settings_page.is_some() || self.setup.is_some();
@@ -363,7 +363,7 @@ impl App {
     pub(crate) fn web_event(&mut self, e: Event) {
         match e {
             Event::Edit(edit, tx) => {
-                // Switched off meanwhile: what was still on its way is not applied (review F7).
+                // Switched off meanwhile: what was still on its way is not applied.
                 let result = if self.web.server.is_some() { self.web_apply(edit) } else { Err("The web companion is off.".into()) };
                 let _ = tx.send(result);
                 self.request_redraw();
@@ -385,7 +385,7 @@ impl App {
                 if self.favorites.contains(&path) != on {
                     self.favorites.toggle(&system, &name, &path);
                     self.curator.touch();
-                    self.rebuild();
+                    self.rebuild_after_favorites_change();
                 }
                 Ok(())
             }
@@ -545,7 +545,7 @@ impl App {
     }
 
     pub(crate) fn web_input(&mut self, b: Button) -> Option<SettingsPage> {
-        let back = Some(SettingsPage::List(super::settings_row(SETTINGS_NAME)));
+        let back = Some(super::settings_back(SETTINGS_NAME));
         let Some(page) = self.web.page.as_mut() else { return back };
         let action = page.press(b, CONFIRM, CANCEL);
         match action {
@@ -957,7 +957,7 @@ mod tests {
         ui.turn(since_start, |_| installs.set(installs.get() + 1), None, None, false);
     }
 
-    /// Review F1: on in web.json, the companion starts once, START_AFTER after pocket-ui, and the loop turns that
+    /// On in web.json, the companion starts once, START_AFTER after pocket-ui, and the loop turns that
     /// follow only publish (the old code recursed between start and sync until the stack ran out).
     #[test]
     fn on_at_the_start_starts_once_after_three_seconds() {
@@ -992,7 +992,7 @@ mod tests {
         assert!(std::net::TcpStream::connect(addr).is_err(), "nothing listens on the Wi-Fi once it is off");
     }
 
-    /// Review F1: switched on in Settings long after the start, off, and on again.
+    /// Switched on in Settings long after the start, off, and on again.
     #[test]
     fn switched_on_later_off_and_on_again() {
         let (mut ui, root_dir) = web_ui("toggle", false);

@@ -1,14 +1,14 @@
 # The web companion: your library in a browser
 
-Settings → Connections → **Web companion** opens your handheld's library right in your phone or computer's browser:
+Settings → System → Advanced → **Web companion** opens your handheld's library right in your phone or computer's browser:
 browse and search games, edit play status, ratings, notes and smart shelves, upload ROMs, BIOS files and PortMaster
 data, check play time and battery, and view your Pocket's screen. It matches your handheld's language (Settings → System
 → Language), including dates and file sizes. Works on home Wi-Fi or over [Tailscale](remote.md), and stays **off**
 until you switch it on.
 
-> **Status:** toggling, Tailscale listening, signing in over a real tailnet and the hidden screenshot placeholder were
-> verified on a Mini V2. Home Wi-Fi pairing, file uploads and in-game access were verified in desktop tests with a mock
-> library. Let us know how it runs on your handheld.
+> **Note:** turning it on, listening on Tailscale and signing in over a real tailnet work on a Mini V2. Pairing on the
+> home Wi-Fi, file uploads and use during a game have been checked on a computer, not yet on a handheld. Let us know
+> how they run on yours.
 
 On dArkOS, copy games and BIOS files with dArkOS itself: the companion has no Upload tab there, and Add games has no
 phone upload. Saves still download from the Saves tab, and a game's page still puts a save back.
@@ -20,7 +20,7 @@ Just want to drop a few ROMs from your phone without enabling the web companion?
 
 1. Connect to Wi-Fi (Settings → Connections → **Wi-Fi**) on the same network as your phone or PC, or connect both to the
    same [Tailscale](remote.md) tailnet when away from home.
-2. Open Settings → Connections → **Web companion**, highlight **Web companion**, and press **A** to turn it **On**.
+2. Open Settings → System → Advanced → **Web companion**, highlight **Web companion**, and press **A** to turn it **On**.
 3. Open one of the addresses shown below the list in your browser: your Wi-Fi IP (e.g. `http://192.168.1.42`), local
    hostname (e.g. `http://sm8250.local`), or Tailscale name (`http://pocket-mini`).
 4. Browsers on Wi-Fi pair once with a code: open **Pair a browser** for a QR code and six-digit code (see
@@ -52,7 +52,7 @@ The toggle persists across reboots and starts a few seconds after boot so it nev
   account can reconnect over Tailscale). A device removed from your tailnet may keep access for up to a minute unless
   you toggle the setting.
 - **Other browsers** on your tailnet (shared devices, tagged devices, or all browsers under **Code**) pair like this:
-  1. Open Settings → Connections → Web companion → **Pair a browser** to display a QR code and six digits.
+  1. Open Settings → System → Advanced → Web companion → **Pair a browser** to display a QR code and six digits.
   2. Scan the QR code with your phone (opens and pairs automatically), or open the URL and enter the six digits.
   3. Pairing lasts one year. Click **Forget this browser** at the bottom of the page, or revoke it under **Paired
      browsers** on your Pocket, to end access immediately.
@@ -77,7 +77,7 @@ no code is showing.**) for wrong, expired or inactive codes. Just generate a fre
   shrinks it to at most 1024 pixels on the longest side and sends a PNG of up to 8 MB. **Reset to automatic**
   brings back the Pocket’s usual cover, if it has one. The Pocket keeps a copy of a replaced or reset custom cover.
 - **Photo album and screenshots**: open **More → Photo album & screenshots** to browse all album photos (Photos of big
-  moments, `<data>/album/`) and screenshots (HOME + A in a game, plus shelf pictures) in one place, or view a game's
+  moments, `<data>/album/`) and screenshots (HOME + A in a game, plus shelf pictures and your year's posters) in one place, or view a game's
   own album and screenshots on its page. You can view any picture full size, download it individually, delete
   individual pictures (with confirmation), or download everything (or a single game's pictures) as a ZIP archive. Not
   available while a game is running.

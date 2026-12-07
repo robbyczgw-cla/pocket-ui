@@ -40,7 +40,7 @@ pub mod android_content;
 
 #[cfg(test)]
 mod tests {
-    /// Android has no curl (review 19.11. #1: the starter pack failed there with a raw "No such file or directory").
+    /// Android has no curl (the starter pack failed there with a raw "No such file or directory").
     /// Every place that runs curl is listed with why Android's handheld view never gets there, or which bridge it takes
     /// there. A new curl needs the Activity's HTTPS on Android (`http`, `update::Tools::bridge`) and a line here.
     const CURL_PLACES: &[(&str, usize, &str)] = &[
@@ -51,8 +51,8 @@ mod tests {
         ("platform/linux_http.rs", 2, "Linux's http; Android has android_http.rs"),
         ("portal.rs", 1, "the Wi-Fi sign-in sheet (setup's Wi-Fi step, Linux)"),
         ("ports.rs", 1, "PortMaster: `ports::offered` is false on Android"),
-        ("romm_net.rs", 2, "RomM's Curl is Linux's; Android's `romm_net::system` is AndroidNet (RommHttp.java)"),
-        ("store.rs", 2, "the Store's catalogue and packages; Android installs cores from bytes (`android_cores`)"),
+        ("romm_net.rs", 3, "RomM's Curl (also its save uploads) is Linux's; Android's `romm_net::system` is AndroidNet (RommHttp.java, rommUpload)"),
+        ("store.rs", 1, "signed package downloads; Android installs cores from bytes (`android_cores`)"),
         ("sync.rs", 1, "Sync: ANDROID_HIDES \"sync\""),
         ("update.rs", 6, "4 on Linux (Android's list is `update_channel::android_fetch`, its usage count `update_channel::android_usage_ping`; files go through `Tools::bridge`), 2 test probes"),
         ("update/brick_assets.rs", 1, "a test of the Brick's bundled curl"),
@@ -77,8 +77,7 @@ mod tests {
     /// Every curl that reaches out gives up within seconds on a network that drops the packets (a hotel's before the
     /// sign-in): `--connect-timeout`, the downloads' own `download_args` (tested there), or a short limit in all
     /// (`SHORT_ANYWAY`).
-    /// The covers' and the Store catalogue's had only `--max-time 60`, so three covers held the worker for 3 minutes
-    /// (review 21.11.2026).
+    /// The covers' and the Store catalogue's had only `--max-time 60`, so three covers held the worker for 3 minutes.
     #[test]
     fn every_curl_gives_up_soon_on_a_silent_network() {
         let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");

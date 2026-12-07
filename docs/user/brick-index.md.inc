@@ -14,7 +14,7 @@ Spanish, Brazilian Portuguese, French, Italian, Korean, Simplified Chinese, Viet
 - **Its own SD card.** pocket-ui runs from a card of its own: unzip the card download onto an empty microSD card, put it in, switch
   on. Nothing is flashed and the Brick's own system stays as it is: put your usual card back and the Brick is what it was.
 - **Where things are on the card**, as a computer sees it: games in `Roms/<system>` (for example `Roms/gba`), a game's own save
-  file next to it, BIOS files in `Roms/bios`, covers in `Roms/<system>/.media`, save states in `Saves/savestates`.
+  file next to it, BIOS files in `Roms/bios`, covers in `Roms/<system>/.media` (a `covers` folder works too), save states in `Saves/savestates`.
 - **The power key.** A short press puts the Brick to sleep (or only turns the screen off: Settings → System → Sleep & power →
   Short press); the game waits in its pause menu and the power key wakes it. Hold it a moment for the
   power menu (Power off saves the game first). Held 6 seconds it switches the Brick off, after the running game has saved.

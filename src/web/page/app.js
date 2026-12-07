@@ -329,7 +329,7 @@ function showPair(s) {
     h("div", { class: "row" }, input, h("button", { class: "primary", type: "submit" }, t("Pair"))));
   view(
     h("h2", {}, t("Pair this browser")),
-    h("p", {}, t("On the Pocket, open Settings › Connections › Web companion › Pair a browser, and type the six digits it shows.")),
+    h("p", {}, t("On the Pocket, open Settings › System › Advanced › Web companion › Pair a browser, and type the six digits it shows.")),
     form, msg,
     h("p", { class: "quiet small" }, t("Your own devices on Tailscale open the companion without a code, unless that is switched off on the Pocket.")));
   const m = /pair=(\d{6})/.exec(location.hash);
@@ -360,7 +360,7 @@ function libraryView() {
   const list = h("ul", { class: "shelf" },
     lib.systems.map((s) => h("li", {}, h("a", { class: "spine", href: "#/system/" + encodeURIComponent(s.id), stripe: s.stripe },
       h("span", { class: "name" }, s.name), h("span", { class: "side" }, String(s.games))))));
-  // The pictures made of your shelf (Settings › Screen & sound › Screenshots on the Pocket): view, download, or delete.
+  // The pictures made of your shelf (Settings › Games › Screenshots on the Pocket): view, download, or delete.
   const pics = window.PocketMediaUpdate
     ? window.PocketMediaUpdate.shelfPictures(lib.shelfPictures, async () => { S.lib = await api("/api/library"); libraryView(); })
     : (lib.shelfPictures && lib.shelfPictures.length ? [h("h3", {}, t("Your shelf as a picture")),
@@ -621,7 +621,7 @@ async function uploadPieces(q, file, row, startPath) {
     const r = await postBytes("/api/upload/part?" + new URLSearchParams({ id, offset: from }), data, (n) => { row.bar.value = Math.min(1, (from + n) / total); });
     // The last piece: the file is in place, the answer is the whole upload's (a piece before it says `received`).
     if (r.ok && typeof r.body.received !== "number") return r;
-    // The bar follows what the Pocket confirmed, also where the browser reports no progress while it sends (Alex's
+    // The bar follows what the Pocket confirmed, also where the browser reports no progress while it sends (a
     // 1.62 GB upload on 25.11. arrived with the bar standing still).
     if (r.ok) { at = r.body.received; tries = 0; row.bar.value = Math.min(1, at / total); continue; }
     // Cut off or at the wrong place: on from what the Pocket has.

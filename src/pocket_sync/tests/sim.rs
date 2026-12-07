@@ -312,7 +312,7 @@ fn run(seed: u64, n: usize, steps: usize) -> Stats {
     let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
     let mut w = World::new(n);
     for _ in 0..steps {
-        // Now and then a Pocket's record is lost (review 19.11.2026 #3): nothing may be lost or walk back for it.
+        // Now and then a Pocket's record is lost: nothing may be lost or walk back for it.
         if rng.below(80) == 0 {
             let d = rng.below(n);
             w.lose_record(d);

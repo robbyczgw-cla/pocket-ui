@@ -1,23 +1,25 @@
 # RK3566 generic card
 
-One pocket-ui OS card for handhelds with the Rockchip RK3566 chip.
+A single generic pocket-ui OS image for handhelds powered by the Rockchip RK3566 chip.
 
-- **pocket-ui as:** one generic SD card image
-- **Status:** Experimental, not tested on a real handheld yet
-- **Get it:** [install page: RK3566](https://pocketui.xyz/install.html#rk3566). Read the device and installation notes
-  beside the download before flashing
+- **Edition:** Generic SD card image
+- **Status:** Experimental (not yet tested on real hardware)
+- **Get it:** [Install page: RK3566](https://pocketui.xyz/install.html#rk3566). Read the device and setup notes next to
+  the download before flashing.
 
 ## Good to know
 
-- **Some RG353 models** need Android removed from internal storage before this card boots.
-- **Plays:** Nintendo DS on DSperate and PSP on PPSSPP in pocket-ui's own player; N64 and Dreamcast on ROCKNIX's emulators ([Systems](systems.md)).
+- **Some RG353 models** require Android to be removed from internal storage before this card will boot.
+- **What it plays:** Nintendo DS (DSperate) and PSP (PPSSPP) run in pocket-ui's own player, while N64 and Dreamcast use
+  ROCKNIX's emulators ([Systems](systems.md)).
 - **Already on dArkOS?** The [pocket-ui beta for dArkOS](device-r36s.md#pocket-ui-beta-for-darkos) runs from Ports on
-  640×480 dArkOS handhelds, with no extra card.
-- **Updates:** Settings → System → **Updates** over Wi-Fi, or one zip on the card ([Updates](updates.md)).
+  640×480 dArkOS handhelds without needing an extra card.
+- **Updates:** Update over Wi-Fi in Settings → System → **Updates**, or with a single zip file on the card
+  ([Updates](updates.md)).
 
 ## Known limits
 
-- Nobody has played this card on real hardware yet: back up your saves first, and tell us how it runs.
+- This image has not been tested on real hardware yet. Back up your saves first, and let us know how it runs.
 
 ## More
 

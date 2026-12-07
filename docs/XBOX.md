@@ -47,7 +47,7 @@ HOME opens pocket-ui's menu over the game, which is stopped (SIGSTOP) while it i
 navigation), like every standalone guest.
 
 - **Quit** first brings the game's window to the front (`control::show_game`: while the menu covers it, RetroArch hangs presenting and ignores QUIT and SIGTERM, 18 s until SIGKILL), then sends RetroArch's `QUIT` over the network port, waits 10 s, then SIGTERM to RetroArch, then (8 s later) SIGKILL
-  to the whole process group (`standalone::quit_plan(Emu::Hakux)`). The longest it takes is under the 35 s grace.
+  to the whole process group (`standalone::quit_plan(Emu::Hakux)`). The longest it takes is under the 46 s grace; once pocket-ui's own Quit has run to its end (RetroArch closed, or none found), whatever is left of the game gets 10 s more, not the rest of the grace (`quit::Escalation::own_quit_done`).
 - **Save, Load, Earlier are not offered** while the core's `.info` says `savestate = "false"`: the core reports a
   serialize size of 0. The menu says "No save states for Xbox games yet: save in the game before you quit."
   (`hakux::NO_STATES`). **The Xbox's own in-game saves work** (they live in the HDD image in `<data>/hakux/save`).
@@ -117,13 +117,11 @@ one already downloaded), checks the archive and the core against the two sha256 
 hakuX-lr release: change the Release, Commit and both sha256 lines of `SOURCE.txt`, then run it.
 The package builders use `scripts/hakux-files.sh DIR DEST` to copy the same bundle:
 `hakux_libretro.so`, the `.info` of `deploy/hakux/` (the one a test pins to "no save states"), `SOURCE.txt`, `BUILD-INFO`, our `patches/` and
-the core's `licenses/`, with its own `SHA256SUMS`. `scripts/make-install-zip.sh --hakux DIR` puts that into the package as
-`hakux/` for the SSH and ports install. The installer checks the sums and copies the bundle into the new release folder.
-`scripts/make-fat-install.sh --hakux DIR` puts it in the same release folder in the card seed. The signed app update
-(`scripts/release-channel.sh --hakux DIR`) also uses that layout, including when the update comes from an offline ZIP.
-When the new app starts, it seeds the shared hakuX folder if the core is missing, older or damaged. App rollbacks and updates
-without a bundle leave the shared folder in place. Xbox saves are in the separate data directory.
-**The SD-card image build (`scripts/image/build.sh`) does not carry the core yet.**
+the core's `licenses/`, with its own `SHA256SUMS`. `scripts/make-install-zip.sh --hakux DIR` puts that into the package as `hakux/` for the SSH and ports install; `install.sh` checks the sums and copies the bundle into the new release folder only on Xbox-capable hardware (`SM8250`, `SM8550`).
+`scripts/make-fat-install.sh --hakux DIR` puts it in the same release folder in the card seed; `mount-storage.sh` drops `hakux/` on boards that cannot run Xbox (`H700`, `RK3566`, `RK3326`, `SM4450`).
+The signed update channel (`scripts/release-channel.sh --hakux DIR`) keeps the base app tarball (`pocket-ui-<v>-aarch64.tar.gz`) free of `hakux/` and publishes a companion archive `pocket-ui-hakux-<core-version>-aarch64.tar.gz` under the signed `hakux` entry in `update.json` (and inside the offline ROCKNIX update ZIP). Only Xbox-capable handhelds download and install it (skipped when the installed copy is already current and verified); weaker boards never download it.
+The SD-card image builders (`scripts/make-image.sh --hakux DIR` for `SM8250`, `scripts/make-image-family.sh --family SM8550 --hakux DIR` for `SM8550`) ship `hakux/` beside the release on Xbox-capable cards and refuse `--hakux` on other families.
+When the new app starts on a supported device, it seeds `/storage/pocket-ui/hakux` if the core is missing, older or damaged. App rollbacks and updates without a bundle leave the shared folder in place. Xbox saves are in the separate data directory.
 
 ## Known limits and open points
 

@@ -211,3 +211,96 @@ fn screenscraper_row_keeps_its_rows_and_licence_whole_at_1024x768() {
         bad
     });
 }
+
+/// The five screens of the 0.9 text checks: the RG35XX Plus, the square (RG CubeXX, RG Rotate), the
+/// Brick, the Mini V2 and the Smart Pro, each with its device; Normal and Large text, English and German, plain letters.
+fn five_screens(mut check: impl FnMut(&Scene, &str, &str, &str, &str) -> Vec<String>) {
+    let scene = Scene::new();
+    let mut bad = Vec::new();
+    for (resolution, device) in [("640x480", "rg35xx-plus"), ("720x720", "rgcubexx"), ("1024x768", "brick"), ("1240x1080", "miniv2"), ("1280x720", "smartpro")] {
+        for size in ["normal", "large"] {
+            for lang in ["en", "de"] {
+                bad.extend(check(&scene, resolution, device, lang, size).into_iter().map(|s| format!("{resolution}/{size}/{lang}: {s}")));
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
+
+/// The question before Quit while saves fail read "Speichern ging nicht. Trotzdem…" on the Brick
+/// in Large German text, its verb cut off. The questions over a game (Quit, and Switch off and Restart after a refused
+/// power off) are whole titles on every screen.
+#[test]
+fn save_questions_keep_their_whole_title_on_every_screen() {
+    five_screens(|scene, resolution, device, lang, size| {
+        let l = Lang::from_locale(lang);
+        let mut bad = Vec::new();
+        for (state, title) in [("quit-unsaved:0", "Couldn't save. Quit anyway?"), ("quit-unsaved:1:unwritable", "Couldn't save. Quit anyway?"),
+            ("power-unsaved:1:full", "Couldn't save. Switch off?"), ("power-unsaved:1:full:restart", "Couldn't save. Restart?"),
+            ("power-unsaved:1:hung", "Game didn't quit. Switch off?")] {
+            let (shown, boxes, _) = scene.shot(state, device, resolution, lang, "barlow", size);
+            bad.extend(faults(&boxes).into_iter().map(|f| format!("{state}: {f}")));
+            let want = i18n::tr_in(l, title);
+            if !shown.lines().any(|s| squeeze(s) == squeeze(&want)) { bad.push(format!("{state}: title {want:?} not whole: {shown}")); }
+        }
+        bad
+    });
+}
+
+/// In the pause menu on the square and the Brick the selected Earlier and Load rows lost their
+/// "‹ ›" (the only sign on the row that Left/Right step through the states) and cut the value short ("Earlier just n…",
+/// "Load Before l…"). On every screen the selected row keeps its arrows and exact whole value, and the window's line
+/// under the picture names that state in full.
+#[test]
+fn pause_state_rows_keep_their_arrows_and_a_whole_value_on_every_screen() {
+    five_screens(|scene, resolution, device, lang, size| {
+        let l = Lang::from_locale(lang);
+        let mut bad = Vec::new();
+        for (state, row, want_value, caption_head) in [
+            ("slot-earlier", "Earlier", "just now", "Earlier"),
+            ("slot-undo", "Load", "Before load", "Before load"),
+        ] {
+            let (shown, boxes, _) = scene.shot(state, device, resolution, lang, "barlow", size);
+            bad.extend(faults(&boxes).into_iter().map(|f| format!("{state}: {f}")));
+            let lines: Vec<&str> = shown.lines().map(str::trim).collect();
+            let row = i18n::tr_in(l, row);
+            let want_value = i18n::tr_in(l, want_value);
+            let caption_prefix = format!("{} · ", i18n::tr_in(l, caption_head));
+            // The row's name, then its value drawn between its arrows (marks of their own, `kit::row_value_in`).
+            let at = lines.iter().position(|s| *s == row);
+            let value = at.and_then(|i| lines.get(i + 1..i + 4)).filter(|v| v[0] == "‹" && v[2] == "›").map(|v| v[1]);
+            match value {
+                None => bad.push(format!("{state}: {row:?} without \"‹ {want_value} ›\": {shown}")),
+                Some(v) if v != want_value => bad.push(format!("{state}: {row:?}'s value was {v:?}, expected {want_value:?}")),
+                // The line under the picture names the state whole ("Earlier · just now", "Before load · today 03:02").
+                Some(_) if !lines.iter().any(|s| s.starts_with(&caption_prefix) && !s.contains('…')) => {
+                    bad.push(format!("{state}: no whole caption starting with {caption_prefix:?}: {shown}"));
+                }
+                Some(_) => {}
+            }
+        }
+        bad
+    });
+}
+
+/// With saves failing (the SD card full) the pause menu's warning stood over Quit / Save & quit,
+/// whose line still promised the moment or in-game saves. While saves fail it says what A does instead: asks before
+/// quitting (normal and without-saving) or before powering off (cartridge mode).
+#[test]
+fn save_and_quit_promises_no_moment_while_saves_fail() {
+    let scene = Scene::new();
+    for lang in ["en", "de"] {
+        let l = Lang::from_locale(lang);
+        for (state, old_promise, want) in [
+            ("menu:pocket-core:5:save=full", "Next time, A continues from this moment.", "Saving fails right now. A asks before quitting."),
+            ("menu:pocket-core:5:save=full:nosave", "Doesn't save where you are. In-game saves are kept.", "Saving fails right now. A asks before quitting."),
+            ("menu:pocket-core:5:save=full:cartridge", "Powers off. The next start continues from this moment.", "Saving fails right now. A asks before powering off."),
+        ] {
+            let (shown, _, _) = scene.shot(state, "smartpro", "1280x720", lang, "barlow", "normal");
+            let all = squeeze(&shown.replace('\n', " "));
+            let promise = squeeze(&i18n::tr_in(l, old_promise));
+            let instead = squeeze(&i18n::tr_in(l, want));
+            assert!(!all.contains(&promise) && all.contains(&instead), "{lang} {state}: {shown}");
+        }
+    }
+}

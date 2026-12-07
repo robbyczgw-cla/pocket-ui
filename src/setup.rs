@@ -315,8 +315,10 @@ enum Step {
     /// "Send from your phone" (Y on Add games): its upload server runs while this step is shown (`phone_upload`).
     Phone(Box<crate::phone_upload_page::PhonePage>),
     Remote,
-    /// The first start's last page, after the look: "How cozy should it be?" (`cozy_level`), the cozy switches together.
+    /// The first start's cozy choice, after the look: "How cozy should it be?" (`cozy_level`), the cozy switches together.
     Cozy { sel: usize },
+    /// The first start's last one-screen card before the shelf: "Your 4 buttons" (A, B, START, HOME/MENU per platform).
+    Buttons { back_sel: usize, back_extra: bool },
     /// Android's handheld view after "Your games", inside its stage: what makes the app the handheld's own (`HandheldRow`).
     /// Left out where none of it is there (Linux, an app without the Home app row).
     Handheld { sel: usize },
@@ -527,6 +529,10 @@ pub struct Setup {
     scanning: bool,
     /// Last Wi-Fi result shown under the title; `true` marks an error.
     note: Option<(String, bool)>,
+    /// The note answers a forget that just worked ("Forgot Wifi"): the scan that follows the forget doesn't take it away,
+    /// the next press does. That scan came within a frame of the answer and the confirmation was never seen (a player's
+    /// too; the journey's "Forgot Wifi" missed it about one run in four under load, 06.12.2026).
+    note_outlives_scan: Option<String>,
     /// The connected network answers with a sign-in page (`net_check`, asked on a thread after a scan).
     portal: bool,
     /// Where its check was sent instead (`net_check::Check::portal`).
@@ -585,10 +591,13 @@ pub struct Setup {
     /// `backed_out` says so to the app.
     again: bool,
     backed_out: bool,
-    /// The welcome's row that Left/Right change: 0 the language, 1 Big text (Up/Down; first-start walk 2026-11-06:
+    /// The welcome's row that Left/Right change: 0 the language, 1 Text size (Up/Down; first-start walk 2026-11-06:
     /// the second row looked like one to choose, and Down then Right changed the language).
     welcome_row: u8,
-    /// The language chosen on the welcome step (Left/Right), until the app has kept it (`take_language`).
+    /// The language active before the welcome's live preview began: B restores it, A takes the previewed language,
+    /// START restores it before skipping.
+    welcome_lang_before: Option<crate::i18n::Lang>,
+    /// The language chosen on the welcome step (A after previewing), until the app has kept it (`take_language`).
     language_chosen: Option<crate::i18n::Lang>,
     /// The text size chosen with R1 on the first start's look step, until the app has kept it (`take_text_size`).
     text_size_chosen: Option<crate::type_scale::TextSize>,
@@ -617,7 +626,7 @@ pub struct Setup {
     screenscraper_login: Option<(String, String)>,
     screenscraper_logout: bool,
     /// The Real box pictures page (`Step::Cards` with `Mode::Pictures`) has been painted since it opened: until then a
-    /// START is the last page's (a tap on its hint that the app's touch map still holds) and is not taken (review 27.11.2026).
+    /// START is the last page's (a tap on its hint that the app's touch map still holds) and is not taken.
     pictures_painted: bool,
     cheat_data: Option<crate::cheat_data::Page>,
     extras_demo_online: Option<bool>,
@@ -693,6 +702,10 @@ pub struct Setup {
     /// whether that tick changed.
     streaming: Option<bool>,
     streaming_changed: bool,
+    /// "Favourites first" on Systems on the shelf: None until wired by the app, Some(on) to show the row after the
+    /// systems (and PC streaming) whenever there is at least one system on the card.
+    favourites_first: Option<bool>,
+    favourites_first_changed: bool,
     /// Every system pocket-ui can start (es_systems.cfg), and the grid of them on the games step.
     catalog: Vec<SysInfo>,
     grid: Option<Grid>,
@@ -731,6 +744,15 @@ pub struct Setup {
     cozy_as_now: bool,
     /// The row it opened on: A there changes nothing.
     cozy_start: usize,
+    /// "How cozy should it be?": the row under the levels (Seasons in your room, `COZY_EXTRA`), a registry feature of several
+    /// values or a switch; None where the build has none.
+    cozy_extra: Option<usize>,
+    /// The focus is on that row (the level stays chosen above it: A still takes the level).
+    cozy_on_extra: bool,
+    /// Its small preview, painted once.
+    cozy_extra_preview: Option<Image>,
+    /// Its value changed: (feature, value), once for the app (`take_cozy_extra`).
+    cozy_extra_taken: Option<(usize, usize)>,
     /// Settings › Look › Lived-in shelf as the app has it (`with_lived_in`): the cozy page opens on the level it stands at.
     lived_in: bool,
 }
@@ -783,6 +805,7 @@ pub struct ShelfSystem {
 
 impl Drop for Setup {
     fn drop(&mut self) {
+        self.restore_welcome_language();
         self.covers_cancel.cancel();
         if let Some(cancel) = &self.port_download_cancel { cancel.cancel(); }
     }
@@ -807,9 +830,28 @@ impl Setup {
         std::mem::take(&mut self.streaming_changed).then_some(self.streaming).flatten()
     }
 
-    /// Rows on the Systems on the shelf page: the systems, then PC streaming if Moonlight is installed.
+    /// "Favourites first" as a tick at the end of Systems on the shelf; `on`: starred games sit first on each console.
+    pub fn with_favourites_first(mut self, on: bool) -> Self {
+        self.favourites_first = Some(on);
+        self
+    }
+
+    /// Whether "Favourites first" changed, once; the app saves it and rebuilds the shelf.
+    pub fn take_favourites_first(&mut self) -> Option<bool> {
+        std::mem::take(&mut self.favourites_first_changed).then_some(self.favourites_first).flatten()
+    }
+
+    fn has_favourites_first(&self) -> bool {
+        !self.shelf.is_empty() && self.favourites_first.is_some()
+    }
+
+    fn favourites_first_row(&self) -> Option<usize> {
+        self.has_favourites_first().then_some(self.shelf.len() + usize::from(self.streaming.is_some()))
+    }
+
+    /// Rows on the Systems on the shelf page: the systems, PC streaming (if Moonlight is installed), and Favourites first.
     fn shelf_rows(&self) -> usize {
-        self.shelf.len() + usize::from(self.streaming.is_some())
+        self.shelf.len() + usize::from(self.streaming.is_some()) + usize::from(self.has_favourites_first())
     }
 
     /// Every system pocket-ui can start, for the grid of the games step.
@@ -940,15 +982,23 @@ impl Setup {
     }
 
     fn press_shelf(&mut self, b: Button) {
+        let n = self.shelf_rows();
+        let fav_row = self.favourites_first_row();
+        let stream_row = self.streaming.is_some().then_some(self.shelf.len());
         let Step::ShelfSystems { sel } = &mut self.step else { return };
-        let n = self.shelf.len() + usize::from(self.streaming.is_some());
         self.shelf_note = None;
         match b {
             Button::Up => *sel = sel.saturating_sub(1),
             Button::Down => *sel = (*sel + 1).min(n.saturating_sub(1)),
             Button::L1 => *sel = sel.saturating_sub(5),
             Button::R1 => *sel = (*sel + 5).min(n.saturating_sub(1)),
-            Button::East if *sel == self.shelf.len() => {
+            Button::East | Button::Left | Button::Right if Some(*sel) == fav_row => {
+                if let Some(on) = self.favourites_first.as_mut() {
+                    *on = !*on;
+                    self.favourites_first_changed = true;
+                }
+            }
+            Button::East if Some(*sel) == stream_row => {
                 if let Some(on) = self.streaming.as_mut() {
                     *on = !*on;
                     self.streaming_changed = true;
@@ -969,8 +1019,10 @@ impl Setup {
 
     fn paint_shelf_systems(&self, c: &mut Canvas, text: &mut Text, sel: usize) {
         text.draw(c, Face::Title, 67, MARGIN, 140, pal().chalk, "Systems on the shelf");
+        let on_fav_row = Some(sel) == self.favourites_first_row();
         let (line, color) = match &self.shelf_note {
             Some(note) => (note.clone(), pal().alert),
+            None if on_fav_row => ("Starred games sit first on each console's shelf, before the A to Z list.".to_string(), pal().dust),
             None => ("Untick a system to hide it. Your games stay safe; starred ones remain in Favourites.".to_string(), pal().dust),
         };
         // Without systems there is nothing to untick: the line under the list below says why.
@@ -990,9 +1042,10 @@ impl Setup {
         let visible = ((c.h - 130 - top) / row).max(1) as usize;
         let first = sel.saturating_sub(visible / 2).min(self.shelf_rows().saturating_sub(visible));
         let width = c.w - 2 * MARGIN;
-        // The systems, then PC streaming (an app with its own tick, no games to count).
+        // The systems, PC streaming (when Moonlight is installed), and Favourites first (when there are systems).
         let streaming = self.streaming.map(|on| (ShelfSystem { id: "streaming".into(), name: "PC streaming".into(), games: 0 }, on));
-        let rows = self.shelf.iter().map(|s| (s.clone(), !self.hidden.contains(&s.id))).chain(streaming);
+        let fav_first = self.has_favourites_first().then(|| (ShelfSystem { id: "favourites_first".into(), name: "Favourites first".into(), games: 0 }, self.favourites_first.unwrap_or(false)));
+        let rows = self.shelf.iter().map(|s| (s.clone(), !self.hidden.contains(&s.id))).chain(streaming).chain(fav_first);
         for (k, (sys, shown)) in rows.enumerate().skip(first).take(visible) {
             let y = top + (k - first) as i32 * row;
             let selected = k == sel;
@@ -1015,6 +1068,7 @@ impl Setup {
             x += 84 + 20;
             let count = match sys.games {
                 _ if sys.id == "streaming" => "Moonlight".to_string(),
+                _ if sys.id == "favourites_first" => "Each console".to_string(),
                 1 => "1 game".to_string(),
                 n => format!("{n} games"),
             };
@@ -1031,6 +1085,11 @@ impl Setup {
                 y += crate::type_scale::line(28, 10);
             }
             hints(c, text, &[("B", "Back")]);
+            return;
+        }
+        if on_fav_row {
+            let on = self.favourites_first == Some(true);
+            hints(c, text, &[("A", if on { "Turn off" } else { "Turn on" }), ("B", "Back")]);
             return;
         }
         let on = match self.shelf.get(sel) {
@@ -1067,7 +1126,7 @@ pub fn look_preview_rect(screen: (i32, i32), first: bool) -> (i32, i32, i32, i32
         // (what MENU does in a game and where the look changes later; the pointer to more gives way first). Under 960
         // lines a row's note also takes two lines beside its pills ("Clean and narrow, the look pocket-ui started / with."
         // on 1024 px, `pill_row`), a little lower than the row: one line was kept, and that note took it, so the Brick's
-        // first start showed none of the three (review polish 21.11.2026).
+        // first start showed none of the three.
         // Retro's wider letters put two of the three notes on two lines there (Colours and Appearance).
         // At larger text the second line gives way too.
         // Large text: as before, the picture keeps its share (`the_look_pictures_use_the_room_of_the_page`).
@@ -1095,6 +1154,39 @@ pub struct LookShown {
     pub end: Vec<String>,
 }
 
+/// What the pause key does, as "Your 4 buttons" says it; Android's handheld view adds Back.
+pub(crate) const PAUSE_LINE: &str = "Pause a game, or open quick settings on the shelf.";
+pub(crate) const PAUSE_LINE_ANDROID: &str = "Pause a game, or open quick settings on the shelf. Back pauses too.";
+
+/// The four essential buttons shown on the final first-start card: A, B, START and the pause key by the name printed on
+/// this handheld (`device::pause_key`: MENU on the Brick and the H700s, FN on the R36S, F or R3 on the RK3566s, HOME on the
+/// Retroids and Android).
+pub(crate) fn four_buttons_for(android: bool, pause_key: &'static str) -> [(&'static str, &'static str); 4] {
+    [
+        ("A", "Open, pick, or start a game."),
+        ("B", "Go back or close a menu."),
+        ("START", "Open Settings from the shelf."),
+        (pause_key, if android { PAUSE_LINE_ANDROID } else { PAUSE_LINE }),
+    ]
+}
+
+fn four_buttons() -> [(&'static str, &'static str); 4] {
+    four_buttons_for(crate::device::android_profile(), crate::device::pause_key())
+}
+
+/// Every translated line Android's handheld view paints on "Your 4 buttons", for the Linux-only-word guard.
+pub fn buttons_android_lines() -> Vec<&'static str> {
+    let mut out = vec![
+        "Your 4 buttons",
+        "Everything you need to play and get around.",
+        "More shortcuts any time in Settings › Help & tools › Shortcuts.",
+        "Go to your games",
+        "Back",
+    ];
+    out.extend(four_buttons_for(true, "HOME").into_iter().map(|(_, what)| what));
+    out
+}
+
 /// The first start's pointer to more, the last line under its look step (`paint_look_end`).
 const MORE_LINE: &str = "Get more any time: Settings › Games › Box art & downloads.";
 
@@ -1104,7 +1196,7 @@ const TWO_LINE_NOTE: i32 = 10;
 
 /// The foot of the first start's dots and Big text key at the top right (`paint_step_count`: from 56, a key up to
 /// about 40 high around the dots' middle).
-const STEP_COUNT_BOTTOM: i32 = 63 + 24;
+pub(crate) const STEP_COUNT_BOTTOM: i32 = 63 + 24;
 
 /// A height of the look step's 960-line design on a screen of `h` lines: as it is on 960 and more, shorter on fewer.
 fn look_down(h: i32, v: i32) -> i32 {
@@ -1167,12 +1259,12 @@ impl Setup {
         // The tiles are drawn to a fixed size: their type as on any other screen, also where a wide screen's page is
         // larger (`type_scale::wide_page`; their names ran into their folders).
         if let Some(grid) = &self.grid {
-            let _tiles = crate::type_scale::panel(1.0);
+            let _tiles = crate::type_scale::drawing();
             self.paint_grid(c, text, grid, 228 - up, width, grid_rows);
         }
         let mut top = 228 - up + grid_rows as i32 * (GRID_TILE_H + GRID_GAP) + 6;
         if !ways.is_empty() {
-            let _tiles = crate::type_scale::panel(1.0);
+            let _tiles = crate::type_scale::drawing();
             self.paint_ways(c, text, &ways, top - 6, width, dots);
             top += ways_h;
         }
@@ -1184,11 +1276,9 @@ impl Setup {
         match ways.get(self.ways_sel).filter(|_| self.ways_focus) {
             _ => self.paint_share(c, text, MARGIN + col_w + 40, top, col_w, dots),
         }
-        // The "All systems" tile selected: whether its list is open.
-        let more = match self.grid.as_ref().and_then(Grid::selected) {
-            Some(Tile::More) => Some(self.grid.as_ref().is_some_and(|g| g.expanded)),
-            _ => None,
-        };
+        // The "All systems" tile selected (not while the row of ways has the focus: then A is the way's, and a second
+        // A pill pushed "Y From your phone" out of the bar before 0.9): whether its list is open.
+        let more = all_systems_hint(self.grid.as_ref().and_then(Grid::selected), self.ways_focus, self.grid.as_ref().is_some_and(|g| g.expanded));
         let mut bar = games_hints(more, self.sharing, self.ip.is_some());
         // A on the row of ways: what it does to the one selected.
         if let Some(label) = ways.get(self.ways_sel).filter(|_| self.ways_focus).map(|w| self.way_action(*w)) {
@@ -1557,8 +1647,45 @@ pub fn welcome_title(android: bool) -> &'static str {
     if android { "Welcome to pocket-ui" } else { "Welcome to your Pocket" }
 }
 
+/// The choice under "How cozy should it be?"'s levels, the first of these the registry has (0.9.0: the seasons in the room,
+/// on its value, Off on a new device; one row, no page of its own).
+pub const COZY_EXTRA: &[&str] = &["seasons"];
+
+/// How far the welcome's block moves down on a tall page: its top (the pictures above the title, or the title) goes to
+/// two fifths of the room the block leaves between the status corner and the hint bar, never up. `count(line, px)`: how many
+/// lines a paragraph wraps to.
+fn welcome_sink(h: i32, lines: &[&str], untested: bool, rows: i32, art_h: i32, mut count: impl FnMut(&str, u32) -> i32, note_px: u32, note: Option<&str>) -> i32 {
+    let step = crate::type_scale::line(28, 12);
+    let mut words_end = 360 + (lines.iter().map(|l| count(l, 28)).sum::<i32>() - 1) * step;
+    if let (true, Some(n)) = (untested, note) {
+        words_end += 56 + (count(n, note_px) - 1) * crate::type_scale::line(note_px, 12);
+    }
+    let rows_end = words_end.max(430) + 40 + rows * (pill_h() + 15) - 15;
+    let caps = 300 - crate::type_scale::px(67) as i32 * 3 / 4;
+    let block_top = if art_h > 0 { caps - 28 - art_h } else { caps };
+    let block_h = rows_end - block_top;
+    let room = crate::kit::hint_bar_top(h) - 12 - 60;
+    let want = 60 + (room - block_h).max(0) * 2 / 5;
+    // Never further than the rows have room under them: where the pictures don't fit above the title (the R36S's and the
+    // Mini V1's welcome in German, Large) the block stood lower by what they lacked and its last row on the hint bar; the
+    // pictures give way instead (`paint_first`).
+    (want - block_top).max(0).min((crate::kit::hint_bar_top(h) - 12 - rows_end).max(0))
+}
+
 /// Android's handheld view: the games are read where they are, in one folder per system (android/handheld/app_android.rs).
 const ANDROID_WAY: &str = "Drop your games in this device's ROMs folder, one per system: ROMs/gba, ROMs/snes, ROMs/psx, etc.";
+/// Android, a card in and no games folder found anywhere: say the card was seen, and where the games go on it (Discord
+/// #testers 05.12.2026: "the launcher won't detect my SD cards" met only the line about the device's ROMs folder).
+const ANDROID_CARD_WAY: &str = "Your SD card is there, but no games folder was found on it. Put your games in a folder named ROMs on the card, one per system (ROMs/gba, ROMs/snes, ROMs/psx), then come back here.";
+
+/// Android's "Your games" without games: the card's line when a card was seen (`Facts::cards`), else the device's.
+fn android_way(cards_seen: usize) -> &'static str {
+    if cards_seen > 0 {
+        ANDROID_CARD_WAY
+    } else {
+        ANDROID_WAY
+    }
+}
 /// The same on a handheld with Wi-Fi and one slot.
 const FOUND_WIFI_WAY: &str = "Copy over Wi-Fi from a PC or phone. If you plug the card into a PC and Windows asks to format it, click Cancel.";
 
@@ -1589,7 +1716,7 @@ const FOLDER_NOTE: &str = "Another app stores games here. Press A to add it to y
 const POCKET_SYNC_LINE: &str = "pocket-ui on a second device? Settings › Connections › Pocket Sync keeps your saves the same on both.";
 const HANDHELD_SUB: &str = "Make pocket-ui part of your handheld.";
 const HOME_APP_NOTE: &str = "pocket-ui becomes your Home app: your handheld starts on the shelf, and Home in a game opens its pause menu. Android asks first.";
-const ANDROID_EXTRAS_LINE: &str = "More any time in Settings › System › Android extras: fewer pop-ups, and a pause menu in other emulator apps.";
+const ANDROID_EXTRAS_LINE: &str = "More any time in Settings › System › Advanced › Android extras: fewer pop-ups, and a pause menu in other emulator apps.";
 
 /// The Box art row's line on "Your games".
 /// The ScreenScraper row's line on "Your games": what it brings, and where the account is.
@@ -1660,7 +1787,7 @@ fn stage(step: &Step) -> Option<Only> {
         // The profiles and the cards are first-start steps; Settings → Tour shows the cards on its own.
         Step::Cards(c) if c.mode == features::Mode::Pictures => Some(Only::Games),
         Step::Play { .. } | Step::Cards(_) => Some(Only::Play),
-        Step::Welcome | Step::Zone(_) | Step::Cozy { .. } | Step::Done => None,
+        Step::Welcome | Step::Zone(_) | Step::Cozy { .. } | Step::Buttons { .. } | Step::Done => None,
     }
 }
 
@@ -1672,9 +1799,9 @@ fn has_connection_stage() -> bool {
     !crate::device::hides_here("time")
 }
 
-/// Welcome, the connection stage where available, your games, the look and the cozy choice.
+/// Welcome, the connection stage where available, your games, the look, the cozy choice and Your 4 buttons.
 fn stage_count() -> usize {
-    if has_connection_stage() { 5 } else { 4 }
+    if has_connection_stage() { 6 } else { 5 }
 }
 
 /// Which dot a first-start page lights (from 0); `None` for the pages inside a stage (keyboards, lists, the time zone's
@@ -1689,6 +1816,7 @@ fn stage_of(step: &Step) -> Option<usize> {
         Step::Found { .. } | Step::Handheld { .. } => Some(games),
         Step::Look => Some(games + 1),
         Step::Cozy { .. } => Some(games + 2),
+        Step::Buttons { .. } => Some(games + 3),
         _ => None,
     }
 }
@@ -1702,8 +1830,8 @@ const RESUME_FILE: &str = "setup-step";
 /// such (`resume`). The welcome's wish for Kids Mode is kept after the name (`games child`).
 fn resume_name(step: &Step) -> Option<&'static str> {
     match step {
-        // The cozy page comes back as the look: one press on from there.
-        Step::Look | Step::Cozy { .. } => Some("shelf-look"),
+        // The cozy and buttons pages come back as the look: one press on from there.
+        Step::Look | Step::Cozy { .. } | Step::Buttons { .. } => Some("shelf-look"),
         Step::Wifi | Step::Portal(_) | Step::Password { .. } | Step::Connecting { .. } | Step::HiddenName { .. } | Step::Country { .. } => Some("wifi"),
         Step::Zone(_) => Some("zone"),
         // "Your handheld" comes back as your games, one press on.
@@ -1826,10 +1954,19 @@ pub struct Counted {
 /// games with a missing file. Reads every ROM folder: on a thread only.
 fn count_catalog(catalog: &[SysInfo]) -> Counted {
     let mut found = Counted::default();
+    let mut read: Vec<std::path::PathBuf> = Vec::new();
     for s in catalog {
+        // A system in two places (Android: a games folder taken on Your games beside the first, RG556 check 05.12.2026:
+        // "Found 230 games" stayed after 3 more came) counts both; a folder listed twice, or linked as "gc" to
+        // "gamecube", counts once.
+        let real = std::fs::canonicalize(&s.path).unwrap_or_else(|_| s.path.clone());
+        if read.contains(&real) {
+            continue;
+        }
+        read.push(real);
         let (n, broken) = library::look_at_folder(&s.id, &s.path, &s.extensions);
         if n > 0 && !library::supplied_by_device(&s.id, &s.path) {
-            found.games.insert(s.id.clone(), n);
+            *found.games.entry(s.id.clone()).or_insert(0) += n;
         }
         found.broken.extend(broken);
     }
@@ -1952,6 +2089,7 @@ impl Setup {
             sel: 0,
             scanning: false,
             note: None,
+            note_outlives_scan: None,
             portal: false,
             portal_at: None,
             watch: None,
@@ -1981,6 +2119,7 @@ impl Setup {
             appearance: Appearance::Dark,
             motion: crate::motion::level(),
             welcome_row: 0,
+            welcome_lang_before: None,
             look_row: 0,
             look_opened: None,
             order: ShelfOrder::Console,
@@ -1999,6 +2138,10 @@ impl Setup {
             wifi_left_continue: false,
             cozy_as_now: false,
             cozy_start: 1,
+            cozy_extra: COZY_EXTRA.iter().find_map(|id| features::by_id(id)).filter(|i| crate::update_tour::is_choice(&features::FEATURES[*i])),
+            cozy_on_extra: false,
+            cozy_extra_preview: None,
+            cozy_extra_taken: None,
             lived_in: false,
             text_size_chosen: None,
             animations: None,
@@ -2066,6 +2209,8 @@ impl Setup {
             shelf_note: None,
             streaming: None,
             streaming_changed: false,
+            favourites_first: None,
+            favourites_first_changed: false,
             catalog: Vec::new(),
             grid: None,
             counting: false,
@@ -2127,6 +2272,18 @@ impl Setup {
         self.colours_step.take()
     }
 
+    /// The row under "How cozy should it be?"'s levels changed (`COZY_EXTRA`): its feature and value, once. The app sets only
+    /// that one on its own switches (`App::adopt_switches`), so nothing else of the setup's copy comes back with it.
+    pub fn take_cozy_extra(&mut self) -> Option<(usize, usize)> {
+        self.cozy_extra_taken.take()
+    }
+
+    /// Opens "How cozy should it be?" with `id` as the row under the levels (tests; the build's own is `COZY_EXTRA`).
+    pub fn with_cozy_extra(mut self, id: &str) -> Self {
+        self.cozy_extra = features::FEATURES.iter().position(|f| f.id == id);
+        self
+    }
+
     pub fn take_tour(&mut self) -> Option<(Switches, Vec<String>)> {
         std::mem::take(&mut self.tour_changed).then(|| (self.switches.clone(), self.later.clone()))
     }
@@ -2147,6 +2304,10 @@ impl Setup {
             "games" => self.enter_found(),
             "look" => self.enter_look(),
             "cozy" => self.enter_cozy(),
+            "buttons" => {
+                self.enter_cozy();
+                self.step = Step::Buttons { back_sel: self.cozy_start, back_extra: false };
+            }
             // Android's "Your handheld" (with `with_home_app`; without it the look, as Continue on your games goes).
             "handheld" => {
                 self.handheld_demo = true;
@@ -2910,8 +3071,9 @@ impl Setup {
             if !matches!(snap.scan, Scan::Found(_)) {
                 self.missed.clear();
             }
-            // A new list answers the old "Connected to …" and "Already connected …"; a failure stays until it is dealt with.
-            if matches!(self.note, Some((_, false))) && self.forget.is_none() {
+            // A new list answers the old "Connected to …" and "Already connected …"; a failure stays until it is dealt with,
+            // and a forget's own answer until the next press (`note_outlives_scan`).
+            if matches!(self.note, Some((_, false))) && self.forget.is_none() && !self.note_kept() {
                 self.note = None;
             }
             if probe && matches!(snap.scan, Scan::Found(_)) && self.ip.is_some() {
@@ -2922,6 +3084,7 @@ impl Setup {
         }
         if snap.radio.is_off() && matches!(self.note, Some((_, false))) && self.forget.is_none() {
             self.note = None;
+            self.note_outlives_scan = None;
         }
         // A switch that did not work: said once, until the radio is as asked or it is tried again.
         if let Some(n) = snap.notice.as_ref().filter(|n| n.id > self.seen_notice) {
@@ -3019,6 +3182,7 @@ impl Setup {
                 // The scan that follows is `NetState::exclusive`'s own: asking again would run it twice.
             }
             SetupEvent::Forgot { ssid, result } => {
+                self.note_outlives_scan = result.is_ok().then(|| format!("Forgot {ssid}"));
                 self.note = Some(match result {
                     Ok(()) => (format!("Forgot {ssid}"), false),
                     Err(e) => {
@@ -3710,6 +3874,15 @@ impl Setup {
         // The first start's rows ("Your games", "Your handheld", "How cozy"): a tap selects the row.
         if self.row_taps() {
             let len = self.stage_touch.borrow().list_state().map_or(0, |(_, len)| len);
+            // "How cozy": the row under the levels is the list's last (`paint_cozy_extra`).
+            if let (Step::Cozy { sel }, Some(_)) = (&mut self.step, self.cozy_extra) {
+                let levels = crate::cozy_level::CozyLevel::ALL.len() - usize::from(!self.cozy_as_now) + 1;
+                let at = if self.cozy_on_extra { levels } else { *sel };
+                let to = (at as i32 + n).clamp(0, levels as i32) as usize;
+                self.cozy_on_extra = to == levels;
+                *sel = if to == levels { self.cozy_start } else { to };
+                return;
+            }
             if let Step::Found { sel } | Step::Handheld { sel } | Step::Cozy { sel } = &mut self.step {
                 *sel = (*sel as i32 + n).clamp(0, len.max(1) as i32 - 1) as usize;
             }
@@ -3741,7 +3914,7 @@ impl Setup {
         matches!(&self.step, Step::Cards(c) if c.mode == features::Mode::Pictures)
     }
 
-    /// Add games takes touch: its tiles of ways and its hints. On Android every step takes it (review P1-1, 26.11.: a phone or
+    /// Add games takes touch: its tiles of ways and its hints. On Android every step takes it (a phone or
     /// a handheld without a pad couldn't leave the welcome): its hint pills are its buttons.
     pub fn takes_touch(&self) -> bool {
         self.takes_touch_on(crate::device::android_profile())
@@ -3788,6 +3961,13 @@ impl Setup {
                     for &(area, target) in rows.targets() {
                         if let crate::touch::Target::Row(i) = target {
                             hits.row(area, i);
+                        }
+                    }
+                    // Keys inside a row ("How cozy"'s values on its row under the levels): after the rows, so a finger on
+                    // a value is that value's key and not the row's A (the map takes the newest target first).
+                    for &(area, target) in rows.targets() {
+                        if let crate::touch::Target::Button(b) = target {
+                            hits.button(area, b);
                         }
                     }
                     if let Some((sel, len)) = rows.list_state() {
@@ -3930,10 +4110,11 @@ impl Setup {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
         match &self.step {
-            Step::Welcome => (0u8, crate::i18n::current(), self.welcome_row, self.kids_wanted, crate::type_scale::get()).hash(&mut h),
+            Step::Welcome => (0u8, crate::i18n::current(), self.welcome_row, self.welcome_lang_before, self.kids_wanted, crate::type_scale::get()).hash(&mut h),
             Step::Look => (1u8, self.appearance, self.motion, self.look_row, self.animations_shown(), self.theme).hash(&mut h),
             Step::Play { sel } => (15u8, sel).hash(&mut h),
-            Step::Cozy { sel } => (16u8, sel).hash(&mut h),
+            Step::Cozy { sel } => (16u8, sel, self.cozy_on_extra, self.cozy_extra.map(|i| crate::update_tour::value(&features::FEATURES[i], &self.switches))).hash(&mut h),
+            Step::Buttons { .. } => (22u8, crate::type_scale::get(), crate::button_prompts::get(), crate::i18n::current()).hash(&mut h),
             Step::Handheld { sel } => (21u8, sel, self.home_app).hash(&mut h),
             Step::Cards(c) => (16u8, c.mark()).hash(&mut h),
             Step::Wifi => (2u8, &self.forget, &self.net_menu).hash(&mut h),
@@ -3952,7 +4133,7 @@ impl Setup {
             Step::Phone(_) => 18u8.hash(&mut h),
             Step::Remote => 8u8.hash(&mut h),
             Step::Done => 9u8.hash(&mut h),
-            Step::ShelfSystems { sel } => (11u8, sel, &self.hidden, self.streaming).hash(&mut h),
+            Step::ShelfSystems { sel } => (11u8, sel, &self.hidden, self.streaming, self.favourites_first).hash(&mut h),
             Step::Zone(z) => match &z.view {
                 ZoneView::Card => (10u8, 0u8, z.card_row).hash(&mut h),
                 ZoneView::Regions { sel } => (10u8, 1u8, sel).hash(&mut h),
@@ -3975,6 +4156,7 @@ impl Setup {
             Step::Look => "look",
             Step::Play { .. } => "how you like to play",
             Step::Cozy { .. } => "how cozy",
+            Step::Buttons { .. } => "your 4 buttons",
             Step::Handheld { .. } => "your handheld",
             Step::Cards(_) => "feature cards",
             Step::Wifi => "wifi",
@@ -4068,7 +4250,7 @@ impl Setup {
         } else {
             self.enter_wifi();
             // The first start run again with Wi-Fi switched off starts on Continue, and stays there while rows come and go
-            // until the player moves: A keeps Wi-Fi off (the owner, 02.12.2026: A pressed through a rerun never changes
+            // until the player moves: A keeps Wi-Fi off (A pressed through a rerun never changes
             // what is set). "Wi-Fi is off" stays the first row; a new device still starts on it.
             self.wifi_pin = self.again;
             self.wifi_back = false;
@@ -4081,7 +4263,7 @@ impl Setup {
     /// (`after_welcome`) is for the way in from the welcome only: with the radio on it put the selection back on the
     /// first network row (nav explorer 02.12.2026, RG DS Plus).
     /// Left on Continue, it stays on Continue while a new scan adds or drops networks above it, until the player moves
-    /// (review 02.12.2026: an index alone landed on Scan again once a network came).
+    /// (an index alone landed on Scan again once a network came).
     fn back_from_games(&mut self) {
         let sel = self.sel;
         let on_continue = self.wifi_left_continue;
@@ -4118,7 +4300,7 @@ impl Setup {
     /// it) and the games come next; an unsure one opens the time zone step, which can be skipped.
     /// Sent here from the phone page: back to it instead (`back_to_phone`). The time zone is asked once only.
     fn leave_wifi(&mut self) {
-        // Noted now: a scan while "Your games" is open may move the rows under the index (review 02.12.2026).
+        // Noted now: a scan while "Your games" is open may move the rows under the index.
         self.wifi_left_continue = self.wifi_tail_at(self.sel.checked_sub(self.lead())) == Some(WifiRow::Continue);
         if std::mem::take(&mut self.wifi_for_phone) {
             self.back_to_phone();
@@ -4263,6 +4445,7 @@ impl Setup {
         self.cozy_as_now = CozyLevel::of(&now).is_none();
         self.cozy_start = CozyLevel::start_row(&now);
         self.step = Step::Cozy { sel: self.cozy_start };
+        self.cozy_on_extra = false;
     }
 
     /// The level the first start was finished with on "How cozy should it be?", once: the app sets its switches and keeps
@@ -4523,6 +4706,11 @@ impl Setup {
 
     /// The Wi-Fi page: A connects (a saved network without its password), Y forgets a saved one (twice), X scans,
     /// the last two rows are Other network and Wi-Fi country.
+    /// The note on screen is a forget's answer that the next scan leaves (`note_outlives_scan`).
+    fn note_kept(&self) -> bool {
+        matches!((&self.note, &self.note_outlives_scan), (Some((n, false)), Some(k)) if n == k)
+    }
+
     fn press_wifi(&mut self, b: Button) {
         if self.net_menu.is_some() {
             self.press_net_menu(b);
@@ -4601,6 +4789,9 @@ impl Setup {
     }
 
     pub fn press(&mut self, b: Button) -> bool {
+        // A forget's answer stayed until this press, whatever the key or the step (`note_outlives_scan`); the next list takes
+        // it as any other.
+        self.note_outlives_scan = None;
         // The player moves on the Wi-Fi page: the rerun's selection on Continue is theirs now (`pin_continue`).
         if matches!(self.step, Step::Wifi) {
             self.wifi_pin = false;
@@ -4658,13 +4849,30 @@ impl Setup {
         if self.only.is_some() {
             return None;
         }
+        // A saved network's menu is open over the Wi-Fi list: its keys are the menu's (manual: inside lists B, L1 and
+        // START belong to them). START skipped the whole setup and L1 left the stage from it (audit 04.12.2026).
+        if self.net_menu.is_some() && matches!(b, Button::Start | Button::L1) {
+            return None;
+        }
+        // The "Forget this network?" question: START and L1 take it back, as every key but a second Y does on the page
+        // (`press_wifi`), and nothing more (they skipped the setup or left the stage past the open question).
+        if self.forget.is_some() && matches!(b, Button::Start | Button::L1) {
+            self.forget = None;
+            self.note = None;
+            return Some(false);
+        }
         match b {
             // The Wi-Fi country list jumps by letter with L2/R2.
             Button::L2 if !matches!(self.step, Step::Country { .. }) => {
-                self.switch_easy_to_read();
+                self.switch_text_size();
                 Some(false)
             }
-            Button::Start if stage_of(&self.step).is_some() => Some(true),
+            Button::Start if stage_of(&self.step).is_some() => {
+                if matches!(self.step, Step::Welcome) {
+                    self.restore_welcome_language();
+                }
+                Some(true)
+            }
             // B and L1 go back to the stage before; lists inside a stage keep L1 for paging. A question the page asked
             // (Forget this network?) is taken back by B first.
             Button::L1 if self.stage_back() => Some(false),
@@ -4728,6 +4936,11 @@ impl Setup {
                 self.step = Step::Look;
                 true
             }
+            Step::Buttons { back_sel, back_extra } => {
+                self.cozy_on_extra = *back_extra;
+                self.step = Step::Cozy { sel: *back_sel };
+                true
+            }
             _ => false,
         }
     }
@@ -4740,7 +4953,7 @@ impl Setup {
         }
         match &self.step {
             Step::Zone(z) => matches!(z.view, ZoneView::Card),
-            Step::Wifi | Step::Found { .. } | Step::Handheld { .. } | Step::Look | Step::Cozy { .. } => true,
+            Step::Wifi | Step::Found { .. } | Step::Handheld { .. } | Step::Look | Step::Cozy { .. } | Step::Buttons { .. } => true,
             _ => false,
         }
     }
@@ -4809,14 +5022,22 @@ impl Setup {
         let portmaster_ready = self.portmaster_ready();
         match &mut self.step {
             Step::Welcome => {
-                // A gets started, from any row; B has nothing to go back to on the first page, except Settings when the
-                // first start was opened from there.
+                // A takes any previewed language and gets started, from any row; B restores a previewed language first,
+                // then (when reopened from Settings) returns to Settings.
                 if b == Button::East {
+                    if self.welcome_lang_before.take().is_some() {
+                        self.language_chosen = Some(crate::i18n::current());
+                    }
                     self.after_welcome();
                 }
-                if b == Button::South && self.again {
-                    self.backed_out = true;
-                    return true;
+                if b == Button::South {
+                    if self.restore_welcome_language() {
+                        return false;
+                    }
+                    if self.again {
+                        self.backed_out = true;
+                        return true;
+                    }
                 }
                 // "For a child": only the wish, a row of its own (Y switches it too); Kids Mode's own steps come after your
                 // games (`leave_games`).
@@ -4829,17 +5050,24 @@ impl Setup {
                     Button::Down => self.welcome_row = (self.welcome_row + 1).min(rows - 1),
                     _ => {}
                 }
-                // The language, in use from the next frame on (`i18n`); on the rows below, Big text as L2 switches it,
-                // and the wish for Kids Mode.
+                // The language previews live under the cursor (B restores, A takes it); on the rows below, Text size as
+                // L2 switches it, and the wish for Kids Mode.
                 if matches!(b, Button::Left | Button::Right) && self.welcome_row == 2 {
                     self.kids_wanted = !self.kids_wanted;
                 } else if matches!(b, Button::Left | Button::Right) && self.welcome_row == 1 {
-                    self.switch_easy_to_read();
+                    // Left is Normal, Right Large, as the pills stand (a saved size other than these two is left only by a
+                    // press towards one of them).
+                    if self.large_text() != (b == Button::Right) {
+                        self.switch_text_size();
+                    }
                 } else if matches!(b, Button::Left | Button::Right) {
                     let now = crate::i18n::current();
+                    let base = *self.welcome_lang_before.get_or_insert(now);
                     let lang = if b == Button::Left { now.previous() } else { now.next() };
                     crate::i18n::set(lang);
-                    self.language_chosen = Some(lang);
+                    if crate::i18n::current() == base {
+                        self.welcome_lang_before = None;
+                    }
                 }
             }
             // A list like every other: Up/Down move between the layouts and the rows under them, Left/Right change the
@@ -4914,18 +5142,60 @@ impl Setup {
             }
             // "How cozy should it be?": Up/Down pick a level, A takes it and ends the first start (B, L1: the look again;
             // START: ends it with the switches as they are, `press_first_start`).
+            // The row under the levels: Up leaves it, Left/Right change its value at once (the app takes it with the switches,
+            // `take_tour`); A finishes with the level chosen above, as from the levels.
+            // A on that row keeps every cozy touch as it is (the level highlighted on the way down,
+            // Everything, was taken too) and advances to "Your 4 buttons".
+            Step::Cozy { sel } if self.cozy_on_extra && b == Button::East => {
+                let back_sel = *sel;
+                self.cozy_chosen = None;
+                self.step = Step::Buttons { back_sel, back_extra: true };
+            }
+            // The last row: Down stays (the levels above keep the one lit).
+            Step::Cozy { .. } if self.cozy_on_extra && b == Button::Down => {}
+            Step::Cozy { sel } if self.cozy_on_extra && matches!(b, Button::Up | Button::Left | Button::Right) => {
+                if b == Button::Up {
+                    self.cozy_on_extra = false;
+                    *sel = crate::cozy_level::CozyLevel::ALL.len() - usize::from(!self.cozy_as_now);
+                } else if let Some(i) = self.cozy_extra {
+                    let f = &features::FEATURES[i];
+                    let (now, n) = (crate::update_tour::value(f, &self.switches), crate::update_tour::names(f).len());
+                    let to = if b == Button::Right { (now + 1).min(n.saturating_sub(1)) } else { now.saturating_sub(1) };
+                    if to != now {
+                        crate::update_tour::set_value(f, &mut self.switches, to);
+                        self.cozy_extra_taken = Some((i, to));
+                    }
+                }
+            }
+            // Down from the last level onto the row: the level the page opened on is lit again, as A there keeps it.
+            Step::Cozy { sel } if b == Button::Down && self.cozy_extra.is_some() && *sel + 1 >= crate::cozy_level::CozyLevel::ALL.len() + usize::from(self.cozy_as_now) => {
+                self.cozy_on_extra = true;
+                *sel = self.cozy_start;
+            }
             Step::Cozy { sel } => match b {
                 Button::Up => *sel = sel.saturating_sub(1),
                 Button::Down => *sel = (*sel + 1).min(crate::cozy_level::CozyLevel::ALL.len() - usize::from(!self.cozy_as_now)),
-                // A level: taken for all the cozy switches. The row the page opened on (the level the switches stand at, or
-                // "As now"): every switch as it is, as START does; taking the level again would still reset a choice
-                // within it, such as Playful cases set On on its own (review 02.12.2026).
+                // A level: taken for all the cozy switches, then "Your 4 buttons" before the shelf. The row the page opened on
+                // (the level the switches stand at, or "As now"): every switch as it is, as START does; taking the level again
+                // would still reset a choice within it, such as Playful cases set On on its own.
                 Button::East => {
-                    self.cozy_chosen = if *sel == self.cozy_start { None } else { crate::cozy_level::CozyLevel::ALL.get(*sel).copied() };
-                    return true;
+                    let chosen_sel = *sel;
+                    let level = if chosen_sel == self.cozy_start { None } else { crate::cozy_level::CozyLevel::ALL.get(chosen_sel).copied() };
+                    self.cozy_chosen = level;
+                    if let Some(level) = level {
+                        let applied = level.apply(crate::cozy_extras::get());
+                        self.animations = Some(applied.animations);
+                        self.lived_in = applied.lived_in;
+                        self.cozy_start = chosen_sel;
+                        self.cozy_as_now = false;
+                    }
+                    self.step = Step::Buttons { back_sel: chosen_sel, back_extra: false };
                 }
                 _ => {}
             },
+            // "Your 4 buttons": the final one-screen card before the shelf. A or START enters the shelf; B and L1 return
+            // to "How cozy should it be?" (`press_first_start`).
+            Step::Buttons { .. } => return b == Button::East || b == Button::Start,
             Step::Play { sel } => match b {
                 Button::Up => *sel = (*sel + profiles.len() - 1) % profiles.len(),
                 Button::Down => *sel = (*sel + 1) % profiles.len(),
@@ -5216,11 +5486,11 @@ impl Setup {
     }
 
     fn go_to_games(&mut self) {
-        // On a thread (`systemctl`): the page opens at once (review 2026-10-24).
+        // On a thread (`systemctl`): the page opens at once.
         self.look_sharing();
         self.ip = wifi::ip();
         // The page opens with the counts the shelf knows (in memory); the folders are counted again on a thread,
-        // because games may have been copied since (review 2026-10-24: every ROM folder was walked here).
+        // because games may have been copied since (every ROM folder was walked here).
         let counts: HashMap<String, usize> = self.shelf.iter().filter(|s| s.games > 0).map(|s| (s.id.clone(), s.games)).collect();
         self.grid = Some(Grid::new(self.catalog.clone(), counts, GRID_COLS));
         self.step = Step::Games;
@@ -5271,6 +5541,11 @@ impl Setup {
     }
 
     pub fn paint(&mut self, c: &mut Canvas, text: &mut Text) {
+        // "How cozy should it be?"'s row preview: painted once, when the page first shows (`paint_cozy_extra`).
+        if let (Step::Cozy { .. }, Some(i), None) = (&self.step, self.cozy_extra, &self.cozy_extra_preview) {
+            let light = pal().is_light();
+            self.cozy_extra_preview = Some(crate::type_scale::unscaled(|| features::render_preview(&features::FEATURES[i], text, light)));
+        }
         // This frame's hint pills, for `register_touch`.
         crate::kit::record_painted_hints();
         self.stage_touch.borrow_mut().clear();
@@ -5339,14 +5614,19 @@ impl Setup {
                 if lift > 160 {
                     (note_px, lift) = (24, lift_for(text, 24));
                 }
+                // A tall page (the square, 1080 lines, Android's handheld view) has room under the rows: the block (the
+                // pictures, the title, the words, the rows) moves down to stand a little above the middle, as an empty
+                // page's does, instead of in the top third (proportions audit 05.12.2026: a 15 % strip on the Mini V2).
+                let k = crate::ui_art::empty_scale(c.h);
+                let art_h = crate::ui_art::row_size(&row, k).1;
+                let sink = if lift == 0 { welcome_sink(c.h, &lines, untested.is_some(), rows, art_h, |l, px| count(text, px, l), note_px, untested.as_deref()) } else { 0 };
                 // The pictures give way when the lifted title leaves no room for them above it (the untested line, a third
                 // row and Large text at 1024x768): pushed back down they would put the rows under the hint bar again.
-                let k = crate::ui_art::empty_scale(c.h);
-                let caps = 300 - lift - crate::type_scale::px(67) as i32 * 3 / 4;
-                let dy = if caps - 28 - crate::ui_art::row_size(&row, k).1 >= 60 {
-                    crate::ui_art::above_words_row(c, &row, MARGIN, false, 60, 300 - lift, 67) - lift
+                let caps = 300 - lift + sink - crate::type_scale::px(67) as i32 * 3 / 4;
+                let dy = if caps - 28 - art_h >= 60 {
+                    crate::ui_art::above_words_row(c, &row, MARGIN, false, 60, 300 - lift + sink, 67) - lift + sink
                 } else {
-                    -lift
+                    sink - lift
                 };
                 let (heading_px, heading) = text.fit_sizes(Face::Title, &[67, 50], welcome_title(crate::device::android_profile()), c.w - 2 * MARGIN);
                 text.draw(c, Face::Title, heading_px, MARGIN, 300 + dy, pal().chalk, &heading);
@@ -5359,10 +5639,15 @@ impl Setup {
                 let row = crate::i18n::Lang::row();
                 let on = row.iter().position(|l| *l == crate::i18n::current()).unwrap_or(0);
                 let names: Vec<&str> = row.iter().map(|l| l.name()).collect();
-                let label_w = ["Language", "Big text", "For a child"].iter().map(|l| text.width(Face::Body, 24, l)).max().unwrap_or(0);
+                let label_w = ["Language", "Text size", "For a child"].iter().map(|l| text.width(Face::Body, 24, l)).max().unwrap_or(0);
                 let top = below.max(470 - 40 + dy.min(0)) + 40;
-                pill_row(c, text, top, "Language", &names, on, "You can change it later in Settings.", label_w);
-                self.paint_easy_to_read(c, text, top + pill_h() + 15, label_w);
+                let lang_note = if self.language_previewing() {
+                    "Previewing. Confirm to keep, or restore."
+                } else {
+                    "You can change it later in Settings."
+                };
+                pill_row(c, text, top, "Language", &names, on, lang_note, label_w);
+                self.paint_text_size(c, text, top + pill_h() + 15, label_w);
                 // Kids Mode: only the wish; its steps come after your games.
                 if kids_offered() {
                     let line = if self.kids_wanted { "For a child: Kids Mode is set up after your games." } else { "A simple shelf for a child, set up after your games." };
@@ -5372,11 +5657,13 @@ impl Setup {
                 focus_bar(c, top + i32::from(self.welcome_row) * (pill_h() + 15), pill_h());
                 let change = match self.welcome_row {
                     0 => "Language",
-                    1 => "Big text",
+                    1 => "Text size",
                     _ => "For a child",
                 };
-                let mut bar = vec![("Left/Right", change), ("A", "Get started")];
-                if self.again {
+                let mut bar = vec![("Up/Down", "Choose"), ("< >", change), ("A", "Get started")];
+                if self.language_previewing() {
+                    bar.push(("B", "Restore"));
+                } else if self.again {
                     bar.push(("B", "Back"));
                 }
                 hints(c, text, &bar);
@@ -5390,15 +5677,43 @@ impl Setup {
                 self.paint_handheld(c, text, sel);
             }
             Step::Cozy { sel } => {
+                // The row under the levels (`COZY_EXTRA`): its room is kept above the hint bar, the level's lines give it.
+                let thumb_h = crate::type_scale::row(44, 24) * 2;
+                let extra_h = if self.cozy_extra.is_some() { thumb_h + 8 } else { 0 };
                 // Its rows take a finger as Your games' rows do (`row_taps`): a tap selects a level, a second takes it.
-                let hits = crate::cozy_level::paint(c, text, *sel, self.cozy_as_now);
+                // With the focus on the row under them no level is lit (one focus on the page; A there takes no level).
+                let lit = if self.cozy_on_extra { usize::MAX } else { *sel };
+                let (hits, extra_top) = crate::cozy_level::paint(c, text, lit, self.cozy_as_now, extra_h);
                 let mut touch = self.stage_touch.borrow_mut();
                 for &(area, i) in &hits.choices {
                     touch.row(area, i);
                 }
-                touch.list(hits.sel, hits.choices.len(), 0.0, 0.0);
+                // The row under the levels takes a finger too: the list's last row.
+                let n = hits.choices.len();
+                if self.cozy_extra.is_some() {
+                    touch.row(crate::touch::Area::new(MARGIN, extra_top, c.w - 2 * MARGIN, thumb_h), n);
+                }
+                touch.list(if self.cozy_on_extra { n } else { hits.sel }, n + usize::from(self.cozy_extra.is_some()), 0.0, 0.0);
                 drop(touch);
-                hints(c, text, &[("A", "Finish"), ("B", "Back"), ("START", "Skip")]);
+                if let Some(i) = self.cozy_extra {
+                    let (pills, now) = self.paint_cozy_extra(c, text, i, extra_top, thumb_h);
+                    // With the row in focus a finger on a value is Left or Right (one step) and on the chosen one nothing
+                    // (Y does nothing there): after the row, so the value takes the tap, not the row's A.
+                    if self.cozy_on_extra {
+                        let mut touch = self.stage_touch.borrow_mut();
+                        for (area, k) in pills {
+                            touch.button(area, if k < now { Button::Left } else if k > now { Button::Right } else { Button::West });
+                        }
+                    }
+                }
+                if self.cozy_on_extra {
+                    hints(c, text, &[("< >", "Change"), ("A", "Next"), ("B", "Back"), ("START", "Skip")]);
+                } else {
+                    hints(c, text, &[("A", "Next"), ("B", "Back"), ("START", "Skip")]);
+                }
+            }
+            Step::Buttons { .. } => {
+                self.paint_buttons(c, text);
             }
             Step::Play { sel } => {
                 features::paint_profiles(c, text, *sel, &self.profiles(), self.only == Some(Only::Play), &self.play_previews);
@@ -5519,12 +5834,7 @@ impl Setup {
                 } else {
                     paint_keyboard_noted(c, text, kb, "Next", SCREENSCRAPER_ACCOUNT_NOTE);
                 }
-                let delete = if kb.text.is_empty() { ("B", "Back") } else { ("B", "Delete") };
-                let mut bar = vec![("A", "Type"), delete];
-                if !kb.text.is_empty() {
-                    bar.push(("L1", "Clear"));
-                }
-                hints(c, text, &bar);
+                hints(c, text, &screenscraper_login_hints(user.is_some(), kb.text.is_empty(), kb.text.trim().is_empty()));
             }
             Step::Ports => self.paint_ports(c, text, &dots),
             Step::PortFiles(_) => self.paint_port_files(c, text, &dots),
@@ -5581,7 +5891,6 @@ impl Setup {
                 hints(c, text, h);
             }
             Step::Done => {
-                text.draw(c, Face::Title, 67, MARGIN, 300, pal().chalk, "You're all set");
                 let games = done_line(self.games_known());
                 let mut lines = vec![games.as_str()];
                 // First start only, and not for a child: a first game in RetroArch or another emulator has no line over it.
@@ -5596,7 +5905,23 @@ impl Setup {
                 if self.zone_utc {
                     lines.push("The clock is on UTC. Set your time zone in Settings › System › Time.");
                 }
-                paragraphs(c, text, &lines, 360);
+                // A tall page (the square, 1080 lines) has room under the words: the block (pocket-ui's mark, the title, the
+                // lines) stands a little above the middle instead of in the top third, as the welcome's does.
+                let step = crate::type_scale::line(28, 12);
+                let n: i32 = lines.iter().map(|l| text.wrap_prose(Face::Body, 28, l, c.w - 2 * MARGIN).len().max(1) as i32).sum();
+                let art_h = crate::ui_art::row_size(&[crate::ui_art::Art::Logo], crate::ui_art::empty_scale(c.h)).1;
+                let caps = 300 - crate::type_scale::px(67) as i32 * 3 / 4;
+                let block_top = caps - if art_h > 0 { 28 + art_h } else { 0 };
+                let block_h = 360 + (n - 1) * step + 20 - block_top;
+                let room = crate::kit::hint_bar_top(c.h) - 12 - 60;
+                let sink = (60 + (room - block_h).max(0) * 2 / 5 - block_top).max(0);
+                let dy = if caps + sink - 28 - art_h >= 60 {
+                    crate::ui_art::above_words(c, crate::ui_art::Art::Logo, MARGIN, false, 60, 300 + sink, 67) + sink
+                } else {
+                    sink
+                };
+                text.draw(c, Face::Title, 67, MARGIN, 300 + dy, pal().chalk, "You're all set");
+                paragraphs(c, text, &lines, 360 + dy);
                 hints(c, text, &[("A", "Go to your games"), ("SELECT", "Manual")]);
             }
         }
@@ -5610,7 +5935,7 @@ impl Setup {
         self.only.is_none().then(|| stage_of(&self.step)).flatten()?;
         let n = stage_count() as i32;
         let (d, gap) = (14, 12);
-        let label = if self.easy_to_read() { "Aa  On" } else { "Aa" };
+        let label = if self.large_text() { "Aa  Large" } else { "Aa" };
         let lw = text.width(Face::Body, 24, label);
         let kh = crate::type_scale::row(36, 21);
         let kw = (text.width(Face::Body, 21, crate::button_prompts::shown("L2")) + 24).max(kh);
@@ -5630,9 +5955,9 @@ impl Setup {
             crate::retro::pill(c, x, y, d, d, d / 2, color);
         }
         crate::text::boxes::area(c, (right - n * (d + gap) + gap, y, n * (d + gap) - gap, d), "‹dots›");
-        // Big text, on every stage: its key and "Aa", the letters larger when it is on.
-        let on = self.easy_to_read();
-        let label = if on { "Aa  On" } else { "Aa" };
+        // Text size, on every stage: its key and "Aa", "Large" beside it when it is.
+        let on = self.large_text();
+        let label = if on { "Aa  Large" } else { "Aa" };
         let lw = text.width(Face::Body, 24, label);
         let kh = crate::type_scale::row(36, 21);
         let kw = (text.width(Face::Body, 21, crate::button_prompts::shown("L2")) + 24).max(kh);
@@ -5641,6 +5966,8 @@ impl Setup {
         crate::kit::key_cap(c, text, (x, y + d / 2 - kh / 2, kw, kh), "L2", 21, y + d / 2 + crate::type_scale::mid(21), (pal().keycap, pal().chalk));
         text.draw(c, Face::Body, 24, x + kw + 10, base, if on { pal().chalk } else { pal().dust }, label);
         crate::nav_probe::hint(c, (x, y + d / 2 - kh / 2, kw + 10 + lw, kh), "L2", label);
+        // A tap on it is L2 where the first start takes taps (Android's, `Setup::register_touch`), as on a hint pill.
+        crate::kit::note_painted_hint(crate::touch::Area::new(x - 8, y + d / 2 - kh / 2 - 8, kw + 10 + lw + 16, kh + 16), crate::pad::Button::L2);
     }
 
     /// "Step n of m" as a number, for the tests: the dot that is lit (from 1) and how many there are.
@@ -5668,7 +5995,10 @@ impl Setup {
         if !self.android_offers().is_empty() {
             rows.push(FoundRow::Apps);
         }
-        rows.extend((0..self.android_to_get().len().min(2) as u8).map(FoundRow::Get));
+        // Two apps to get at most; one while a BIOS must be named, whose line needs the room in Large (Dolphin and Cemu
+        // both missing pushed "Saturn needs a BIOS" off the page, 06.12.2026). The others are named where their games start.
+        let gets = if self.android_bios_lines().iter().any(|(required, _)| *required) { 1 } else { 2 };
+        rows.extend((0..self.android_to_get().len().min(gets) as u8).map(FoundRow::Get));
         if !self.no_wifi {
             rows.push(FoundRow::BoxArt);
             if screenscraper_row() {
@@ -5794,7 +6124,7 @@ impl Setup {
     /// "Your games" without games: the way that works here, in a sentence (Add games… has the details).
     fn found_way(&self) -> &'static str {
         if crate::device::android_profile() {
-            return ANDROID_WAY;
+            return android_way(crate::android_first_start::facts().map_or(0, |f| f.cards));
         }
         let d = crate::device::current();
         no_games_way(crate::card_health::image_card(), crate::games_card::in_use(), crate::card_health::games_drive(),
@@ -5860,21 +6190,44 @@ impl Setup {
                 // The line about the selected row stands over the rows: the pictures leave it room, and where even the
                 // smallest would run into it they stay out ("Found 81 games" says it).
                 let art_room = note_top - y - 30 - name_line - step;
-                let art_h = art_room.clamp(44, 76);
-                // As much wider as a wide screen's type is (`type_scale::wide_page`), so "Game Boy Advance" stays whole.
-                let (tile, gap) = (crate::type_scale::on_wide(150), 18);
-                let more_w = crate::type_scale::on_wide(120);
-                let fit = ((width - more_w + gap) / (tile + gap)).max(1) as usize;
-                let shown = if art_room < 44 { 0 } else if with.len() > fit { fit } else { with.len() };
+                // A tall page (the square, 1080 lines) has room the rows below don't need: the consoles grow with it, up to
+                // an eighth of the screen, and take a second row (proportions audit 05.12.2026: tiny pictures over an
+                // empty band). A short one (the Smart Pro in Large text) keeps them down to 32 px before leaving them out.
+                let below = 30 + name_line + step;
+                let cell = |h: i32| h + below;
+                let art_max = (c.h / 8).max(76);
+                // The whole height for the consoles: one cell, or two of at least 76 px each.
+                let room = art_room + below;
+                let one_h = art_room.clamp(32, art_max);
+                let two_h = (room / 2 - below).min(art_max);
+                let tile_for = |h: i32| crate::type_scale::wide(150, 21).max(h * 150 / 76).min(width / 3);
+                let (tile, gap) = (tile_for(one_h), 18);
+                let more_w = if with.len() > 1 {
+                    text.width(Face::Body, 24, &format!("+ {} more", with.len() - 1)).max(crate::type_scale::wide(120, 24))
+                } else {
+                    0
+                };
+                let per_one = ((width - more_w) / (tile + gap)).max(1) as usize;
+                // A second row only for consoles the first can't take, and only where both rows keep 76 px pictures.
+                let two = two_h >= 76 && with.len() > per_one;
+                let art_h = if two { two_h } else { one_h };
+                // As much wider as the type is (`type_scale::wide`), so "Game Boy Advance" stays whole in Large text too;
+                // larger consoles take wider tiles.
+                let tile = tile_for(art_h);
+                let per_row = ((width - more_w) / (tile + gap)).max(1) as usize;
+                let fit = if two { per_row * 2 } else { per_row };
+                let shown = if art_room < 32 { 0 } else if with.len() > fit { fit } else { with.len() };
                 for (k, (sys, n)) in with.iter().take(shown).enumerate() {
+                    let (line_no, k) = (k / per_row, k % per_row);
+                    let y = y + line_no as i32 * cell(art_h);
                     let x = MARGIN + k as i32 * (tile + gap);
                     if let Some(art) = crate::system_art::get(&sys.id).map(|a| a.fitted(tile - 20, art_h)) {
                         c.blit_sprite(&art, x + (tile - art.w as i32) / 2, y + (art_h - art.h as i32), 0);
                     }
                     // The system's name under its console (a Game Gear or a Master System isn't known by sight to
                     // everyone, first-start walk 2026-11-06), how many games under that.
-                    // Smaller type before "…": "Game Boy Advance" at 640 px.
-                    let (npx, name) = text.fit_sizes(Face::Body, &[21, 18, 16], &systems_grid::short_name(sys), tile);
+                    // Smaller type before "…": "Game Boy Advance" at 640 px and in Large text.
+                    let (npx, name) = text.fit_sizes(Face::Body, &[21, 18, 16, 14], &systems_grid::short_name(sys), tile);
                     let w = text.width(Face::Body, npx, &name);
                     text.draw(c, Face::Body, npx, x + (tile - w) / 2, y + art_h + 30, pal().chalk, &name);
                     let words = if *n == 1 { "1 game".to_string() } else { format!("{n} games") };
@@ -5882,12 +6235,16 @@ impl Setup {
                     let w = text.width(Face::Body, 21, &count);
                     text.draw(c, Face::Body, 21, x + (tile - w) / 2, y + art_h + 30 + name_line, pal().dust, &count);
                 }
+                let lines_used = if shown > per_row { 2 } else { 1 };
                 if with.len() > shown && shown > 0 {
-                    let x = MARGIN + shown as i32 * (tile + gap);
-                    text.draw(c, Face::Body, 24, x, y + art_h / 2 + 8, pal().dust, &format!("+ {} more", with.len() - shown));
+                    // After the last console, in its row (the second's last tile gives way to it when the rows are full).
+                    let (line_no, k) = ((shown - 1) / per_row, (shown - 1) % per_row + 1);
+                    let x = MARGIN + k as i32 * (tile + gap);
+                    let yy = y + line_no as i32 * cell(art_h);
+                    text.draw(c, Face::Body, 24, x, yy + art_h / 2 + 8, pal().dust, &format!("+ {} more", with.len() - shown));
                 }
                 if shown > 0 {
-                    y += art_h + 30 + name_line + step;
+                    y += lines_used * cell(art_h);
                 }
             }
         } else {
@@ -5908,14 +6265,24 @@ impl Setup {
             }
         }
         // What in roms isn't read, in plain words: specific help instead of a quiet "no games"; as many lines as fit
-        // above the note.
-        for l in unread_lines(&self.strays, &self.broken).iter().take(2) {
-            if y + 8 > room {
+        // above the note. A line too wide for the page takes a second one where there is room (the RG35XX Plus in
+        // Large: the missing file's name was cut after "(Disc 1"), else ends in "…".
+        let unread_step = crate::type_scale::line(24, 8);
+        let unread = unread_lines(&self.strays, &self.broken);
+        let unread = &unread[..unread.len().min(2)];
+        for (i, l) in unread.iter().enumerate() {
+            // The baselines left above `room` (`y + 8` the next one). A line takes a second one only where every line
+            // after it still keeps one of its own (else it ends in "…" on one).
+            let left = if y + 8 > room { 0 } else { ((room - y - 8) / unread_step + 1) as usize };
+            let after = unread.len() - i - 1;
+            let fit = if left > after + 1 { 2 } else { left.min(1) };
+            if fit == 0 {
                 break;
             }
-            let l = text.fit(Face::Body, 24, l, width);
-            text.draw(c, Face::Body, 24, MARGIN, y + 8, pal().alert, &l);
-            y += crate::type_scale::line(24, 8);
+            for l in text.wrap_prose_at_most(Face::Body, 24, l, width, fit) {
+                text.draw(c, Face::Body, 24, MARGIN, y + 8, pal().alert, &l);
+                y += unread_step;
+            }
         }
         {
             let mut touch = self.stage_touch.borrow_mut();
@@ -5935,7 +6302,7 @@ impl Setup {
                 _ => String::new(),
             };
             let name = match r {
-                // A step of the first start: "Next", not a game's "Continue" (review 26.11.: Reprendre, 続きから).
+                // A step of the first start: "Next", not a game's "Continue" (Reprendre, 続きから).
                 FoundRow::Continue => "Next",
                 FoundRow::More if games > 0 => "Add more…",
                 FoundRow::More => "Add games…",
@@ -6088,7 +6455,8 @@ impl Setup {
         let alert = cheat && self.cheat_data.as_ref().is_some_and(|p| p.alert(online))
             || runtime && (self.portmaster_note.is_some() || online && matches!(self.portmaster, Some(PortMasterState::Offer(_))) && self.portmaster_low_space().is_some())
             || sel == 0 && online && covers_error;
-        let remove = runtime && !self.portmaster_confirm_remove && self.portmaster_can_remove();
+        let remove = runtime && !self.portmaster_confirm_remove && self.portmaster_can_remove()
+            || cheat && self.cheat_data.as_ref().is_some_and(crate::cheat_data::Page::can_remove);
         let (action, alert, remove) = if on_ss || on_picture.is_some() { (Some("Switch"), false, false) } else { (action, alert, remove) };
         if screenscraper_row() {
             rows.insert(SCREENSCRAPER_ROW, self.screenscraper_row_shown(on_ss));
@@ -6195,7 +6563,7 @@ impl Setup {
         };
         let line = text.fit(Face::Body, 28, &line, c.w - 2 * MARGIN);
         text.draw(c, Face::Body, 28, MARGIN, 240, color, &line);
-        let other = ("Left/Right", self.port_tab.other().label());
+        let other = ("< >", self.port_tab.other().label());
         let list = self.tab_ports();
         if list.is_empty() {
             if self.ports.is_empty() {
@@ -6670,8 +7038,9 @@ impl Setup {
             (false, true) => "Preview each layout with sample games until yours are on the card.",
             (false, false) => "Your shelf, in each look.",
         };
-        // Smaller type before "…": German and Spanish at large text ended in "Probier j…" (first-start walk 2026-11-06).
-        let (sub_px, sub) = text.fit_sizes(Face::Body, &[28, 25, 22], sub, c.w - 2 * MARGIN);
+        // Smaller type before "…": German and Spanish at large text ended in "Probier j…" (first-start walk 2026-11-06,
+        // Brick DE Large after 0.9 text-size density).
+        let (sub_px, sub) = text.fit_sizes(Face::Body, &[28, 25, 22, 20, 18], sub, c.w - 2 * MARGIN);
         text.draw(c, Face::Body, sub_px, MARGIN, look_down(c.h, 192), pal().dust, &sub);
         if !first {
             // Settings › Look › Layout: the order of Home's shelves beside the title, where the page has room; the pictures
@@ -6856,7 +7225,7 @@ impl Setup {
         if self.kids_later {
             lines.push("Kids Mode needs games it can start. Set it up later in Settings › System › Kids mode.");
         }
-        // What HOME does in a game is said once, on the last page ("You're all set"; review 26.11.: twice was too much).
+        // What HOME does in a game is said once, on the last page ("You're all set"; twice was too much).
         lines.push("Change the look any time in Settings › Look.");
         // Whole lines only, and none over the hint bar: the last ones give way on a short screen.
         let mut y = top;
@@ -6884,31 +7253,197 @@ impl Setup {
         painted
     }
 
-    /// Big text as the look step shows it: Large text and a Motion that isn't Full (`features::reading_on`).
-    fn easy_to_read(&self) -> bool {
-        features::reading_on(crate::type_scale::get(), self.motion)
+    /// Text size Large, as the welcome's row and the L2 key in the corner show it.
+    fn large_text(&self) -> bool {
+        crate::type_scale::get() == crate::type_scale::TextSize::Large
     }
 
-    /// R1 on the first start's look step: Big text on or off, through the Tour card's own switch, so both set Text
-    /// size and Motion the same way. The app keeps both (`take_text_size`, `motion`).
-    fn switch_easy_to_read(&mut self) {
-        let Some(switch) = features::by_id("easy_to_read").and_then(|i| features::FEATURES[i].switch) else { return };
-        let mut s = self.switches.clone();
-        (s.text_size, s.motion) = (crate::type_scale::get(), self.motion);
-        (switch.set)(&mut s, !self.easy_to_read());
-        crate::type_scale::set(s.text_size);
-        self.text_size_chosen = Some(s.text_size);
-        self.motion = s.motion;
+    /// L2 on every stage and the welcome's Text size row: Normal or Large, at once (0.9.0: the two sizes Settings › Look ›
+    /// Text size has; Motion is its own setting and stays). The app keeps it (`take_text_size`).
+    fn switch_text_size(&mut self) {
+        use crate::type_scale::TextSize;
+        let to = if self.large_text() { TextSize::Normal } else { TextSize::Large };
+        crate::type_scale::set(to);
+        self.text_size_chosen = Some(to);
     }
 
 
 
 
-    /// The welcome's Big text row under the language: Off / On (L2 on every stage), Large text and calmer menus.
-    fn paint_easy_to_read(&self, c: &mut Canvas, text: &mut Text, top: i32, label_w: i32) {
-        let on = self.easy_to_read();
-        let blurb = if on { "Larger text and calmer menus, on every page." } else { "Larger text and calmer menus. L2 on every page." };
-        pill_row(c, text, top, "Big text", &["Off", "On"], usize::from(on), blurb, label_w);
+    /// "How cozy should it be?"'s row under the levels from `top`: the feature's name, its values as pills (Off as the page
+    /// opens on a new device), the line of the value chosen where it fits, its small preview at the right (as the update
+    /// tour shows it), the focus bar beside it while Down has reached it.
+    fn paint_cozy_extra(&self, c: &mut Canvas, text: &mut Text, i: usize, top: i32, thumb_h: i32) -> (Vec<(crate::touch::Area, usize)>, usize) {
+        let f = &features::FEATURES[i];
+        let names = crate::update_tour::names(f);
+        let now = crate::update_tour::value(f, &self.switches);
+        let thumb_w = thumb_h * 620 / 540;
+        if let Some(img) = &self.cozy_extra_preview {
+            c.blit_scaled(img, c.w - MARGIN - thumb_w, top, thumb_w, thumb_h);
+        }
+        let room = c.w - 2 * MARGIN - thumb_w - 24;
+        let ph = pill_h();
+        let label = text.fit(Face::Title, 37, f.title, room);
+        text.draw(c, Face::Title, 37, MARGIN, top + crate::type_scale::px(37) as i32 - 4, pal().chalk, &label);
+        let py = top + thumb_h - ph;
+        // The pills, then the value's own line beside them where it fits whole.
+        let widths: Vec<i32> = names.iter().map(|n| text.width(Face::Body, 24, n) + 32).collect();
+        let total: i32 = widths.iter().sum::<i32>() + 8;
+        crate::retro::pill(c, MARGIN, py, total, ph, ph / 2, pal().keycap);
+        let base = py + ph / 2 + crate::type_scale::mid(24);
+        let mut x = MARGIN + 4;
+        let mut pills = Vec::new();
+        for (k, (n, w)) in names.iter().zip(&widths).enumerate() {
+            if k == now {
+                crate::retro::pill(c, x, py + 4, *w, ph - 8, (ph - 8) / 2, pal().label);
+            }
+            text.draw(c, Face::Body, 24, x + 16, base, if k == now { pal().ink } else { pal().chalk }, n);
+            pills.push((crate::touch::Area::new(x, py, *w, ph), k));
+            x += w;
+        }
+        // Beside the pills where it fits whole, a size smaller where it needs it, else in two lines there, the first beside
+        // the name where the name leaves room. The row keeps its height, so the levels above never move (nightly
+        // 06.12.2026: in Spanish, French, Portuguese and Italian the line was left out on the Brick and the row ended on a
+        // value; it is all that explains "Lights only". A line of its own under the pills cost the levels that height, and
+        // at 1280x720 in Large text their names then stood out of their rows).
+        if let Some(line) = crate::update_tour::value_line(f, now) {
+            let left = x + 24;
+            let room = c.w - MARGIN - thumb_w - 24 - left;
+            if let Some(px) = [22u32, 20, 18].into_iter().find(|&px| text.width(Face::Body, px, line) <= room) {
+                text.draw(c, Face::Body, px, left, base, pal().dust, line);
+            } else {
+                let name_end = MARGIN + text.width(Face::Title, 37, &label) + 24;
+                let step = crate::type_scale::line(20, 4);
+                let lines = text.wrap_prose(Face::Body, 20, line, room);
+                if lines.len() <= 2 && left >= name_end {
+                    let first = base - (lines.len() as i32 - 1) * step;
+                    for (k, l) in lines.iter().enumerate() {
+                        text.draw(c, Face::Body, 20, left, first + k as i32 * step, pal().dust, l);
+                    }
+                }
+            }
+        }
+        crate::nav_probe::row(c, (MARGIN, top, c.w - 2 * MARGIN, thumb_h));
+        if self.cozy_on_extra {
+            focus_bar(c, top, thumb_h);
+        }
+        (pills, now)
+    }
+
+    /// Whether the welcome's Language row is currently previewing a language different from the one it opened on.
+    fn language_previewing(&self) -> bool {
+        self.welcome_lang_before.is_some()
+    }
+
+    /// Restores the language active before the welcome's live preview began (B on Welcome, START skip, Drop).
+    fn restore_welcome_language(&mut self) -> bool {
+        let Some(orig) = self.welcome_lang_before.take() else { return false };
+        crate::i18n::set(orig);
+        true
+    }
+
+    /// "Your 4 buttons": the final one-screen card before the shelf, tailored to Linux, TrimUI Brick, or Android.
+    fn paint_buttons(&self, c: &mut Canvas, text: &mut Text) {
+        let short = crate::kit::short_screen(c.h);
+        let full = c.w - 2 * MARGIN;
+        let hint_top = crate::kit::hint_bar_top(c.h);
+        let rows = four_buttons();
+
+        let (title_px, title) = text.fit_sizes(Face::Title, &[67, 60, 54, 46], "Your 4 buttons", full);
+        let title_caps = crate::type_scale::px(title_px) as i32 * 3 / 4;
+        let sub_px = if short { 24 } else { 25 };
+        let sub_step = crate::type_scale::line(sub_px, 6);
+        let sub_lines = text.wrap_prose(Face::Body, sub_px, "Everything you need to play and get around.", full);
+        let foot_px = if short { 22 } else { 24 };
+        let foot_step = crate::type_scale::line(foot_px, 6);
+        let foot_lines = text.wrap_prose(Face::Body, foot_px, "More shortcuts any time in Settings › Help & tools › Shortcuts.", full);
+        let foot_caps = crate::type_scale::px(foot_px) as i32 * 3 / 4;
+        let foot_desc = crate::type_scale::px(foot_px) as i32 / 4;
+        let foot_h = (foot_lines.len().max(1) as i32 - 1) * foot_step + foot_caps + foot_desc;
+
+        let base_head = if short && c.h < 768 { 120 } else if short { 128 } else { 152 };
+        let head0 = base_head.max(STEP_COUNT_BOTTOM + 14 + title_caps);
+        let sub_gap = if short { 36 } else { 48 };
+        let after_sub0 = head0 + sub_gap + (sub_lines.len().max(1) as i32 - 1) * sub_step + crate::type_scale::px(sub_px) as i32 / 3;
+        let top_pad = if short { 14 } else { 26 };
+        let foot_gap = if short { 12 } else { 22 };
+        let avail = (hint_top - 16 - foot_h - foot_gap - (after_sub0 + top_pad)).max(200);
+        let gap = if short { 10 } else { (avail / 36).clamp(14, 26) };
+        let max_card_h = if short { 104 } else { 154 };
+        let card_h = ((avail - 3 * gap) / 4).min(max_card_h).max(56);
+        let cards_total = 4 * card_h + 3 * gap;
+        let sink = ((avail - cards_total) * 2 / 5).max(0);
+
+        let head = head0 + sink;
+        text.draw(c, Face::Title, title_px, MARGIN, head, pal().chalk, &title);
+        let mut sy = head + sub_gap;
+        for line in &sub_lines {
+            text.draw(c, Face::Body, sub_px, MARGIN, sy, pal().dust, line);
+            sy += sub_step;
+        }
+
+        let key_px = if short { 22 } else { 26 };
+        let cap_h = crate::type_scale::row(if short { 40 } else { 48 }, key_px).min(card_h - 12).max(28);
+        let mut key_ws = [0i32; 4];
+        let mut pill_col = cap_h;
+        for (i, &(key, _)) in rows.iter().enumerate() {
+            let shown = crate::button_prompts::shown(key);
+            let w = (text.width_plain(Face::Body, key_px, shown) + 28).max(cap_h);
+            key_ws[i] = w;
+            pill_col = pill_col.max(w);
+        }
+        let desc_x = MARGIN + 24 + pill_col + 24;
+        let desc_w = (MARGIN + full - 24 - desc_x).max(160);
+        let (body_px, body_gap) = [28u32, 25, 22, 20, 18]
+            .into_iter()
+            .map(|px| (px, if px >= 25 { 6 } else { 4 }))
+            .find(|&(px, g)| {
+                let lh = crate::type_scale::line(px, g);
+                let cap = crate::type_scale::px(px) as i32;
+                rows.iter().all(|&(_, what)| {
+                    let n = text.wrap_prose(Face::Body, px, what, desc_w).len().max(1) as i32;
+                    (n - 1) * lh + cap <= card_h - 10
+                })
+            })
+            .unwrap_or((18, 4));
+        let body_lh = crate::type_scale::line(body_px, body_gap);
+        let body_cap = crate::type_scale::px(body_px) as i32;
+
+        let cards_y = after_sub0 + top_pad + sink;
+        for (i, &(key, what)) in rows.iter().enumerate() {
+            let y = cards_y + i as i32 * (card_h + gap);
+            c.rect(MARGIN, y, full, card_h, pal().spine);
+            let cap_w = key_ws[i];
+            let cap_x = MARGIN + 24 + (pill_col - cap_w) / 2;
+            let cap_y = y + (card_h - cap_h) / 2;
+            let cap_base = cap_y + cap_h / 2 + crate::type_scale::mid(key_px);
+            crate::kit::key_cap(c, text, (cap_x, cap_y, cap_w, cap_h), key, key_px, cap_base, (pal().keycap, pal().chalk));
+
+            let lines = text.wrap_prose(Face::Body, body_px, what, desc_w);
+            let n = lines.len().max(1) as i32;
+            let block_h = (n - 1) * body_lh + body_cap;
+            let first_base = y + (card_h - block_h) / 2 + body_cap * 3 / 4;
+            for (k, line) in lines.iter().enumerate() {
+                text.draw(c, Face::Body, body_px, desc_x, first_base + k as i32 * body_lh, pal().chalk, line);
+            }
+        }
+
+        let foot_top = cards_y + cards_total + foot_gap;
+        if foot_top + foot_h <= hint_top - 10 {
+            let mut fy = foot_top + foot_caps;
+            for line in &foot_lines {
+                text.draw(c, Face::Body, foot_px, MARGIN, fy, pal().dust, line);
+                fy += foot_step;
+            }
+        }
+        hints(c, text, &[("A", "Go to your games"), ("B", "Back")]);
+    }
+
+    /// The welcome's Text size row under the language: Normal / Large (L2 on every stage).
+    fn paint_text_size(&self, c: &mut Canvas, text: &mut Text, top: i32, label_w: i32) {
+        let on = self.large_text();
+        let blurb = if on { "Bigger menus and game info, on every page." } else { "Bigger menus and game info. L2 on every page." };
+        pill_row(c, text, top, "Text size", &["Normal", "Large"], usize::from(on), blurb, label_w);
     }
 
     /// The labels of the pill rows line up.
@@ -7187,11 +7722,11 @@ fn found_row(h: i32) -> i32 {
 fn look_hints(settings: bool, below: bool) -> Vec<(&'static str, &'static str)> {
     match (settings, below) {
         // Up/Down: the Order of Home's shelves, at the top right (`paint_order`).
-        (true, false) => vec![("Left/Right", "Layout"), ("Up/Down", "Order"), ("A", "Keep"), ("B", "Cancel")],
-        (true, true) => vec![("Left/Right", "Change"), ("A", "Keep"), ("B", "Cancel")],
+        (true, false) => vec![("< >", "Layout"), ("Up/Down", "Order"), ("A", "Keep"), ("B", "Cancel")],
+        (true, true) => vec![("< >", "Change"), ("A", "Keep"), ("B", "Cancel")],
         // The first start: "How cozy should it be?" comes next.
-        (false, false) => vec![("Left/Right", "Layout"), ("A", "Next"), ("B", "Back")],
-        (false, true) => vec![("Left/Right", "Change"), ("A", "Next"), ("B", "Back")],
+        (false, false) => vec![("< >", "Layout"), ("A", "Next"), ("B", "Back")],
+        (false, true) => vec![("< >", "Change"), ("A", "Next"), ("B", "Back")],
     }
 }
 
@@ -7205,7 +7740,7 @@ fn focus_bar(c: &mut Canvas, top: i32, h: i32) {
 
 /// The bar of `focus_bar` without telling the navigation explorer where the focus is.
 fn focus_mark(c: &mut Canvas, top: i32, h: i32) {
-    // The text's colour: light on dark, dark on the light look's cream (review 26.11.: a white bar there was invisible).
+    // The text's colour: light on dark, dark on the light look's cream (a white bar there was invisible).
     crate::retro::pill(c, MARGIN - 28, top + 6, 8, h - 12, 4, pal().chalk);
 }
 
@@ -7461,6 +7996,10 @@ fn wifi_hints(a: &'static str, saved: bool, forgetting: bool, wizard: bool, onli
     let _ = online;
     let rescan = if scan && a != "Scan again" { vec![("X", "Scan again")] } else { Vec::new() };
     if wizard {
+        // The question after a first Y: only Y forgets, every other key keeps the network.
+        if forgetting {
+            return vec![("Y", "Forget now"), ("B", "Keep it")];
+        }
         return [vec![("A", a), ("B", "Back")], rescan, vec![("START", "Skip the rest")]].concat();
     }
     let mut h = [vec![("A", a)], rescan].concat();
@@ -7489,6 +8028,27 @@ fn zone_list_hints(country: bool, stage: bool, empty: bool) -> Vec<(&'static str
 
 /// The hint bar of Add your games. `more`: the "All systems" tile is selected, and whether its list is open. X (file
 /// sharing) is left out without an address and with sharing off: it does nothing then (`switch_sharing`).
+/// Whether Add your games' bar names the "All systems" tile's A, and with it whether its list is open: only while the
+/// grid has the focus. With the row of ways focused A is the way's, and a second A pill pushed "Y From your phone" out of
+/// the bar (since the 0.9 hint-bar check).
+fn all_systems_hint(selected: Option<Tile>, ways_focus: bool, expanded: bool) -> Option<bool> {
+    (matches!(selected, Some(Tile::More)) && !ways_focus).then_some(expanded)
+}
+
+/// The ScreenScraper sign-in keyboard's bar: START goes on (Next to the password, then Sign in), as on every other
+/// keyboard (before 0.9: the only one that didn't say so); B goes back while nothing is typed; L1 clears.
+fn screenscraper_login_hints(password: bool, empty: bool, blank: bool) -> Vec<(&'static str, &'static str)> {
+    let mut bar = vec![("A", "Type"), if empty { ("B", "Back") } else { ("B", "Delete") }];
+    // Only where START goes on: a blank name or password is not taken.
+    if !blank {
+        bar.push(("START", if password { "Sign in" } else { "Next" }));
+    }
+    if !empty {
+        bar.push(("L1", "Clear"));
+    }
+    bar
+}
+
 fn games_hints(more: Option<bool>, sharing: bool, online: bool) -> Vec<(&'static str, &'static str)> {
     let mut h = Vec::new();
     if let Some(open) = more {
@@ -7527,6 +8087,14 @@ fn untested_line(m: crate::device::Model, report_row: bool) -> String {
 
 #[cfg(test)]
 mod tests {
+    /// Android's "Your games" with a card in and no games folder found says the card was seen and where the games go on it,
+    /// never only the line about the device's own ROMs folder (Discord #testers 05.12.2026).
+    #[test]
+    fn android_your_games_names_the_card_when_one_is_in() {
+        assert!(super::android_way(1).contains("SD card is there") && super::android_way(1).contains("ROMs"));
+        assert_eq!(super::android_way(0), super::ANDROID_WAY);
+    }
+
     use super::*;
     use crate::system_ctl::{Hw, MockHw, MockState};
     use crate::testutil::TestDir;
@@ -7547,7 +8115,7 @@ mod tests {
     }
 
 
-    /// Review 2026-11-01: sharing that came back by itself after the page opened: the page kept saying off, and X
+    /// Sharing that came back by itself after the page opened: the page kept saying off, and X
     /// switched on what was on.
     #[test]
     fn the_open_page_follows_file_sharing_as_it_changes() {
@@ -7583,6 +8151,22 @@ mod tests {
         s.step = Step::Done;
         s.keep_watch();
         assert!(s.share_watch.is_none(), "it ends with the page");
+    }
+
+    #[test]
+    fn hint_bars_of_add_your_games_and_the_screenscraper_sign_in_name_their_keys_once() {
+        // Found in the 0.9 hint-bar check: Down from "All systems" onto the row of ways kept the tile's A in the bar next to the
+        // way's own A (two A pills, "Y From your phone" pushed out); the sign-in keyboard never named START.
+        assert_eq!(all_systems_hint(Some(Tile::More), false, true), Some(true));
+        assert_eq!(all_systems_hint(Some(Tile::More), true, true), None, "the ways have the focus: their A only");
+        let mut bar = games_hints(all_systems_hint(Some(Tile::More), true, false), false, true);
+        bar.insert(0, ("A", "Open"));
+        assert_eq!(bar.iter().filter(|h| h.0 == "A").count(), 1, "{bar:?}");
+        for (password, label) in [(false, "Next"), (true, "Sign in")] {
+            let four = crate::kit::top_hints(&screenscraper_login_hints(password, false, false), crate::kit::MAX_HINTS);
+            assert!(four.contains(&("START", label)), "{four:?}");
+            assert!(!screenscraper_login_hints(password, true, true).iter().any(|h| h.0 == "START"), "nothing typed: START takes nothing");
+        }
     }
 
     #[test]
@@ -7663,7 +8247,7 @@ mod tests {
         }
     }
 
-    /// The owner, 02.12.2026: A pressed through the first start, run again, never changes what is set. With Wi-Fi off a
+    /// A pressed through the first start, run again, never changes what is set. With Wi-Fi off a
     /// rerun's Wi-Fi step starts on Continue (A keeps it off, the line doesn't promise A turns it on); "Wi-Fi is off" stays
     /// the first row. A first start on a new device still starts on "Turn on".
     #[test]
@@ -7763,7 +8347,7 @@ mod tests {
     }
 
     /// The first start on a handheld with Wi-Fi: language, Wi-Fi (the time zone set from the Wi-Fi region and shown on its
-    /// row), your games, the look, how cozy; five dots; the way on is a row (Continue) or A, A on the cozy page finishes.
+    /// row), your games, the look, how cozy, your 4 buttons; six dots; the way on is a row (Continue) or A, A on Your 4 buttons finishes.
     #[test]
     fn the_first_start_is_language_wifi_games_look() {
         fresh("flow4");
@@ -7780,9 +8364,11 @@ mod tests {
         seen.push(where_(&s));
         assert!(!s.press(Button::East), "A on the look: the cozy page comes");
         seen.push(where_(&s));
-        let want = [("welcome", 1), ("wifi", 2), ("your games", 3), ("look", 4), ("how cozy", 5)];
+        assert!(!s.press(Button::East), "A on the cozy page: Your 4 buttons comes");
+        seen.push(where_(&s));
+        let want = [("welcome", 1), ("wifi", 2), ("your games", 3), ("look", 4), ("how cozy", 5), ("your 4 buttons", 6)];
         assert_eq!(seen, want.map(|(a, n)| (a.to_string(), Some((n, stage_count())))));
-        assert!(s.press(Button::East), "A there ends the setup: the shelf is next, no extra page");
+        assert!(s.press(Button::East), "A on Your 4 buttons ends the setup: the shelf is next");
         // Settings pages count nothing.
         assert_eq!(shelf_setup("flow4-settings").only(Only::Wifi).step_of(), None);
     }
@@ -7988,7 +8574,7 @@ mod tests {
         }
     }
 
-    /// L1 goes back a stage (Alex's review of the first start, 2026-11-06): the look to your games, your games to
+    /// L1 goes back a stage: the look to your games, your games to
     /// Wi-Fi, Wi-Fi to the welcome; on the welcome nothing; B still skips forward; a keyboard's L1 stays its own.
     /// One scheme for every page (2026-11-07): B skipped a first-start stage forward and went back everywhere else, and
     /// some ways on were keys only. Now B (and L1) go back a stage, and every way on is a row Down reaches or A itself.
@@ -8078,7 +8664,7 @@ mod tests {
         crate::type_scale::set(TextSize::Normal);
     }
 
-    /// The welcome's three rows: the language, Big text, and For a child, which only Y reached before.
+    /// The welcome's three rows: the language, Text size, and For a child, which only Y reached before.
     #[test]
     fn the_welcome_reaches_for_a_child_with_the_d_pad() {
         fresh("welcome-rows");
@@ -8208,20 +8794,22 @@ mod tests {
         assert_eq!(wifi_hints("Connect", false, false, false, false, false).iter().map(|(k, _)| *k).collect::<Vec<_>>(), ["A", "B"]);
     }
 
-    /// The welcome: Down reaches the Big text row and Left/Right switch it there; the language stays (first-start walk
+    /// The welcome: Down reaches the Text size row and Left/Right switch it there; the language stays (first-start walk
     /// 2026-11-06: the row looked like one to choose, Down did nothing and Right changed the language).
     #[test]
-    fn down_on_the_welcome_reaches_easy_to_read() {
+    fn down_on_the_welcome_reaches_text_size() {
         fresh("welcome-rows");
         let (mut s, _hw) = setup("welcome-rows", "UTC", None);
         let lang = crate::i18n::current();
-        let before = s.easy_to_read();
+        crate::type_scale::set(crate::type_scale::TextSize::Normal);
         press(&mut s, &[Button::Down, Button::Right]);
-        assert_ne!(s.easy_to_read(), before, "switched on the row below");
+        assert!(s.large_text(), "Right on the row below: Large");
         assert_eq!(crate::i18n::current(), lang, "the language stays");
         assert!(s.language_chosen.is_none());
-        press(&mut s, &[Button::Left]);
-        assert_eq!(s.easy_to_read(), before);
+        press(&mut s, &[Button::Right]);
+        assert!(s.large_text(), "Right again stays Large (the pills, not a toggle)");
+        press(&mut s, &[Button::Left, Button::Left]);
+        assert!(!s.large_text(), "Left: Normal, and stays");
         press(&mut s, &[Button::Up]);
         assert_eq!(s.welcome_row, 0, "Up: the language row again");
         assert_eq!(s.at(), "welcome");
@@ -8249,6 +8837,49 @@ mod tests {
         done
     }
 
+    /// "How cozy should it be?"'s row under the levels (0.9.0, Seasons in your room; Text size stands in): Down from the last
+    /// level reaches it with the level the page opened on lit; a finger on another value changes it and the page stays
+    /// (the full-width row over the values took the tap as A and finished); the chosen value does
+    /// nothing; A on the row finishes without a level. A child process with Android's profile (touch).
+    #[test]
+    fn android_cozy_extra_row_takes_its_values_by_touch_and_a_keeps_the_level() {
+        use crate::touch::Target;
+        if !crate::device::android_profile() {
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "setup::tests::android_cozy_extra_row_takes_its_values_by_touch_and_a_keeps_the_level", "--nocapture"])
+                .env(crate::device::ANDROID_PROFILE_ENV, "1")
+                .output()
+                .unwrap();
+            let said = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+            assert!(out.status.success() && said.contains("1 passed"), "{said}");
+            return;
+        }
+        crate::play_route::set_phone(crate::play_route::Phone::default());
+        fresh("android-cozy-extra");
+        let (s, _hw) = setup("android-cozy-extra", "UTC", Some(IW_AT));
+        let mut s = s.with_cozy_extra("text_size");
+        let i = features::FEATURES.iter().position(|f| f.id == "text_size").unwrap();
+        s.enter_look();
+        press(&mut s, &[Button::East]);
+        assert_eq!(s.at(), "how cozy");
+        let start = s.cozy_start;
+        press(&mut s, &[Button::Down, Button::Down, Button::Down]);
+        assert!(s.cozy_on_extra, "Down from the last level: the row under them");
+        assert!(matches!(s.step, Step::Cozy { sel } if sel == start), "the level the page opened on is lit again");
+        assert!(!tap(&mut s, Target::Button(Button::Right)), "a value tap never finishes the first start");
+        assert_eq!(s.take_cozy_extra(), Some((i, 1)), "the tapped value, for the app");
+        assert!(!tap(&mut s, Target::Button(Button::West)), "the chosen value: nothing");
+        assert_eq!(s.take_cozy_extra(), None);
+        assert_eq!(s.at(), "how cozy");
+        press(&mut s, &[Button::Up]);
+        assert!(!s.cozy_on_extra, "Up: back on the levels");
+        press(&mut s, &[Button::Down]);
+        assert!(!s.press(Button::East), "A on the row advances to Your 4 buttons");
+        assert_eq!(s.at(), "your 4 buttons");
+        assert_eq!(s.take_cozy(), None, "and takes no level");
+        assert!(s.press(Button::East), "A on Your 4 buttons finishes");
+    }
+
     /// Android's "Your handheld" (0.8, 26.11.2026): after "Your games", inside its stage (no extra dot). The Home app row
     /// asks Android on A and shows what Android answered; Continue goes on to the look, B back to your games. Without the
     /// Home app row in the app the page is never shown. And with touch alone (no pad) every page of the first start goes
@@ -8266,7 +8897,7 @@ mod tests {
             assert!(out.status.success() && said.contains("1 passed"), "{said}");
             return;
         }
-        crate::android_first_start::set_facts(Some(crate::android_first_start::Facts { folders: Some(vec![]), can_read: true, bios: vec![] }));
+        crate::android_first_start::set_facts(Some(crate::android_first_start::Facts { folders: Some(vec![]), can_read: true, bios: vec![], cards: 0 }));
         crate::play_route::set_phone(crate::play_route::Phone::default());
         // The pad: an empty library, "I'll add games later", then the page.
         fresh("android-handheld");
@@ -8278,7 +8909,7 @@ mod tests {
         press(&mut s, &[Button::Down, Button::East]);
         assert_eq!(s.at(), "your handheld");
         assert_eq!(s.step_of(), Some((2, stage_count())), "the games' stage still: no dot more");
-        assert_eq!(stage_count(), 4);
+        assert_eq!(stage_count(), 5);
         // The page opens on Next (walk 03.12.2026): the Home app is one press up, chosen on purpose.
         assert!(matches!(s.step, Step::Handheld { sel } if s.handheld_rows()[sel] == HandheldRow::Continue));
         press(&mut s, &[Button::Up, Button::East]);
@@ -8323,7 +8954,9 @@ mod tests {
         assert_eq!(s.at(), "look");
         assert!(!tap(&mut s, Target::Button(Button::East)));
         assert_eq!(s.at(), "how cozy");
-        assert!(tap(&mut s, Target::Button(Button::East)), "Finish on the cozy page ends the first start: the shelf");
+        assert!(!tap(&mut s, Target::Button(Button::East)), "Next on the cozy page opens Your 4 buttons");
+        assert_eq!(s.at(), "your 4 buttons");
+        assert!(tap(&mut s, Target::Button(Button::East)), "Go to your games on Your 4 buttons ends the first start: the shelf");
         // And B as a key: back a page from your games.
         fresh("android-handheld-touch-b");
         let (mut s, _hw) = setup("android-handheld-touch-b", "UTC", None);
@@ -8332,7 +8965,7 @@ mod tests {
         assert_eq!(s.at(), "welcome");
     }
 
-    /// review 0.8.2 #2: on Android, the first start run again opened "Your handheld" on the Home app row (A brought up
+    /// On Android, the first start run again opened "Your handheld" on the Home app row (A brought up
     /// Android's Home question) and took the emulator apps found, as "Use the apps found" stood On. The rule since
     /// ed30ab028/daa905d1c: clicking a rerun through with A changes nothing. Missed before: the Android walks were all
     /// first starts. Now the rerun opens the page on Next and the apps switch Off; a first start takes the apps found and,
@@ -8353,7 +8986,7 @@ mod tests {
         for again in [true, false] {
             // A player with games and an emulator app installed since (ARMSX2 for the PlayStation 2 games).
             let folders = vec![FoundFolder { path: "/storage/emulated/0/ROMs".into(), card: false, usual: true, games: Some(3), systems: vec![("ps2", Some(3))] }];
-            afs::set_facts(Some(Facts { folders: Some(folders), can_read: true, bios: vec![] }));
+            afs::set_facts(Some(Facts { folders: Some(folders), can_read: true, bios: vec![], cards: 0 }));
             crate::play_route::set_phone(crate::play_route::Phone::from_json(r#"{"apps": {"ps2": [{"p": "com.armsx2", "l": "ARMSX2"}]}}"#));
             crate::play_route::set_prefs(Default::default());
             fresh("android-again");
@@ -8383,7 +9016,7 @@ mod tests {
                 // B from the look comes back on Next too.
                 press(&mut s, &[Button::South]);
                 assert!(matches!(s.step, Step::Handheld { sel } if s.handheld_rows()[sel] == HandheldRow::Continue));
-                // Switched On by the player, the rerun takes the apps as a first start does (review 02.12.2026).
+                // Switched On by the player, the rerun takes the apps as a first start does.
                 press(&mut s, &[Button::South]);
                 assert_eq!(s.at(), "your games");
                 s.games_counted = Some(3);
@@ -8458,7 +9091,7 @@ mod tests {
             s.paint(&mut c, &mut Text::builtin());
         };
         for apps_on in [true, false] {
-            afs::set_facts(Some(Facts { folders: Some(folders.clone()), can_read: true, bios: vec!["scph5501.bin".into()] }));
+            afs::set_facts(Some(Facts { folders: Some(folders.clone()), can_read: true, bios: vec!["scph5501.bin".into()], cards: 0 }));
             crate::play_route::set_phone(crate::play_route::Phone::from_json(r#"{"apps": {"ps2": [{"p": "com.armsx2", "l": "ARMSX2"}]}}"#));
             crate::play_route::set_prefs(Default::default());
             fresh("android-found");
@@ -8508,7 +9141,7 @@ mod tests {
             assert_eq!(s.at(), "look");
         }
         // No folders, no apps, no permission: the usual rows, nothing empty on the page.
-        afs::set_facts(Some(Facts { folders: Some(vec![]), can_read: false, bios: vec![] }));
+        afs::set_facts(Some(Facts { folders: Some(vec![]), can_read: false, bios: vec![], cards: 0 }));
         crate::play_route::set_phone(crate::play_route::Phone::default());
         fresh("android-found-empty");
         let (mut s, _hw) = setup("android-found-empty", "UTC", None);
@@ -8519,7 +9152,7 @@ mod tests {
         check(&mut s);
     }
 
-    /// review P1-1 (26.11.2026): on Android a finger alone gets through the first start. Before, only Add games took touch:
+    /// On Android a finger alone gets through the first start. Before, only Add games took touch:
     /// a phone or a handheld without a pad stood on the welcome for good. Every step's A pill is a target there; on the
     /// Linux handhelds (pad first) the steps stay buttons only.
     #[test]
@@ -8574,22 +9207,26 @@ mod tests {
             assert!(!tap(&mut s, Target::Row(row)), "{want:?}: the first tap only selects");
             assert!(matches!(s.step, Step::Cozy { sel } if sel == row), "{want:?}: the tap selects the row");
             assert_eq!(s.take_cozy(), None, "{want:?}: nothing taken yet");
-            assert!(tap(&mut s, Target::Row(row)), "{want:?}: a second tap on it ends the first start");
+            assert!(!tap(&mut s, Target::Row(row)), "{want:?}: a second tap advances to Your 4 buttons");
+            assert_eq!(s.at(), "your 4 buttons");
             assert_eq!(s.take_cozy(), Some(want));
+            assert!(tap(&mut s, Target::Button(Button::East)), "{want:?}: A on Your 4 buttons ends the first start");
         }
-        // The hint pills still work: Finish takes the selected level.
+        // The hint pills still work: Next takes the selected level, then Go to your games finishes.
         fresh("android-cozy-touch-pill");
         let (mut s, _hw) = setup("android-cozy-touch-pill", "UTC", Some(IW_AT));
         s.enter_look();
         press(&mut s, &[Button::East]);
         assert!(!tap(&mut s, Target::Row(0)));
-        assert!(tap(&mut s, Target::Button(Button::East)), "Finish ends it");
+        assert!(!tap(&mut s, Target::Button(Button::East)), "Next advances to Your 4 buttons");
+        assert_eq!(s.at(), "your 4 buttons");
         assert_eq!(s.take_cozy(), Some(CozyLevel::Plain));
+        assert!(tap(&mut s, Target::Button(Button::East)), "Go to your games ends it");
     }
 
     /// "How cozy should it be?" (19.11.2026): A on the look goes there, not to the shelf; it opens on Cozy (a new device),
-    /// the D-pad reaches all three levels, A takes one and ends the first start, B and L1 go back to the look, START ends it
-    /// with the switches as they are. Its dot is the last one, lit.
+    /// the D-pad reaches all three levels, A takes one and opens "Your 4 buttons", B and L1 go back to the look, START ends it
+    /// with the switches as they are. Its dot is the second-to-last one, lit.
     #[test]
     fn the_cozy_page_follows_the_look_and_takes_one_level_for_all_the_cozy_switches() {
         use crate::cozy_level::CozyLevel;
@@ -8600,10 +9237,11 @@ mod tests {
         assert!(!s.press(Button::East), "A on the look doesn't end the first start any more");
         assert_eq!(s.at(), "how cozy");
         assert!(matches!(s.step, Step::Cozy { sel: 1 }), "a new device stands at Cozy");
-        assert_eq!(s.step_of(), Some((stage_count(), stage_count())), "the last dot");
+        assert_eq!(s.step_of(), Some((stage_count() - 1, stage_count())), "second-to-last dot");
         let mut c_px = vec![0u32; 1920 * 1080];
         s.paint(&mut Canvas::new(&mut c_px, 1920, 1080), &mut Text::builtin());
-        for (keys, want) in [(&[Button::Up][..], CozyLevel::Plain), (&[Button::Down, Button::Down, Button::Down][..], CozyLevel::Everything), (&[Button::Up][..], CozyLevel::Cozy)] {
+        // Two Downs from Plain reach Everything; a third would go on to the row under the levels (Seasons, `COZY_EXTRA`).
+        for (keys, want) in [(&[Button::Up][..], CozyLevel::Plain), (&[Button::Down, Button::Down][..], CozyLevel::Everything), (&[Button::Up][..], CozyLevel::Cozy)] {
             press(&mut s, keys);
             assert!(matches!(s.step, Step::Cozy { sel } if CozyLevel::ALL[sel] == want), "{want:?}");
         }
@@ -8613,17 +9251,21 @@ mod tests {
         press(&mut s, &[Button::L1]);
         assert_eq!(s.at(), "look", "L1 too");
         press(&mut s, &[Button::East, Button::Up]);
-        assert!(s.press(Button::East), "A on a level ends the first start");
+        assert!(!s.press(Button::East), "A on a level advances to Your 4 buttons");
+        assert_eq!(s.at(), "your 4 buttons");
+        assert_eq!(s.step_of(), Some((stage_count(), stage_count())), "Your 4 buttons lights the last dot");
         assert_eq!(s.take_cozy(), Some(CozyLevel::Plain));
         assert_eq!(s.take_cozy(), None, "taken once");
-        // A on the level the switches already stand at takes nothing: every switch stays (review 02.12.2026: taking Cozy again
+        assert!(s.press(Button::East), "A on Your 4 buttons ends the first start");
+        // A on the level the switches already stand at takes nothing: every switch stays (taking Cozy again
         // reset Playful cases set On on its own).
         let (mut s, _hw) = setup("cozy", "UTC", Some(IW_AT));
         s.enter_look();
         press(&mut s, &[Button::East]);
         assert!(matches!(s.step, Step::Cozy { sel: 1 }));
-        assert!(s.press(Button::East), "A ends the first start");
+        assert!(!s.press(Button::East), "A opens Your 4 buttons");
         assert_eq!(s.take_cozy(), None, "A on the row it opened on changes nothing");
+        assert!(s.press(Button::East), "A there ends the first start");
         // START: ends it, no level taken (every switch as it is).
         let (mut s, _hw) = setup("cozy", "UTC", Some(IW_AT));
         s.enter_look();
@@ -8631,7 +9273,7 @@ mod tests {
         assert_eq!(s.press_first_start(Button::Start), Some(true));
         assert_eq!(s.take_cozy(), None);
         // The lived-in shelf on: no level has it, so the page opens on "As now" after the levels, and A there keeps every
-        // switch as it is (the owner, 02.12.2026: running the first start again never overwrites a setting); Up picks
+        // switch as it is (running the first start again never overwrites a setting); Up picks
         // Everything, Down stops at As now.
         let (s, _hw) = setup("cozy", "UTC", Some(IW_AT));
         let mut s = s.with_lived_in(true);
@@ -8640,14 +9282,16 @@ mod tests {
         assert!(matches!(s.step, Step::Cozy { sel: 3 }), "As now");
         press(&mut s, &[Button::Down]);
         assert!(matches!(s.step, Step::Cozy { sel: 3 }), "the last row");
-        assert!(s.press(Button::East), "A on As now ends the first start");
+        assert!(!s.press(Button::East), "A on As now opens Your 4 buttons");
         assert_eq!(s.take_cozy(), None, "no level taken: every switch as it is");
+        assert!(s.press(Button::East), "A on Your 4 buttons finishes");
         let (s, _hw) = setup("cozy", "UTC", Some(IW_AT));
         let mut s = s.with_lived_in(true);
         s.enter_look();
         press(&mut s, &[Button::East, Button::Up]);
-        assert!(s.press(Button::East));
+        assert!(!s.press(Button::East));
         assert_eq!(s.take_cozy(), Some(CozyLevel::Everything), "a level still takes them all");
+        assert!(s.press(Button::East));
     }
 
     /// 0.8 (26.11.2026): where Box art & downloads has the ScreenScraper row, "Your games" has it under Box art, Off until
@@ -8679,7 +9323,7 @@ mod tests {
         assert!(matches!(&s.step, Step::Cards(c) if c.picker() && c.picks() == crate::screenscraper::Show::default()), "the picker, today's kinds ticked");
         let mut px = vec![0u32; 1024 * 768];
         s.paint(&mut Canvas::new(&mut px, 1024, 768), &mut Text::builtin());
-        // A finger picks a kind as on Your games' rows (review 27.11.2026: touch-only Android reached only the first).
+        // A finger picks a kind as on Your games' rows (touch-only Android reached only the first).
         assert!(s.row_taps() && s.stage_touch.borrow().list_state() == Some((0, 4)), "the four rows take a finger");
         s.ways_steps(2);
         assert!(matches!(&s.step, Step::Cards(c) if c.choice() == 2), "a tap on Real box backs selects it");
@@ -8827,16 +9471,16 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Big text on every stage with L2: larger text and calmer menus at once, kept by the app; and back.
+    /// Text size on every stage with L2: Large at once, kept by the app, Motion as it was (0.9.0); and back.
     #[test]
-    fn easy_to_read_is_one_key_on_every_stage() {
+    fn text_size_is_one_key_on_every_stage() {
         use crate::type_scale::TextSize;
         fresh("reading");
         let (mut s, _hw) = setup("reading", "UTC", Some(IW_AT));
         crate::type_scale::set(TextSize::Normal);
         at_wifi(&mut s);
         press(&mut s, &[Button::L2]);
-        assert_eq!((crate::type_scale::get(), s.motion()), (TextSize::Large, Motion::Reduced));
+        assert_eq!((crate::type_scale::get(), s.motion()), (TextSize::Large, Motion::Full), "Motion stays");
         assert_eq!(s.take_text_size(), Some(TextSize::Large), "the app keeps it");
         assert_eq!(s.at(), "wifi", "the page stays");
         press(&mut s, &[Button::South, Button::L2]);
@@ -8869,8 +9513,124 @@ mod tests {
         assert!(!s.press(Button::South), "B on the last stage doesn't end the setup");
         found_on(&mut s);
         assert!(!s.press(Button::East), "A goes on to the cozy page");
+        assert!(!s.press(Button::East), "A goes on to Your 4 buttons");
         assert!(s.press(Button::East), "A there finishes");
         assert_eq!(s.theme, 1, "with the look picked");
+    }
+
+    /// Welcome language preview: Left/Right previews live under the cursor without saving yet, B restores the original
+    /// language (and when reopened from Settings, a second B returns to Settings), A takes the previewed language and
+    /// advances, and START restores an untaken preview before skipping.
+    #[test]
+    fn welcome_language_previews_under_cursor_b_restores_and_a_takes_it() {
+        use crate::i18n::Lang;
+        let _en = crate::i18n::for_this_thread(Lang::En);
+        fresh("welcome-lang-preview");
+        let (mut s, _hw) = setup("welcome-lang-preview", "UTC", Some(IW_AT));
+        assert!(!s.language_previewing());
+        assert_eq!(s.take_language(), None);
+
+        // Moving Right previews live without committing to `take_language()`.
+        press(&mut s, &[Button::Right]);
+        let preview = crate::i18n::current();
+        assert_ne!(preview, Lang::En);
+        assert!(s.language_previewing());
+        assert_eq!(s.take_language(), None, "previewing does not save yet");
+
+        // Moving back Left to the original language clears the preview state.
+        press(&mut s, &[Button::Left]);
+        assert_eq!(crate::i18n::current(), Lang::En);
+        assert!(!s.language_previewing());
+
+        // Preview two steps right, then B restores English.
+        press(&mut s, &[Button::Right, Button::Right]);
+        assert_ne!(crate::i18n::current(), Lang::En);
+        assert!(s.language_previewing());
+        assert!(!s.press(Button::South), "B restores without leaving setup");
+        assert_eq!(crate::i18n::current(), Lang::En);
+        assert!(!s.language_previewing());
+        assert_eq!(s.take_language(), None);
+
+        // Preview, then A takes it and advances.
+        press(&mut s, &[Button::Right]);
+        let chosen = crate::i18n::current();
+        assert_ne!(chosen, Lang::En);
+        assert!(!s.press(Button::East));
+        assert_eq!(s.take_language(), Some(chosen), "A commits the previewed language");
+        assert_eq!(s.take_language(), None, "taken once");
+        assert!(!s.language_previewing());
+
+        // Returning to Welcome with B, previewing another language, and pressing B restores the taken language (`chosen`).
+        press(&mut s, &[Button::South]);
+        assert_eq!(s.at(), "welcome");
+        press(&mut s, &[Button::Right]);
+        assert_ne!(crate::i18n::current(), chosen);
+        press(&mut s, &[Button::South]);
+        assert_eq!(crate::i18n::current(), chosen, "B restores the previously taken language");
+        assert_eq!(s.take_language(), None);
+
+        // Reopened from Settings (`again`): first B restores the preview, second B backs out with original language intact.
+        let _en2 = crate::i18n::for_this_thread(Lang::En);
+        let (s, _hw) = setup("welcome-lang-again", "UTC", Some(IW_AT));
+        let mut s = s.again();
+        press(&mut s, &[Button::Right]);
+        assert_ne!(crate::i18n::current(), Lang::En);
+        assert!(!s.press(Button::South), "first B restores preview and stays on welcome");
+        assert_eq!(crate::i18n::current(), Lang::En);
+        assert!(!s.backed_out());
+        assert!(s.press(Button::South), "second B backs out to Settings");
+        assert!(s.backed_out());
+        assert_eq!(s.take_language(), None);
+
+        // START skips setup and restores any untaken preview first.
+        let (mut s, _hw) = setup("welcome-lang-skip", "UTC", Some(IW_AT));
+        press(&mut s, &[Button::Right]);
+        assert_ne!(crate::i18n::current(), Lang::En);
+        assert!(s.press(Button::Start), "START skips setup");
+        assert_eq!(crate::i18n::current(), Lang::En, "skipping never leaks an untaken preview");
+        assert_eq!(s.take_language(), None);
+    }
+
+    /// "Your 4 buttons": the pause key by the name on the handheld (MENU on the Brick and H700, FN on the R36S, F or R3 on
+    /// the RK3566s, HOME on the Retroids; HOME on an RG35XX), Android adds Back, back-navigation restores
+    /// the exact Cozy row (including after picking a new level), and A or START enters the shelf.
+    #[test]
+    fn your_4_buttons_tailors_per_platform_and_steps_back_to_cozy_cleanly() {
+        use crate::cozy_level::CozyLevel;
+        use crate::device::{from_override, pause_key_for};
+        for (device, key) in [("rg35xx-plus", "MENU"), ("rg40xx-h", "MENU"), ("rgcubexx", "MENU"), ("rg34xx", "MENU"), ("r36s", "FN"), ("rg353v", "F"), ("rgb30", "R3"), ("miniv2", "HOME"), ("rg556", "HOME")] {
+            let rows = four_buttons_for(false, pause_key_for(from_override(device).model));
+            assert_eq!(rows.map(|(k, _)| k), ["A", "B", "START", key], "{device}");
+            assert_eq!(rows[3].1, "Pause a game, or open quick settings on the shelf.");
+        }
+        let android = four_buttons_for(true, "HOME");
+        assert_eq!(android.map(|(k, _)| k), ["A", "B", "START", "HOME"]);
+        assert!(android[3].1.ends_with(" Back pauses too."), "Android notes Back too: {}", android[3].1);
+
+        fresh("buttons-back");
+        let (mut s, _hw) = setup("buttons-back", "UTC", Some(IW_AT));
+        s.enter_look();
+        press(&mut s, &[Button::East]);
+        assert_eq!(s.at(), "how cozy");
+        // Pick Plain (row 0) and advance to Your 4 buttons.
+        press(&mut s, &[Button::Up, Button::East]);
+        assert_eq!(s.at(), "your 4 buttons");
+        assert_eq!(s.take_cozy(), Some(CozyLevel::Plain));
+        // Paint once to verify no panics.
+        paint_it(&mut s);
+        // B and L1 both return to Cozy on Plain (row 0), without creating a phantom "As now".
+        press(&mut s, &[Button::South]);
+        assert_eq!(s.at(), "how cozy");
+        assert!(matches!(s.step, Step::Cozy { sel: 0 }));
+        assert!(!s.cozy_as_now);
+        press(&mut s, &[Button::East]);
+        assert_eq!(s.at(), "your 4 buttons");
+        assert_eq!(s.take_cozy(), None, "re-confirming Plain changes nothing");
+        press(&mut s, &[Button::L1]);
+        assert_eq!(s.at(), "how cozy");
+        // Going forward again and pressing START finishes cleanly.
+        press(&mut s, &[Button::East]);
+        assert!(s.press(Button::Start), "START on Your 4 buttons enters the shelf");
     }
 
     #[test]
@@ -8909,6 +9669,34 @@ mod tests {
         let l = keep_seen(&l, &three, &mut missed);
         let l = keep_seen(&l, &three, &mut missed);
         assert_eq!(names(&l), "abcde");
+    }
+
+    /// The first start's Wi-Fi stage with a saved network's menu open: START doesn't skip the setup and L1 doesn't leave
+    /// the stage; the menu stays until B closes it.
+    #[test]
+    fn a_network_menu_in_the_first_start_keeps_start_and_l1() {
+        let (s, _hw) = setup("netmenu-keys", "UTC", Some(IW_AT));
+        let mut s = s.with_wifi_demo();
+        s.enter_wifi();
+        s.sel = s.lead() + wifi_row(&s, "Office");
+        press(&mut s, &[Button::East]);
+        assert!(s.net_menu.is_some(), "its menu");
+        assert!(!s.press(Button::Start), "START: the first start goes on");
+        assert!(s.net_menu.is_some() && s.at() == "wifi", "START: still the menu over the Wi-Fi list");
+        assert!(!s.press(Button::L1), "L1: no stage back");
+        assert!(s.net_menu.is_some() && s.at() == "wifi", "L1: still the menu over the Wi-Fi list");
+        press(&mut s, &[Button::South]);
+        assert!(s.net_menu.is_none() && s.at() == "wifi", "B closes the menu");
+        // The forget question (Y on a saved network): START and L1 take it back and stay on the page.
+        for key in [Button::Start, Button::L1] {
+            s.sel = s.lead() + wifi_row(&s, "Office");
+            press(&mut s, &[Button::West]);
+            assert!(s.forget.is_some(), "Y asks first");
+            assert_eq!(wifi_hints("Connect", true, true, true, false, true), [("Y", "Forget now"), ("B", "Keep it")], "the question's own keys");
+            assert!(!s.press(key), "{key:?}: the first start goes on");
+            assert!(s.forget.is_none() && s.at() == "wifi", "{key:?}: the question is taken back, the page stays");
+            assert!(s.entries.iter().any(|e| e.ssid == "Office"), "{key:?}: the network is kept");
+        }
     }
 
     #[test]
@@ -9210,7 +9998,7 @@ mod tests {
         assert_eq!(hw.state().zone, "Europe/Vienna");
     }
 
-    /// Alex's RG35XX Plus, 14.11.: sshd was off after an empty battery, the page said "Always on" and A did nothing. A
+    /// An RG35XX Plus, 14.11.: sshd was off after an empty battery, the page said "Always on" and A did nothing. A
     /// developer device whose sshd is off says so, offers A = Start SSH, says it is starting, and a failure is shown.
     #[test]
     fn a_developer_device_with_sshd_off_says_so_and_a_starts_it() {
@@ -9934,6 +10722,29 @@ mod tests {
         assert_eq!(fake.scans_run(), before, "the scan after such an operation is the worker's own (`NetState::exclusive`)");
     }
 
+    /// "Forgot Home" came within a frame of the scan that follows the forget, and that scan took it away before it was
+    /// painted: the journey's `sees("Forgot Wifi")` missed it about one run in four on a loaded host (06.12.2026), and a
+    /// player could miss the confirmation the same way. The answer now stays through that scan, until the next press.
+    #[test]
+    fn a_forgets_answer_stays_through_the_scan_after_it_until_the_next_press() {
+        let fake = FakeNet::new(Radio::On);
+        fake.script().scans = std::collections::VecDeque::from([Ok(nets("Home:78:WPA2:\n")), Ok(nets("Home:78:WPA2:\n")), Ok(nets("Home:78:WPA2:\n"))]);
+        let mut s = page_on("wifi-forgot-stays", &fake);
+        s.on_event(SetupEvent::Forgot { ssid: "Home".into(), result: Ok(()) });
+        s.scan();
+        s.settle();
+        assert_eq!(s.note.as_ref().map(|n| n.0.as_str()), Some("Forgot Home"), "the list after the forget leaves its answer");
+        // The next press, then the next list: the answer goes as any other passing note.
+        press(&mut s, &[Button::North]);
+        s.settle();
+        assert_eq!(s.note, None, "gone with the list after the next press");
+        // A failed forget stays until it is dealt with, as before; a "Connected to" note still goes with the next list.
+        s.on_event(SetupEvent::Connected { ssid: "Home".into(), result: Ok(()) });
+        s.scan();
+        s.settle();
+        assert!(!s.note.as_ref().is_some_and(|n| n.0.starts_with("Connected to")), "{:?}", s.note);
+    }
+
     /// A first-start setup on the Wi-Fi step, with the connect of `ssid` under way as the page's own press would have
     /// left it, and a way to hear the wait's `Advance`.
     fn connecting_in_first_start(name: &str) -> (Setup, std::sync::mpsc::Receiver<SetupEvent>) {
@@ -10156,7 +10967,9 @@ mod tests {
         assert_eq!(s.take_font_step(), Some(true), "and change the style instead");
         assert!(!s.press(Button::East), "A keeps it and goes on to the cozy page, from any row");
         assert_eq!(s.at(), "how cozy");
-        assert!(s.press(Button::East), "A there ends the setup");
+        assert!(!s.press(Button::East), "A there goes on to Your 4 buttons");
+        assert_eq!(s.at(), "your 4 buttons");
+        assert!(s.press(Button::East), "A on Your 4 buttons ends the setup");
         assert_eq!(s.theme, 1);
     }
 
@@ -10198,7 +11011,7 @@ mod tests {
         assert_eq!(s.look_row, 0, "Down: back to the layouts");
         let bar = look_hints(true, false);
         assert!(bar.iter().any(|(k, _)| *k == "B"), "B goes back and says so: {bar:?}");
-        assert!(bar.iter().any(|(k, _)| *k == "Left/Right"), "{bar:?}");
+        assert!(bar.iter().any(|(k, _)| *k == "< >"), "{bar:?}");
         assert!(s.press(Button::South), "B leaves the page");
         assert_eq!(s.take_profile_look(), Some(theme), "and puts the layout back");
         assert_eq!(s.take_order(), Some(ShelfOrder::Console), "and the order");
@@ -10267,6 +11080,23 @@ mod tests {
         assert_eq!(s.take_hidden(), Some(vec!["snes".to_string()]), "the tick went to Super Nintendo");
     }
 
+    #[test]
+    fn favourites_first_has_its_own_tick_at_the_end_of_systems_on_the_shelf() {
+        let mut s = shelf_setup("shelf-fav-first").with_streaming(true, false).with_favourites_first(false).only(Only::Look).at_shelf_systems();
+        // gba, ports, snes, PC streaming, then Favourites first.
+        press(&mut s, &[Button::Down, Button::Down, Button::Down, Button::Down, Button::East]);
+        assert_eq!(s.take_favourites_first(), Some(true), "ticked on");
+        assert_eq!(s.take_favourites_first(), None, "reported once");
+        assert_eq!(s.take_hidden(), None, "systems untouched");
+        assert_eq!(s.take_streaming(), None, "streaming untouched");
+        press(&mut s, &[Button::Left]);
+        assert_eq!(s.take_favourites_first(), Some(false), "Left/Right also toggles Favourites first");
+
+        // Without any systems on the card, the page stays empty and hides Favourites first too.
+        let empty = setup("shelf-fav-empty", "UTC", None).0.with_shelf(Vec::new(), Vec::new()).with_favourites_first(false).only(Only::Look).at_shelf_systems();
+        assert_eq!(empty.shelf_rows(), 0);
+    }
+
     /// A photo of the Brick, 2026-11-20 ("so much waste of space"): Settings › Look showed 138x104 pictures with a
     /// third of the page empty under them, the first start 58x44. On every screen and text size, in Settings › Look and
     /// the first start: the shown look's picture takes a fair share of the room between the subtitle and the hint bar,
@@ -10322,7 +11152,7 @@ mod tests {
                 }
                 let (brick, plus) = (tall[&(1024, 768)], tall[&(1280, 960)]);
                 // The first start at Normal text keeps two lines under its rows on the Brick (what MENU does in a game, where
-                // the look changes later: review polish 21.11.2026), which the Plus has room for beside its picture: a point more.
+                // the look changes later), which the Plus has room for beside its picture: a point more.
                 let most = if first && size == crate::text_size::TextSize::Normal { 0.06 } else { 0.05 };
                 if (brick - plus).abs() > most {
                     failed.push(format!("{size:?} {}: the Brick's picture is {:.1} % of its height, the Plus's {:.1} %", if first { "first start" } else { "Settings › Look" }, brick * 100.0, plus * 100.0));
@@ -10334,7 +11164,7 @@ mod tests {
         assert!(failed.is_empty(), "{failed:#?}");
     }
 
-    /// review polish 21.11.2026: the Brick's first start (1024x768, English, Normal text) cut the Shelf's line to "The one you
+    /// The Brick's first start (1024x768, English, Normal text) cut the Shelf's line to "The one you
     /// pick shows its…" and showed none of the three lines under the rows: a row's note on two lines beside its pills took
     /// the one line kept for them. The test above measured where the picture is, not what the step says. On every screen,
     /// for every look, at Normal and Medium text (Retro: Normal): the look's line whole, and under the rows what HOME (MENU)
@@ -10345,7 +11175,7 @@ mod tests {
         use crate::text_size::TextSize;
         let screens = [(1280, 960), (1024, 768), (1280, 720), (1240, 1080), (1920, 1080)];
         let mut failed = Vec::new();
-        for (style, size) in [(FontStyle::Barlow, TextSize::Normal), (FontStyle::Barlow, TextSize::Medium), (FontStyle::Retro, TextSize::Normal)] {
+        for (style, size) in [(FontStyle::Barlow, TextSize::Normal), (FontStyle::Barlow, TextSize::Large), (FontStyle::Retro, TextSize::Normal)] {
             let _style = crate::font_style::for_this_thread(style, crate::font_style::RetroLetters::Departure);
             crate::type_scale::set(size);
             for (w, h) in screens {
@@ -10387,7 +11217,7 @@ mod tests {
         s.paint(&mut c, &mut Text::builtin());
     }
 
-    /// Review 2026-10-24: pressing START on the Wi-Fi step ran `iw reg get`, read the zoneinfo tree and its tables and, in
+    /// Pressing START on the Wi-Fi step ran `iw reg get`, read the zoneinfo tree and its tables and, in
     /// every painted frame, a zone file per listed city, all on the UI thread. The step now opens at once with a
     /// "Looking at" line; a thread looks. A spy records every look the test's thread makes: none, at any point.
     #[test]
@@ -10459,7 +11289,24 @@ mod tests {
         (dir, catalog)
     }
 
-    /// Review 2026-10-24: Settings > Games > Add games walked every ROM folder on the UI thread before it opened. It now
+    #[test]
+    fn a_system_in_two_games_folders_counts_both_and_a_folder_listed_twice_once() {
+        let (_a, mut catalog) = roms("two-places-a", &[("gba", 3), ("snes", 2)]);
+        let (_b, more) = roms("two-places-b", &[("gba", 1), ("wiiu", 1)]);
+        catalog.extend(more);
+        catalog.push(catalog[0].clone());
+        #[cfg(unix)]
+        {
+            let link = _b.join("gc-link");
+            std::os::unix::fs::symlink(&catalog[0].path, &link).unwrap();
+            catalog.push(SysInfo { path: link, ..catalog[0].clone() });
+        }
+        let found = count_catalog(&catalog);
+        assert_eq!(found.games.get("gba"), Some(&4), "{:?}", found.games);
+        assert_eq!(found.games.values().sum::<usize>(), 7, "{:?}", found.games);
+    }
+
+    /// Settings > Games > Add games walked every ROM folder on the UI thread before it opened. It now
     /// opens with the counts the shelf knows and a thread counts the folders; the numbers swap in, the selection stays.
     #[test]
     fn the_games_step_opens_with_the_known_counts_and_counts_the_folders_on_a_thread() {
@@ -10953,8 +11800,8 @@ mod hint_bars {
 
     #[test]
     fn the_look_steps_hints_name_the_keys_of_the_focused_row() {
-        assert_eq!(look_hints(false, false), [("Left/Right", "Layout"), ("A", "Next"), ("B", "Back")]);
-        assert_eq!(look_hints(false, true), [("Left/Right", "Change"), ("A", "Next"), ("B", "Back")], "Style, Colours, Appearance");
+        assert_eq!(look_hints(false, false), [("< >", "Layout"), ("A", "Next"), ("B", "Back")]);
+        assert_eq!(look_hints(false, true), [("< >", "Change"), ("A", "Next"), ("B", "Back")], "Style, Colours, Appearance");
         for below in [false, true] {
             assert!(look_hints(true, below).iter().all(|(_, label)| !label.is_empty()), "every key on Settings → Look has its word");
         }
@@ -11049,7 +11896,7 @@ mod hint_bars {
     fn extras_offers_a_only_where_it_works() {
         assert_eq!(keys(&crate::extras_page::hints(None)), ["B"], "offline: nothing to download");
         assert_eq!(keys(&crate::extras_page::hints(Some("Download"))), ["A", "B"]);
-        assert_eq!(keys(&crate::extras_page::hints(Some("Change"))), ["Left/Right", "A", "B"], "Pictures still changes offline");
+        assert_eq!(keys(&crate::extras_page::hints(Some("Change"))), ["< >", "A", "B"], "Pictures still changes offline");
     }
 
     #[test]

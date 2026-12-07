@@ -150,7 +150,7 @@ impl Net for Recorder {
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let (Some(data), Some(list)) = (args.first(), args.get(1)) else {
-        eprintln!("usage: screenscraper_live <data dir> <list> [--record <dir>] [--want side,back,support,texture,cover,supporttexture,wheel] [--max-requests <n>]");
+        eprintln!("usage: screenscraper_live <data dir> <list> [--record <dir>] [--want side,back,support,texture,cover,supporttexture] [--max-requests <n>]");
         std::process::exit(2);
     };
     let data = PathBuf::from(data);
@@ -180,7 +180,6 @@ fn main() {
                                 "texture" => Some(Face::BoxTexture),
                                 "cover" => Some(Face::Cover),
                                 "supporttexture" => Some(Face::SupportTexture),
-                                "wheel" => Some(Face::Wheel),
                                 _ => None,
                             })
                             .collect()

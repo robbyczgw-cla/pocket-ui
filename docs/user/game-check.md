@@ -20,6 +20,12 @@ of issues. Folders with more than 50,000 entries only check the first 50,000; if
 | **Needs a stronger handheld** | PS2 games on an H700 handheld | Nothing to fix; they stay on your card. Shown only when known for your device |
 | **Tips** | "PlayStation games start without a BIOS, and a few run better with one." | Optional advice. Tips never take away the green **All good** |
 
+A game that didn't start brings you here too: **A** on its message opens Game check at that game's finding (or its
+system's BIOS). When the check finds nothing wrong with the file itself (it is there and looks right, but its emulator
+still crashes on it), the game gets a row of its own, **Didn't start last time**, with what the message said. B goes
+straight back to the shelf. Any other message on the shelf that leads here (files that can't be read, for example) brings
+you back to the shelf with B too.
+
 Press A on a row to see the affected games, and A on a game to see what's wrong, where it lives and how to fix it. Press
 B to go back (or cancel a running scan) and X to scan again. Everything runs offline: pocket-ui never downloads games or
 BIOS files, never deletes your ROMs and never touches saves. BIOS files are verified by size and checksum against known
@@ -29,8 +35,10 @@ only caught when you launch it.
 When new games arrive via Add games, pocket-ui offers to run Game check right away ("12 new games"). If you copy games
 another way (like popping the SD card into a computer), a brief note on Home points you to Game check, except right after
 first-start setup, so your brand-new shelf stays clean. If you copy files the shelf can't read (a disc missing its `.bin`,
-or an unknown folder) and no new games appear, the note says "Some game files can't be read.
-Settings › Games › Game check says why." An empty Home shows the same hint under "No games yet".
+an unknown folder, a `.rar`, a copy that stopped halfway, a typo in the file type, or a game straight in `roms` instead of
+its system's folder) and no new games appear, the note says "Some game files can't be read.
+Settings › Games › Game check says why." An empty Home says it under "No games yet" too, and there **Y** opens Game
+check straight away (B comes back to Home). The line stays on the empty shelf after **Look around**.
 
 System names with `&` (like Game & Watch) work fine. If a single entry in `es_systems.cfg` is broken, only that entry is
 skipped while your other games stay put, with a note pointing to Game check. If the whole system list can't be read,

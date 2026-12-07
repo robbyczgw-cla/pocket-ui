@@ -500,13 +500,15 @@ case "$*" in *--bind*) ;; *) [ ! -e $M/refuse ] || case "$*" in *noatime*) exit 
   echo "$(echo "$*" | grep -o '/dev/[a-z0-9]*') /e exfat rw 0 0" >>$M/mounts ;; esac
 TOOL
 mtool timeout <<'TOOL'
-:
+# What the boot screen would read while the check runs.
+[ ! -f $M/stage ] || cat $M/stage >$M/seen
 TOOL
 # The flags byte, 106 bytes in, as dd would read it.
 printf '#!%s sh\nprintf "\\\\$(cat %s/flags)"\n' "$BB" "$M" >"$M/tools/dd"
 chmod 755 "$M/tools/dd"
 gamesmount() {
-  env -i PATH="$M/tools" PU_MOUNTS="$M/mounts" PU_EXTERNAL=/e PU_ROMS=/r PU_INTERNAL=/i M="$M" HERE="$HERE" "$BB" sh -c '
+  env -i PATH="$M/tools" PU_MOUNTS="$M/mounts" PU_EXTERNAL=/e PU_ROMS=/r PU_INTERNAL=/i PU_START_STAGE="$M/stage" PU_CHECK_SECS="$M/last" \
+    PU_UPTIME="$M/uptime" PU_BLOCK="$M/block" M="$M" HERE="$HERE" "$BB" sh -c '
       mount() { "$M/tools/mount" "$@"; }
       umount() { "$M/tools/umount" "$@"; }
       blkid() { "$M/tools/blkid" "$@"; }
@@ -516,7 +518,10 @@ gamesmount() {
     ' >/dev/null 2>&1
 }
 minit() {
-  rm -f "$M/calls" "$M/refuse"
+  rm -f "$M/calls" "$M/refuse" "$M/stage" "$M/seen" "$M/last"
+  mkdir -p "$M/block/mmcblk0p3"
+  echo 536870912 >"$M/block/mmcblk0p3/size"
+  echo "17.42 30.00" >"$M/uptime"
   printf '/dev/mmcblk0p2 /storage ext4 rw 0 0\n%s /e %s rw 0 0\n' "$1" "$2" >"$M/mounts"
   echo "$3" >"$M/label"
   echo 000 >"$M/flags"
@@ -525,10 +530,33 @@ minit /dev/mmcblk0p3 exfat GAMES
 gamesmount
 check "GAMES on the boot card: mounted again, then bound to roms" 'grep -q "mount -t exfat -o noatime,fmask=0022,dmask=0022" $M/calls && grep -q -- "--bind /e/roms /r\|--bind /i/roms /r" $M/calls'
 check "a clean drive isn't checked" '! grep -q "^timeout" $M/calls'
+check "a clean drive leaves no line on the boot screen" '[ ! -e $M/seen ] && [ ! -e $M/stage ]'
 minit /dev/mmcblk0p3 exfat GAMES
 echo 002 >"$M/flags"
 gamesmount
 check "a drive not closed properly is checked first" 'grep -q "^timeout 120 fsck.exfat -p /dev/mmcblk0p3" $M/calls'
+check "while it checks, the boot screen has its line: since 17 s, about 42 s for 256 GB" '[ "$(cat $M/seen)" = "card-check 17 42" ]'
+check "the line goes when the check is done" '[ ! -e $M/stage ]'
+check "a check of no time (the clock didn't move) is no estimate for the next one" '[ ! -e $M/last ]'
+echo 3 >"$M/last"
+rm -f "$M/calls" "$M/seen"
+gamesmount
+check "the next check takes the last one's time (at least 5 s)" '[ "$(cat $M/seen)" = "card-check 17 5" ]'
+echo 400 >"$M/last"
+gamesmount
+check "never more than the check's own limit" '[ "$(cat $M/seen)" = "card-check 17 120" ]'
+minit /dev/mmcblk0p3 exfat GAMES
+echo 002 >"$M/flags"
+rm -f "$M/uptime" "$M/block/mmcblk0p3/size"
+gamesmount
+check "no uptime, no size: still a line with the smallest estimate" '[ "$(cat $M/seen)" = "card-check 0 10" ] && grep -q "^timeout 120 fsck.exfat" $M/calls'
+check "no uptime: no estimate kept for the next start" '[ ! -e $M/last ]'
+minit /dev/mmcblk0p3 exfat GAMES
+echo 002 >"$M/flags"
+echo "card-check 3 60" >"$M/stage"
+echo 000 >"$M/flags"
+gamesmount
+check "a line an earlier run left behind goes" '[ ! -e $M/stage ]'
 minit /dev/mmcblk0p3 exfat GAMES
 : >"$M/refuse"
 gamesmount

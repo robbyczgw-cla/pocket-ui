@@ -232,7 +232,8 @@ impl App {
                 self.update_hint.phase = HintPhase::Checking { resume: Some(due) };
                 let (url, proxy, job_at_start) = (self.hint_url(), self.proxy.clone(), self.updates.next_job);
                 look(url, fetch, move |result| {
-                    let _ = proxy.send_event(UserEvent::Update(UpdateEvent::Looked { job_at_start, result }));
+                    let hakux_repair = result.as_ref().is_ok_and(crate::check_hakux_repair);
+                    let _ = proxy.send_event(UserEvent::Update(UpdateEvent::Looked { job_at_start, result, hakux_repair }));
                 });
                 None
             }
@@ -240,7 +241,7 @@ impl App {
     }
 
     /// The list came back: remember it for the Updates page, and find out whether a version is new to the player.
-    pub(crate) fn update_hint_looked(&mut self, result: Result<Manifest, String>, now: Instant, job_at_start: u64) {
+    pub(crate) fn update_hint_looked(&mut self, result: Result<Manifest, String>, hakux_repair: bool, now: Instant, job_at_start: u64) {
         self.update_hint.looked_at = Some(SystemTime::now());
         // Switched Off while the request was out: its answer is not used, and nothing more is asked.
         if self.update_hint.state.off {
@@ -255,7 +256,7 @@ impl App {
                 // A foreground job that started meanwhile takes priority, even if it already finished.
                 // An update offered from the card stays what the page offers (`app_card_update`).
                 if !self.updates.is_busy() && self.updates.card.is_none() && self.updates.next_job == job_at_start {
-                    self.updates.remember_manifest(manifest, SystemTime::now());
+                    self.updates.remember_manifest(manifest, SystemTime::now(), hakux_repair);
                 }
                 self.update_hint.failures = 0;
                 let at = if pending.is_some() { now } else { now + update_hint::EVERY };
@@ -499,7 +500,7 @@ fn hint_wifi() -> bool {
 /// The look's request on a thread of its own. It only reads the signed list over HTTPS, so it leaves the card to the
 /// shelf's jobs: no `background_io::pause_for_update` (that is for looking on the card and installing, `App::updates`).
 /// Until 27.11.2026 it took one, and the look a minute after the start stopped a running ScreenScraper run, which then
-/// only came back when the library was read again (review, the 0.8 check).
+/// only came back when the library was read again (the 0.8 check).
 fn look<T, F, D>(url: String, fetch: F, done: D)
 where
     T: Send + 'static,

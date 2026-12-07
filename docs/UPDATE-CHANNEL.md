@@ -368,13 +368,13 @@ What the page says when something is not right:
 | The clock is before this build and the secure connection fails | The clock looks wrong, so the update server can't be checked. Set it in Settings › System › Time, or wait for network time over Wi-Fi. |
 
 **Overrides, for tests and development:** `"update_url"` in `/storage/.config/pocket-ui/settings.json` replaces
-`update::DEFAULT_URL` (`https://…` or `file:///…`); `"store_url"` replaces `store::DEFAULT_URL`. Both are kept by
+`update::DEFAULT_URL` (`https://…` or `file:///…`); `"store_url"` is still kept by
 Backup & reset.
 
 ## The store catalog
 
-The Store page and Settings row were removed in 0.4. `store::DEFAULT_URL` stays empty;
-setting it no longer adds a page. The package backend remains for updates, the starter pack and tools
+The Store page and Settings row were removed in 0.4; setting `"store_url"` no longer adds a page.
+The signed package backend remains for updates, the starter pack and Android core downloads
 ([STORE.md](STORE.md)). Existing package records and installed files stay in place.
 
 A development catalog can still be signed with `scripts/make-test-catalog.sh`. The release channel can

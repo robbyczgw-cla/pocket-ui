@@ -13,7 +13,7 @@ crate-type = ["cdylib"]
 winit = { version = "0.30.13", default-features = false, features = ["rwh_06", "android-native-activity"] }
 android-activity = { version = "0.6", features = ["native-activity"] }
 softbuffer = { version = "0.4.6", default-features = false }
-jni = "0.21"
+jni = "0.22"
 log = "0.4"
 android_logger = "0.15"
 pocket-ui = { path = ".." }

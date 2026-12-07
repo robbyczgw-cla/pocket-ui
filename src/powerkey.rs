@@ -152,7 +152,7 @@ impl PowerKey {
     }
 
     /// The power menu closed: a press that began in it is forgotten, so its release can't step or run anything in a menu
-    /// opened later (review 29.11.2026). A press that opened the menu is left alone.
+    /// opened later. A press that opened the menu is left alone.
     pub fn forget_menu_press(&mut self) {
         if self.menu {
             self.cancel();
@@ -328,7 +328,7 @@ mod tests {
         assert_eq!(k.release(0, t0 + ms(100)), Step::Pass);
     }
 
-    /// review 29.11.2026: a held press in a menu that closed (B, a game ending) must not run an entry later.
+    /// A held press in a menu that closed (B, a game ending) must not run an entry later.
     #[test]
     fn a_closed_menu_forgets_the_press() {
         let (mut k, t0) = (PowerKey::default(), Instant::now());

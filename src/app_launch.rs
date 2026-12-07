@@ -29,7 +29,7 @@ impl App {
     pub(crate) fn queue_launch(&mut self, system: String, name: String, path: PathBuf) {
         if self.pending_launch.is_some() { return; }
         // Android: while a save import is on its way (read, asked, put in place), no game starts from anywhere (the shelf, the home screen's
-        // Continue, a shortcut): what it saved meanwhile would be taken for a folder the import replaces (`app_save_backup`, review).
+        // Continue, a shortcut): what it saved meanwhile would be taken for a folder the import replaces (`app_save_backup`).
         if self.save_backup.importing() {
             println!("launch refused: a save import is on its way, not starting {}", path.display());
             self.toast = Some((pocket_ui::i18n::tr(super::app_save_backup::FINISH_IMPORT), std::time::Instant::now()));
@@ -45,6 +45,8 @@ impl App {
             pocket_ui::ui_sound::refuse();
             return;
         }
+        // A game that goes by the clock, with the clock not set: asked first (`app_clock::clock_first`).
+        if self.clock_first(&system, &name, &path) { return; }
         let asked = pocket_ui::startup::clock_ms();
         if pocket_ui::startup::is_r36s_n64(&system) {
             println!("n64 launch: requested at uptime_ms={asked:.0}");
@@ -63,7 +65,7 @@ impl App {
         let (emulator, core) = (resolved.runner.emulator, resolved.runner.core);
         // Android's handheld view: a core to download first, or no app for the system, is told here instead of started.
         if self.phone_prelaunch(&system, &name, &path) { return; }
-        // Our own player on Android stays pocket-core's route (hosted), as on Linux (Lead, 13.11.2026: the ritual first): the
+        // Our own player on Android stays pocket-core's route (hosted), as on Linux (the ritual first): the
         // start's scene runs in full and holds the game, and the moments and open cases are pocket-core's (`frozen`). Another app's game is that app's (`play_route::Way::App`) and starts at once.
         if self.kids_route_closed(&system, &emulator, &core, &path) {
             println!("kids mode: stopped, {} would start on {emulator}", path.display());
@@ -117,9 +119,10 @@ impl App {
         // A on the Cabinet's playing TV: the game goes on from there, its picture growing out of the TV, no insertion
         // (`App::showcase_hand_over`); pocket-core holds it still until the picture has grown.
         let grow = hosted && !port && self.showcase_hand_over(&path, &run.core);
-        // An Android game is an app Android starts: no case goes into a console (as in the Mobile view).
+        // An Android game (Ports & apps) starts like a game: its case goes into the crate that stands in for a console
+        // (`insert_scene::STAND_IN`), and Android opens the app when the scene lets it (`app_android::spawn_android_game`).
         let app_game = system == pocket_ui::android_games::SYSTEM_ID && pocket_ui::device::android_profile();
-        let animation = if port || app_game { None } else if grow { Some(super::app_cabinet_tv::HAND_HOLD) } else { self.launch_animation(&path, hosted) };
+        let animation = if port { None } else if grow { Some(super::app_cabinet_tv::HAND_HOLD) } else { self.launch_animation_held(&path, hosted, hosted || app_game) };
         // A sealed game is unwrapped for good now, in every look (the Cozy launch tore its film off already).
         self.unseal(&path);
         self.launch_at = Some(Instant::now());
@@ -179,11 +182,21 @@ impl App {
         };
         self.perf_fan_launch_ready(fan);
         self.java_fetch = None;
-        self.romm.get_mut().fetch = None;
+        // What the RomM save sync before the start did (`app_romm::SaveSync`): the start's note when nothing else is.
+        let save_note = self.romm.get_mut().fetch.take().and_then(|f| f.saves.as_ref().and_then(|s| s.start_note()));
         let Some(p) = self.pending_launch.take() else { return };
         match outcome {
-            Outcome::Ready { at, wait, resumable, preview, env, note, controls } => self.launch_prepared(p, at, wait, resumable, preview, env, note, controls),
+            // Both said when both are there (an emulator swap and a save that didn't come from RomM).
+            Outcome::Ready { at, wait, resumable, preview, env, note, controls } => {
+                let note = match (note, save_note) {
+                    (Some(n), Some(s)) => Some(format!("{s} · {n}")),
+                    (n, s) => n.or(s),
+                };
+                self.launch_prepared(p, at, wait, resumable, preview, env, note, controls)
+            }
             outcome => {
+                // The start never began: a RomM save sync that stopped waiting for it may write again.
+                self.romm_saves_no_game();
                 pocket_ui::covers::set_game_on(self.running.is_some());
                 // A start that never began: how far its animation had got, for the way back out (`begin_failed_start`).
                 let ran = self.launch_at.map_or(Duration::ZERO, |t| t.elapsed());
@@ -193,14 +206,14 @@ impl App {
                 let Run { system, path, .. } = p.run;
                 match outcome {
                     Outcome::Missing(msg) => {
-                        self.notice = Some(Notice::new(msg));
+                        self.notice = Some(Notice::new(msg).more(pocket_ui::notice::more::START_FAILED));
                         self.library_rescan("a game's file was missing");
                         #[cfg(feature = "brick")]
                         self.rebuild();
                         self.begin_failed_start(&path, &system, &p.name, ran);
                     }
                     Outcome::Empty(msg) => {
-                        self.notice = Some(Notice::new(msg));
+                        self.notice = Some(pocket_ui::start_failed::lead_on(Notice::new(msg), &p.name, &system, &path));
                         self.big_note_failure(&path, &system, &p.name);
                         self.begin_failed_start(&path, &system, &p.name, ran);
                     }
@@ -306,7 +319,7 @@ fn prepare(name: &str, game: &frozen::Game, data: &std::path::Path, kids: bool, 
     pocket_ui::j2me_keys::before_start(system, core, path);
     // N64, PSP, Dreamcast on ROCKNIX's emulators (H700): Runs on › D-pad, the left stick from the D-pad (`dpad_stick_rocknix`).
     // Not for pocket-core: it has its own D-pad as left stick (Options › Controls), and its PPSSPP shares RetroArch's
-    // core name, so a hosted PSP start would write RetroArch's remap (review 29.11.2026).
+    // core name, so a hosted PSP start would write RetroArch's remap.
     if !hosted { pocket_ui::dpad_stick_rocknix::before_start(system, core, path); }
     // Phone games at their own screen size, filling the screen (`j2me_size`).
     pocket_ui::j2me_size::before_start(system, core, path);

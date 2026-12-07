@@ -165,7 +165,13 @@ pub fn make(dir: &Path, req: Request, screen: &dyn Fn() -> Option<Vec<u8>>) -> O
 
 /// The screen as `grim` writes it: a PNG on stdout.
 pub fn grim_png() -> Option<Vec<u8>> {
-    let out = crate::proc::run_with_timeout(std::process::Command::new("grim").args(["-t", "png", "-"]), GRIM_TIMEOUT).ok()?;
+    let mut grim = std::process::Command::new("grim");
+    // Two screens: the upper one's, both while the DS emulator plays over them (`second_screen::grim_output`).
+    #[cfg(target_os = "linux")]
+    if let Some(output) = crate::second_screen::grim_output() {
+        grim.args(["-o", &output]);
+    }
+    let out = crate::proc::run_with_timeout(grim.args(["-t", "png", "-"]), GRIM_TIMEOUT).ok()?;
     out.status.success().then_some(out.stdout)
 }
 

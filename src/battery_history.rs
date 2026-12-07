@@ -20,7 +20,7 @@
 //!   suspend nobody asked for) starts a new generation ([`set_asleep`], [`sleep_boundary`]), and two samples of
 //!   different generations are never a pair.
 //! * [`stop`] ends the sampler before pocket-ui exits, after the write in progress (if any) is on the card, so an
-//!   orderly exit never leaves a `battery-history.bin.<pid>-<n>.tmp` behind (review; killed
+//!   orderly exit never leaves a `battery-history.bin.<pid>-<n>.tmp` behind (killed
 //!   processes' ones go at the next start, `fsutil::reap_temp_files`).
 //!
 //! File layout, little endian: `"PBH1" | u8 version (1) | u8 tag count | u16 sample count | per tag: u8 length,
@@ -535,8 +535,17 @@ pub fn game_card(game: &Key, system: &str) -> Option<String> {
     let t = crate::recents::now_secs();
     match RECORDER.lock().unwrap().as_ref() {
         Some(r) => battery_games::card_line_with(r.games.rate(game), r.history.samples().last(), t, system, Some(&r.curve)),
-        None => Some(LOADING.to_string()),
+        None => loading_line(SAMPLER_RUNS),
     }
+}
+
+/// Whether this build samples the battery (`battery::spawn_sampler`, Linux only). Android's views don't: their battery
+/// is Android's, and the card said "Loading…" for ever there (RG Rotate on Android, 05.12.2026).
+const SAMPLER_RUNS: bool = cfg!(target_os = "linux");
+
+/// The card's Battery row before the history is read: "Loading…" where a sampler will read it, no row where none runs.
+fn loading_line(sampler_runs: bool) -> Option<String> {
+    sampler_runs.then(|| LOADING.to_string())
 }
 
 /// The battery now with the current read three times 100 ms apart and the middle value taken: a single
@@ -671,6 +680,14 @@ pub fn view() -> History {
 
 #[cfg(test)]
 mod tests {
+    /// Android's views run no battery sampler: the card's Battery row is left out there, not "Loading…" for ever (RG Rotate
+    /// on Android, 05.12.2026). Where a sampler runs, "Loading…" until its files are read.
+    #[test]
+    fn no_sampler_no_loading_row() {
+        assert_eq!(super::loading_line(false), None);
+        assert_eq!(super::loading_line(true).as_deref(), Some(super::LOADING));
+    }
+
     use super::*;
     use crate::testutil::TestDir;
 
@@ -918,7 +935,7 @@ mod tests {
 
     #[test]
     fn a_light_sleep_between_two_samples_is_nobodys_play() {
-        // Review 2026-10-24: samples at 12:00 and 12:01 both see the game; it slept in the dark from 12:00:05
+        // Samples at 12:00 and 12:01 both see the game; it slept in the dark from 12:00:05
         // to 12:00:55. No sample saw it asleep, yet the minute must not count: the sleep changed the generation.
         let d = dir("light-sleep");
         let mut rec = Recorder::open(&d);
@@ -947,7 +964,7 @@ mod tests {
     fn timing_the_card_never_reads_the_files_and_an_orderly_exit_leaves_no_temp_file() {
         let d = dir("lifecycle");
         let key = Key::new("gba", Path::new("a.gba"), "");
-        // Review 2026-10-24: before the sampler has read its files the card says so, without a file read.
+        // Before the sampler has read its files the card says so, without a file read.
         assert_eq!(game_card(&key, "GBA").as_deref(), Some(LOADING));
         assert!(!loaded() && view().samples().is_empty());
         load_now(&d);
@@ -968,7 +985,7 @@ mod tests {
         assert_eq!(History::load(&path), view());
         record(&d, s(T0 + 60, 79), false, g, false);
         assert_eq!(History::load(&path).samples().len(), 1, "buffered until exit");
-        // Review 2026-10-24: the exit waits for a write in progress, and nothing is written after it.
+        // The exit waits for a write in progress, and nothing is written after it.
         let writing = std::thread::spawn(|| {
             let _w = WRITING.lock().unwrap();
             std::thread::sleep(Duration::from_millis(200));
@@ -985,7 +1002,7 @@ mod tests {
         assert!(temps.is_empty(), "{temps:?}");
     }
 
-    /// Review 2026-10-24 (wake from deep sleep): the sample after a wake took three reads 100 ms apart and a write on
+    /// Wake from deep sleep: the sample after a wake took three reads 100 ms apart and a write on
     /// the UI thread, right when the player woke the Pocket. Asking for it returns at once; the reads run elsewhere.
     #[test]
     #[ignore = "timing tier: scripts/test-timing.sh (serial)"]

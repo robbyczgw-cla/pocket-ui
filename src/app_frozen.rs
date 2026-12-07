@@ -102,11 +102,38 @@ impl App {
             let first = self.frozen.is_empty() && !list.is_empty();
             self.frozen = list;
             self.cabinet_frozen_changed();
-            // The first time an open case is on screen: one line says what it means (once ever, not in Kids Mode).
-            if first && self.running.is_none() && self.setup.is_none() && self.settings_page.is_none() && pocket_ui::first_game::tell_open_case_once(&self.data_dir) {
-                self.toast = Some((pocket_ui::first_game::OPEN_CASE_NOTE.into(), Instant::now()));
-                self.request_redraw();
+            if first {
+                self.open_case_pending = true;
             }
+            self.frozen_open_case_tick();
+        }
+    }
+
+    /// Delivers the once-ever open-case hint once the shelf is free (not in a game, launching,
+    /// covered by Settings/menus/notices, or already showing another toast).
+    pub(crate) fn frozen_open_case_tick(&mut self) {
+        if !self.open_case_pending {
+            return;
+        }
+        if self.frozen.is_empty() {
+            self.open_case_pending = false;
+            return;
+        }
+        if !can_tell_open_case(
+            self.running.is_some(),
+            self.launch_at.is_some() || self.pending_launch.is_some(),
+            self.setup.is_some() || self.settings_page.is_some(),
+            self.toast.is_some(),
+            self.kids_live(),
+            self.sleep.state() == pocket_ui::sleep::State::Awake,
+            self.shelf_alone(),
+        ) {
+            return;
+        }
+        self.open_case_pending = false;
+        if pocket_ui::first_game::tell_open_case_once(&self.data_dir) {
+            self.toast = Some((pocket_ui::first_game::OPEN_CASE_NOTE.into(), Instant::now()));
+            self.request_redraw();
         }
     }
 
@@ -258,5 +285,36 @@ pub(crate) fn spinner(c: &mut Canvas, cx: i32, cy: i32, turn: i32) {
             _ => 210,
         });
         c.round_rect(cx + dx - 2, cy + dy - 2, 5, 5, 2, ink);
+    }
+}
+
+/// Pure gate for `App::frozen_open_case_tick`: defers the once-ever open-case hint while a game,
+/// launch scene, setup/settings, Kids Mode, sleep, toast, or overlay is active.
+fn can_tell_open_case(
+    running: bool,
+    launching: bool,
+    in_menus: bool,
+    has_toast: bool,
+    kids: bool,
+    awake: bool,
+    shelf_alone: bool,
+) -> bool {
+    !running && !launching && !in_menus && !has_toast && !kids && awake && shelf_alone
+}
+
+#[cfg(test)]
+mod tests {
+    use super::can_tell_open_case;
+
+    #[test]
+    fn open_case_hint_waits_for_free_shelf() {
+        assert!(can_tell_open_case(false, false, false, false, false, true, true));
+        assert!(!can_tell_open_case(true, false, false, false, false, true, true));
+        assert!(!can_tell_open_case(false, true, false, false, false, true, true));
+        assert!(!can_tell_open_case(false, false, true, false, false, true, true));
+        assert!(!can_tell_open_case(false, false, false, true, false, true, true));
+        assert!(!can_tell_open_case(false, false, false, false, true, true, true));
+        assert!(!can_tell_open_case(false, false, false, false, false, false, true));
+        assert!(!can_tell_open_case(false, false, false, false, false, true, false));
     }
 }

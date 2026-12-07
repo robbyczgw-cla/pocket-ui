@@ -72,7 +72,7 @@ pub use crate::text_size::TextSize;
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, serde::Serialize, serde::Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum Frames {
-    /// The start setting (the owner, 2026-10-23: a clean picture out of the box): no console starts with a frame.
+    /// The start setting (a clean picture out of the box): no console starts with a frame.
     #[default]
     Off,
     /// Auto on the handhelds (`options::HANDHELDS`), None on the home consoles.
@@ -135,6 +135,10 @@ pub struct Settings {
     /// ROCKNIX installs Moonlight on every device and most players have no PC to stream from.
     #[serde(default, deserialize_with = "lenient", skip_serializing_if = "std::ops::Not::not")]
     pub streaming_on_home: bool,
+    /// Settings > Games > Systems on the shelf: starred games sit first on each console's shelf before the A to Z list.
+    /// Off unless switched on; only On is written.
+    #[serde(default, deserialize_with = "lenient", skip_serializing_if = "std::ops::Not::not")]
+    pub favourites_first: bool,
     /// Settings > Look > Appearance; dark when unset, so a settings.json from before it keeps the old look.
     #[serde(default, deserialize_with = "lenient")]
     pub appearance: Appearance,
@@ -159,6 +163,10 @@ pub struct Settings {
     /// small stack, the spaces differ a little (`crate::lived_in`). Off unless switched on; only On is written.
     #[serde(default, deserialize_with = "lenient", skip_serializing_if = "std::ops::Not::not")]
     pub lived_in: bool,
+    /// Settings > Look > Seasons (`seasons`): decorations for the time of year on the Shelf and the Cabinet
+    /// (`crate::seasons`): Off, Lights only or On. Off unless chosen (an unknown value is Off); only a choice is written.
+    #[serde(default, deserialize_with = "lenient", skip_serializing_if = "crate::seasons::Mode::is_off")]
+    pub seasons: crate::seasons::Mode,
     /// Settings > Playing > Console boot screen (`boot_screen`): a fresh start of a Game Boy, Game Boy Advance, PlayStation or disc console's
     /// game runs through the console's own boot screen when the player's BIOS file is there. Off unless switched on; only On is written.
     #[serde(default, deserialize_with = "lenient", skip_serializing_if = "std::ops::Not::not")]
@@ -175,6 +183,14 @@ pub struct Settings {
     /// Off unless switched on (the photo slides into the case on the way back instead); only On is written.
     #[serde(default, deserialize_with = "lenient", skip_serializing_if = "std::ops::Not::not")]
     pub moment_in_play: bool,
+    /// Settings > Screen & sound > Lower screen (a handheld with two, `second_screen`), kept as its opposite so that unset is
+    /// Game info: the lower screen shows the selected game. Off: dark outside DS games.
+    #[serde(default, deserialize_with = "lenient", skip_serializing_if = "std::ops::Not::not")]
+    pub second_screen_off: bool,
+    /// Settings > Screen & sound > Mono audio (`audio::set_mono`): mix left and right channels into one mono signal in
+    /// pocket-core and the app's own sounds. Off unless switched on; only On is written.
+    #[serde(default, deserialize_with = "lenient", skip_serializing_if = "std::ops::Not::not")]
+    pub mono_audio: bool,
     /// Read, never written: Easy began as a switch of this name. `load` turns it into the look.
     #[serde(default, deserialize_with = "lenient", skip_serializing)]
     pub big_shelf: bool,
@@ -186,6 +202,10 @@ pub struct Settings {
     /// the device's (Xbox-style on Retroid and AYN, plain letters on Anbernic) when unset. A saved choice wins.
     #[serde(default, deserialize_with = "lenient")]
     pub prompts: crate::button_prompts::PromptStyle,
+    /// Settings > Controls → Buttons → Game buttons (Android): where a handheld's own pad has its A in games
+    /// (`pad::android::GameButtons`); Auto (the pad's identity) when unset.
+    #[serde(default, deserialize_with = "lenient")]
+    pub game_buttons: crate::pad::android::GameButtons,
     /// Settings > Look → Colours (`palette::Colours`); Warm when unset.
     #[serde(default, deserialize_with = "lenient")]
     pub colours: crate::palette::Colours,
@@ -253,8 +273,8 @@ pub struct Settings {
     pub screenscraper_no_labels: bool,
     #[serde(default, deserialize_with = "lenient", skip_serializing_if = "std::ops::Not::not")]
     pub screenscraper_backs: bool,
-    /// Settings → Look → Text size; the device's when unset (and not written then: Normal, Large on the RG Rotate,
-    /// `TextSize::for_device`), so nothing changes for a settings.json from before it.
+    /// Settings → Look → Text size; Normal when unset (and not written then), on every handheld since its type is the
+    /// Brick's millimetres everywhere (`type_scale::density_for`). A saved "medium" (removed 05.12.2026) reads as Large.
     #[serde(default, deserialize_with = "lenient", skip_serializing_if = "is_normal")]
     pub text_size: TextSize,
     /// Settings → Playing → Over the game: what pocket-core draws over every game that has no choice of its own in
@@ -275,6 +295,10 @@ pub struct Settings {
     /// Easy showed its one line about an open case ("Open means your moment is waiting"): once ever, never again.
     #[serde(default, deserialize_with = "lenient", skip_serializing_if = "std::ops::Not::not")]
     pub open_case_told: bool,
+    /// "Your year on pocket-ui" said once that the year's cards are ready (a toast on Home, `app_year`): the year it said
+    /// so for, so it never comes twice in one window.
+    #[serde(default, deserialize_with = "lenient", skip_serializing_if = "is_zero_i32")]
+    pub year_told: i32,
     /// The cozy extras (Settings → Look → Cozy extras and their rows elsewhere): the switches changed from their start (`cozy_extras`); left out while none
     /// is, and each at its start when unset, so a settings.json from before them keeps every extra as it was.
     #[serde(default, deserialize_with = "lenient", skip_serializing_if = "crate::cozy_extras::Extras::is_default")]
@@ -461,8 +485,8 @@ pub fn game_pictures(data_dir: &Path) -> bool {
     !std::fs::read(data_dir.join(FILE)).ok().and_then(|b| serde_json::from_slice::<Only>(&b).ok()).unwrap_or_default().box_art_only
 }
 
-/// Settings → Look → Text size as saved, the device's own size (`TextSize::default`: Normal, Large on the RG Rotate)
-/// when unset or unreadable; for safe mode, which reads only the fields it needs.
+/// Settings → Look → Text size as saved, Normal (`TextSize::default`, every handheld) when unset or unreadable; for safe
+/// mode, which reads only the fields it needs.
 pub fn text_size(data_dir: &Path) -> TextSize {
     #[derive(serde::Deserialize, Default)]
     struct Only {
@@ -488,6 +512,17 @@ pub fn language(data_dir: &Path) -> crate::i18n::Lang {
         .unwrap_or_else(crate::i18n::Lang::system_default)
 }
 
+/// Settings → Screen & sound → Mono audio alone (pocket-core and Android's player read it on start and reload):
+/// Off when the file or the field is missing or unreadable.
+pub fn mono_audio(data_dir: &Path) -> bool {
+    #[derive(serde::Deserialize, Default)]
+    struct Only {
+        #[serde(default, deserialize_with = "lenient")]
+        mono_audio: bool,
+    }
+    std::fs::read(data_dir.join(FILE)).ok().and_then(|b| serde_json::from_slice::<Only>(&b).ok()).unwrap_or_default().mono_audio
+}
+
 /// Settings → Playing → Console boot screen alone (pocket-core reads it once at a game's start, `boot_screen`): Off when the
 /// file or the field is missing or unreadable.
 pub fn boot_screen(data_dir: &Path) -> bool {
@@ -507,7 +542,7 @@ pub fn cartridge(data_dir: &Path) -> bool {
         #[serde(default, deserialize_with = "lenient")]
         cartridge: bool,
     }
-    // The backup too, as `Settings::load` reads it (review 30.11.): the cache decision and the app agree.
+    // The backup too, as `Settings::load` reads it: the cache decision and the app agree.
     fsutil::read_json_or_backup::<Only>(&data_dir.join(FILE)).unwrap_or_default().cartridge
 }
 
@@ -545,6 +580,7 @@ mod tests {
             store_url: Some("file:///store/catalog.json".into()),
             hidden_systems: vec!["ports".into(), "pico-8".into()],
             streaming_on_home: true,
+            favourites_first: true,
             appearance: Appearance::Light,
             on_start: crate::on_start::OnStart::Continue,
             forget_where_quit: true,
@@ -555,6 +591,8 @@ mod tests {
             cartridge: true,
             moment_photos: true,
             moment_in_play: true,
+            second_screen_off: true,
+            mono_audio: true,
             big_shelf: false,
             button_layout: crate::button_layout::ButtonLayout::Xbox,
             prompts: crate::button_prompts::PromptStyle::PlayStation,
@@ -583,7 +621,10 @@ mod tests {
             no_launch_animation: false,
             details_page: true,
             open_case_told: true,
+            year_told: 2026,
             extras: crate::cozy_extras::Extras { cabinet_tv: false, ..Default::default() },
+            game_buttons: crate::pad::android::GameButtons::Nintendo,
+            seasons: crate::seasons::Mode::On,
             retired_look: false,
             damaged: false,
         }
@@ -702,9 +743,8 @@ mod tests {
         assert_eq!(Settings::load(&d).text_size, TextSize::default(), "a new device: its own size");
         std::fs::write(d.join(FILE), br#"{"theme": "split", "onboarded": true}"#).unwrap();
         assert_eq!(Settings::load(&d).text_size, TextSize::default(), "a settings.json from before it");
-        // Every size survives a restart; only the device's own (Normal, Large on the RG Rotate) is left out of the file, so on
-        // the Rotate a chosen Normal is written and stays Normal.
-        for (size, name) in [(TextSize::Large, "large"), (TextSize::Medium, "medium"), (TextSize::Normal, "normal")] {
+        // Both sizes survive a restart; Normal, every device's own, is left out of the file.
+        for (size, name) in [(TextSize::Large, "large"), (TextSize::Normal, "normal")] {
             Settings { text_size: size, ..chosen() }.save(&d);
             assert_eq!(Settings::load(&d).text_size, size);
             let written = std::fs::read_to_string(d.join(FILE)).unwrap();
@@ -714,13 +754,15 @@ mod tests {
                 assert!(written.contains(&format!(r#""text_size": "{name}""#)), "{name} is a choice: written");
             }
         }
-        #[cfg(not(target_os = "android"))]
-        assert_eq!(TextSize::default(), TextSize::for_device(crate::device::current().model), "the unset size is the device's own");
+        assert_eq!(TextSize::default(), TextSize::Normal, "the unset size is Normal on every handheld");
+        // The step between (until 05.12.2026) reads as Large and is written so from then on.
+        std::fs::write(d.join(FILE), br#"{"theme": "split", "text_size": "medium"}"#).unwrap();
+        assert_eq!(Settings::load(&d).text_size, TextSize::Large, "a saved medium is Large");
         std::fs::write(d.join(FILE), br#"{"theme": "cabinet", "text_size": "huge"}"#).unwrap();
         let s = Settings::load(&d);
         assert_eq!((s.text_size, s.theme), (TextSize::default(), Theme::Cabinet), "a size this version doesn't know is dropped, not the file");
-        assert_eq!(TextSize::ALL.map(|t| t.next()), [TextSize::Medium, TextSize::Large, TextSize::Normal]);
-        assert_eq!(TextSize::ALL.map(|t| t.previous()), [TextSize::Large, TextSize::Normal, TextSize::Medium]);
+        assert_eq!(TextSize::ALL.map(|t| t.next()), [TextSize::Large, TextSize::Normal]);
+        assert_eq!(TextSize::ALL.map(|t| t.previous()), [TextSize::Large, TextSize::Normal]);
         assert_eq!(text_size(&d), TextSize::default(), "safe mode's read: the unknown value is the device's own size");
         std::fs::write(d.join(FILE), br#"{"text_size": "large", "theme": 7}"#).unwrap();
         assert_eq!(text_size(&d), TextSize::Large, "the one field, whatever else is wrong");
@@ -1094,7 +1136,7 @@ mod tests {
         Settings { cartridge: false, ..chosen() }.save(&d);
         assert!(!std::fs::read_to_string(d.join(FILE)).unwrap().contains("cartridge"), "Off is not written");
         assert!(!cartridge(&d));
-        // review 30.11.: a damaged settings.json is read from its backup by the app; the start's cache decision too.
+        // A damaged settings.json is read from its backup by the app; the start's cache decision too.
         Settings { cartridge: true, ..chosen() }.save(&d);
         std::fs::copy(d.join(FILE), fsutil::backup_path(&d.join(FILE))).unwrap();
         std::fs::write(d.join(FILE), b"{ cut off").unwrap();
@@ -1113,6 +1155,30 @@ mod tests {
         Settings { boot_screen: false, ..chosen() }.save(&d);
         assert!(!std::fs::read_to_string(d.join(FILE)).unwrap().contains("boot_screen"), "Off is not written");
         assert!(!boot_screen(&d));
+    }
+
+    #[test]
+    fn mono_audio_is_off_until_switched_on_and_pocket_core_reads_it_alone() {
+        let d = dir("mono-audio");
+        assert!(!Settings::load(&d).mono_audio && !mono_audio(&d), "a new device: Off");
+        std::fs::write(d.join(FILE), br#"{"theme": "split", "onboarded": true, "mono_audio": "yes"}"#).unwrap();
+        assert!(!Settings::load(&d).mono_audio && !mono_audio(&d), "invalid value falls back to Off");
+        Settings { mono_audio: true, ..chosen() }.save(&d);
+        assert!(Settings::load(&d).mono_audio && mono_audio(&d), "On is written and kept");
+        Settings { mono_audio: false, ..chosen() }.save(&d);
+        assert!(!std::fs::read_to_string(d.join(FILE)).unwrap().contains("mono_audio"), "Off is not written");
+        assert!(!mono_audio(&d));
+    }
+
+    /// Settings > Screen & sound > Lower screen (two screens): Game info unless switched off; only Off is written.
+    #[test]
+    fn lower_screen_shows_game_info_until_switched_off() {
+        let d = dir("second-screen");
+        Settings { second_screen_off: false, ..chosen() }.save(&d);
+        assert!(!Settings::load(&d).second_screen_off, "unset: Game info");
+        assert!(!std::fs::read_to_string(d.join(FILE)).unwrap().contains("second_screen_off"), "Game info is not written");
+        Settings { second_screen_off: true, ..chosen() }.save(&d);
+        assert!(Settings::load(&d).second_screen_off);
     }
 
     #[test]
@@ -1138,6 +1204,35 @@ mod tests {
         assert!(Settings::load(&d).lived_in);
         Settings { lived_in: false, ..chosen() }.save(&d);
         assert!(!std::fs::read_to_string(d.join(FILE)).unwrap().contains("lived_in"), "Off is not written");
+    }
+
+    #[test]
+    fn favourites_first_is_off_until_switched_on() {
+        let d = dir("favourites-first");
+        assert!(!Settings::load(&d).favourites_first, "a new device: Off");
+        std::fs::write(d.join(FILE), br#"{"theme": "shelf", "onboarded": true, "favourites_first": "yes"}"#).unwrap();
+        assert!(!Settings::load(&d).favourites_first, "invalid value falls back to Off");
+        Settings { favourites_first: true, ..chosen() }.save(&d);
+        assert!(Settings::load(&d).favourites_first);
+        Settings { favourites_first: false, ..chosen() }.save(&d);
+        assert!(!std::fs::read_to_string(d.join(FILE)).unwrap().contains("favourites_first"), "Off is not written");
+    }
+
+    /// Look > Seasons (0.9): Off on a new device, in every settings.json from before and for a value this version
+    /// doesn't read; a choice is written, Off is not.
+    #[test]
+    fn seasons_are_off_until_chosen() {
+        use crate::seasons::Mode;
+        let d = dir("seasons");
+        assert_eq!(Settings::load(&d).seasons, Mode::Off, "a new device: Off");
+        std::fs::write(d.join(FILE), br#"{"theme": "cabinet", "onboarded": true, "seasons": "snow"}"#).unwrap();
+        assert_eq!(Settings::load(&d).seasons, Mode::Off, "a value this version doesn't read");
+        for m in [Mode::Lights, Mode::On] {
+            Settings { seasons: m, ..chosen() }.save(&d);
+            assert_eq!(Settings::load(&d).seasons, m);
+        }
+        Settings { seasons: Mode::Off, ..chosen() }.save(&d);
+        assert!(!std::fs::read_to_string(d.join(FILE)).unwrap().contains("seasons"), "Off is not written");
     }
 
     #[test]
@@ -1253,4 +1348,8 @@ mod tests {
             assert_eq!((s.theme, s.retired_look), (theme, false), "{now}");
         }
     }
+}
+
+fn is_zero_i32(v: &i32) -> bool {
+    *v == 0
 }

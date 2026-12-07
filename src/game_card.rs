@@ -26,13 +26,15 @@ use crate::type_scale;
 
 const LABEL_TOP: i32 = 112;
 const LABEL_H: i32 = 300;
+/// The Echoes row's words before its games (`paint_row`).
+pub const ECHOES_SUBTITLE: &str = "More like this:";
 /// The scrolling part starts under the label and ends above the hints.
 const BODY_TOP: i32 = LABEL_TOP + LABEL_H + 28;
 const BODY_BOTTOM_GAP: i32 = 130;
 
 /// The label's height on a screen `h` lines high: `LABEL_H`, in 960's share of the height under 960 lines (`kit::chrome`,
 /// the Brick's 1024x768 painted natively). A label 300 lines high there took 39 % of the screen against the Plus's 31 %
-/// and left the body four lines, its last one cut over the hints (review 20.11. #12); the title, the facts line and the
+/// and left the body four lines, its last one cut over the hints; the title, the facts line and the
 /// player's line keep their sizes, only the paper's empty band between them gives the lines back.
 fn label_h(h: i32) -> i32 {
     // `kit::chrome`'s rule, written out so the label does not wait for it.
@@ -94,6 +96,15 @@ const LOOK_UP_ROW: usize = CHOOSE_ROW + 1;
 /// One press of up/down scrolls this far.
 pub(crate) const STEP: i32 = 2 * LINE;
 
+/// A row the card paints by hand (not with `kit::shelf_row`/`kit::selection`), for the navigation explorer
+/// (`nav_probe`, docs/dev/tests.md): operable there, and the focus on it when `focused`. Nothing without the probe.
+fn probe_row(c: &Canvas, rect: (i32, i32, i32, i32), focused: bool) {
+    crate::nav_probe::row(c, rect);
+    if focused {
+        crate::nav_probe::focus(c, rect);
+    }
+}
+
 pub(crate) use crate::game_card_model::paint_problem;
 
 /// The step from one fact to the next: 44 px at Body 28, more with Settings → Text size (`type_scale`).
@@ -139,8 +150,8 @@ pub enum Mode {
     },
     /// "Delete from the card?": what it frees, whether saves and states go too, the second A.
     Delete(DeleteSheet),
-    /// X on the game's case: a short list of what else there is to do with the game, Delete among them (Alex 28.11.:
-    /// "Delete game" was only at the end of the full page).
+    /// X on the game's case: a short list of what else there is to do with the game, Delete among them
+    /// ("Delete game" was only at the end of the full page).
     More { sel: usize, rows: Vec<MoreRow> },
 }
 
@@ -159,6 +170,8 @@ pub enum MoreRow {
     Delete,
     /// The game's console page, where START chooses the emulator (`console_page`): the way to it from the Cabinet.
     Console,
+    /// "This game", as START (`CardData::this_game_in_more`): its Runs on.
+    ThisGame,
 }
 
 impl MoreRow {
@@ -170,6 +183,7 @@ impl MoreRow {
             MoreRow::Hide => "Hide from the shelf",
             MoreRow::Delete => "Delete from the card",
             MoreRow::Console => "Console page",
+            MoreRow::ThisGame => "This game",
         }
     }
 }
@@ -218,6 +232,8 @@ pub struct DeleteSheet {
     pub busy: bool,
     /// Ignore A until this instant: bounce guard after opening the sheet and after arming Delete.
     pub a_ready_at: Option<Instant>,
+    /// Opened from the case's More sheet (X), on this row of it: B goes back there, one step (docs/UI-SCHEME.md).
+    pub from_more: Option<usize>,
 }
 
 impl DeleteSheet {
@@ -231,6 +247,7 @@ impl DeleteSheet {
             synced: false,
             busy: false,
             a_ready_at: Some(now + DELETE_A_GUARD),
+            from_more: None,
         }
     }
 }
@@ -300,6 +317,8 @@ pub struct Card {
     /// Where each Curator row is in the scrolling body (top, height), and how tall the body's view is; from the
     /// last paint.
     row_at: std::cell::RefCell<Vec<(i32, i32)>>,
+    /// Where the pictures' row is in the scrolling body (top, height, its gap to the rows included), as last painted.
+    pictures_at: std::cell::Cell<Option<(i32, i32)>>,
     view_h: i32,
     /// The body's top on screen in the last paint (`body_top`).
     view_top: i32,
@@ -335,6 +354,7 @@ impl Card {
             mode: Mode::View,
             focus: None,
             row_at: Default::default(),
+            pictures_at: Default::default(),
             view_h: 0,
             view_top: BODY_TOP,
             boxed: None,
@@ -392,9 +412,9 @@ impl Card {
         }
     }
 
-    /// The view's top edge stands exactly on a row's top: nothing is cut there, so it doesn't fade.
+    /// The view's top edge stands exactly on a row's top (or the pictures' top): nothing is cut there, so it doesn't fade.
     fn top_on_a_row(&self) -> bool {
-        self.row_at.borrow().iter().any(|&(t, _)| t == self.scroll)
+        self.row_at.borrow().iter().any(|&(t, _)| t == self.scroll) || self.pictures_at.get().is_some_and(|(t, _)| t == self.scroll)
     }
 
     /// Whether row `j` follows row `i` with nothing to read between them (the card's rows do).
@@ -614,6 +634,20 @@ impl Card {
                     Some(kind) => Out::Row(kind),
                     None => Out::Play,
                 },
+                // B goes back one step (docs/UI-SCHEME.md): from the page turned to from the box (SELECT, More › Details)
+                // to the box, from the page of the info looks to their info page; the box, the info page and a page the
+                // card opened on go back to the shelf (RG Rotate 05.12.2026: B on the page went past the box).
+                Button::South if self.from_box && self.boxed.is_none() && self.info.is_none() => {
+                    self.boxed = Some(crate::game_box::BoxView::new());
+                    self.from_box = false;
+                    self.focus = None;
+                    Out::Details { boxed: true }
+                }
+                Button::South if self.info_look && self.info.is_none() => {
+                    self.focus = None;
+                    self.info = Some(crate::game_info::InfoView::default());
+                    Out::None
+                }
                 Button::South => Out::Back,
                 Button::Start if self.data.app_game => Out::None,
                 Button::Start => Out::Emulator,
@@ -717,8 +751,10 @@ impl Card {
                     self.mode = Mode::View;
                     pick.map_or(Out::None, Out::SetChoice)
                 }
+                // B goes back one step (docs/UI-SCHEME.md): to the status picker it was opened from, on its row, not past
+                // it to the card (05.12.2026, the navigation explorer in Android's handheld view).
                 Button::South => {
-                    self.mode = Mode::View;
+                    self.mode = Mode::Status { sel: CHOOSE_ROW, stars: self.data.rating };
                     Out::None
                 }
                 _ => Out::None,
@@ -732,7 +768,14 @@ impl Card {
                 let a_guarded = d.a_ready_at.is_some_and(|until| now < until);
                 match b {
                     Button::South if d.armed => d.armed = false,
-                    Button::South => self.mode = Mode::View,
+                    // One step back: to the More sheet it came from, on Delete (05.12.2026: B went past it to the box).
+                    Button::South => {
+                        let back = d.from_more;
+                        self.mode = match back {
+                            Some(sel) => Mode::More { sel, rows: self.more_rows() },
+                            None => Mode::View,
+                        }
+                    }
                     Button::Up if has_saves => {
                         d.sel = 0;
                         d.armed = false;
@@ -799,17 +842,31 @@ impl Card {
     }
 
     fn scroll_by(&mut self, d: i32) -> Out {
-        self.scroll = (self.scroll + d).clamp(0, self.max_scroll);
+        let mut to = (self.scroll + d).clamp(0, self.max_scroll);
+        // The pictures under the facts are seen whole or not at all at the view's top: a step that would stop inside them
+        // goes to their top (up) or past them to the first row (down). Up from Echoes on the RG Rotate (720x720, 04.12.)
+        // left their faded bottom edges under the card's head: "a grey blurred bar and a tiny Konami copyright screen".
+        if let Some((top, h)) = self.pictures_at.get().filter(|&(_, h)| h <= self.view_h) {
+            if to > top && to < top + h {
+                // Near the card's end (nothing after them to stand on) a step down still reaches the end.
+                if d < 0 {
+                    to = top;
+                } else if top + h <= self.max_scroll {
+                    to = top + h;
+                }
+            }
+        }
+        self.scroll = to;
         Out::None
     }
 
     /// Whether START gives way to the view's own keys in the bar (`kit::start_yields`): on the 3D case SELECT (the card's
-    /// page: stickers, versions, hide or delete) and turning it over come before START's This game (review 19.11. #4).
+    /// page: stickers, versions, hide or delete) and turning it over come before START's This game.
     pub fn start_yields(&self) -> bool {
         matches!(self.mode, Mode::View) && self.boxed.is_some()
     }
 
-    /// The hints as the bar shows them (at most `kit::MAX_HINTS`, in this view's order of need).
+    /// The hints every screen's bar shows (the `kit::MAX_HINTS` most needed, in this view's order of need; a wider bar adds more).
     pub fn shown_hints(&self) -> Vec<(&'static str, &'static str)> {
         let _order = crate::kit::start_yields(self.start_yields());
         crate::kit::top_hints(&self.hints(), crate::kit::MAX_HINTS)
@@ -824,6 +881,9 @@ impl Card {
     /// written, not in Kids Mode: `app_storage::card_manage_rows`).
     pub fn more_rows(&self) -> Vec<MoreRow> {
         let mut rows = vec![MoreRow::Details, MoreRow::Note];
+        if self.data.this_game_in_more && !self.data.app_game {
+            rows.push(MoreRow::ThisGame);
+        }
         if self.data.console_page {
             rows.push(MoreRow::Console);
         }
@@ -853,10 +913,12 @@ impl Card {
             }
             MoreRow::OlderSaves => Out::Row(RowKind::OlderSaves),
             MoreRow::Console => Out::Console,
+            MoreRow::ThisGame => Out::Emulator,
             MoreRow::Hide => Out::Hide,
             // The page's sheet, over the case: two A presses, B keeps the game, saves stay unless chosen.
             MoreRow::Delete => {
-                self.mode = Mode::Delete(DeleteSheet::open_at(now));
+                let from_more = self.more_rows().iter().position(|r| *r == MoreRow::Delete);
+                self.mode = Mode::Delete(DeleteSheet { from_more, ..DeleteSheet::open_at(now) });
                 Out::PlanDelete
             }
         }
@@ -874,9 +936,9 @@ impl Card {
                 // Y (the status) and X (the note) work as on the page; their hints make room for the box's own, so the
                 // bar fits a 640 px screen.
                 let a = if self.boxed.as_ref().is_some_and(|b| b.back && b.link.is_some()) { "Open" } else { "Play" };
-                // X More (Details, Note, Hide, Delete: Alex 28.11.) before SELECT, which the bar's four places then leave out
+                // X More (Details, Note, Hide, Delete) before SELECT, which the bar's four places then leave out
                 // (it still works, and Details in More does the same).
-                let mut h = vec![("A", a), ("B", "Back"), ("LEFT RIGHT", "Turn over"), ("X", "More"), ("SELECT", "Page")];
+                let mut h = vec![("A", a), ("B", "Back"), ("< >", "Turn over"), ("X", "More"), ("SELECT", "Details")];
                 // START as on the page: the game's settings, a port's performance and fan (an Android app game has none).
                 if self.data.surprise.is_none() && !self.data.app_game {
                     h.push(("START", if self.data.port.is_some() { "Performance" } else { "This game" }));
@@ -888,33 +950,54 @@ impl Card {
                 if self.boxed.as_ref().is_some_and(|b| b.scrollable()) {
                     h.push(("L1 R1", "Scroll"));
                 }
-                // A real back (ScreenScraper's) at rest: R2 zooms it. The bar has four places: R2 takes those of X, SELECT and
-                // START (all still work), so it shows on every screen.
+                // A real back (ScreenScraper's) at rest: R2 zooms it. A bar with four places shows it instead of X, SELECT
+                // and START (all still work, and come after it: a wider bar and a TV remote's sheet still offer them; before 0.9,
+                // a remote could not reach This game on such a box).
+                let mut later = Vec::new();
                 if self.boxed.as_ref().is_some_and(|b| b.zoomable()) {
-                    h.retain(|(k, _)| *k != "SELECT" && *k != "START" && *k != "X");
+                    later.extend(h.iter().copied().filter(|(k, _)| matches!(*k, "X" | "START" | "SELECT")));
+                    h.retain(|(k, _)| !matches!(*k, "SELECT" | "START" | "X"));
                     let at = h.iter().position(|(_, v)| *v == "Turn over").map_or(h.len(), |i| i + 1);
                     h.insert(at, ("R2", "Zoom"));
                 }
-                // Down on the front opens the case (`album`). With photos in it, the bar's four places name it instead
-                // of START (which still works, as on the page): the photos are what the box has new to show.
+                // Down on the front opens the case (`album`). With photos in it, a bar with four places names it instead
+                // of START (which still works, as on the page, and comes after it): the photos are what the box has new to show.
                 let photos = self.data.album.as_ref().is_some_and(|a| !a.photos.is_empty());
                 if photos && self.data.surprise.is_none() && self.boxed.as_ref().is_some_and(|b| !b.back) {
+                    later.extend(h.iter().copied().filter(|(k, _)| *k == "START"));
                     h.retain(|(k, _)| *k != "START");
                     let at = h.iter().position(|(_, v)| *v == "Turn over").map_or(h.len(), |i| i + 1);
                     h.insert(at, ("DOWN", "Photos"));
                 }
-                // START This game, the way to the game's emulator, among the four (Alex 02.12.2026: choosing the emulator was
+                // START This game, the way to the game's emulator, among the four (choosing the emulator was
                 // "extremely hidden", the case's bar left START out in Shelf and Cabinet): right after X More, and Turn over gives
-                // way (Left/Right still turn the case, which shows it can).
+                // way where only four fit (Left/Right still turn the case, which shows it can); a wider bar shows it next.
                 if let Some(s) = h.iter().position(|(k, _)| *k == "START") {
                     let start = h.remove(s);
                     let at = h.iter().position(|(k, _)| *k == "X").map_or(h.len(), |i| i + 1);
                     h.insert(at, start);
                     if let Some(t) = h.iter().position(|(_, v)| *v == "Turn over") {
                         let turn = h.remove(t);
-                        h.push(turn);
+                        let after = h.iter().position(|(k, _)| *k == "START").map_or(h.len(), |i| i + 1);
+                        h.insert(after, turn);
                     }
                 }
+                // On a back that scrolls, L1 R1 Scroll among the four, right after START This game, and X More after it
+                // (it still works, as SELECT Details does): the player who turned the case knows Left and Right already,
+                // and reading the back is what it is turned for (Turn over had pushed Scroll off the
+                // Brick's bar; UX audit 05.12.2026: X More pushed it off the Plus's bar and German's on the Brick).
+                if self.boxed.as_ref().is_some_and(|b| b.back && b.scrollable()) {
+                    if let Some(sc) = h.iter().position(|(k, _)| *k == "L1 R1") {
+                        let scroll = h.remove(sc);
+                        let at = h.iter().position(|(k, _)| *k == "START").or_else(|| h.iter().position(|(k, _)| *k == "B")).map_or(h.len(), |i| i + 1);
+                        h.insert(at, scroll);
+                        if let Some(x) = h.iter().position(|(k, _)| *k == "X").filter(|x| *x < at) {
+                            let more = h.remove(x);
+                            h.insert(at, more);
+                        }
+                    }
+                }
+                h.extend(later);
                 h
             }
             Mode::View if self.data.plain => {
@@ -927,7 +1010,10 @@ impl Card {
             Mode::View if self.info.is_some() => {
                 let start = if self.data.port.is_some() { crate::perf_fan_page::title() } else { "This game" };
                 let a = if self.info.as_ref().is_some_and(|i| i.link.is_some()) { "Open" } else { "Play" };
-                let mut h = vec![("A", a), ("B", "Back"), ("Y", "Status"), ("START", start), ("SELECT", "Details")];
+                // SELECT Details among the four: the info page has no More, so it is the one way to stickers, versions,
+                // screenshots, the manual, Hide and Delete (since 0.9); X Note and Y Status where the bar has room (and in a TV
+                // remote's sheet).
+                let mut h = vec![("A", a), ("B", "Back"), ("SELECT", "Details"), ("Y", "Status"), ("X", "Note"), ("START", start)];
                 if self.data.app_game {
                     h.retain(|(k, _)| *k != "START");
                 }
@@ -944,7 +1030,11 @@ impl Card {
                 let a = if self.focus.is_some() { "Open" } else { "Play" };
                 // START: "This game" (picture, performance, controls, "Runs on"); a port has one emulator, so its performance and fan instead.
                 let start = if self.data.port.is_some() { "Performance & fan" } else { "This game" };
-                let mut h = vec![("A", a), ("B", "Back"), ("Y", "Status"), ("X", "Note"), ("START", start)];
+                // SELECT: the way back to the box (Shelf, Cabinet) or the info page (Split, Easy), among the four. The page
+                // is kept for every card once chosen (`App::game_box`), so it says how to go back (before 0.9, on the RG Rotate:
+                // the bar never named SELECT here and the box seemed gone for good).
+                let back = if self.info_look { "Info" } else { "Box" };
+                let mut h = vec![("A", a), ("B", "Back"), ("SELECT", back), ("Y", "Status"), ("X", "Note"), ("START", start)];
                 if self.data.app_game {
                     h.retain(|(k, _)| *k != "START");
                 }
@@ -958,7 +1048,7 @@ impl Card {
                 }
                 h
             }
-            Mode::Status { sel: RATING_ROW, .. } => vec![("LEFT RIGHT", "Stars"), ("A", "Set"), ("B", "Cancel")],
+            Mode::Status { sel: RATING_ROW, .. } => vec![("< >", "Stars"), ("A", "Set"), ("B", "Cancel")],
             Mode::Status { .. } => vec![("A", "Set"), ("B", "Cancel")],
             Mode::Note(_) => vec![("A", "Type"), ("B", "Delete"), ("X", "Shift"), ("Y", "Symbols"), ("START", "Save")],
             Mode::Choose { .. } => vec![("A", "This one"), ("B", "Cancel")],
@@ -983,10 +1073,10 @@ impl Card {
             self.paint_hints(c, text);
             return;
         }
-        c.clear(pal().void);
         if self.info.is_some() {
             return self.paint_info(c, text, cover, None, corner);
         }
+        c.clear(pal().void);
         let left = corner.map_or(c.w - MARGIN, |k| k.paint(c, text, c.w - MARGIN, 72, pal().dust));
         let system = text.fit(Face::Body, 28, &self.data.system, crate::status_corner::room_left_of(left, c.w - MARGIN) - MARGIN);
         text.draw(c, Face::Body, 28, MARGIN, 72, pal().dust, &system);
@@ -1002,19 +1092,42 @@ impl Card {
         let w = c.w;
         {
             let mut body = c.rows(top, bottom);
-            let height = self.paint_body(&mut body, text, -self.scroll);
+            let painted_at = self.scroll;
+            let mut height = self.paint_body(&mut body, text, -self.scroll);
+            // A card whose end would stop the view inside the pictures' row (`scroll_by`) ends past them instead: the
+            // view's top can then always stand on the first row under them.
+            if let Some((top, h)) = self.pictures_at.get().filter(|&(_, h)| h <= view_h) {
+                if (top + 1..top + h).contains(&(height - view_h)) {
+                    height = top + h + view_h;
+                }
+            }
             self.view_h = view_h;
             self.max_scroll = (height - view_h).max(0);
             self.scroll = self.scroll.min(self.max_scroll);
+            // A new size (text size, a rotated screen) may leave the view's top inside the pictures: up to their top.
+            if let Some((top, h)) = self.pictures_at.get().filter(|&(_, h)| h <= view_h) {
+                if self.scroll > top && self.scroll < top + h {
+                    self.scroll = top;
+                }
+            }
+            // Moved by the new size: this frame already shows where the view stands (rare: a size change).
+            if self.scroll != painted_at {
+                body.clear(pal().void);
+                self.paint_body(&mut body, text, -self.scroll);
+            }
             // Text running under an edge fades out there instead of being cut off mid-line.
-            const FADE: i32 = 36;
-            let down: Vec<u8> = (0..FADE).map(|k| (255 - k * 255 / FADE) as u8).collect();
+            const FADE: usize = 36;
+            let mut down = [0u8; FADE];
+            for (k, d) in down.iter_mut().enumerate() {
+                *d = (255 - k * 255 / FADE) as u8;
+            }
             if self.scroll > 0 && !self.top_on_a_row() {
                 body.shade_rows(0, 0, w, pal().void, &down);
             }
             if self.scroll < self.max_scroll {
-                let up: Vec<u8> = down.iter().rev().copied().collect();
-                body.shade_rows(0, view_h - FADE, w, pal().void, &up);
+                let mut up = down;
+                up.reverse();
+                body.shade_rows(0, view_h - FADE as i32, w, pal().void, &up);
             }
         }
         if self.max_scroll > 0 && view_h > 0 {
@@ -1394,7 +1507,10 @@ impl Card {
         let mut y = ly.max(ry) + 30;
 
         // The game running and its title screen, when the collection has them (Settings > Games > Box art & downloads).
+        self.pictures_at.set(None);
         if !self.pictures.is_empty() {
+            // From the facts' end: the gap and the labels' letters above `y` belong to the pictures' row.
+            let start = y - 30;
             let bw = picture_box(c.w).0;
             let mut tallest = 0;
             for (i, p) in self.pictures.iter().enumerate() {
@@ -1407,6 +1523,7 @@ impl Card {
                 tallest = tallest.max(p.image.as_ref().map_or(p.size.1, |i| i.h as i32));
             }
             y += 18 + tallest + 30;
+            self.pictures_at.set(Some((start - y0, y - start)));
         }
 
         // The card's rows: Echoes, Versions, Stickers, Screenshots …, and last "Delete from the card" and "Hide from the
@@ -1504,12 +1621,20 @@ impl Card {
         if focused {
             lift_shadow(c, MARGIN, y + h, full_w, pal().t);
         }
+        probe_row(c, (MARGIN, y, full_w, h), focused);
         c.rect(MARGIN, y, STRIPE, h, if focused { d.stripe } else { mix(d.stripe, pal().spine, 150) });
         let (fg, dim) = if focused { (pal().ink, pal().label_dust) } else { (pal().chalk, pal().dust) };
         let title_w = text.draw(c, Face::Title, 37, MARGIN + STRIPE + 28, y + h / 2 + type_scale::base(13, 37), fg, &row.title);
         let lx = MARGIN + STRIPE + 28 + title_w.max(170) + 28;
-        let line = text.fit(Face::Body, 28, &row.line, MARGIN + full_w - 28 - lx);
-        text.draw(c, Face::Body, 28, lx, y + h / 2 + type_scale::base(10, 28), dim, &line);
+        let (mut lx, end, base) = (lx, MARGIN + full_w - 28, y + h / 2 + type_scale::base(10, 28));
+        // "Echoes" alone said nothing to a first-time player (RG Rotate 04.12.): its line says what the games are
+        // first, translated on its own; the games' names follow as the line has them.
+        if matches!(row.kind, RowKind::Echoes) {
+            let more = text.fit(Face::Body, 28, ECHOES_SUBTITLE, end - lx);
+            lx += text.draw(c, Face::Body, 28, lx, base, dim, &more) + text.width(Face::Body, 28, " ");
+        }
+        let line = text.fit(Face::Body, 28, &row.line, end - lx);
+        text.draw(c, Face::Body, 28, lx, base, dim, &line);
     }
 
     /// "Delete from the card?": what goes and what it frees, saves and states kept or not, then Delete (twice).
@@ -1574,6 +1699,11 @@ impl Card {
                 (pal().spine, pal().chalk, pal().dust)
             };
             c.rect(x, y, w, row, bg);
+            // The navigation explorer's marks: "Saves and states" is a row to move to only while there are saves to keep
+            // (Up and Left/Right do nothing on "None found"); Delete always is.
+            if k == 1 || matches!(&d.info, Some(Ok(i)) if i.kept_files > 0) {
+                probe_row(c, (x, y, w, row), selected);
+            }
             if !armed {
                 c.rect(x, y, STRIPE, row, if selected { self.data.stripe } else { mix(self.data.stripe, pal().spine, 150) });
             }
@@ -1667,6 +1797,8 @@ impl Card {
         if selected {
             c.rect(x, y, w, extra_h, pal().label);
         }
+        // Painted by hand: the navigation explorer's marks (`nav_probe`), as `kit::shelf_row` sets them for the rows above.
+        probe_row(c, (x, y, w, extra_h), selected);
         let fg = if selected { pal().ink } else { pal().dust };
         text.draw(c, Face::Body, 28, x + STRIPE + 64, y + extra_h / 2 + type_scale::base(10, 28), fg, "Wrong game? Choose another");
         if self.data.look_up {
@@ -1675,6 +1807,7 @@ impl Card {
             if selected {
                 c.rect(x, y, w, extra_h, pal().label);
             }
+            probe_row(c, (x, y, w, extra_h), selected);
             let fg = if selected { pal().ink } else { pal().dust };
             text.draw(c, Face::Body, 28, x + STRIPE + 64, y + extra_h / 2 + type_scale::base(10, 28), fg, "Wrong pictures? Look up again");
         }
@@ -1687,9 +1820,14 @@ impl Card {
     fn paint_more(&self, c: &mut Canvas, text: &mut Text, sel: usize, rows: &[MoreRow]) {
         c.shade_rect(0, 0, c.w, c.h, pal().void, 225);
         let (w, row, gap) = (type_scale::wide(640, 37).min(c.w - 2 * MARGIN - 96), type_scale::row(76, 37), 8);
+        // Seven rows in Large text on a 768-line screen ran under the hint bar: the rows get lower until the sheet, its
+        // title and its margin fit above it (never below the text's own height).
+        let n = rows.len().max(1) as i32;
+        let room = crate::kit::content_bottom(c.h) - 170;
+        let row = if n * (row + gap) - gap > room { ((room + gap) / n - gap).max(type_scale::row(52, 37)) } else { row };
         let x = (c.w - w) / 2;
         let total = rows.len() as i32 * (row + gap) - gap;
-        let top = (crate::kit::content_bottom(c.h) - total) / 2 + 50;
+        let top = ((crate::kit::content_bottom(c.h) - total) / 2 + 50).max(120);
         sheet(c, x - 48, top - 110, w + 96, total + 158);
         let title = text.fit_name(Face::Title, 50, &self.data.title, w);
         text.draw_name(c, Face::Title, 50, x, top - 32, pal().chalk, &title);
@@ -1821,17 +1959,17 @@ mod tests {
         assert_eq!(card.press(Button::East), Out::Play);
     }
 
-    /// Review 19.11. #4: on the 3D case the bar kept START's This game and dropped SELECT, the one way to the card's page
+    /// On the 3D case the bar kept START's This game and dropped SELECT, the one way to the card's page
     /// (stickers, versions, hide or delete). Every key the case answers is in the bar, or listed here with why not.
     #[test]
     fn the_3d_case_bar_shows_its_own_keys_first() {
         // (key, why it may stay out of a bar of four)
         const OUT: &[(&str, &str)] = &[
             ("START", "This game: the card's page (SELECT) shows it in its bar"),
-            ("LEFT RIGHT", "Turn over: START This game comes first (Alex 02.12.2026); Left/Right turn the case, which shows it can"),
+            ("< >", "Turn over: START This game comes first (Alex 02.12.2026); Left/Right turn the case, which shows it can"),
             ("L1 R1", "scrolling a long back: the text shows it goes on"),
             ("SELECT", "the page: X More's first row, Details, opens it too (28.11.: More took its place for Delete)"),
-            ("X", "Just Play's case only: Another and Turn over come first there; the pick is not the player's game yet"),
+            ("X", "Just Play's case: Another and Turn over come first there; the pick is not the player's game yet. A back that scrolls: L1 R1 Scroll comes first (UX audit 05.12.2026)"),
         ];
         for surprise in [false, true] {
             let mut d = data();
@@ -1849,9 +1987,109 @@ mod tests {
                 assert!(shown.iter().any(|h| h.0 == key) || OUT.iter().any(|(k, _)| *k == key), "surprise {surprise}: {key} {label} is in no bar: {shown:?}");
             }
         }
+        // A wider bar shows Turn over next, before SELECT Page (since 0.9).
+        let mut card = Card::new(data());
+        card.boxed = Some(crate::game_box::BoxView::new());
+        assert_eq!(card.hints()[4], ("< >", "Turn over"), "{:?}", card.hints());
+        // Since 0.9: written "< >" (not "LEFT RIGHT", German "LINKS/RECHTS"), Turn over fits the Brick's English bar.
+        {
+            let _en = crate::i18n::for_this_thread(crate::i18n::Lang::En);
+            let _order = crate::kit::start_yields(card.start_yields());
+            let shown = crate::kit::shown_hints(&mut Text::new(), (1024, 768), &card.hints());
+            assert!(shown.contains(&("< >", "Turn over")), "{shown:?}");
+        }
+        // A back that scrolls names L1 R1 Scroll before Turn over.
+        let mut card = Card::new(data());
+        card.boxed = Some(crate::game_box::BoxView::scrolling_back());
+        let h = card.hints();
+        let at = |k: &str| h.iter().position(|(key, _)| *key == k);
+        assert!(at("L1 R1").is_some() && at("L1 R1") < at("< >"), "{h:?}");
+        // UX audit 05.12.2026: on the turned back that scrolls, L1 R1 Scroll stays in the bar on every panel and in the
+        // long languages (German's X More had pushed it off on 4 of 5 screens), START This game too.
+        for lang in [crate::i18n::Lang::En, crate::i18n::Lang::De, crate::i18n::Lang::Es, crate::i18n::Lang::Fr] {
+            let _l = crate::i18n::for_this_thread(lang);
+            let _order = crate::kit::start_yields(card.start_yields());
+            for panel in [(640, 480), (720, 720), (1024, 768), (1240, 1080), (1280, 720)] {
+                // As painted: a small panel on its larger canvas (`scaled_layout`).
+                let (w, h) = crate::scaled_layout::logical_size_for(panel, false);
+                let screen = (w as i32, h as i32);
+                let shown = crate::kit::shown_hints(&mut Text::new(), screen, &card.hints());
+                assert!(shown.contains(&("L1 R1", "Scroll")) && shown.contains(&("START", "This game")), "{lang:?} {screen:?}: {shown:?}");
+            }
+        }
         // The card itself (not the case) keeps START next to A and B.
         let card = Card::new(data());
         assert!(!card.start_yields() && card.shown_hints().iter().any(|h| h.0 == "START"));
+    }
+
+    /// Before 0.9, on the RG Rotate, SELECT on the box opened the Details page and pocket-ui kept it for every card, but the
+    /// page's bar never named SELECT, the way back. Every bar of four names it: Box from the page in Shelf and Cabinet,
+    /// Info from it in Split and Easy, and Details from the info page (which has no More to reach the page otherwise).
+    #[test]
+    fn every_card_view_names_the_way_to_the_other_view() {
+        for (info_look, surprise, app_game) in [(false, false, false), (true, false, false), (false, true, false), (false, false, true)] {
+            let mut d = data();
+            d.app_game = app_game;
+            if surprise { d.surprise = Some("Just Play picked it".into()); }
+            let mut card = Card::new(d);
+            card.info_look = info_look;
+            let page = card.shown_hints();
+            let want = if info_look { ("SELECT", "Info") } else { ("SELECT", "Box") };
+            assert!(page.contains(&want), "the page, info look {info_look}, surprise {surprise}, app {app_game}: {page:?}");
+            assert_eq!(card.press(Button::Select), if info_look { Out::None } else { Out::Details { boxed: true } });
+            if info_look {
+                let info = card.shown_hints();
+                assert!(info.contains(&("SELECT", "Details")), "the info page: {info:?}");
+                assert!(card.hints().contains(&("X", "Note")), "the info page's note: {:?}", card.hints());
+            }
+        }
+    }
+
+    /// RG Rotate 05.12.2026: SELECT turned the box to its page, and B there went to the shelf, past the box. B goes back
+    /// one step (docs/UI-SCHEME.md), as SELECT does: to the box from a page turned to from it (SELECT or More › Details),
+    /// to the info page from the page of the info looks (Split, Easy); from the box, the info page and a page the card
+    /// opened on (the page kept for every card) to the shelf. The bar says "B Back" on each.
+    #[test]
+    fn b_on_the_page_goes_back_one_step_to_the_view_it_came_from() {
+        let back = |card: &Card| card.shown_hints().contains(&("B", "Back"));
+        // The box, SELECT: the page; B: the box again, as SELECT Box would (the view kept); B: the shelf.
+        let mut card = Card::new(data());
+        card.boxed = Some(crate::game_box::BoxView::new());
+        assert_eq!(card.press(Button::Select), Out::Details { boxed: false });
+        assert!(card.boxed.is_none() && back(&card), "the page: {:?}", card.shown_hints());
+        card.press(Button::Down);
+        assert_eq!(card.press(Button::South), Out::Details { boxed: true }, "B on the page turned to from the box");
+        assert!(card.boxed.is_some() && card.focus.is_none(), "the box again");
+        assert!(back(&card), "the box: {:?}", card.shown_hints());
+        assert_eq!(card.press(Button::South), Out::Back, "B on the box: the shelf");
+        // The box, X More › Details: the page; B: the box.
+        let mut card = Card::new(data());
+        card.boxed = Some(crate::game_box::BoxView::new());
+        card.press(Button::North);
+        let Mode::More { rows, .. } = &card.mode else { panic!("More is open") };
+        assert_eq!(rows.first(), Some(&MoreRow::Details));
+        assert_eq!(card.press(Button::East), Out::Details { boxed: false });
+        assert!(card.boxed.is_none());
+        assert_eq!(card.press(Button::South), Out::Details { boxed: true }, "B on the page opened by More › Details");
+        assert!(card.boxed.is_some());
+        // The card opened on its page (SELECT chose it before): no box to go back to, B is the shelf.
+        let mut card = Card::new(data());
+        assert!(back(&card));
+        assert_eq!(card.press(Button::South), Out::Back, "a card opened on its page");
+        // Opened on the page, SELECT: the box; SELECT: the page again; B goes back to the box it was turned from.
+        let mut card = Card::new(data());
+        assert_eq!(card.press(Button::Select), Out::Details { boxed: true });
+        assert_eq!(card.press(Button::Select), Out::Details { boxed: false });
+        assert_eq!(card.press(Button::South), Out::Details { boxed: true });
+        // The info looks: the info page, SELECT: the page; B: the info page; B: the shelf.
+        let mut card = Card::new(data());
+        card.show_info();
+        assert_eq!(card.press(Button::Select), Out::None);
+        assert!(card.info.is_none() && back(&card), "the page: {:?}", card.shown_hints());
+        assert_eq!(card.press(Button::South), Out::None, "B on the info look's page");
+        assert!(card.info.is_some() && card.boxed.is_none(), "the info page again, never the box");
+        assert!(back(&card), "the info page: {:?}", card.shown_hints());
+        assert_eq!(card.press(Button::South), Out::Back, "B on the info page: the shelf");
     }
 
     #[test]
@@ -1896,6 +2134,7 @@ mod tests {
             port: None,
             port_update: false,
             app_game: false,
+            this_game_in_more: false,
             console_page: false,
             keys: None,
             surprise: None,
@@ -2112,7 +2351,12 @@ mod tests {
         let mut card = Card::new(CardData { title: "A game".into(), ..Default::default() });
         card.boxed = Some(crate::game_box::BoxView::on_real_back());
         assert!(card.hints().contains(&("R2", "Zoom")), "{:?}", card.hints());
-        assert!(card.hints().len() <= 4, "the bar's four places hold it: {:?}", card.hints());
+        let four = { let _order = crate::kit::start_yields(card.start_yields()); crate::kit::top_hints(&card.hints(), crate::kit::MAX_HINTS) };
+        assert!(four.contains(&("R2", "Zoom")), "the bar's four places hold it: {four:?}");
+        // X More, START This game and SELECT still in the list after it: a wider bar and a TV remote's sheet (since 0.9).
+        for k in ["X", "START", "SELECT"] {
+            assert!(card.hints().iter().any(|(key, _)| *key == k), "{k}: {:?}", card.hints());
+        }
         assert_eq!(card.press(Button::R2), Out::None);
         assert!(card.boxed.as_ref().is_some_and(|b| b.zoomed()));
         assert_eq!(card.hints(), vec![("B", "Back"), ("D-PAD", "Move"), ("R2", "Zoom out")]);
@@ -2195,7 +2439,40 @@ mod tests {
         assert!(card.hints().iter().any(|(k, l)| *k == "SELECT" && *l == "Details"));
     }
 
-    /// Alex 28.11. (RG556): "Delete game" was only at the very end of the full page (SELECT, then down past everything).
+    /// 05.12.2026 (the navigation explorer, Android's handheld view): B on the Delete sheet opened from the case's More went
+    /// past More straight to the case. One step back (docs/UI-SCHEME.md): to More, on Delete; armed, B first only disarms.
+    /// The page's own Delete row has no More before it: B goes to the card.
+    #[test]
+    fn b_on_delete_from_more_goes_back_to_more() {
+        let mut d = data();
+        d.rows = vec![delete_row(), hide_row()];
+        let mut card = Card::new(d);
+        card.boxed = Some(crate::game_box::BoxView::new());
+        card.press(Button::North);
+        card.press(Button::Up);
+        let t0 = Instant::now();
+        assert_eq!(card.press_at(Button::East, t0), Out::PlanDelete);
+        card.delete_info(Ok(DeleteInfo { game_bytes: 4_000_000, files: 1, names: vec!["Tetris.gb".into()], kept_files: 0, kept_bytes: 0 }), false);
+        let t1 = t0 + DELETE_A_GUARD;
+        assert_eq!(card.press_at(Button::East, t1), Out::None, "armed");
+        assert_eq!(card.press_at(Button::South, t1), Out::None);
+        assert!(matches!(&card.mode, Mode::Delete(d) if !d.armed), "B first only disarms");
+        assert_eq!(card.press_at(Button::South, t1), Out::None);
+        assert!(matches!(&card.mode, Mode::More { sel: 3, rows } if rows[3] == MoreRow::Delete), "back on More's Delete: {:?}", card.mode_mark());
+        assert!(card.boxed.is_some(), "the case stays under More");
+        card.press(Button::South);
+        assert!(matches!(card.mode, Mode::View) && card.boxed.is_some(), "B again: the case");
+        // The page's Delete row (no More before it): B goes back to the card.
+        let mut d = data();
+        d.rows = vec![delete_row(), hide_row()];
+        let mut card = Card::new(d);
+        card.focus = Some(0);
+        assert_eq!(card.press(Button::East), Out::PlanDelete);
+        assert_eq!(card.press(Button::South), Out::None);
+        assert!(matches!(card.mode, Mode::View), "from the page's row: the card");
+    }
+
+    /// (RG556): "Delete game" was only at the very end of the full page (SELECT, then down past everything).
     /// Missed because the page's delete was tested, never how far a player has to go for it. X on the case now opens More:
     /// Details, Note, Hide, Delete, the last still the page's sheet that asks twice; B takes the player back to the case.
     #[test]
@@ -2241,6 +2518,30 @@ mod tests {
         card.press(Button::Down);
         card.press(Button::East);
         assert!(matches!(card.mode, Mode::Note(_)), "Note: the keyboard, as X on the page");
+    }
+
+    /// Android walk 03.12.2026: on a full hint bar START (This game, where Runs on picks ARMSX2 or NetherSX2) was nowhere on
+    /// screen. On Android's handheld view X More names it, and A there is START's.
+    #[test]
+    fn android_more_offers_this_game() {
+        let mut d = data();
+        d.this_game_in_more = true;
+        d.rows = vec![delete_row(), hide_row()];
+        let mut card = Card::new(d);
+        card.boxed = Some(crate::game_box::BoxView::new());
+        card.press(Button::North);
+        assert!(matches!(&card.mode, Mode::More { rows, .. } if rows == &[MoreRow::Details, MoreRow::Note, MoreRow::ThisGame, MoreRow::Hide, MoreRow::Delete]), "{:?}", card.mode_mark());
+        card.press(Button::Down);
+        card.press(Button::Down);
+        assert_eq!(card.press(Button::East), Out::Emulator, "This game: START's page");
+        // An Android game (its own app starts it): no This game, as START does nothing there.
+        let mut d = data();
+        d.this_game_in_more = true;
+        d.app_game = true;
+        let mut card = Card::new(d);
+        card.boxed = Some(crate::game_box::BoxView::new());
+        card.press(Button::North);
+        assert!(matches!(&card.mode, Mode::More { rows, .. } if !rows.contains(&MoreRow::ThisGame)));
     }
 
     #[test]
@@ -2440,6 +2741,91 @@ mod tests {
         assert!(!px.contains(&0x336699));
     }
 
+    /// RG Rotate, 04.12.2026: "Echoes" alone is unclear to a first-time player; the row's line says "More like this" first,
+    /// in every language, with the games' names as they are.
+    #[test]
+    fn the_echoes_row_says_more_like_this_in_every_language() {
+        use crate::i18n::Lang;
+        for lang in Lang::ALL {
+            let Some(table) = lang.table() else { continue };
+            let shown = table.translate(ECHOES_SUBTITLE).unwrap_or_else(|| panic!("{lang:?}: no line for the Echoes row's subtitle"));
+            assert!(shown != ECHOES_SUBTITLE && !shown.is_empty(), "{lang:?}: {shown}");
+        }
+    }
+
+    /// RG Rotate, 04.12.2026 (720x720, Contra III): Up from the Echoes row stopped the view inside the pictures' row, and
+    /// their faded bottom edges stood under the card's head as two odd strips ("a grey blurred bar and a tiny Konami
+    /// copyright screen"). Walking the card down to its end and back up, at every screen size, the view's top edge never
+    /// cuts the pictures: they are seen whole (from their labels down) or not at all.
+    #[test]
+    fn the_view_never_stops_inside_the_pictures_row() {
+        const SHOT: u32 = 0x336699;
+        let mut text = Text::new();
+        let mut walked = Vec::new();
+        for panel in [(720, 720), (640, 480), (1024, 768), (1280, 720), (1240, 1080), (1920, 1080)] {
+            // The canvas the card is laid out on there (the RG Rotate's 720x720: 1440x1440).
+            let (w, h) = crate::scaled_layout::logical_size_for(panel, false);
+            let (w, h) = (w as i32, h as i32);
+            let mut d = data();
+            d.facts = ["Developer", "Publisher", "Genre", "Released", "Series", "Players", "Region", "Rating"].iter().map(|k| (*k, "Konami".to_string())).collect();
+            d.rows = vec![
+                CuratorRow { kind: RowKind::Echoes, title: "Echoes".into(), line: "Super Probotector · Gunstar Heroes".into() },
+                CuratorRow { kind: RowKind::Versions, title: "Versions".into(), line: "2 on this Pocket".into() },
+                delete_row(),
+                hide_row(),
+            ];
+            // Enough after the rows that Echoes can stand at the view's top, on every screen.
+            d.sentence = Some("Contra III is a run and gun game. ".repeat(40));
+            let mut card = Card::new(d);
+            let (bw, bh) = picture_box(w);
+            let (fw, fh) = crate::picture_loader::fitted(256, 224, bw, bh);
+            let img = std::rc::Rc::new(Image { w: fw as u32, h: fh as u32, px: vec![SHOT; (fw * fh) as usize] });
+            card.pictures = ["In the game", "Title screen"].into_iter().map(|label| CardPicture { label, size: (fw, fh), image: Some(img.clone()) }).collect();
+            let mut px = vec![0u32; (w * h) as usize];
+            let mut paint = |card: &mut Card| {
+                px.fill(0);
+                card.paint(&mut Canvas::new(&mut px, w as u32, h as u32), &mut text, None, None);
+                // The rows of the screen with the screenshot's own colour (a faded edge blends it away).
+                (0..h).filter(|y| px[(y * w) as usize..((y + 1) * w) as usize].contains(&SHOT)).collect::<Vec<i32>>()
+            };
+            paint(&mut card);
+            let Some((top, height)) = card.pictures_at.get() else { panic!("{w}x{h}: the pictures' row is placed") };
+            // A view lower than the pictures (the Smart Pro's 1280x720) has to scroll through them.
+            if height > card.view_h {
+                continue;
+            }
+            assert!(card.max_scroll > 0, "{w}x{h}: the card scrolls");
+            walked.push(panel);
+            let presses = std::iter::repeat_n(Button::Down, 30).chain(std::iter::repeat_n(Button::Up, 30)).chain([Button::R1, Button::L1, Button::R1, Button::L1, Button::L1]);
+            let mut moved = 0;
+            for (n, b) in presses.enumerate() {
+                let before = card.scroll;
+                card.press(b);
+                let seen = paint(&mut card);
+                moved += (card.scroll != before) as i32;
+                assert!(!(card.scroll > top && card.scroll < top + height), "{w}x{h}, press {n} ({b:?}): the view's top at {} inside the pictures {top}..{}", card.scroll, top + height);
+                // On screen: a picture that shows starts below the view's top edge and its fade, whole down to where the
+                // view may end.
+                let view = (card.view_top, card.view_top + card.view_h);
+                if let Some(&first) = seen.first() {
+                    assert!(first > view.0 + 36 || seen.len() as i32 >= fh, "{w}x{h}, press {n} ({b:?}): a strip of the pictures at the top ({} of {fh} lines)", seen.len());
+                    assert!(first < view.1, "{w}x{h}: painted inside the body only");
+                }
+            }
+            assert!(moved > 4, "{w}x{h}: the walk scrolled the card");
+            // The way it reads best: Echoes at the view's top, Up leaves the rows, Up again shows the pictures whole.
+            card.scroll = top + height;
+            card.focus_row(0);
+            paint(&mut card);
+            assert_eq!(card.scroll, top + height, "{w}x{h}: Echoes at the view's top");
+            card.press(Button::Up);
+            card.press(Button::Up);
+            paint(&mut card);
+            assert_eq!(card.scroll, top, "{w}x{h}: Up shows the pictures from their top");
+        }
+        assert!(walked.contains(&(720, 720)) && walked.contains(&(640, 480)) && walked.len() >= 4, "{walked:?}");
+    }
+
     #[test]
     fn a_long_battery_line_parts_where_it_reads_well_and_a_port_offers_its_performance_beside_pocket_sync_s_line() {
         assert_eq!(battery_split("About 14% an hour (Game Boy Color games)"), Some(("About 14% an hour", "(Game Boy Color games)")));
@@ -2520,7 +2906,7 @@ mod tests {
             card.press(Button::Down);
         }
         assert!(matches!(card.mode, Mode::Status { sel: RATING_ROW, stars: 0 }), "not rated yet");
-        assert_eq!(card.hints()[0], ("LEFT RIGHT", "Stars"));
+        assert_eq!(card.hints()[0], ("< >", "Stars"));
         for _ in 0..7 {
             card.press(Button::Right);
         }
@@ -2624,6 +3010,10 @@ mod tests {
         card.open_chooser(rows);
         card.press(Button::Up);
         assert_eq!(card.press(Button::South), Out::None, "B leaves without a change");
+        // One step back (docs/UI-SCHEME.md): to the status picker it came from, on "Wrong game? Choose another", and B
+        // again to the card (05.12.2026: B went past the picker straight to the card).
+        assert!(matches!(card.mode, Mode::Status { sel: CHOOSE_ROW, .. }), "back on the picker's row: {:?}", card.mode_mark());
+        assert_eq!(card.press(Button::South), Out::None);
         assert!(matches!(card.mode, Mode::View));
     }
 
@@ -2646,7 +3036,7 @@ mod tests {
         assert_eq!(card.data.note, "qw");
     }
 
-    /// Review 20.11. #12: on the Brick's 1024x768 (painted natively) the 300-line label took 39 % of the height against
+    /// On the Brick's 1024x768 (painted natively) the 300-line label took 39 % of the height against
     /// the Plus's 31 % (640x480, laid out at 1280x960), the body kept 34 % against 41 % and its last line stood cut over
     /// the hints. Label and body keep the Plus's shares within five points; the label's lines stay inside the paper.
     #[test]
@@ -2707,7 +3097,7 @@ mod tests {
             let paper_bot = LABEL_TOP + label;
             let text_w = (w - 2 * MARGIN) - STRIPE - 2 * 36 - (label - 24) - 12;
             let tx = MARGIN + STRIPE + 36;
-            for size_mode in [type_scale::TextSize::Normal, type_scale::TextSize::Medium, type_scale::TextSize::Large] {
+            for size_mode in type_scale::TextSize::ALL {
                 type_scale::set(size_mode);
                 for lang in [Lang::En, Lang::De] {
                     for (style, letters) in [

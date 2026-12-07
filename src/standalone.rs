@@ -29,8 +29,10 @@ use std::time::{Duration, Instant};
 
 /// How long the main loop waits after Quit before it stops the whole process group itself: saving the state,
 /// shutting the VM down and flushing the memory cards take 2–6 s, and `quit` gives up on its own after at most
-/// `quit_worst` (30.5 s for ARMSX2). Stopping the game sooner would cut that short.
-pub const QUIT_GRACE: Duration = Duration::from_secs(35);
+/// `quit_worst` (30.5 s for ARMSX2), after waiting for its turn behind a resume load that is still watching its file
+/// ([`LOAD_WAIT`]) and with the copies of a Continue that didn't load (`keep_dated`, seconds). Stopping the game sooner
+/// would cut that short.
+pub const QUIT_GRACE: Duration = Duration::from_secs(46);
 
 /// How long `quit` waits for each step before it moves on: the state to be written, ARMSX2's VM to shut down,
 /// the process to end after the second SIGTERM, Azahar to close its window (about a second once it is in front), and
@@ -50,6 +52,43 @@ pub const ARMSX2_QUIT_WORST: Duration = SAVE_WAIT.saturating_add(VM_SHUTDOWN_WAI
 pub const GUEST_GRACE: Duration = Duration::from_secs(20);
 
 pub(crate) const SYSTEM_CFG: &str = "/storage/.config/system/configs/system.cfg";
+
+/// What an emulator did with a state file pocket-ui asked it to load, as inotify saw it (`azahar::opened::Watch`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Opened {
+    /// Opened and kept open while it was read whole: loaded.
+    Held,
+    /// Opened only for moments: a header read, then turned down (Dolphin checks the game id and its state version
+    /// before it reads on).
+    Brief,
+    /// Never opened: the request didn't reach the emulator, or it wasn't ready to take it.
+    Never,
+}
+
+/// What a load came to (`load_target`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Loaded {
+    /// Not asked for: no file, or the keys or PINE didn't go out.
+    NotSent,
+    /// Asked for, with nothing watching whether the emulator took it (a manual slot of Dolphin or Azahar).
+    Sent,
+    /// Asked for, and what the emulator did with the file.
+    Watched(Opened),
+}
+
+impl Loaded {
+    /// Only a file the emulator read whole counts: anything else may have left the game where it was.
+    fn confirmed(self) -> bool {
+        self == Loaded::Watched(Opened::Held)
+    }
+}
+
+/// What the pause menu says while the game runs after a Continue that didn't load (`resume`).
+pub const NOT_RESUMED_MENU: &str = "Couldn't load where you quit. Load › Where I quit tries again.";
+/// What the shelf says after such a game when the card had no room to copy that moment, so the Quit saved nothing over it.
+pub const NOT_RESUMED_NO_ROOM: &str = "Couldn't load where you quit, and the card is too full to keep that moment and save a new one. This session wasn't saved; your earlier moment is still there.";
+/// What the shelf says after such a game: the moment the start couldn't load is still there (`save_resume`).
+pub const NOT_RESUMED: &str = "Couldn't load where you quit, so the game started from its own save. That moment is kept: Load lists it.";
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Emu {
@@ -183,7 +222,7 @@ pub fn still(id: u64) -> bool {
     current().is_some_and(|s| s.id == id)
 }
 
-/// One action on the emulator at a time (review N4): Save, Load, Quit, the resume load, the save before
+/// One action on the emulator at a time: Save, Load, Quit, the resume load, the save before
 /// sleep, an options restart, and the setting hotkeys all step Dolphin's slot with chords it counts globally and pass
 /// states through the same transit and quick-slot files; two at once hit the wrong slot or park one file over
 /// another's backup. Every worker takes its [`Turn`] first and waits for the one before to finish.
@@ -272,6 +311,110 @@ fn finish_resume(id: u64) {
     let _ = RESUMING.compare_exchange(id, 0, std::sync::atomic::Ordering::Relaxed, std::sync::atomic::Ordering::Relaxed);
 }
 
+/// The launch whose Continue isn't in the game: from the start (once the state names are known) until the emulator has
+/// read it whole (`resume`, or the player's own Load of it). Its first new Auto keeps the Continue it replaces as a
+/// dated copy as well (`keep_dated`), and the shelf says so after the game (06.12.2026: Dolphin never opened a Super
+/// Mario Sunshine Continue, the game started fresh, and the next Quits replaced the good state with an early one).
+static UNLOADED_FOR: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// The launch whose resume load the emulator didn't take, after its one retry: the pause menu says so.
+static RESUME_FAILED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// When the launch of each id began (`launch`): a Continue that didn't load is never replaced by a session shorter than
+/// [`SHORT_SESSION`].
+static STARTED: Mutex<Option<(u64, Instant)>> = Mutex::new(None);
+
+/// How long the game of launch `id` has run; None for another launch.
+fn played(id: u64) -> Option<Duration> {
+    STARTED.lock().unwrap_or_else(|e| e.into_inner()).filter(|(i, _)| *i == id).map(|(_, t)| t.elapsed())
+}
+
+/// A session after a Continue the emulator didn't take that ends sooner than this writes no new Continue: the player
+/// saw the game start over and left (06.12.2026: a player quit Mario Kart: Double Dash!!, Retro Track GP and Beach Spikers
+/// 7.5 s in, before the load, and each Quit put the fresh boot in place of his Continue, so the next start loaded that).
+const SHORT_SESSION: Duration = Duration::from_secs(60);
+
+/// The Continue Dolphin starts on (`dolphin_launch`, its `-s`): the running launch's Continue, when this start resumes
+/// it (not after "Start fresh", `skip_next_resume`). Called just before the game's process starts.
+pub fn boot_state() -> Option<PathBuf> {
+    let s = current().filter(|s| s.emu == Emu::Dolphin && not_resumed(s.id))?;
+    s.states()?.path(Target::Auto).map(Path::to_path_buf)
+}
+
+/// The launch whose player asked for a Save or Load in the pause menu (set when asked, before its worker runs): the
+/// resume sends no load chord over their move.
+static TOUCHED_FOR: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// The launch whose player's Save or Load went through: the game holds their own play, no longer the fresh boot the
+/// start fell back to, so the [`SHORT_SESSION`] rule no longer holds back its saves (a refused one changes nothing).
+static MOVED_FOR: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn touched(id: u64) -> bool {
+    TOUCHED_FOR.load(std::sync::atomic::Ordering::Relaxed) == id
+}
+
+fn moved(id: u64) -> bool {
+    MOVED_FOR.load(std::sync::atomic::Ordering::Relaxed) == id
+}
+
+/// The boot watch of launch `id`, taken only when it is that launch's (a worker of an ended game leaves the next one's).
+fn take_boot(id: u64) -> Option<BootWatch> {
+    let mut boot = BOOT.lock().unwrap_or_else(|e| e.into_inner());
+    if boot.as_ref().is_some_and(|(b, _)| *b == id) {
+        boot.take().map(|(_, w)| w)
+    } else {
+        None
+    }
+}
+
+/// The watch of a Dolphin start on its Continue (`booting_on`), until the resume takes it.
+static BOOT: Mutex<Option<(u64, BootWatch)>> = Mutex::new(None);
+
+/// `dolphin_launch::prepare` gave Dolphin `-s state`: watched from now, before the process starts, so Dolphin's read
+/// can't come before the watch. Only then: a start on ROCKNIX's script as it is has nothing to confirm this way.
+pub fn booting_on(state: &Path) {
+    let Some(s) = current() else { return };
+    let watch = BootWatch::on(state, s.id).map(|w| (s.id, w));
+    *BOOT.lock().unwrap_or_else(|e| e.into_inner()) = watch;
+}
+
+/// A start that will load a Continue: it isn't in the game until the emulator has read it.
+fn expect_resume(s: &Session, skip_load: bool) {
+    if !skip_load && s.states().is_some_and(|st| st.path(Target::Auto).is_some()) {
+        UNLOADED_FOR.store(s.id, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// The emulator has read the Continue of launch `id` after all.
+fn resumed_after_all(id: u64) {
+    use std::sync::atomic::Ordering::Relaxed;
+    let _ = UNLOADED_FOR.compare_exchange(id, 0, Relaxed, Relaxed);
+    let _ = RESUME_FAILED.compare_exchange(id, 0, Relaxed, Relaxed);
+}
+
+fn not_resumed(id: u64) -> bool {
+    id != 0 && UNLOADED_FOR.load(std::sync::atomic::Ordering::Relaxed) == id
+}
+
+/// The pause menu's line while the game runs after a Continue the emulator didn't take ([`NOT_RESUMED_MENU`]).
+pub fn not_resumed_line() -> Option<&'static str> {
+    current().filter(|s| RESUME_FAILED.load(std::sync::atomic::Ordering::Relaxed) == s.id && not_resumed(s.id)).map(|_| NOT_RESUMED_MENU)
+}
+
+/// After the game, before `exited`: [`NOT_RESUMED`] once when its Continue never got into it and the game got far enough
+/// for that to matter: the load was tried and given up, or a new Auto was written over it. A game that never started
+/// keeps its own notice (`main.rs`, `never_started`).
+pub fn take_not_resumed() -> Option<&'static str> {
+    use std::sync::atomic::Ordering::Relaxed;
+    let id = current()?.id;
+    if UNLOADED_FOR.compare_exchange(id, 0, Relaxed, Relaxed).is_err() {
+        return None;
+    }
+    if NO_ROOM_FOR.compare_exchange(id, 0, Relaxed, Relaxed).is_ok() {
+        return Some(NOT_RESUMED_NO_ROOM);
+    }
+    let saved_over = [&PREV_KEPT_FOR, &DATED_FOR].iter().any(|m| *m.lock().unwrap_or_else(|e| e.into_inner()) == Some(id));
+    (RESUME_FAILED.load(Relaxed) == id || saved_over).then_some(NOT_RESUMED)
+}
+
 /// Called before the game is started: writes what the integration needs (and, once, the tuned defaults) into
 /// the emulator's config, and starts the thread that resumes from the Quit state. False for other emulators.
 /// Whether a game of a Kids Mode's shelf plays in an emulator whose own menus and shortcuts are closed (`defaults::apply`
@@ -323,16 +466,18 @@ pub fn launch(system: &str, emulator: &str, core: &str, rom: &Path, data_dir: &P
         id,
     };
     migrate(&session, data_dir);
-    // A slot parked by a Save or Load that pocket-ui didn't see through (Azahar's quick slot, Dolphin's `.s00`, review)
+    // A slot parked by a Save or Load that pocket-ui didn't see through (Azahar's quick slot, Dolphin's `.s00`)
     // goes back before anything passes through it again.
     if let Some((quick, auto, undo, prev)) = transit_of(&session) {
         azahar::recover_from(&quick, &auto, &[&undo, &prev]);
     }
     // "Before load" of a session that didn't end with a Quit is gone with it.
     clear_undo(&session);
+    *STARTED.lock().unwrap_or_else(|e| e.into_inner()) = Some((id, Instant::now()));
     if let Ok(mut s) = SESSION.lock() {
         *s = Some(session.clone());
     }
+    expect_resume(&session, skip);
     RESUMING.store(id, std::sync::atomic::Ordering::Relaxed);
     std::thread::spawn(move || {
         resume(session, skip);
@@ -359,6 +504,8 @@ pub fn exited() {
         *s = None;
         RESUMING.store(0, std::sync::atomic::Ordering::Relaxed);
     }
+    // A watch the resume never took (no window): its thread ends.
+    drop(BOOT.lock().unwrap_or_else(|e| e.into_inner()).take());
     guest::ended();
     restore_performance();
     settle_governors();
@@ -522,9 +669,12 @@ pub fn states() -> Option<StateSet> {
 /// the menu was opened on, kept next to the state as its preview.
 pub fn save(target: Target, frame: Option<Image>) {
     let Some(s) = current() else { return };
+    TOUCHED_FOR.store(s.id, std::sync::atomic::Ordering::Relaxed);
     std::thread::spawn(move || {
         let Some(_turn) = turn(&s) else { return };
+        action_done();
         if save_target(&s, target) {
+            MOVED_FOR.store(s.id, std::sync::atomic::Ordering::Relaxed);
             write_preview(&s, target, frame);
         }
     });
@@ -535,8 +685,10 @@ pub fn save(target: Target, frame: Option<Image>) {
 /// auto state from the game as it is then.
 pub fn load(target: Target, frame: Option<Image>, blocked: impl FnOnce(u64) + Send + 'static) {
     let Some(s) = current() else { return };
+    TOUCHED_FOR.store(s.id, std::sync::atomic::Ordering::Relaxed);
     std::thread::spawn(move || {
         let Some(_turn) = turn(&s) else { return };
+        action_done();
         if s.states().is_some_and(|st| st.path(target).is_some()) {
             // Loading "Before load" itself leaves it as it is: it is what the next Load of it brings back.
             if target != Target::Undo {
@@ -546,7 +698,15 @@ pub fn load(target: Target, frame: Option<Image>, blocked: impl FnOnce(u64) + Se
                 }
                 write_preview(&s, Target::Undo, frame);
             }
-            load_target(&s, target);
+            let loaded = load_target(&s, target);
+            // Asked for and not seen refused (a manual Dolphin slot is not watched): the player's own moment from here on.
+            if loaded.confirmed() || loaded == Loaded::Sent {
+                MOVED_FOR.store(s.id, std::sync::atomic::Ordering::Relaxed);
+            }
+            // The player's own Load of the Continue the start couldn't load: now it is in the game.
+            if target == Target::Auto && loaded.confirmed() {
+                resumed_after_all(s.id);
+            }
         }
     });
 }
@@ -581,8 +741,9 @@ enum Step {
 fn quit_plan(emu: Emu) -> &'static [Step] {
     use Step::*;
     match emu {
-        // The first SIGTERM shuts the VM down (memory cards flushed) but leaves ARMSX2's own game list up;
-        // a second one ends the process once the VM is gone.
+        // The first SIGTERM shuts the VM down (memory cards flushed); started with `-batch -nogui` (`armsx2_launch`)
+        // ARMSX2 then ends by itself. Started by ROCKNIX's script as it is, its own game list stays up: the second
+        // SIGTERM ends the process once the VM is gone.
         Emu::Armsx2 => &[
             SaveResume,
             Signal(libc::SIGTERM),
@@ -651,9 +812,39 @@ pub fn quit(pgid: Option<i32>, frame: Option<Image>, save: bool) {
         }
         // "Before load" ends with a Quit.
         clear_undo(&s);
-        close(s.emu, pgid);
-        println!("standalone: {:?} closed after {:?}", s.emu, started.elapsed());
+        let ended = close(s.emu, pgid);
+        println!("standalone: {:?} closed after {:?} ({ended:?})", s.emu, started.elapsed());
+        let done = match ended {
+            PlanEnd::Closed => &QUIT_CLOSED,
+            PlanEnd::NotFound => &QUIT_NOT_FOUND,
+            PlanEnd::StillAlive => return,
+        };
+        done.store(s.id, std::sync::atomic::Ordering::Relaxed);
     });
+}
+
+/// The launch whose Quit (`quit`) ran its whole plan and saw the emulator end: the resume state is written (or left out)
+/// and the emulator has saved and closed.
+static QUIT_CLOSED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// The launch whose Quit found no process of the emulator's name to close (another build, a stand-in): nothing asked
+/// the game to close yet.
+static QUIT_NOT_FOUND: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// How the running game's Quit plan ended, once it has (`quit::Escalation::own_quit_done`).
+pub fn quit_finished() -> Option<PlanEnd> {
+    quit_finished_for(current().map(|s| s.id))
+}
+
+fn quit_finished_for(id: Option<u64>) -> Option<PlanEnd> {
+    use std::sync::atomic::Ordering::Relaxed;
+    let id = id?;
+    if QUIT_CLOSED.load(Relaxed) == id {
+        Some(PlanEnd::Closed)
+    } else if QUIT_NOT_FOUND.load(Relaxed) == id {
+        Some(PlanEnd::NotFound)
+    } else {
+        None
+    }
 }
 
 /// Before the system sleeps or powers off (`sleep.rs`): writes the state that the next start resumes from,
@@ -687,19 +878,53 @@ fn save_resume(s: &Session, frame: Option<&Image>, log: &Path) -> Resumed {
     // hakuX: RetroArch writes its states in place, so a second name (`slots::second_name`) would change with it; it keeps
     // no Previous quit.
     let places = s.state_path(Target::Auto).zip(s.state_path(Target::Prev)).filter(|_| s.emu != Emu::Hakux);
-    resume_guarded(s.emu, s.id, frame, log, places, || save_target(s, Target::Auto))
+    // A Continue this start never got into the game (`UNLOADED_FOR`) is the player's last real moment: kept apart too.
+    let unloaded = s.state_path(Target::Auto).filter(|_| not_resumed(s.id));
+    action_done();
+    resume_guarded(s.emu, s.id, frame, log, places, unloaded, keep_dated, || save_target(s, Target::Auto))
 }
 
-/// [`save_resume`] with the emulator's save given (`save`, true when the new Continue is on the card) and the places
-/// of Continue and Previous quit.
-fn resume_guarded(emu: Emu, id: u64, frame: Option<&Image>, log: &Path, places: Option<(PathBuf, PathBuf)>, save: impl FnOnce() -> bool) -> Resumed {
+/// The session whose unloaded Continue has a dated copy already (`keep_dated`): one per session.
+static DATED_FOR: Mutex<Option<u64>> = Mutex::new(None);
+/// The session whose resume save was refused because that copy couldn't be written (a full card): the shelf says so.
+static NO_ROOM_FOR: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// [`save_resume`] with the emulator's save given (`save`, true when the new Continue is on the card), the places
+/// of Continue and Previous quit, and the Continue when this start never loaded it (`unloaded`).
+fn resume_guarded(emu: Emu, id: u64, frame: Option<&Image>, log: &Path, places: Option<(PathBuf, PathBuf)>, unloaded: Option<PathBuf>, keep: fn(&Path) -> Option<PathBuf>, save: impl FnOnce() -> bool) -> Resumed {
+    // A Continue the start didn't load, and a session too short to be worth more than it: the Continue stays exactly as it
+    // is (no new Auto, no Previous quit rotation, no dated copy), so the next start offers the player's moment again.
+    // Not once the player's own Save or Load went through (`MOVED_FOR`): then the game holds their own play.
+    if let Some(played) = played(id).filter(|p| *p < SHORT_SESSION && !moved(id) && unloaded.as_ref().is_some_and(|a| a.is_file())) {
+        println!("standalone: {played:?} after a Continue that didn't load: the Continue stays, nothing is saved over it");
+        return Resumed::Kept;
+    }
     // Only a Continue that exists can be kept.
     if places.as_ref().is_some_and(|(auto, _)| auto.is_file()) && stuck(emu, frame, log) {
         crate::freeze_guard::note_kept_standalone(true);
         return Resumed::Kept;
     }
     let mut kept_for = PREV_KEPT_FOR.lock().unwrap_or_else(|e| e.into_inner());
-    let staged = places.filter(|_| *kept_for != Some(id)).and_then(|(auto, prev)| stage_prev(&auto, &prev).map(|staged| (staged, prev)));
+    // A Continue the start couldn't load goes to Previous quit even on a card without hard links (exFAT): as a copy.
+    let copy = unloaded.is_some();
+    let staged = places.filter(|_| *kept_for != Some(id)).and_then(|(auto, prev)| stage_prev(&auto, &prev, copy).map(|staged| (staged, prev)));
+    // The Continue the start couldn't load: Previous quit has it after this save, but a later Quit moves the next one
+    // there, so it is only replaced once a dated copy that nothing replaces is on the card (with Previous
+    // quit alone, the next session's rotation lost it again). No copy: it stays the Continue, nothing new is written.
+    if let Some(unloaded) = unloaded.filter(|a| a.is_file()) {
+        let mut dated_for = DATED_FOR.lock().unwrap_or_else(|e| e.into_inner());
+        if *dated_for != Some(id) {
+            if keep(&unloaded).is_none() {
+                println!("standalone: the Continue this start didn't load couldn't be copied; it stays, nothing is saved over it");
+                NO_ROOM_FOR.store(id, std::sync::atomic::Ordering::Relaxed);
+                for path in staged.iter().flat_map(|((state, picture), _)| [Some(state.clone()), picture.clone()]).flatten() {
+                    let _ = std::fs::remove_file(path);
+                }
+                return Resumed::Failed;
+            }
+            *dated_for = Some(id);
+        }
+    }
     if !save() {
         // The Continue and Previous quit are as they were.
         for path in staged.iter().flat_map(|((state, picture), _)| [Some(state.clone()), picture.clone()]).flatten() {
@@ -708,6 +933,8 @@ fn resume_guarded(emu: Emu, id: u64, frame: Option<&Image>, log: &Path, places: 
         return Resumed::Failed;
     }
     crate::freeze_guard::note_kept_standalone(false);
+    // A refusal earlier in the session (a sleep's save on a full card) is over: this one is on the card.
+    let _ = NO_ROOM_FOR.compare_exchange(id, 0, std::sync::atomic::Ordering::Relaxed, std::sync::atomic::Ordering::Relaxed);
     *kept_for = Some(id);
     if let Some(((state, picture), prev)) = staged {
         match std::fs::rename(&state, &prev) {
@@ -736,10 +963,58 @@ fn stuck(emu: Emu, frame: Option<&Image>, log: &Path) -> bool {
     stuck
 }
 
+/// A copy of `auto` and its picture, `<auto>.kept-<YYYYMMDD-HHMMSS>` (UTC), beside it: pocket-ui never replaces or
+/// deletes it (`storage::auto_state_base` doesn't count it among the automatic states either). A copy, not a second
+/// name: hakuX's RetroArch writes its Continue in place. None when it couldn't be written whole.
+fn keep_dated(auto: &Path) -> Option<PathBuf> {
+    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let (y, m, d) = crate::civil_date::civil((secs / 86_400) as i64);
+    let t = secs % 86_400;
+    let stamp = format!("{y:04}{m:02}{d:02}-{:02}{:02}{:02}", t / 3600, t / 60 % 60, t % 60);
+    // A name nothing has: an existing one (the clock set back, two in a second) is never taken for this copy.
+    let to = (1..100u32).map(|n| {
+        let mut name = auto.as_os_str().to_owned();
+        name.push(if n == 1 { format!(".kept-{stamp}") } else { format!(".kept-{stamp}-{n}") });
+        PathBuf::from(name)
+    }).find(|p| p.symlink_metadata().is_err() && crate::slots::preview_path(p).symlink_metadata().is_err())?;
+    // Copied under a temporary name and renamed when whole: a cut copy never passes for a kept one.
+    let mut part = to.as_os_str().to_owned();
+    part.push(".part");
+    let part = PathBuf::from(part);
+    let whole = std::fs::metadata(auto).map(|m| m.len()).ok();
+    let copied = std::fs::copy(auto, &part).ok().filter(|n| Some(*n) == whole).is_some() && std::fs::rename(&part, &to).is_ok();
+    if !copied {
+        // Only the copy this call began goes.
+        let _ = std::fs::remove_file(&part);
+        println!("standalone: couldn't keep {} apart", auto.display());
+        return None;
+    }
+    let _ = std::fs::copy(crate::slots::preview_path(auto), crate::slots::preview_path(&to));
+    println!("standalone: the Continue this start didn't load is kept as {}", to.display());
+    Some(to)
+}
+
+/// `from` put into `slot` for a load: a second name, or where the card has none (exFAT) a copy renamed into place when
+/// whole, so a slot left over from a cut load is a whole copy that `recover_from` recognises (`same_contents`).
+fn link_for_load(from: &Path, slot: &Path) -> bool {
+    if std::fs::hard_link(from, slot).is_ok() {
+        return true;
+    }
+    let mut part = slot.as_os_str().to_owned();
+    part.push(".pocket-copy");
+    let part = PathBuf::from(part);
+    let ok = std::fs::copy(from, &part).is_ok() && std::fs::rename(&part, slot).is_ok();
+    if !ok {
+        let _ = std::fs::remove_file(&part);
+    }
+    ok
+}
+
 /// Before the save: a second name for the Continue (`auto`) beside Previous quit (`prev`), and a copy of its picture, so
 /// the save can replace both. ARMSX2, Dolphin and Azahar put a new state in place by renaming, which leaves the second
-/// name the old one. None when there is no Continue or it couldn't be kept.
-fn stage_prev(auto: &Path, prev: &Path) -> Option<(PathBuf, Option<PathBuf>)> {
+/// name the old one; where the card has no second names (exFAT) a copy when `copy` (a Continue that never loaded). None
+/// when there is no Continue or it couldn't be kept.
+fn stage_prev(auto: &Path, prev: &Path, copy: bool) -> Option<(PathBuf, Option<PathBuf>)> {
     if !auto.is_file() {
         return None;
     }
@@ -747,8 +1022,14 @@ fn stage_prev(auto: &Path, prev: &Path) -> Option<(PathBuf, Option<PathBuf>)> {
     staged.push(".new");
     let staged = PathBuf::from(staged);
     if let Err(e) = crate::slots::second_name(auto, &staged) {
-        println!("standalone: previous quit: couldn't keep {}: {e}", auto.display());
-        return None;
+        if !(copy && std::fs::copy(auto, &staged).is_ok()) {
+            // Only what this call began goes (`second_name` removed an older leftover of the same name first).
+            if copy {
+                let _ = std::fs::remove_file(&staged);
+            }
+            println!("standalone: previous quit: couldn't keep {}: {e}", auto.display());
+            return None;
+        }
     }
     let picture = crate::slots::preview_path(&staged);
     let picture = std::fs::copy(crate::slots::preview_path(auto), &picture).is_ok().then_some(picture);
@@ -807,27 +1088,59 @@ fn save_target(s: &Session, target: Target) -> bool {
     ok
 }
 
-fn load_target(s: &Session, target: Target) -> bool {
+/// Asks the emulator to load `target`; for the states that are files of ours (and all of ARMSX2's and hakuX's) it
+/// also watches whether the emulator read the file (`Loaded::Watched`).
+fn load_target(s: &Session, target: Target) -> Loaded {
     let Some(path) = s.states().and_then(|st| st.path(target).map(Path::to_path_buf)) else {
-        return false;
+        return Loaded::NotSent;
     };
-    let ok = match (s.emu, target) {
-        (Emu::Armsx2, _) => pine::call(pine::LOAD_STATE, &[armsx2_slot(target)]).is_some(),
-        (Emu::Dolphin, Target::Slot(n)) => dolphin::in_slot(n, dolphin::Action::Load, hotkey_is_guide(&s.system, &s.rom)),
+    let loaded = match (s.emu, target) {
+        (Emu::Armsx2, _) => watched(&path, || pine::call(pine::LOAD_STATE, &[armsx2_slot(target)]).is_some()),
+        (Emu::Dolphin, Target::Slot(n)) => sent(dolphin::in_slot(n, dolphin::Action::Load, hotkey_is_guide(&s.system, &s.rom))),
         (Emu::Dolphin, _) => match s.base.as_deref().map(|b| StateSet::dolphin_transit(&s.system, b)) {
             Some(transit) => dolphin::through_transit_load(&transit, &path, hotkey_is_guide(&s.system, &s.rom)),
-            None => false,
+            None => Loaded::NotSent,
         },
-        (Emu::Azahar, Target::Slot(_)) => s.state_path(Target::Slot(1)).is_some_and(|quick| azahar::load(&quick, None)),
+        (Emu::Azahar, Target::Slot(_)) => match s.state_path(Target::Slot(1)) {
+            Some(quick) => azahar::load(&quick, None),
+            None => Loaded::NotSent,
+        },
         (Emu::Azahar, _) => match s.state_path(Target::Slot(1)) {
             Some(quick) => azahar::load(&quick, Some(path.as_path())),
-            None => false,
+            None => Loaded::NotSent,
         },
-        (Emu::Hakux, _) => crate::hakux::send(&crate::hakux::load_command(hakux_slot(target))),
-        (Emu::OptionsOnly(_), _) => false,
+        (Emu::Hakux, _) => watched(&path, || crate::hakux::send(&crate::hakux::load_command(hakux_slot(target)))),
+        (Emu::OptionsOnly(_), _) => Loaded::NotSent,
     };
-    println!("standalone: load {target:?}: {}", if ok { "sent" } else { "failed" });
-    ok
+    println!("standalone: load {target:?}: {loaded:?}");
+    loaded
+}
+
+fn sent(ok: bool) -> Loaded {
+    if ok { Loaded::Sent } else { Loaded::NotSent }
+}
+
+/// How long a state file must stay open to count as read whole, and how long a load may take to start: Dolphin reads
+/// a header first, Azahar several (listing the slots; microseconds each), then the whole file, which keeps it open for
+/// the read and the decompression.
+const LOAD_HELD: Duration = Duration::from_millis(25);
+const LOAD_WAIT: Duration = Duration::from_secs(10);
+
+/// `send` asks the emulator to load `path`. The watch runs on a thread of its own from before the request: a read
+/// during the request (Dolphin's chord takes about 330 ms) is timed as it happens, not when the events are read later.
+fn watched(path: &Path, send: impl FnOnce() -> bool) -> Loaded {
+    let Some(watch) = azahar::opened::Watch::new(path) else {
+        return sent(send());
+    };
+    let started = Instant::now();
+    let watching = std::thread::spawn(move || watch.outcome(LOAD_HELD, LOAD_WAIT));
+    if !send() {
+        // The thread ends by itself after LOAD_WAIT.
+        return Loaded::NotSent;
+    }
+    let opened = watching.join().unwrap_or(Opened::Never);
+    println!("standalone: watched the state for {:?}: {opened:?}", started.elapsed());
+    Loaded::Watched(opened)
 }
 
 /// Drops "Before load" (a Quit ends it, and so does the start of a game).
@@ -878,6 +1191,54 @@ fn migrate_dolphin_in(dir: &Path, base: &str, marker: &Path) {
     let _ = crate::fsutil::write_atomic(marker, b"1\n");
 }
 
+/// How long a Dolphin start may take to read the Continue it was started on, at most (the resume's own limit).
+const BOOT_WAIT: Duration = Duration::from_secs(120);
+/// After the window has been up for `dolphin::SETTLE`, a read under way still gets this long.
+const BOOT_GRACE: Duration = Duration::from_secs(1);
+
+/// Whether Dolphin read the Continue it was started on (`-s`, `dolphin_launch`, `booting_on`), watched on a thread of its
+/// own from before the process starts: Dolphin reads it right as the game boots, before the window title is checked. Held: the
+/// Continue is in the game at once (`resumed_after_all`), and a Quit from then on saves as after any loaded Continue.
+/// Not held by the time the load chord would go out (`finish`): the chord loads it, as before.
+struct BootWatch {
+    end: std::sync::Arc<Mutex<Instant>>,
+    thread: Option<std::thread::JoinHandle<Opened>>,
+}
+
+impl BootWatch {
+    /// Watches `path`, the Continue of launch `id`; None when it can't be watched (then the chord alone, as before).
+    fn on(path: &Path, id: u64) -> Option<BootWatch> {
+        let watch = azahar::opened::Watch::new(path)?;
+        let end = std::sync::Arc::new(Mutex::new(Instant::now() + BOOT_WAIT));
+        let until = end.clone();
+        let thread = std::thread::spawn(move || {
+            let opened = watch.outcome_until(LOAD_HELD, || *until.lock().unwrap_or_else(|e| e.into_inner()));
+            // Only this launch's flags (an ended game's are gone already).
+            if opened == Opened::Held {
+                resumed_after_all(id);
+                println!("standalone: Dolphin started on the Continue");
+            }
+            opened
+        });
+        Some(BootWatch { end, thread: Some(thread) })
+    }
+
+    /// What Dolphin did with the file by now (a read under way gets [`BOOT_GRACE`]).
+    fn finish(mut self) -> Opened {
+        *self.end.lock().unwrap_or_else(|e| e.into_inner()) = Instant::now() + BOOT_GRACE;
+        self.thread.take().and_then(|t| t.join().ok()).unwrap_or(Opened::Never)
+    }
+}
+
+impl Drop for BootWatch {
+    /// The game ended or never got its window: the thread stops within a second.
+    fn drop(&mut self) {
+        if self.thread.is_some() {
+            *self.end.lock().unwrap_or_else(|e| e.into_inner()) = Instant::now();
+        }
+    }
+}
+
 /// Waits for the game to run, learns the state names, and loads the state written on the last Quit.
 fn resume(mut s: Session, skip_load: bool) {
     let asked = Instant::now();
@@ -895,62 +1256,138 @@ fn resume(mut s: Session, skip_load: bool) {
         Emu::Armsx2 => {
             // PINE answers once the emulator is up; the VM reports Running when the game boots.
             if !wait_for(&|| pine::status() == Some(pine::RUNNING)) {
-                return;
+                return gave_up(&s);
             }
             let (Some(serial), Some(crc)) = (pine::string(pine::ID), pine::string(pine::UUID)) else {
                 return;
             };
             s.base = Some(format!("{serial} ({})", crc.to_uppercase()));
+            migrate_armsx2_in(&crate::slots::states_dir().join("ps2"), s.base.as_deref().unwrap_or_default());
+            // Before the names are published: a Quit that finds them must already find its Continue protected.
+            expect_resume(&s, skip_load);
             if let Ok(mut cur) = SESSION.lock() {
                 match cur.as_mut() {
                     Some(c) if c.id == s.id => c.base = s.base.clone(),
                     _ => return,
                 }
             }
-            migrate_armsx2_in(&crate::slots::states_dir().join("ps2"), s.base.as_deref().unwrap_or_default());
             clear_undo(&s);
         }
         Emu::Dolphin => {
             // The hotkeys are read by Dolphin's main loop once the pad is up, about when its window appears.
             if !wait_for(&dolphin::window_open) {
-                return;
+                return gave_up(&s);
             }
             std::thread::sleep(dolphin::SETTLE);
+            // Started on the Continue (`booting_on`): confirmed already when Dolphin read it; else the load chord below.
+            if take_boot(s.id).is_some_and(|b| b.finish() == Opened::Held) {
+                println!("standalone: resume done {:?} after the start (Dolphin started on it)", asked.elapsed());
+            }
         }
         Emu::Azahar => {
             // The window title names the game once it has booted.
             if !wait_for(&azahar::game_running) {
-                return;
+                return gave_up(&s);
             }
             std::thread::sleep(azahar::SETTLE);
         }
         Emu::Hakux => {
             // RetroArch answers GET_STATUS once the core runs the game; the core needs a moment to boot the console.
             if !wait_for(&|| crate::hakux::status().is_some_and(|st| crate::hakux::playing(&st))) {
-                return;
+                return gave_up(&s);
             }
             std::thread::sleep(Duration::from_secs(2));
         }
         Emu::OptionsOnly(_) => return,
     }
-    if let Some(_turn) = turn(&s) {
-        // The emulator runs, so runemu.sh has set ROCKNIX's governor already: ours goes on top of it.
-        set_performance(chosen_performance(&s.system, &s.rom));
-        if !skip_load {
-            load_target(&s, Target::Auto);
-            println!("standalone: resume done {:?} after the start", asked.elapsed());
-        }
+    let Some(first) = turn(&s) else { return };
+    // The emulator runs, so runemu.sh has set ROCKNIX's governor already: ours goes on top of it.
+    set_performance(chosen_performance(&s.system, &s.rom));
+    if !not_resumed(s.id) {
+        return;
+    }
+    // The player loaded or saved from the pause menu meanwhile: their move stands, no Continue is loaded over it.
+    if touched(s.id) {
+        println!("standalone: the Continue isn't loaded: the player saved or loaded meanwhile");
+        return;
+    }
+    let loaded = load_target(&s, Target::Auto);
+    // Told while the turn is still held: a Quit waiting for it already knows what the load came to.
+    let seq = ACTIONS_DONE.load(std::sync::atomic::Ordering::Relaxed);
+    if !retry_wanted(loaded, s.id, seq) {
+        return resume_result(&s, loaded, asked);
+    }
+    drop(first);
+    // Never opened: the emulator wasn't ready for it yet, or the keys didn't reach it. Loading the same moment again does
+    // no harm; a file only peeked at was turned down, and asking again would only be turned down again. Between the two
+    // the turn is free, so a Quit meanwhile isn't held up; a Save, Load or sleep meanwhile is the player's (or the
+    // system's) move, and the retry is left out.
+    std::thread::sleep(RESUME_RETRY_AFTER);
+    let Some(_again) = turn(&s) else { return };
+    if !retry_wanted(loaded, s.id, seq) {
+        println!("standalone: the Continue isn't asked for again: something else happened in the game meanwhile");
+        return resume_result(&s, loaded, asked);
+    }
+    println!("standalone: the emulator didn't open the Continue; asking once more");
+    resume_result(&s, load_target(&s, Target::Auto), asked);
+}
+
+/// Bumped by every Save, Load and resume save of the running game (`save`, `load`, `save_resume`): the resume's retry
+/// only goes ahead when none came between.
+static ACTIONS_DONE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn action_done() {
+    ACTIONS_DONE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether the resume load is asked for once more: the emulator never opened the file, the Continue still isn't in the
+/// game, and nothing was saved or loaded since (`seq` was [`ACTIONS_DONE`] after the first try).
+fn retry_wanted(loaded: Loaded, id: u64, seq: u64) -> bool {
+    // A Save or Load the player has asked for (`TOUCHED_FOR`) may still wait for its turn: the retry never goes before it.
+    loaded == Loaded::Watched(Opened::Never) && not_resumed(id) && !touched(id) && ACTIONS_DONE.load(std::sync::atomic::Ordering::Relaxed) == seq
+}
+
+/// What the resume load came to, told with the turn held.
+fn resume_result(s: &Session, loaded: Loaded, asked: Instant) {
+    if loaded.confirmed() {
+        resumed_after_all(s.id);
+        println!("standalone: resume done {:?} after the start", asked.elapsed());
+    } else if not_resumed(s.id) {
+        RESUME_FAILED.store(s.id, std::sync::atomic::Ordering::Relaxed);
+        println!("standalone: resume NOT confirmed ({loaded:?}) {:?} after the start; the Continue is kept", asked.elapsed());
     }
 }
 
+/// `resume` waited in vain for the game to run: a Continue it had to load stays out of the game, and the menu says so.
+fn gave_up(s: &Session) {
+    if still(s.id) && not_resumed(s.id) {
+        RESUME_FAILED.store(s.id, std::sync::atomic::Ordering::Relaxed);
+        println!("standalone: the game never got ready for its Continue; the Continue is kept");
+    }
+}
+
+/// How long after a resume load the emulator never opened it is asked once more.
+const RESUME_RETRY_AFTER: Duration = Duration::from_secs(4);
+
 /// Runs the rest of `quit_plan` on the emulator's process.
-fn close(emu: Emu, pgid: Option<i32>) {
-    run_plan(quit_plan(emu), emu.process(), pgid);
+fn close(emu: Emu, pgid: Option<i32>) -> PlanEnd {
+    run_plan(quit_plan(emu), emu.process(), pgid)
+}
+
+/// How a quit plan ended (`run_plan`).
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum PlanEnd {
+    /// The emulator's process was there and has ended.
+    Closed,
+    /// No process of the emulator's name in the game's group: the plan did nothing.
+    NotFound,
+    /// Still running after every step.
+    StillAlive,
 }
 
 /// Runs `plan` on the process named `process` (in the game's group `pgid`) until it has ended.
-fn run_plan(plan: &[Step], process: &str, pgid: Option<i32>) {
-    let Some(pid) = find_pid(pgid, process) else { return };
+fn run_plan(plan: &[Step], process: &str, pgid: Option<i32>) -> PlanEnd {
+    let Some(pid) = find_pid(pgid, process) else { return PlanEnd::NotFound };
     let alive = || Path::new(&format!("/proc/{pid}")).exists();
     let wait = |within: Duration, done: &dyn Fn() -> bool| {
         let end = Instant::now() + within;
@@ -995,6 +1432,7 @@ fn run_plan(plan: &[Step], process: &str, pgid: Option<i32>) {
             },
         }
     }
+    if alive() { PlanEnd::StillAlive } else { PlanEnd::Closed }
 }
 
 /// SIGKILL to every matching process in `pgid` (any group when None); pocket-core matches exactly.
@@ -1050,7 +1488,7 @@ fn write_preview(s: &Session, target: Target, frame: Option<Image>) {
     let mut enc = png::Encoder::new(&mut png_bytes, small.w, small.h);
     enc.set_color(png::ColorType::Rgb);
     enc.set_depth(png::BitDepth::Eight);
-    // A new temporary file, never one (or a link) found there (review N3).
+    // A new temporary file, never one (or a link) found there.
     if enc.write_header().and_then(|mut w| w.write_image_data(&rgb)).is_ok() {
         let _ = crate::fsutil::replace_file(Path::new(&path), &png_bytes);
     }
@@ -1139,7 +1577,7 @@ mod pine {
 /// the patch reads the GameCube pad of port 1, which start_dolphin_wii.sh configures for exactly that.
 /// Moves a state an emulator just saved into its slot (`from`) to its place `to` (`fsutil::move_file`, which never damages
 /// `to`). When the move fails, the state is kept beside the slot (`<slot>.pocket-ui-unmoved-<time>`) before the slot's own
-/// state is put back over it, so it is never gone from both places (review 03.12.: the callers removed it). True when
+/// state is put back over it, so it is never gone from both places (the callers removed it). True when
 /// it reached `to`.
 fn move_saved_state(from: &Path, to: &Path) -> bool {
     let Err(e) = crate::fsutil::move_file(from, to) else { return true };
@@ -1227,9 +1665,6 @@ mod dolphin {
         vec![L3, R3, hk, button]
     }
 
-    /// How long a load from the transit slot may take to start; Dolphin reads the file whole.
-    const LOAD_WAIT: Duration = Duration::from_secs(10);
-    const LOADING: Duration = Duration::from_millis(25);
 
     /// Saves into the slot the hotkeys start on (`.s00`, no stepping) and moves the file to `dest`; what was in
     /// `.s00` is put back.
@@ -1246,20 +1681,16 @@ mod dolphin {
         ok
     }
 
-    /// Puts `from` into `.s00` (a hard link) and loads that slot; once Dolphin has opened the file it goes again and
-    /// what was in `.s00` comes back.
-    pub fn through_transit_load(transit: &Path, from: &Path, guide: bool) -> bool {
-        let Ok(backup) = super::azahar::park(transit) else { return false };
-        let linked = std::fs::hard_link(from, transit).or_else(|_| std::fs::copy(from, transit).map(|_| ())).is_ok();
-        let watch = if linked { super::azahar::opened::Watch::new(transit) } else { None };
-        let ok = linked && in_slot(0, Action::Load, guide);
-        if ok {
-            let loaded = watch.map(|w| w.held_open(LOADING, LOAD_WAIT));
-            println!("standalone: dolphin opened the state: {loaded:?}");
-        }
+    /// Puts `from` into `.s00` (a hard link) and loads that slot; once Dolphin has read the file (or after
+    /// `LOAD_WAIT`) it goes again and what was in `.s00` comes back.
+    pub fn through_transit_load(transit: &Path, from: &Path, guide: bool) -> super::Loaded {
+        let Ok(backup) = super::azahar::park(transit) else { return super::Loaded::NotSent };
+        let linked = super::link_for_load(from, transit);
+        let loaded = if linked { super::watched(transit, || in_slot(0, Action::Load, guide)) } else { super::Loaded::NotSent };
+        println!("standalone: dolphin and the state: {loaded:?}");
         let _ = std::fs::remove_file(transit);
         super::azahar::unpark(transit, backup);
-        ok
+        loaded
     }
 
     /// Dolphin's state names (ROCKNIX patch 002): a disc image's file name; executables (DOL, ELF) use
@@ -1298,11 +1729,6 @@ mod azahar {
     pub const LOAD: &[&str] = &["Keyboard:KeyLeftAlt", "Keyboard:KeyL"];
     /// Time between the game's title appearing and a state load being taken.
     pub const SETTLE: Duration = Duration::from_secs(3);
-    /// How long a load of the resume state may take to start.
-    const LOAD_WAIT: Duration = Duration::from_secs(10);
-    /// Azahar reads a state's header several times (listing the slots) before it loads the whole file, which
-    /// keeps it open for the read and the decompression; a header read takes microseconds.
-    const LOADING: Duration = Duration::from_millis(25);
 
     /// Program id of a CCI/CXI game (Azahar names states `<id as 16 hex digits>.NN.cst`); 0 for 3DSX and
     /// ELF homebrew, which have none. None for CIA (Azahar can't boot it) and compressed images.
@@ -1463,6 +1889,27 @@ mod azahar {
         matches!((std::fs::metadata(a), std::fs::metadata(b)), (Ok(x), Ok(y)) if x.dev() == y.dev() && x.ino() == y.ino())
     }
 
+    /// Two files with the same bytes (only after a cut session, at the next start).
+    fn same_contents(a: &Path, b: &Path) -> bool {
+        use std::io::Read;
+        let (Ok(ma), Ok(mb)) = (std::fs::metadata(a), std::fs::metadata(b)) else { return false };
+        if ma.len() != mb.len() {
+            return false;
+        }
+        let (Ok(fa), Ok(fb)) = (std::fs::File::open(a), std::fs::File::open(b)) else { return false };
+        let (mut ra, mut rb) = (std::io::BufReader::new(fa), std::io::BufReader::new(fb));
+        let (mut ba, mut bb) = (vec![0u8; 1 << 16], vec![0u8; 1 << 16]);
+        loop {
+            let (Ok(na), Ok(nb)) = (ra.read(&mut ba), rb.read(&mut bb)) else { return false };
+            if na != nb || ba[..na] != bb[..nb] {
+                return false;
+            }
+            if na == 0 {
+                return true;
+            }
+        }
+    }
+
     /// After pocket-ui stopped in the middle of a Quit save or a resume: the quick slot back in place, a
     /// resume state written meanwhile kept as such. A link of the auto or undo state (a load) just goes.
     #[cfg(test)]
@@ -1471,7 +1918,7 @@ mod azahar {
     }
 
     /// [`recover`] where a Load may also have linked one of `loads` (Before load, Previous quit) into the slot: such a
-    /// link just goes, it is no new save (review 01.12.2026: Previous quit renamed over a newer Continue).
+    /// link just goes, it is no new save (Previous quit renamed over a newer Continue).
     pub(super) fn recover_from(quick: &Path, auto: &Path, loads: &[&Path]) {
         let backup = backup_of(quick);
         if !backup.exists() {
@@ -1479,10 +1926,26 @@ mod azahar {
         }
         if quick.exists() {
             // Losing either is fine for the slot: the rename below puts the parked slot over whatever stays.
-            if same_file(quick, auto) || loads.iter().any(|l| same_file(quick, l)) {
+            // A load's copy on a card without second names (exFAT, `link_for_load`) is the same bytes, not the same file.
+            let a_load = |l: &Path| same_file(quick, l) || same_contents(quick, l);
+            if a_load(auto) || loads.iter().any(|l| a_load(l)) {
                 let _ = std::fs::remove_file(quick);
-            } else if let Err(e) = std::fs::rename(quick, auto) {
-                eprintln!("standalone: the resume state in {} stays unnamed: {e}", quick.display());
+            } else {
+                // A Quit's save that wasn't moved yet: the Continue it replaces is kept apart first. Without room for that
+                // copy the Continue stays, and the leftover goes aside under a name of its own (a rename needs no room).
+                if auto.is_file() && super::keep_dated(auto).is_none() {
+                    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+                    let aside = PathBuf::from(format!("{}.pocket-ui-unmoved-{secs}", quick.display()));
+                    if let Err(e) = std::fs::rename(quick, &aside) {
+                        eprintln!("standalone: the leftover in {} stays where it is: {e}", quick.display());
+                    }
+                    // The parked slot can't go back over it then: it waits for the next start.
+                    if quick.exists() {
+                        return;
+                    }
+                } else if let Err(e) = std::fs::rename(quick, auto) {
+                    eprintln!("standalone: the resume state in {} stays unnamed: {e}", quick.display());
+                }
             }
         }
         if let Err(e) = std::fs::rename(&backup, quick) {
@@ -1509,26 +1972,23 @@ mod azahar {
 
     /// Quick Load from `quick`; with `from`, that state is put into the quick slot (a hard link) until
     /// Azahar has opened it, then the quick slot is put back.
-    pub fn load(quick: &Path, from: Option<&Path>) -> bool {
+    pub fn load(quick: &Path, from: Option<&Path>) -> super::Loaded {
         let Some(from) = from else {
-            return in_front(false, || super::chord(LOAD));
+            return super::sent(in_front(false, || super::chord(LOAD)));
         };
-        let Ok(backup) = park(quick) else { return false };
-        let linked = std::fs::hard_link(from, quick).or_else(|_| std::fs::copy(from, quick).map(|_| ())).is_ok();
-        let watch = if linked { opened::Watch::new(quick) } else { None };
-        let ok = linked && in_front(true, || super::chord(LOAD));
-        if ok {
-            let loaded = watch.map(|w| w.held_open(LOADING, LOAD_WAIT));
-            println!("standalone: azahar opened the resume state: {loaded:?}");
-        }
+        let Ok(backup) = park(quick) else { return super::Loaded::NotSent };
+        let linked = super::link_for_load(from, quick);
+        let loaded = if linked { super::watched(quick, || in_front(true, || super::chord(LOAD))) } else { super::Loaded::NotSent };
+        println!("standalone: azahar and the state: {loaded:?}");
         let _ = std::fs::remove_file(quick);
         unpark(quick, backup);
-        ok
+        loaded
     }
 
     /// Tells when a file is being read as a whole, through inotify.
     #[cfg(target_os = "linux")]
     pub mod opened {
+        pub use crate::standalone::Opened;
         use std::os::unix::ffi::OsStrExt;
         use std::path::Path;
         use std::time::{Duration, Instant};
@@ -1547,17 +2007,24 @@ mod azahar {
                 (unsafe { libc::inotify_add_watch(fd, name.as_ptr(), libc::IN_OPEN | libc::IN_CLOSE) } >= 0).then_some(w)
             }
 
-            /// True once the file has stayed open for `held`; false if that didn't happen `within`.
-            pub fn held_open(&self, held: Duration, within: Duration) -> bool {
+            /// [`Opened::Held`] once the file has stayed open for `held`; else, after `within`, whether it was opened at all.
+            pub fn outcome(&self, held: Duration, within: Duration) -> Opened {
                 let end = Instant::now() + within;
+                self.outcome_until(held, || end)
+            }
+
+            /// [`outcome`](Self::outcome) with an end that may move meanwhile: `end` is asked again at least once a second.
+            pub fn outcome_until(&self, held: Duration, end: impl Fn() -> Instant) -> Opened {
                 let mut open_since: Option<Instant> = None;
+                let mut opened = false;
                 loop {
+                    let end = end();
                     let now = Instant::now();
                     if open_since.is_some_and(|t| now >= t + held) {
-                        return true;
+                        return Opened::Held;
                     }
                     if now >= end {
-                        return false;
+                        return if opened { Opened::Brief } else { Opened::Never };
                     }
                     let until = open_since.map_or(end, |t| (t + held).min(end));
                     let mut pfd = libc::pollfd {
@@ -1580,6 +2047,7 @@ mod azahar {
                         let len = u32::from_ne_bytes(buf[at + 12..at + 16].try_into().unwrap()) as usize;
                         if mask & libc::IN_OPEN != 0 {
                             open_since = Some(Instant::now());
+                            opened = true;
                         }
                         if mask & libc::IN_CLOSE != 0 {
                             open_since = None;
@@ -1601,6 +2069,7 @@ mod azahar {
     /// Elsewhere (unit tests on the Mac): a fixed wait.
     #[cfg(not(target_os = "linux"))]
     pub mod opened {
+        pub use crate::standalone::Opened;
         use std::path::Path;
         use std::time::Duration;
 
@@ -1611,9 +2080,13 @@ mod azahar {
                 Some(Watch)
             }
 
-            pub fn held_open(&self, _held: Duration, _within: Duration) -> bool {
+            pub fn outcome(&self, _held: Duration, _within: Duration) -> Opened {
                 std::thread::sleep(Duration::from_secs(3));
-                true
+                Opened::Held
+            }
+
+            pub fn outcome_until(&self, _held: Duration, _end: impl Fn() -> std::time::Instant) -> Opened {
+                Opened::Held
             }
         }
     }
@@ -1660,6 +2133,9 @@ mod defaults {
     pub(super) const ARMSX2_ENFORCED: &[(&str, &str, Option<&str>)] = &[
         ("EmuCore", "EnablePINE", Some("true")),
         ("UI", "ConfirmShutdown", Some("false")),
+        // Started without `-bigpicture` (`armsx2_launch`), an unfinished setup would open ARMSX2's desktop wizard,
+        // made for a mouse, before the game; ROCKNIX's own config has it done.
+        ("UI", "SetupWizardIncomplete", Some("false")),
         ("Pad1", "Analog", None),
         ("EmuCore/GS", "VsyncEnable", Some("false")),
         ("EmuCore/GS", "OsdMessagesPos", Some("0")),
@@ -2086,7 +2562,7 @@ pub fn save_and_close(pgid: Option<i32>, frame: Option<Image>, done: impl FnOnce
         let restart = saved != Resumed::Failed;
         done(restart);
         if restart {
-            close(s.emu, pgid);
+            let _ = close(s.emu, pgid);
         }
     });
 }
@@ -2206,7 +2682,7 @@ mod guest {
             println!("standalone: quitting {g:?}, at most {WORST:?}");
             // A window hidden behind our menu may ignore the close request (the Xbox guest's lesson): in front first.
             crate::control::show_game();
-            run_plan(PLAN, g.process(), pgid);
+            let _ = run_plan(PLAN, g.process(), pgid);
             println!("standalone: {g:?} closed after {:?}", started.elapsed());
         });
     }
@@ -2298,7 +2774,7 @@ mod tests {
     /// A Dolphin or Azahar state saved through the emulator's slot that can't move to its place (a full games card across
     /// file systems): it is kept beside the slot, the slot gets the player's own state back, and the place keeps its
     /// earlier state. Before, the callers removed the slot's file on any failure, so the new state was gone from both
-    /// places (review 03.12.); no test reached the failure path, it needs the emulator's hotkeys.
+    /// places; no test reached the failure path, it needs the emulator's hotkeys.
     #[test]
     fn a_saved_state_that_cannot_move_is_kept_aside() {
         let d = TestDir::new("standalone-unmoved");
@@ -2360,7 +2836,8 @@ mod tests {
     const INI: &str =
         "[UI]\nConfirmShutdown = true\n\n\n[EmuCore]\nEnablePINE = false\nPINESlot = 28011\n\n[Pad1]\nCross = SDL-0/FaceSouth\nAnalog = SDL-0/Guide\n";
 
-    /// The tests that change `SESSION`: a `launch` that returns early ends the session (`exited`) under another test.
+    /// The tests that change `SESSION` (a `launch` that returns early ends the session, `exited`, under another test) or
+    /// the shelf's process-wide flags (`freeze_guard::take_kept_standalone`, `save_trouble`, `UNLOADED_FOR`).
     static SESSION_TESTS: Mutex<()> = Mutex::new(());
 
     fn session(id: u64) -> Session {
@@ -2391,7 +2868,7 @@ mod tests {
     #[ignore = "timing tier: scripts/test-timing.sh (serial)"]
     fn timing_actions_take_turns_and_a_finished_games_worker_does_nothing() {
         let _session = SESSION_TESTS.lock().unwrap_or_else(|e| e.into_inner());
-        // Review N4: Save, Load and Quit each ran on a thread of their own at once (Dolphin's slot steps of
+        // Save, Load and Quit each ran on a thread of their own at once (Dolphin's slot steps of
         // two saves landed both in slot 2), and a slow worker of a game that had ended acted on the next one.
         let a = session(1_000_001);
         *SESSION.lock().unwrap() = Some(a.clone());
@@ -2429,7 +2906,7 @@ mod tests {
     fn quit_grace_outlasts_the_slowest_armsx2_quit() {
         // The main loop stops the game at QUIT_GRACE; before ARMSX2 has saved and closed, that loses the state.
         assert!(
-            QUIT_GRACE >= ARMSX2_QUIT_WORST + Duration::from_secs(2),
+            QUIT_GRACE >= ARMSX2_QUIT_WORST + LOAD_WAIT + Duration::from_secs(4),
             "QUIT_GRACE {QUIT_GRACE:?}, ARMSX2 may need {ARMSX2_QUIT_WORST:?}"
         );
     }
@@ -2448,6 +2925,13 @@ mod tests {
         let t = defaults::ARMSX2_ENFORCED.iter().fold(INI.to_string(), |t, (s, k, v)| ini_set(&t, s, k, *v));
         assert!(t.contains("[EmuCore/GS]\nOsdMessagesPos = 0\n") || t.contains("\nOsdMessagesPos = 0\n"), "{t}");
         assert!(t.contains("EnablePINE = true"), "the PINE switch is still there");
+    }
+
+    #[test]
+    fn armsx2_never_opens_its_desktop_setup_wizard_before_the_game() {
+        let unfinished = "[UI]\nSetupWizardIncomplete = true\nConfirmShutdown = true\n";
+        let t = defaults::ARMSX2_ENFORCED.iter().fold(unfinished.to_string(), |t, (s, k, v)| ini_set(&t, s, k, *v));
+        assert!(t.contains("SetupWizardIncomplete = false") && !t.contains("SetupWizardIncomplete = true"), "{t}");
     }
 
     #[test]
@@ -2857,7 +3341,7 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&transit).unwrap(), "PLAYER-A");
         assert_eq!(std::fs::read_to_string(&undo).unwrap(), "UNDO");
         assert_eq!(std::fs::read_to_string(&auto).unwrap(), "AUTO-B", "the auto state is not replaced by the undo");
-        // The same while loading Previous quit (review 01.12.2026): its link is no new save either.
+        // The same while loading Previous quit: its link is no new save either.
         let prev = transit.with_file_name("Game.iso.pocket-prev");
         std::fs::write(&prev, "PREV").unwrap();
         let backup = azahar::park(&transit).unwrap();
@@ -2959,6 +3443,19 @@ mod tests {
         azahar::recover(&quick, &auto, &dir.join("G.undo.cst"));
         assert_eq!(std::fs::read_to_string(&quick).unwrap(), "manual");
         assert_eq!(std::fs::read_to_string(&auto).unwrap(), "newer resume");
+        // The Continue that save replaced is kept apart (it went for good before).
+        let kept: Vec<_> = std::fs::read_dir(&*dir).unwrap().flatten().map(|e| e.path()).filter(|p| p.to_string_lossy().contains(".kept-")).collect();
+        assert_eq!(kept.len(), 1, "{kept:?}");
+        assert_eq!(std::fs::read_to_string(&kept[0]).unwrap(), "resume");
+        // Interrupted resume on a card without hard links (exFAT): the slot holds a whole copy of the Continue. Same
+        // bytes, not the same file: it is a load and goes; it is never renamed over the Continue.
+        std::fs::write(&backup, "manual").unwrap();
+        std::fs::write(&quick, "newer resume").unwrap();
+        azahar::recover(&quick, &auto, &dir.join("G.undo.cst"));
+        assert_eq!(std::fs::read_to_string(&quick).unwrap(), "manual");
+        assert_eq!(std::fs::read_to_string(&auto).unwrap(), "newer resume");
+        let kept_now = std::fs::read_dir(&*dir).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().contains(".kept-")).count();
+        assert_eq!(kept_now, 1, "a load's copy is no new save: nothing more to keep");
         // Nothing parked: nothing touched.
         azahar::recover(&quick, &auto, &dir.join("G.undo.cst"));
         assert_eq!(std::fs::read_to_string(&quick).unwrap(), "manual");
@@ -3176,7 +3673,7 @@ mod tests {
             })
         };
         peeks_done.recv().unwrap();
-        assert!(watch.held_open(Duration::from_millis(25), Duration::from_secs(3)));
+        assert_eq!(watch.outcome(Duration::from_millis(25), Duration::from_secs(3)), Opened::Held);
         let seen = Instant::now();
         release_tx.send(()).unwrap();
         let load_started = reader.join().unwrap();
@@ -3184,7 +3681,12 @@ mod tests {
         assert!(seen >= load_started, "taken for a header read");
         // Nobody opens it: no load.
         let quiet = azahar::opened::Watch::new(&path).unwrap();
-        assert!(!quiet.held_open(Duration::from_millis(25), Duration::from_millis(300)));
+        assert_eq!(quiet.outcome(Duration::from_millis(25), Duration::from_millis(300)), Opened::Never);
+        // Only a header read (Dolphin turning down a state of another game or version): opened, never read whole.
+        let peek = azahar::opened::Watch::new(&path).unwrap();
+        let mut head = [0u8; 16];
+        std::fs::File::open(&path).unwrap().read_exact(&mut head).unwrap();
+        assert_eq!(peek.outcome(Duration::from_millis(25), Duration::from_millis(300)), Opened::Brief);
     }
 
     // ---- Wii: what the emulated Wiimote sees of our chords
@@ -3386,6 +3888,8 @@ mod tests {
     /// emulog says what the real one said. One test: the session marker for Previous quit is process-wide.
     #[test]
     fn a_stuck_armsx2_keeps_the_continue_and_a_running_one_keeps_the_previous() {
+        // The shelf's flags are process-wide: not beside another test that saves a Continue or takes them.
+        let _session = SESSION_TESTS.lock().unwrap_or_else(|e| e.into_inner());
         let dir = crate::testutil::TestDir::new("freeze-guard-armsx2");
         let auto = dir.join("SLES-53303 (72DFC7D6).99.p2s");
         let prev = dir.join("SLES-53303 (72DFC7D6).97.p2s");
@@ -3403,17 +3907,17 @@ mod tests {
 
         // Playing: the Continue it replaces is Previous quit, with its picture; a second save of the session (sleep,
         // then Quit) leaves Previous quit as the Continue the session found.
-        assert_eq!(resume_guarded(Emu::Armsx2, 900_001, Some(&menu), &running, places(), saves("tuesday")), Resumed::Written);
+        assert_eq!(resume_guarded(Emu::Armsx2, 900_001, Some(&menu), &running, places(), None, keep_dated, saves("tuesday")), Resumed::Written);
         assert_eq!(std::fs::read_to_string(&prev).unwrap(), "monday");
         assert_eq!(std::fs::read_to_string(crate::slots::preview_path(&prev)).unwrap(), "monday png");
-        assert_eq!(resume_guarded(Emu::Armsx2, 900_001, Some(&menu), &running, places(), saves("tuesday night")), Resumed::Written);
+        assert_eq!(resume_guarded(Emu::Armsx2, 900_001, Some(&menu), &running, places(), None, keep_dated, saves("tuesday night")), Resumed::Written);
         assert_eq!(std::fs::read_to_string(&prev).unwrap(), "monday", "the session's own save never becomes Previous quit");
         assert_eq!(std::fs::read_to_string(&auto).unwrap(), "tuesday night");
         assert_eq!(crate::freeze_guard::take_kept_standalone(), None);
 
         // Stuck (the next session loaded it and the game stood): nothing is saved, the Continue stays, the shelf says so.
         let never = || -> bool { panic!("a stuck game's state must not be saved") };
-        assert_eq!(resume_guarded(Emu::Armsx2, 900_002, Some(&menu), &hung, places(), never), Resumed::Kept);
+        assert_eq!(resume_guarded(Emu::Armsx2, 900_002, Some(&menu), &hung, places(), None, keep_dated, never), Resumed::Kept);
         assert_eq!(std::fs::read_to_string(&auto).unwrap(), "tuesday night");
         assert_eq!(std::fs::read_to_string(&prev).unwrap(), "monday");
         assert_eq!(crate::freeze_guard::take_kept_standalone(), Some(crate::freeze_guard::KEPT));
@@ -3422,10 +3926,10 @@ mod tests {
         let black = Image { w: 8, h: 8, px: vec![0; 64] };
         let one_interval = dir.join("emulog-one.txt");
         std::fs::write(&one_interval, "[   32.3054] PerfLog: 49.7 fps | EE 15% GS 2% VU 0% GPU 0% | frame 1496\n").unwrap();
-        assert_eq!(resume_guarded(Emu::Armsx2, 900_003, Some(&black), &one_interval, None, || true), Resumed::Written);
+        assert_eq!(resume_guarded(Emu::Armsx2, 900_003, Some(&black), &one_interval, None, None, keep_dated, || true), Resumed::Written);
 
         // The emulator's save fails ("memory card is busy"): the Continue and Previous quit stay, nothing is left over.
-        assert_eq!(resume_guarded(Emu::Armsx2, 900_004, Some(&menu), &running, places(), || false), Resumed::Failed);
+        assert_eq!(resume_guarded(Emu::Armsx2, 900_004, Some(&menu), &running, places(), None, keep_dated, || false), Resumed::Failed);
         assert_eq!(std::fs::read_to_string(&auto).unwrap(), "tuesday night");
         assert_eq!(std::fs::read_to_string(&prev).unwrap(), "monday");
         let mut names: Vec<_> = std::fs::read_dir(&*dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
@@ -3434,7 +3938,7 @@ mod tests {
         // The save goes through after that: the session's Continue moves back now, the emulator's save replaced it by a
         // rename (a new file), so the second name kept the old one.
         let renames = || { let auto = auto.clone(); move || { let tmp = auto.with_extension("tmp"); std::fs::write(&tmp, "thursday").unwrap(); std::fs::rename(&tmp, &auto).unwrap(); true } };
-        assert_eq!(resume_guarded(Emu::Armsx2, 900_004, Some(&menu), &running, places(), renames()), Resumed::Written);
+        assert_eq!(resume_guarded(Emu::Armsx2, 900_004, Some(&menu), &running, places(), None, keep_dated, renames()), Resumed::Written);
         assert_eq!(std::fs::read_to_string(&prev).unwrap(), "tuesday night");
         assert_eq!(std::fs::read_to_string(&auto).unwrap(), "thursday");
 
@@ -3442,9 +3946,320 @@ mod tests {
         let first = dir.join("SLUS-00001 (00000000).99.p2s");
         let first_places = Some((first.clone(), dir.join("SLUS-00001 (00000000).97.p2s")));
         let writes = { let first = first.clone(); move || { std::fs::write(&first, "x").unwrap(); true } };
-        assert_eq!(resume_guarded(Emu::Armsx2, 900_006, Some(&menu), &hung, first_places, writes), Resumed::Written);
+        assert_eq!(resume_guarded(Emu::Armsx2, 900_006, Some(&menu), &hung, first_places, None, keep_dated, writes), Resumed::Written);
 
         // Dolphin reports nothing: it is never judged, whatever the ARMSX2 log says.
-        assert_eq!(resume_guarded(Emu::Dolphin, 900_005, Some(&menu), &hung, None, || true), Resumed::Written);
+        assert_eq!(resume_guarded(Emu::Dolphin, 900_005, Some(&menu), &hung, None, None, keep_dated, || true), Resumed::Written);
+    }
+
+    /// Super Mario Sunshine on the Mini V2 (06.12.2026): Dolphin never opened the Continue (`dolphin and the state:
+    /// Watched(Never)`, then logged "opened: Some(false)"), the game started from its own save, and two Quits in a row
+    /// replaced the good Continue (17 MB with its picture) with early ones (5.5 MB): the first moved it to Previous quit,
+    /// the second moved the first's early state over it. Now the Continue a start didn't load also gets a dated copy
+    /// that no later Quit replaces. Every emulator of this path (Dolphin, ARMSX2, Azahar, hakuX) goes through here.
+    #[test]
+    fn a_continue_the_start_never_loaded_survives_the_next_quits() {
+        let _session = SESSION_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = crate::testutil::TestDir::new("not-resumed");
+        let auto = dir.join("Super Mario Sunshine (USA).rvz.pocket-auto");
+        let prev = dir.join("Super Mario Sunshine (USA).rvz.pocket-prev");
+        let places = || Some((auto.clone(), prev.clone()));
+        let log = dir.join("no-emulog.txt");
+        let menu = Image { w: 8, h: 8, px: vec![0x00_60_70_a0; 64] };
+        // Dolphin's save through `.s00`: a new file renamed over the Continue (`move_saved_state`).
+        let saves = |what: &'static str| { let auto = auto.clone(); move || { let tmp = auto.with_extension("tmp"); std::fs::write(&tmp, what).unwrap(); std::fs::rename(&tmp, &auto).unwrap(); true } };
+        std::fs::write(&auto, "good 17 MB").unwrap();
+        std::fs::write(crate::slots::preview_path(&auto), "good png").unwrap();
+        std::fs::write(&prev, "older").unwrap();
+        let kept = || -> Vec<PathBuf> {
+            let mut v: Vec<_> = std::fs::read_dir(&*dir).unwrap().flatten().map(|e| e.path()).filter(|p| p.to_string_lossy().contains(".kept-")).collect();
+            v.sort();
+            v
+        };
+
+        // 14:01: the start didn't load it; Quit (and a sleep before it) save the fresh game.
+        assert_eq!(resume_guarded(Emu::Dolphin, 910_001, Some(&menu), &log, places(), Some(auto.clone()), keep_dated, saves("early one")), Resumed::Written);
+        assert_eq!(std::fs::read_to_string(&auto).unwrap(), "early one");
+        assert_eq!(std::fs::read_to_string(&prev).unwrap(), "good 17 MB", "one Load away: Previous quit");
+        let copies = kept();
+        assert_eq!(copies.len(), 2, "the state and its picture: {copies:?}");
+        assert_eq!(std::fs::read_to_string(&copies[0]).unwrap(), "good 17 MB");
+        assert_eq!(std::fs::read_to_string(&copies[1]).unwrap(), "good png");
+        assert!(copies[0].file_name().unwrap().to_string_lossy().starts_with("Super Mario Sunshine (USA).rvz.pocket-auto.kept-20"));
+        assert_eq!(crate::storage::auto_state_base(&copies[0].file_name().unwrap().to_string_lossy()), None, "never counted among the automatic states");
+        assert_eq!(resume_guarded(Emu::Dolphin, 910_001, Some(&menu), &log, places(), Some(auto.clone()), keep_dated, saves("early one, later")), Resumed::Written);
+        assert_eq!(kept().len(), 2, "one copy per session");
+
+        // 14:02: the next start (loaded or not) and its Quit move the early state to Previous quit; the good one stays.
+        assert_eq!(resume_guarded(Emu::Dolphin, 910_002, Some(&menu), &log, places(), None, keep_dated, saves("early two")), Resumed::Written);
+        assert_eq!(std::fs::read_to_string(&prev).unwrap(), "early one, later");
+        let copies = kept();
+        assert_eq!(copies.len(), 2);
+        assert_eq!(std::fs::read_to_string(&copies[0]).unwrap(), "good 17 MB", "the good moment is still on the card");
+
+        // The copy can't be written (a full card): the Continue that didn't load stays as it is, nothing is saved over
+        // it, Previous quit too stays, and nothing of the attempt is left.
+        fn no_room(_: &Path) -> Option<PathBuf> { None }
+        std::fs::write(&auto, "good again").unwrap();
+        let never = || -> bool { panic!("nothing may be saved over a Continue that has no copy") };
+        assert_eq!(resume_guarded(Emu::Dolphin, 910_004, Some(&menu), &log, places(), Some(auto.clone()), no_room, never), Resumed::Failed);
+        assert_eq!(std::fs::read_to_string(&auto).unwrap(), "good again");
+        assert_eq!(std::fs::read_to_string(&prev).unwrap(), "early one, later");
+        assert!(std::fs::read_dir(&*dir).unwrap().flatten().all(|e| !e.file_name().to_string_lossy().ends_with(".new")));
+        // The shelf says this session wasn't saved (`take_not_resumed`), unless a later save of it goes through.
+        assert_eq!(NO_ROOM_FOR.load(std::sync::atomic::Ordering::Relaxed), 910_004);
+        assert_eq!(resume_guarded(Emu::Dolphin, 910_004, Some(&menu), &log, places(), Some(auto.clone()), keep_dated, saves("room again")), Resumed::Written);
+        assert_eq!(NO_ROOM_FOR.load(std::sync::atomic::Ordering::Relaxed), 0);
+        assert_eq!(std::fs::read_to_string(&prev).unwrap(), "good again");
+
+        // hakuX keeps no Previous quit (RetroArch writes in place): the copy is a real one, not a second name.
+        let ra = dir.join("Jade Empire (USA).state.auto");
+        std::fs::write(&ra, "xbox good").unwrap();
+        let in_place = { let ra = ra.clone(); move || { std::fs::write(&ra, "xbox fresh").unwrap(); true } };
+        assert_eq!(resume_guarded(Emu::Hakux, 910_003, Some(&menu), &log, None, Some(ra.clone()), keep_dated, in_place), Resumed::Written);
+        let xbox: Vec<_> = kept().into_iter().filter(|p| p.to_string_lossy().contains("Jade")).collect();
+        assert_eq!(xbox.len(), 1);
+        assert_eq!(std::fs::read_to_string(&xbox[0]).unwrap(), "xbox good");
+    }
+
+    /// Mario Kart: Double Dash!!, Retro Track GP and Beach Spikers on the Mini V2 (06.12.2026): the Continue wasn't in the
+    /// game yet, the player saw the intro, took it for a fresh start and quit 7.5 s in; each Quit wrote the fresh boot (2.2 MB)
+    /// as the new Continue, so the next start "went back" to that. A session that short after a Continue that didn't load
+    /// now leaves Continue and Previous quit exactly as they were, for every emulator of this path; a longer one saves as
+    /// before (dated copy, Previous quit, new Continue). Fails on the old code: the Continue is "fresh boot".
+    #[test]
+    fn a_quick_quit_after_a_continue_that_did_not_load_keeps_the_continue() {
+        let _session = SESSION_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = crate::testutil::TestDir::new("quick-quit");
+        let log = dir.join("no-emulog.txt");
+        let menu = Image { w: 8, h: 8, px: vec![0x00_60_70_a0; 64] };
+        let entries = || -> Vec<(String, String)> {
+            let mut v: Vec<_> = std::fs::read_dir(&*dir).unwrap().flatten().map(|e| (e.file_name().to_string_lossy().into_owned(), std::fs::read_to_string(e.path()).unwrap_or_default())).collect();
+            v.sort();
+            v
+        };
+        for (n, emu) in [Emu::Dolphin, Emu::Armsx2, Emu::Azahar, Emu::Hakux].into_iter().enumerate() {
+            let id = 940_001 + n as u64;
+            let auto = dir.join(format!("Beach Spikers {n}.ciso.pocket-auto"));
+            let prev = dir.join(format!("Beach Spikers {n}.ciso.pocket-prev"));
+            let places = || if emu == Emu::Hakux { None } else { Some((auto.clone(), prev.clone())) };
+            std::fs::write(&auto, "real 23 MB").unwrap();
+            std::fs::write(crate::slots::preview_path(&auto), "real png").unwrap();
+            std::fs::write(&prev, "older").unwrap();
+            let before = entries();
+            // 7.5 s after the start: no new Continue, no rotation, no copy.
+            *STARTED.lock().unwrap() = Some((id, Instant::now() - Duration::from_millis(7_500)));
+            let never = || -> bool { panic!("{emu:?}: a quick Quit after a Continue that didn't load saves nothing over it") };
+            assert_eq!(resume_guarded(emu, id, Some(&menu), &log, places(), Some(auto.clone()), keep_dated, never), Resumed::Kept, "{emu:?}");
+            assert_eq!(entries(), before, "{emu:?}: every file as it was");
+            // A loaded Continue saves at once, however short the session.
+            let saves = |what: &'static str| { let auto = auto.clone(); move || { let tmp = auto.with_extension("tmp"); std::fs::write(&tmp, what).unwrap(); std::fs::rename(&tmp, &auto).unwrap(); true } };
+            assert_eq!(resume_guarded(emu, id, Some(&menu), &log, places(), None, keep_dated, saves("loaded, played 7 s")), Resumed::Written, "{emu:?}");
+            assert_eq!(std::fs::read_to_string(&auto).unwrap(), "loaded, played 7 s");
+            std::fs::write(&auto, "real 23 MB").unwrap();
+            // The player loaded a slot of their own (or saved): their play is saved, the old Continue kept apart first.
+            MOVED_FOR.store(id, std::sync::atomic::Ordering::Relaxed);
+            assert_eq!(resume_guarded(emu, id, Some(&menu), &log, places(), Some(auto.clone()), keep_dated, saves("own slot, 20 s")), Resumed::Written, "{emu:?}");
+            assert_eq!(std::fs::read_to_string(&auto).unwrap(), "own slot, 20 s");
+            assert!(entries().iter().any(|(name, text)| name.starts_with(&format!("Beach Spikers {n}.ciso.pocket-auto.kept-")) && text == "real 23 MB"), "{emu:?}");
+            MOVED_FOR.store(0, std::sync::atomic::Ordering::Relaxed);
+            // Only asked for (a Load turned away before it reached the game): still the fresh boot, still held back.
+            TOUCHED_FOR.store(id, std::sync::atomic::Ordering::Relaxed);
+            *STARTED.lock().unwrap() = Some((id, Instant::now() - Duration::from_millis(7_500)));
+            let never = || -> bool { panic!("{emu:?}: a refused Load leaves the fresh boot, nothing is saved over the Continue") };
+            assert_eq!(resume_guarded(emu, id, Some(&menu), &log, places(), Some(auto.clone()), keep_dated, never), Resumed::Kept, "{emu:?}");
+            TOUCHED_FOR.store(0, std::sync::atomic::Ordering::Relaxed);
+            std::fs::write(&auto, "real 23 MB").unwrap();
+            // A minute and more after a Continue that didn't load: saved as before, the old one kept apart.
+            *STARTED.lock().unwrap() = Some((id + 100, Instant::now() - SHORT_SESSION - Duration::from_secs(1)));
+            assert_eq!(resume_guarded(emu, id + 100, Some(&menu), &log, places(), Some(auto.clone()), keep_dated, saves("played 61 s")), Resumed::Written, "{emu:?}");
+            assert_eq!(std::fs::read_to_string(&auto).unwrap(), "played 61 s");
+            assert!(entries().iter().any(|(name, text)| name.starts_with(&format!("Beach Spikers {n}.ciso.pocket-auto.kept-")) && text == "real 23 MB"), "{emu:?}: {:?}", entries());
+        }
+        *STARTED.lock().unwrap() = None;
+    }
+
+    /// A Dolphin Continue start (`-s`, `dolphin_launch`): Dolphin reads the file while it boots, long before the window
+    /// check; the watch from before the start confirms it, so no load chord follows. Nobody opening it ends the watch
+    /// within moments of `finish`, not after its two minutes, and the chord takes over as before.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_dolphin_start_on_the_continue_is_confirmed_from_the_start() {
+        use std::io::Read;
+        use std::sync::atomic::Ordering::Relaxed;
+        let _session = SESSION_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = crate::testutil::TestDir::new("boot-watch");
+        let auto = dir.join("Mario Kart - Double Dash!! (USA).nkit.iso.pocket-auto");
+        std::fs::write(&auto, vec![7u8; 1 << 16]).unwrap();
+        UNLOADED_FOR.store(950_001, Relaxed);
+        let boot = BootWatch::on(&auto, 950_001).unwrap();
+        // Dolphin's CPU thread reads the state (kept open here until the watch has answered).
+        let mut f = std::fs::File::open(&auto).unwrap();
+        let _ = f.read_to_end(&mut Vec::new());
+        let deadline = Instant::now() + crate::testutil::timeout(Duration::from_secs(10));
+        while UNLOADED_FOR.load(Relaxed) == 950_001 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(UNLOADED_FOR.load(Relaxed), 0, "in the game from the moment Dolphin read it, before any Quit asks");
+        assert_eq!(boot.finish(), Opened::Held);
+        drop(f);
+        assert!(!not_resumed(950_001), "the resume sends no load chord");
+
+        // ROCKNIX's script as it is (no `-s`): nothing opens the file; the chord's turn comes right after.
+        UNLOADED_FOR.store(950_002, Relaxed);
+        let boot = BootWatch::on(&auto, 950_002).unwrap();
+        let asked = Instant::now();
+        assert_eq!(boot.finish(), Opened::Never);
+        assert!(asked.elapsed() < crate::testutil::timeout(Duration::from_secs(10)), "{:?}", asked.elapsed());
+        assert!(not_resumed(950_002), "still to be loaded by the chord");
+        UNLOADED_FOR.store(0, Relaxed);
+        // Dropped without an answer (no window): its thread ends too.
+        let _ = BootWatch::on(&auto, 950_003).unwrap();
+
+        // A worker of an ended game (quit during its settle) never takes the next launch's watch.
+        *BOOT.lock().unwrap() = Some((950_005, BootWatch::on(&auto, 950_005).unwrap()));
+        assert!(take_boot(950_004).is_none(), "the old launch's worker gets nothing");
+        assert!(take_boot(950_005).is_some(), "the new launch's own resume still finds it");
+        assert!(BOOT.lock().unwrap().is_none());
+    }
+
+    /// The resume's second try only when the emulator never opened the file, the Continue is still out of the game and
+    /// the player (or a sleep) did nothing with states meanwhile: a manual Load of a slot must not be undone by it.
+    /// Only the running launch's finished Quit shortens its wait (`quit::Escalation::own_quit_done`): an earlier game's
+    /// counts for nothing, and neither does no game.
+    #[test]
+    fn a_finished_quit_counts_only_for_its_own_launch() {
+        use std::sync::atomic::Ordering::Relaxed;
+        let _session = SESSION_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        QUIT_CLOSED.store(960_001, Relaxed);
+        QUIT_NOT_FOUND.store(960_003, Relaxed);
+        assert_eq!(quit_finished_for(Some(960_001)), Some(PlanEnd::Closed));
+        assert_eq!(quit_finished_for(Some(960_003)), Some(PlanEnd::NotFound));
+        assert_eq!(quit_finished_for(Some(960_002)), None, "a later launch still quitting keeps its grace");
+        assert_eq!(quit_finished_for(None), None);
+        QUIT_CLOSED.store(0, Relaxed);
+        QUIT_NOT_FOUND.store(0, Relaxed);
+    }
+
+    /// A plan whose emulator isn't there did nothing (the Xbox stand-in, another build's process name); one whose
+    /// emulator ends says so. Real processes: a `sleep` in its own group stands for the emulator.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_quit_plan_tells_closed_from_nothing_found() {
+        use std::os::unix::process::CommandExt;
+        // A group id above any pid_max: nothing can be in it.
+        assert_eq!(run_plan(&[Step::Signal(libc::SIGTERM), Step::Exit(Duration::from_secs(2))], "no-such-emu", Some(2_147_000_000)), PlanEnd::NotFound);
+        let mut child = std::process::Command::new("sleep").arg("30").process_group(0).spawn().unwrap();
+        let pgid = Some(child.id() as i32);
+        // Generous: the wait ends as soon as the process is gone (a loaded test host reaps late).
+        let plan = [Step::Signal(libc::SIGTERM), Step::Exit(crate::testutil::timeout(Duration::from_secs(20)))];
+        // Reaped by a thread so the ended process leaves /proc (a zombie would still look alive).
+        let reaper = std::thread::spawn(move || child.wait());
+        assert_eq!(run_plan(&plan, "sleep", pgid), PlanEnd::Closed);
+        let _ = reaper.join();
+        let mut stubborn = std::process::Command::new("sleep").arg("30").process_group(0).spawn().unwrap();
+        assert_eq!(run_plan(&[Step::Exit(Duration::from_millis(200))], "sleep", Some(stubborn.id() as i32)), PlanEnd::StillAlive);
+        let _ = stubborn.kill();
+        let _ = stubborn.wait();
+    }
+
+    #[test]
+    fn the_resume_asks_again_only_when_nothing_happened_meanwhile() {
+        use std::sync::atomic::Ordering::Relaxed;
+        let _session = SESSION_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        UNLOADED_FOR.store(930_001, Relaxed);
+        let seq = ACTIONS_DONE.load(Relaxed);
+        assert!(retry_wanted(Loaded::Watched(Opened::Never), 930_001, seq));
+        assert!(!retry_wanted(Loaded::Watched(Opened::Brief), 930_001, seq), "turned down: asking again changes nothing");
+        TOUCHED_FOR.store(930_001, Relaxed);
+        assert!(!retry_wanted(Loaded::Watched(Opened::Never), 930_001, seq), "a Save or Load asked for in the pause menu goes first");
+        TOUCHED_FOR.store(0, Relaxed);
+        assert!(!retry_wanted(Loaded::NotSent, 930_001, seq));
+        assert!(!retry_wanted(Loaded::Watched(Opened::Held), 930_001, seq));
+        action_done();
+        assert!(!retry_wanted(Loaded::Watched(Opened::Never), 930_001, seq), "a Save, Load or sleep came between");
+        let seq = ACTIONS_DONE.load(Relaxed);
+        resumed_after_all(930_001);
+        assert!(!retry_wanted(Loaded::Watched(Opened::Never), 930_001, seq), "the player's Load of it went in");
+        UNLOADED_FOR.store(0, Relaxed);
+    }
+
+    /// A load the emulator reads while pocket-ui is still pressing the keys (Dolphin's chord takes about 330 ms) is a load,
+    /// not a peek: the watch times it as it happens.
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "timing tier: scripts/test-timing.sh (serial)"]
+    fn timing_a_load_read_during_the_request_counts() {
+        use std::io::Read;
+        let dir = scratch("watched");
+        let path = dir.join("Game.iso.s00");
+        std::fs::write(&path, vec![3u8; 1 << 16]).unwrap();
+        let p = path.clone();
+        let loaded = watched(&path, move || {
+            let mut f = std::fs::File::open(&p).unwrap();
+            std::thread::sleep(Duration::from_millis(200));
+            let _ = f.read_to_end(&mut Vec::new());
+            drop(f);
+            std::thread::sleep(Duration::from_millis(150));
+            true
+        });
+        assert_eq!(loaded, Loaded::Watched(Opened::Held));
+        let p = path.clone();
+        let peeked = watched(&path, move || {
+            let mut head = [0u8; 16];
+            std::fs::File::open(&p).unwrap().read_exact(&mut head).unwrap();
+            true
+        });
+        assert_eq!(peeked, Loaded::Watched(Opened::Brief));
+        assert_eq!(watched(&path, || false), Loaded::NotSent);
+    }
+
+    #[test]
+    fn only_a_state_the_emulator_read_whole_counts_as_loaded() {
+        assert!(Loaded::Watched(Opened::Held).confirmed());
+        // Dolphin's "opened the state: Some(false)" (a peek it turned down, or never opened), no watch, nothing sent.
+        for l in [Loaded::Watched(Opened::Brief), Loaded::Watched(Opened::Never), Loaded::Sent, Loaded::NotSent] {
+            assert!(!l.confirmed(), "{l:?}");
+        }
+    }
+
+    /// The pause menu says it while the game runs, the shelf once after it; a Load of the Continue that the emulator
+    /// reads takes both back.
+    #[test]
+    fn a_continue_that_did_not_load_is_told_in_the_menu_and_once_on_the_shelf() {
+        use std::sync::atomic::Ordering::Relaxed;
+        let _session = SESSION_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        let _ = crate::freeze_guard::take_kept_standalone();
+        let _ = crate::save_trouble::take_state_not_back();
+        *SESSION.lock().unwrap() = Some(session(920_001));
+        UNLOADED_FOR.store(920_001, Relaxed);
+        // Still loading: no line yet.
+        assert_eq!(not_resumed_line(), None);
+        RESUME_FAILED.store(920_001, Relaxed);
+        assert_eq!(not_resumed_line(), Some(NOT_RESUMED_MENU));
+        // The player's Load → Continue went in after all.
+        resumed_after_all(920_001);
+        assert_eq!(not_resumed_line(), None);
+        assert_eq!(take_not_resumed(), None);
+
+        // The game never got to load it (it didn't start, or quit before) and nothing was saved: the shelf keeps its own
+        // notice for a game that didn't start.
+        UNLOADED_FOR.store(920_001, Relaxed);
+        RESUME_FAILED.store(0, Relaxed);
+        assert_eq!(take_not_resumed(), None);
+
+        // Not taken back: the shelf tells it once, with the manual's section.
+        UNLOADED_FOR.store(920_001, Relaxed);
+        RESUME_FAILED.store(920_001, Relaxed);
+        let n = crate::notice::Notice::take_after_standalone().expect("the shelf says it");
+        assert_eq!(n.text(), NOT_RESUMED);
+        assert_eq!(take_not_resumed(), None, "once");
+        // An older game's mark says nothing about this one.
+        UNLOADED_FOR.store(919_999, Relaxed);
+        assert_eq!(take_not_resumed(), None);
+        assert_eq!(not_resumed_line(), None);
+        UNLOADED_FOR.store(0, Relaxed);
+        RESUME_FAILED.store(0, Relaxed);
+        *SESSION.lock().unwrap() = None;
     }
 }

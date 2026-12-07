@@ -74,7 +74,7 @@ impl System {
 
     /// What has its own emulator choice on this shelf: the shelf itself, or on a merged one (`region_pairs`) the lead's
     /// folder and each part with games, each as a system with its own emulators, default and games (`megadrive` and
-    /// `genesis`: Settings › Games › Emulators lists both, review 02.12.2026). A shelf without parts is itself, not copied.
+    /// `genesis`: Settings › Games › Emulators lists both). A shelf without parts is itself, not copied.
     pub fn choice_systems(&self) -> Vec<std::borrow::Cow<'_, System>> {
         if self.parts.is_empty() {
             return vec![std::borrow::Cow::Borrowed(self)];
@@ -528,8 +528,8 @@ pub fn look_at_folder(system: &str, dir: &Path, exts: &[String]) -> (usize, Vec<
     (games.iter().filter(|g| !crate::hostsys::not_a_game(system, &g.path)).count(), broken)
 }
 
-/// How many things the shelf leaves out unread: disc sheets with a file missing and folders in `roms` that no system
-/// reads (what Add games and Game check list). Reads every ROM folder: on a thread only.
+/// How many things the shelf leaves out unread: disc sheets with a file missing, folders in `roms` that no system
+/// reads and game files straight in `roms` (what Add games and Game check list). Reads every ROM folder: on a thread only.
 pub fn unread_count(catalog: &[SysInfo]) -> usize {
     let mut broken: Vec<BrokenDisc> = Vec::new();
     for s in catalog {
@@ -537,12 +537,25 @@ pub fn unread_count(catalog: &[SysInfo]) -> usize {
     }
     broken.sort_by(|a, b| a.sheet.cmp(&b.sheet));
     broken.dedup();
-    broken.len() + misfiled_count(catalog) + roms_root(catalog).map_or(0, |roms| stray_folders(&roms, catalog).len())
+    let roms = roms_root(catalog);
+    broken.len() + misfiled_count(catalog) + roms.as_ref().map_or(0, |roms| stray_folders(roms, catalog).len() + loose_in_roms(roms, catalog))
+}
+
+/// Game files straight in `roms`, beside the system folders (a beginner's first copy, beginner journeys 05.12.2026): a
+/// type some system takes, none of them read. Game check names each with its folder ("Move it to gba.").
+fn loose_in_roms(roms: &Path, catalog: &[SysInfo]) -> usize {
+    let all: std::collections::HashSet<&str> = catalog.iter().flat_map(|s| s.extensions.iter().map(String::as_str)).collect();
+    fs::read_dir(roms).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| fs::is_file(p)).filter(|p| {
+        let ext = crate::game_check::extension(p);
+        let litter = p.file_name().and_then(|n| n.to_str()).is_none_or(|n| computer_litter(n) || crate::game_check::belongs_in_roms(n));
+        all.contains(ext.as_str()) && !litter && !crate::game_check::not_a_game_file(p, &ext)
+    }).count()
 }
 
 /// Game files the shelf leaves out because of where or what they are: a file type another system takes (a `.gba` in
-/// `snes`), and a game two or more folders down (only one level of subfolders is read). The same two cases Game check
-/// names (`game_check::wrong_file`, `loose_files`), counted without its detail. Folders per game (DOS, ScummVM, ports)
+/// `snes`), a file no system reads as it is (a `.rar`, a copy that stopped, a typo in the type: `game_check::unreadable_as_is`)
+/// and a game two or more folders down (only one level of subfolders is read). The cases Game check names
+/// (`game_check::wrong_file`, `loose_files`), counted without its detail. Folders per game (DOS, ScummVM, ports)
 /// and emulator data folders are left alone. Reads each system folder and two levels of subfolders: on a thread only.
 pub fn misfiled_count(catalog: &[SysInfo]) -> usize {
     let mut seen: std::collections::HashSet<&Path> = Default::default();
@@ -552,6 +565,10 @@ pub fn misfiled_count(catalog: &[SysInfo]) -> usize {
             continue;
         }
         let mine: Vec<&str> = catalog.iter().filter(|o| o.path == s.path).flat_map(|o| o.extensions.iter().map(String::as_str)).collect();
+        // A system that takes no file type is not looked at, as in Game check.
+        if mine.is_empty() {
+            continue;
+        }
         let takes_elsewhere = |ext: &str| !mine.contains(&ext) && catalog.iter().any(|o| o.path != s.path && o.extensions.iter().any(|e| e == ext));
         // The folder and one level below it: wrong types. Two levels below: any file the system does take.
         let mut subs: Vec<PathBuf> = Vec::new();
@@ -572,7 +589,11 @@ pub fn misfiled_count(catalog: &[SysInfo]) -> usize {
                     continue;
                 }
                 let ext = path.extension().and_then(|x| x.to_str()).map(str::to_ascii_lowercase).unwrap_or_default();
-                let hit = if deep { mine.contains(&ext.as_str()) && !matches!(ext.as_str(), "zip" | "7z") } else { takes_elsewhere(&ext) && !crate::game_check::not_a_game_file(&path, &ext) };
+                let hit = if deep {
+                    mine.contains(&ext.as_str()) && !matches!(ext.as_str(), "zip" | "7z")
+                } else {
+                    (takes_elsewhere(&ext) && !crate::game_check::not_a_game_file(&path, &ext)) || crate::game_check::unreadable_as_is(&path, &ext, &mine)
+                };
                 if hit {
                     n += 1;
                     // A folder too deep is one thing, however many games it holds.
@@ -852,7 +873,7 @@ fn scan_files(files: Vec<PathBuf>, exts: &[String], broken: &mut Vec<BrokenDisc>
     // A playlist none of whose discs can start (a file missing, or a sheet just found broken) can't start either.
     for (sheet, names, nested) in &sheets {
         // A playlist with a disc that is there in a folder beside it (`nested_disc_here`) starts from that one, whatever is
-        // missing next to it (a review of the night QA fix, 27.11.2026).
+        // missing next to it.
         if kind_of(sheet) != "m3u" || *nested {
             continue;
         }
@@ -1044,7 +1065,7 @@ mod tests {
     use crate::testutil::TestDir;
 
     /// One system in two folders (internal storage and a card in Android's handheld view): one entry on the shelf with the
-    /// games of both, not two "Game Boy Advance" (review of 12.11.2026, #3).
+    /// games of both, not two "Game Boy Advance".
     #[test]
     fn phone_games_get_a_name_players_read_not_rocknixs_bare_j2me() {
         let dir = crate::testutil::TestDir::new("library-j2me");
@@ -1094,7 +1115,7 @@ mod tests {
         assert_eq!(names, ["Advance Wars", "Golden Sun"]);
     }
 
-    /// Lead 01.12.2026 (after Boktai EU .7z was missing on Android): the TrimUI Brick's list named .7z for N64 only, so a
+    /// After a Boktai EU .7z was missing on Android: the TrimUI Brick's list named .7z for N64 only, so a
     /// GBA, SNES or other cartridge game packed as .7z was left off the Brick's shelf and counted as a misfiled file.
     /// pocket-core unpacks a .7z as it does a .zip (at most 64 MB unpacked, `archive::MAX_ROM`). Arcade sets, DOS and
     /// disc systems stay as they are.
@@ -1268,7 +1289,7 @@ mod tests {
     }
 
     /// A system the list gives no full name ("snes" with no `<fullname>`) is named as the player knows it everywhere a
-    /// system is named ("Super Nintendo, played just now"), never by its folder (polish review 12.11.: "snes, just now").
+    /// system is named ("Super Nintendo, played just now"), never by its folder ("snes, just now").
     #[test]
     fn a_system_without_a_full_name_is_not_named_by_its_folder() {
         let dir = TestDir::new("nofullname");
@@ -1587,7 +1608,7 @@ mod tests {
         put("Win Discs/Win (Disc 2).chd", "x");
         // A disc the playlist doesn't name stays a game; one two folders down was never on the shelf.
         put("Extras/Bonus.iso", "x");
-        // A playlist with one disc in its folder and one beside it that is gone still starts from the first (review 27.11.);
+        // A playlist with one disc in its folder and one beside it that is gone still starts from the first;
         // one whose discs are all gone, in its folder and beside it, can't start and is named as broken.
         put("Mixed.m3u", "Mixed/Disc 1.iso\nMixed Disc 2.iso\n");
         put("Mixed/Disc 1.iso", "x");
@@ -1620,7 +1641,7 @@ mod tests {
         assert_eq!(names(&games), ["Crazy.gdi", "Solo.bin"], ".cue is not a type of this system: nothing may vanish because of a file it cannot list");
     }
 
-    /// A /storage/roms/psx with a folder per game.
+    /// A real /storage/roms/psx: a folder per game, as the discs came from the dump.
     fn psx_folders(tag: &str) -> crate::testutil::TestDir {
         let dir = TestDir::new(&format!("psxdirs-{tag}"));
         let put = |rel: &str, text: &str| {
@@ -1909,6 +1930,34 @@ mod tests {
         assert_eq!(super::misfiled_count(&catalog), 2, "plus the folder two levels down, once");
         std::fs::write(snes.join("Collection/Right.sfc"), b"x").unwrap();
         assert_eq!(super::misfiled_count(&catalog), 2, "one level down is read, so it is no trouble");
+    }
+
+    /// Beginner journeys 05.12.2026: a card with only a .rar, a copy that stopped, a typo in the file type or a game
+    /// straight in roms showed "No games yet" and nothing else, as if the copy never happened. Each counts as unread now
+    /// (Home then points at Game check, which names it); notes, saves and the card's own files don't.
+    #[test]
+    fn packed_unfinished_misspelled_and_loose_games_are_counted_as_unread() {
+        let roms = TestDir::new("unread-beginner");
+        let sys = |id: &str, ext: &[&str]| SysInfo { id: id.into(), name: id.into(), folder: id.into(), path: roms.join(id), extensions: ext.iter().map(|e| e.to_string()).collect() };
+        // A system list that takes .gz for one system and nothing for another (a custom es_systems.cfg), and .bin.
+        let catalog = vec![sys("gb", &["gb", "zip"]), sys("gba", &["gba"]), sys("psx", &["bin", "cue"]), sys("arcade", &["gz"]), sys("tools", &[])];
+        let fine = ["gb/Fine.gb", "gb/Notes.txt", "gb/Fine.sav", "gb/Fine.srm", "gb/Fine.gb.sav", "es_systems.cfg", "readme.txt", "._Loose.gba",
+            "gba/Fine.gba", "arcade/Game.gz", "tools/Copy.part", "tools/Other.gba", "gb/Fine.gb.png", "Pocket-UI-Update-99.0.0-rocknix.ZIP",
+            "pocket-ui-update-99.0.0-rocknix.zip", "scph5501.bin"];
+        for f in fine {
+            let path = roms.join(f);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, b"x").unwrap();
+        }
+        assert_eq!(super::unread_count(&catalog), 0, "games, notes, saves, the card's own files, an update file and a BIOS are nothing to report");
+        let unread: [(&str, usize); 7] = [("gb/Packed.rar", 1), ("gb/Half.gb.part", 1), ("gb/Typo.gbb", 1), ("Loose.gba", 1), ("gba/Sub/Packed.rar", 1),
+            ("gb/Two types.gb.txt", 1), ("gb/No type", 32 << 10)];
+        for (n, (f, size)) in unread.iter().enumerate() {
+            let path = roms.join(f);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, vec![b'x'; *size]).unwrap();
+            assert_eq!(super::unread_count(&catalog), n + 1, "{f} counts as unread, as Game check names it");
+        }
     }
 
     #[test]

@@ -222,12 +222,10 @@ impl Page {
         if self.sources.is_none() && !self.has_credits() {
             h.retain(|(k, _)| *k != "X");
         }
-        // The bar shows four hints at most (`kit::top_hints`). With Credits and Sources, Sources' goes (Y still opens them,
-        // and the line of sources over the bar names them): START Runs on stays, the way to choose the console's emulator
-        // (Alex 02.12.2026: it was "extremely hidden", the bar left it out on every console with credits).
-        if h.len() > crate::kit::MAX_HINTS {
-            h.retain(|(k, _)| *k != "Y");
-        }
+        // With Credits and Sources, Sources' comes last: a bar with room for four only leaves it out (Y still opens them,
+        // and the line of sources over the bar names them), START Runs on stays, the way to choose the console's emulator
+        // (it was "extremely hidden", the bar left it out on every console with credits). A wider bar
+        // and a TV remote's sheet still offer it (since 0.9).
         if self.scrollable() {
             h.push(("L1 R1", "Scroll"));
         }
@@ -254,8 +252,10 @@ impl Page {
         let mut body_gap = BODY_BOTTOM_GAP;
         if self.sources.is_some() {
             let title = text.fit(Face::Title, 67, "Sources", full_w - corner_w);
-            text.draw(c, Face::Title, 67, MARGIN, TITLE_BASE, pal().text, &title);
             let sub = text.fit(Face::Body, 28, consoles::shown_name(console), full_w);
+            // The title higher by as much as its letters would meet the line under it (Vietnamese "Nguồn", Large, square).
+            let lift = text.lower_under((Face::Title, 67, &title), (Face::Body, 28, &sub), HEAD_BASE - TITLE_BASE);
+            text.draw(c, Face::Title, 67, MARGIN, TITLE_BASE - lift, pal().text, &title);
             text.draw(c, Face::Body, 28, MARGIN, HEAD_BASE, look.dim, &sub);
             let at = self.sources.unwrap_or(0);
             let (height, view) = scrolled(c, BODY_TOP, c.h - BODY_BOTTOM_GAP, at, look.bg, |body, y0| paint_sources(body, text, console, y0));
@@ -271,10 +271,13 @@ impl Page {
                 console.aka.iter().map(String::as_str).min_by_key(|name| name.len()).unwrap_or(shown)
             } else { shown };
             let (px, title) = text.fit_sizes(Face::Title, &[67, 50], name, room);
-            text.draw(c, Face::Title, px, MARGIN, TITLE_BASE, pal().text, &title);
-            if let Some(h) = &console.lines.headline {
-                let h = text.fit(Face::Body, 28, h, full_w);
-                text.draw(c, Face::Body, 28, MARGIN, HEAD_BASE, look.dim, &h);
+            let head = console.lines.headline.as_ref().map(|h| text.fit(Face::Body, 28, h, full_w));
+            // Where the headline's ink would meet the title's (Large text at the Brick's millimetres on the 720x720 square:
+            // "Game Boy Advance" over "Nintendo · 2001 ..."), the title stands that much higher; the body below stays.
+            let lift = head.as_deref().map_or(0, |h| text.lower_under((Face::Title, px, &title), (Face::Body, 28, h), HEAD_BASE - TITLE_BASE));
+            text.draw(c, Face::Title, px, MARGIN, TITLE_BASE - lift, pal().text, &title);
+            if let Some(h) = &head {
+                text.draw(c, Face::Body, 28, MARGIN, HEAD_BASE, look.dim, h);
             }
             // The line of where the facts come from stands over the hint bar, and the body ends a line higher (the bar's
             // width follows the page's state, so the line does not stand beside it).
@@ -350,6 +353,12 @@ pub(crate) fn scrolled(c: &mut Canvas, top: i32, bottom: i32, scroll: i32, bg: u
         body.shade_rows(STRIPE, view_h - FADE, w - STRIPE, bg, &up);
     }
     (height, view_h)
+}
+
+/// The heading over what plays the console here. "Pocket" is the Linux handheld's word; Android says "this device", as its
+/// other pages do (RG556 QA 06.12.2026: the Wii U page said "On this Pocket" on Android).
+pub fn here_heading(android: bool) -> &'static str {
+    if android { "On this device" } else { "On this Pocket" }
 }
 
 /// A section heading: "Timeline", "Hardware", "On this Pocket".
@@ -486,7 +495,7 @@ fn paint_body(c: &mut Canvas, text: &mut Text, d: &PageData, art: Option<&Sprite
         ly = row(c, text, lx, key_w, lw, ly, "Sold", sold);
     }
     ly += 34;
-    heading(c, text, lx, ly, "On this Pocket");
+    heading(c, text, lx, ly, here_heading(crate::device::android_profile()));
     ly += 46 + crate::type_scale::grow(37);
     let mut yours = consoles::games_text(d.games);
     if let Some((name, _)) = &d.last {
@@ -545,12 +554,14 @@ fn paint_sources(c: &mut Canvas, text: &mut Text, con: &Console, y0: i32) -> i32
         y += 30;
     }
     for url in &con.sources {
+        // The steps grow with the type (`type_scale::line`: 34 and 32 at the design's size; Large on the 720x720 square ran
+        // the name into its address).
         text.draw(c, Face::Body, 21, MARGIN, y, pal().dust, consoles::source_name(url));
-        y += 34;
+        y += crate::type_scale::line(24, 10);
         let shown = url.strip_prefix("https://").or_else(|| url.strip_prefix("http://")).unwrap_or(url);
         for line in wrap_url(text, shown, w) {
             text.draw(c, Face::Body, 24, MARGIN, y, pal().chalk, &line);
-            y += 32;
+            y += crate::type_scale::line(24, 8);
         }
         y += 22;
     }
@@ -659,7 +670,7 @@ mod tests {
         use crate::type_scale::{self, TextSize};
         let mut text = Text::builtin();
         text.set_translate(false);
-        for size in [TextSize::Normal, TextSize::Medium, TextSize::Large] {
+        for size in TextSize::ALL {
             type_scale::set(size);
             for w in [1024, 1152, 1240, 1440, 1920] {
                 let rx = RIGHT_X.min(w - MARGIN - ART_W);
@@ -710,10 +721,11 @@ mod tests {
         page.press(Button::West);
         page.press(Button::West);
         assert!(page.sources.is_none(), "Y closes them too");
-        assert_eq!(page.hints()[..4], [("B", "Back"), ("A", "Games"), ("X", "Credits"), ("START", "Runs on")], "START Runs on stays in the bar; Y gives way");
+        assert_eq!(crate::kit::top_hints(&page.hints(), crate::kit::MAX_HINTS), [("B", "Back"), ("A", "Games"), ("X", "Credits"), ("START", "Runs on")], "START Runs on stays in the bar; Y gives way");
+        assert!(page.hints().contains(&("Y", "Sources")), "a wider bar and a TV remote's sheet still offer the sources");
     }
 
-    /// Alex 02.12.2026: choosing the emulator was "extremely hidden". Every console page's bar names START Runs on, also with
+    /// Choosing the emulator was "extremely hidden". Every console page's bar names START Runs on, also with
     /// Credits (the bar's four places dropped START there before), and Y Sources can still be tapped on the line of sources.
     #[test]
     fn every_console_page_names_start_runs_on() {

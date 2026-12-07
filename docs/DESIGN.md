@@ -80,11 +80,11 @@ the Smart Pro's 1280x720 keep the pixels below.
 
 **Hint bar.** One form on every page: a dark pill at the bottom right, 30 px from the page's right edge and 10 from its bottom
 edge, 62 high with 44 px keys at Normal text, both growing with the letters (`kit::hint_bar_top`, `hint_h`, `hint_key`; since
-2026-11-18, the owner: "flachere Tipps": it was 90 high with 60 px keys, 30 over the edge, and floated under the shelf); every
+2026-11-18, flatter hints: it was 90 high with 60 px keys, 30 over the edge, and floated under the shelf); every
 page that ends over it asks `kit::hint_bar_top`, so the room it gave back goes to the shelf and the lists
-(`tests/list_space.rs` checks the gap to the edge on every panel and that nothing runs into it). A round chip per key and its label in Soft, A last, next to the face buttons (`kit::pill_hints`; the shelf's pages, the game
+(`tests/list_space.rs` checks the gap to the edge on every panel and that nothing runs into it). A round chip per key and its label in Soft, B first and A last, next to the face buttons, the rest between in the page's order, on every bar (`kit::pill_layout`, UX audit 05.12.2026: B had stood beside A on some pages and at the far left on others) (`kit::pill_hints`; the shelf's pages, the game
 card, the console pages, search, Curator and the first start paint the same pill through `kit::page_hints`). Until
-2026-11-13 the shelf's pages had loose small keys at the bottom left (polish review 12.11., point 10); the pill is the
+2026-11-13 the shelf's pages had loose small keys at the bottom left (point 10); the pill is the
 one that reads at arm's length on a 640x480 panel (its labels are 15 px there, the loose keys' were 10) and on any picture
 behind it, so it was kept. Where the screen is wider than 1600 px the Shelf look, search, Settings and the first start's
 steps stand in a column (`app_column`; Settings and the first start in the wider `page_column_width`) and the pill ends at the column's edge; the other pages end it at the screen's. A page
@@ -95,8 +95,10 @@ the selected row stands at the bottom left, never under the pill: its last line 
 lines in the column beside the pill, longer ones across the page above (`kit::footer`: `settings:0:0`, `sys:quick`,
 `options`, `picture`). Every page has hints, the pause menu's pages too: B Back first in the pill, then A Open (a
 row that opens a page), A Choose (an action) or "< >" Change (a value). Same word, same action: Back goes up a level,
-Close shuts an overlay (quick settings), Cancel leaves a dialog. A key never stands without its word: at most four
-hints (Easy three). A fitting bar keeps its spacing and type. When the chosen hints do not fit, the gaps close first, then the letters get a little smaller; only after that do whole hints go, the least needed first (A, B, HOME and START last, then
+Close shuts an overlay (quick settings), Cancel leaves a dialog. A key never stands without its word. The four most
+needed hints always get their room (Easy shows three, `kit::at_most`, and still hands a TV remote's sheet all of them); the page's further hints join, in its order of
+need, while they fit beside them at the same type (`kit::pill_layout`; before 0.9: the Rotate's 1440-px bar showed four and
+hid the Details page's way back), at most six (`kit::MAX_SHOWN`); a long one that doesn't fit leaves its place to a shorter one after it. A fitting bar keeps its spacing and type. When the chosen hints do not fit, the gaps close first, then the letters get a little smaller; only after that do whole hints go, the least needed first (A, B, HOME and START last, then
 the page's order from the front; `kit::top_hints`, `type_scale::hints_that_fit`). On Home that is `A · HOME Quick
 settings · START Settings` plus Details; SELECT and Star are in the manual and the tour. The pause menu keeps START
 (the way to the quick settings) before SELECT.
@@ -106,9 +108,20 @@ settings · START Settings` plus Details; SELECT and Star are in the manual and 
 the search and the quick settings at the top), for 2 s at the least and longer with its length (40 ms a letter, at
 most 6 s), so a sentence is read to its end ("Added to Favourites", "Hidden: … Settings › System › Storage brings it
 back."). What went wrong or needs a decision is a **notice** (`App::warn`): a card with a red stroke that stays until
-A or B (or a tap) closes it, with "Press A to close." as its last line, over every page of the shelf; a second one
-waits behind the first so nothing is pushed away unread. A game that did not start uses the same card. While a notice
-is up it owns A and B, so the page's hint bar gives way under it, as it does for a toast (`kit::HintsHidden`). Quick settings
+B or A (or a tap) closes it, over every page of the shelf; a second one waits behind the first so nothing is pushed
+away unread. A game that did not start uses the same card. Every notice **leads on** (`notice::Go`, `notice::more`),
+from one table (`notice::lead_for`, by what the notice says, so a new message needs no code of its own; a caller that
+knows more, as `start_failed::lead_on` with the game's file, sets its own): where something can be put right, A goes
+there (Game check opened at that game, Game check, Time, Storage, Backup & reset, Updates, Web companion); SELECT
+opens the manual at the heading about it, the notice waiting under it (a notice the table knows nothing about opens
+the troubleshooting answers); B closes. While a notice is up it owns A and B: the page under it is dimmed toward its
+background (a sheet over the darkened page, as Pixel Path's paragraph) and its hint bar gives way (`kit::HintsHidden`)
+to the **notice's own bar** (`Notice::keys`), the same pill in the same place: "A Check closely" (or where A goes:
+"Set the clock", "See what takes space", "Copy to a computer"), "SELECT More about this", "B Close" (the clock question: "B
+Play anyway"). A tap on a key is that key; a tap anywhere else closes the card. With the keys on the bar the card has
+no action line; where no bar can be painted (Kids Mode's screens take every button first) it keeps one ("Press A to
+set the clock, SELECT for more, B to close."). Its words stay short: two lines at 1280x720; what a fix needs by name (BIOS
+files, folders) is where A goes, not on the card. Quick settings
 and the in-game overlay keep their own toast layers.
 
 **Empty pages.** The vignette above the words, left aligned with them on the text column; the heading in Title 37,
@@ -120,7 +133,8 @@ The search puts it right of the words (the keyboard may take the room below). "L
 Just Play's cartridge with dice, PC streaming's monitor, a sticker's sheet, Favourites' star on a cushion, the search's and the
 Lens's glass, a smart shelf's row of cartridges, the history's notebook) over the name, both
 centred, the pair a little above the label's middle; the name on two lines of about the same width, never a lone
-word or number on the second (`home`, `curator:hub`, `sys:osd-warmth`).
+word or number on the second (`home`, `curator:hub`, `sys:osd-warmth`). On the game info page's card the name
+steps down a size (37 px to 24, at most to 18) until the lines hold whole words (only a single word wider than the card at 18 px still breaks), no line starting with the " - "; a name too long for two lines keeps its main part (before " - ") (the Smart Pro's card in Large text, `game_info::title_card_lines`).
 
 **Games without any box art** (no cover file at all; `Look::tape`, `src/tape_label.rs`) are home-made instead of
 printed: a plain kraft box with a strip of masking tape (a CC0 photo, `assets/media/tape/`) and the name in marker
@@ -251,20 +265,19 @@ and never opens the font. The CJK glyphs have a cache of their own, at most 8 MB
 letters at those sizes); past that it is emptied and letters are drawn again as they come.
 
 ### Text size
-Settings → Look → **Text size**: **Normal** (the scale above), **Medium** or **Large**, saved as `"text_size": "medium"` or `"large"`
-in settings.json (Normal is not written; a file from before Medium reads as it did). One rule for every size, applied in one place (`src/type_scale.rs`): the painters
+Settings → Look → **Text size**: **Normal** (the scale above, at the Brick's millimetres on every handheld, below) or **Large**,
+saved as `"text_size": "large"` in settings.json (Normal is not written, and is every handheld's start, the RG Rotate's too).
+Medium, a step between until 05.12.2026, is gone (two steps, Normal the same everywhere); a saved `"medium"` reads as
+Large (`TextSize`'s serde alias). One rule for every size, applied in one place (`src/type_scale.rs`): the painters
 keep asking for the design's sizes and `Text` paints, measures, fits and wraps each at `type_scale::px(size)`, so a
-width that a layout measures is the width it gets. Large is a quarter more, at most 10 px more and never past 64;
-Medium is 1.12 times, at most 6 px more, never past 64, rounded to the nearest pixel:
+width that a layout measures is the width it gets. Large is a quarter more, at most 10 px more and never past 64, rounded
+to the nearest pixel:
 
 | Design | 20 | 21 | 24 | 26 | 28 | 30 | 36 | 37 | 44 | 46 | 50 | 67 and up |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
-| Medium | 22 | 24 | 27 | 29 | 31 | 34 | 40 | 41 | 49 | 52 | 56 | the same |
 | Large | 25 | 26 | 30 | 33 | 35 | 38 | 45 | 46 | 54 | 56 | 60 | the same |
 
-Medium was added after trying Large on the device ("an extra step in between would be ideal"): Body 28 becomes 31 and
-the small notes' 21 become 24, about half the way to Large, and the rows (`row`: 70 px for Settings' 66) follow by the
-same rule. Large's Body 28 becomes 35 (capitals about 1.5 mm high instead of 1.2; the 2.2 mm of reading glasses would need 44-52 px, too
+The rows (`row`: 76 px for Settings' 66) follow by the same rule. Large's Body 28 becomes 35 (capitals about 1.5 mm high instead of 1.2; the 2.2 mm of reading glasses would need 44-52 px, too
 big for the panel's rows). Titles of 64 px and more (a pulled-out label, the switcher, the battery figure, the letter
 of a jump) are large already. A third, larger step was left out: in Large the densest pages (Sync, Performance & fan,
 the look step) already scroll their list or shorten a note to stay above the hints, and half as much again would not
@@ -275,33 +288,34 @@ TV). The design's sizes are made for the Mini V2's 1240x1080; on 1920x1080 a cat
 in small type inside a ¾ column (a hand test on the Odin, 15.11.2026). The pages of rows and text (Settings and the manual,
 the first start's steps, quick settings, the pause menu's pages) are painted with `type_scale::wide_page`'s factor, the
 screen's height over 830 lines (1.3 at 1080, at most 1.6): Body 36 is 47, a row 86 px instead of 66, a line's gap 1.3
-times as large (`type_scale::panel`, `px`, `row`, `line`). Medium and Large add half of their own growth on top (36 px:
-49 and 51); all of it (58) ran the fixed steps of the denser pages (the pause menu's notes, the Status labels) into
+times as large (`type_scale::panel`, `px`, `row`, `line`). Large adds half of its own growth on top (36 px:
+51); all of it (58) ran the fixed steps of the denser pages (the pause menu's notes, the Status labels) into
 each other. A category of eight rows and its explanation fit without scrolling at 1080 lines. Drawings of a fixed size
 keep their type: Pixel Path's diagram, the Add games tiles and ways, the play step's preview frame (`panel(1.0)`); the
 first start's row of consoles grows its cells with the type. Screens under 1600 px wide (the Mini V2 and V1, the
 Brick, the Smart Pro, the H700 panels) are painted exactly as before.
 
-**The 720x720 square** (3.95", the RG Rotate's and the RG CubeXX's panel, laid out at 1440x1440: about 20 design pixels a
-millimetre against the RG35XX Plus's 18, the Brick's 15.75 and the RG556's 15.8). Its pages get the RG556's factor 1.3 too
+**The 720x720 square** (the RG Rotate's 3.5" and the RG CubeXX's 3.95" panel, laid out at 1440x1440: about 23 and 20 design
+pixels a millimetre against the RG35XX Plus's 18, the Brick's 15.75 and the RG556's 15.8). Its pages get the RG556's factor 1.3 too
 (`type_scale::SQUARE_PAGE`, `square_panel`, `square_720`): in Large a Settings row is 91 px, Body 28 is 40 px (2.0 mm, as
 the Brick's Normal), and the page is 1108 design pixels wide, still more letters a line than the Brick's 1024 in Large.
 The keyboards' keys are 1.3 times taller there (`type_scale::keyboard_key`: the Wi-Fi password's 82 px keys are 107,
 Search's 62 are 81); the note under the password keys moves down with them. The shelf, the Cabinet, the game card and the
-hint bar keep the design's pixels: at Large they already stand at the Plus's size. Only sizes change, never the canvas:
+hint bar take the Brick's millimetres (below, capped at 1.3: the CubeXX needs 1.29, the Rotate 1.45 and stays about a tenth
+under the Brick). Only sizes change, never the canvas:
 the CubeXX keeps its 1440x1440 painted at 2:1 (docs/H700-SCALED-LAYOUT.md). Measured on the 720x720 picture of both by
 tests/rgrotate_size.rs.
 
 The pause menu's main page is arranged for the square there (`pause_page::square_main`): its picture of the game is the
 whole screen, square too, and the landscape arrangement (a window half the screen wide in the middle of the height) left
-it small with an empty band down to the hints (the owner on the RG Rotate, 01.12.2026: "Platzausnutzung weird?"). The rows
+it small with an empty band down to the hints (on the RG Rotate the space was badly used). The rows
 and the window beside them are one block in the middle of the height between the title and the hints (at the top they
-left the square's lower ~45 % empty: the owner's choice M1, 02.12.2026); the window's top is on the first row's, its
+left the square's lower ~45 % empty: layout M1); the window's top is on the first row's, its
 picture up to 53 % of the screen's width in the game's shape (`MainPage::shape`: pocket-core's rectangle of the game in
 its shot, the Android player's core aspect ratio; the live picture cut to the game, `Window::crop`, so no black bars),
 the same on every row, an empty slot's too; its line and the slots under it. A game whose shape isn't known keeps the
 screen's square. The split is `pause_page::square_split`
-(the owner's choice B on the 0.8.2 video, 02.12.2026: the picture had grown huge and the rows' type almost too small): the
+(on the 0.8.2 video: the picture had grown huge and the rows' type almost too small): the
 rows' type is the largest from the 1280x720 pause menu's size for the same lines of screen (twice the design) down to 1.65
 times the design that leaves every name whole beside the window; where even that is too wide (German, Spanish), the
 window gives up width, down to 40 % of the screen, before the type steps down further (to the room's 1.3 at the least). A long value is fitted, as beside every window; it never moves the window. The
@@ -314,11 +328,14 @@ The layouts follow the same rule: a row that was `h` px around type of `font` px
 the type's growth and a fifth of it again: Settings' 66 px rows at 36 px are 76, a 72 px spine 82), the step between two
 lines is `type_scale::line(font, gap)` (the line grows, the gap stays), a baseline in a row's middle is
 `type_scale::mid(font)`, and a column of labels is `type_scale::wide(w, font)`. So a page shows fewer rows in Large and
-scrolls sooner; nothing else moves. The pause menu's Picture page shows as many of its rows as leave its live preview
-at least 30 % of the screen's height (`preview::rows_above`, `LARGE_MIN_SHARE`; three rows at least, the selected one
-and its neighbours, the list scrolling with a bar at the right edge) and keeps no more than the five lines its
-explanation shows free below; with the 7 rows of a GBA game it would otherwise be a strip about 40 px high. Normal
-shows every row, as before. Where there is no room, text is cut with "…" or wrapped (`Text::fit`,
+scrolls sooner; nothing else moves. The pause menu's Picture page shows four of its rows on every console (`preview::PAGE_ROWS`; three or two where the
+preview would get less than a third of the height, larger text), the list scrolling with a bar at the right edge, and
+under them the live preview, the same size for a console with four rows and one with seven: the whole screen as large
+as the room allows in the screen's shape, a square 1:1 loupe on its lower right corner (framed, labelled "1:1") and a
+marker on the whole screen where the loupe's pixels come from (`preview::layout`). Below it one short line for the
+value chosen (`option_table::picture_help`; the room is the longest such line in the language, at most four lines). Photos of
+04.12.2026: under a Dreamcast game's six rows and four lines explaining every value at once the preview was a strip
+about 80 px high. Where there is no room, text is cut with "…" or wrapped (`Text::fit`,
 `Text::wrap`, `Text::paragraph`, which ends the last line it has room for with "…"), never in the middle of a word without
 it, and a hint bar lets whole hints go (never a label alone), the least needed first. Its width budget includes the
 gaps between hints, so the last key stays inside native 1024×768 at Large too.
@@ -338,11 +355,27 @@ the Tour's pictures of screens. pocket-core's overlay over a game is not scaled.
 design's small sizes are too small there at arm's length (Body 28 is 1.8 mm high, a note's 21 only 1.3 mm). Its Normal is
 therefore a little larger for the sizes up to Body 28: 18 to 21 px four more (a note's 21 is 25, 1.6 mm), 22 to 28 three
 more (Body 28 is 31, 2.0 mm; facts and counters at 24 are 27), the Settings family's 30 two more (32), and from 36 up (rows, titles, the
-pause menu) nothing. Medium and Large keep the sizes of the table above where they are larger, so on the Brick Normal is about what
-Medium is elsewhere. The case spines and shelf cards stay fixed (`unscaled`). Other devices and the default build are the design
+pause menu) nothing. Large keeps the sizes of the table above where they are larger. The case spines and shelf cards stay fixed (`unscaled`). Other devices and the default build are the design
 as before. Before dropping a short system fact on the Brick, the facts try Body 24 with its normal line spacing in
 that same band, only when it preserves an additional complete row. The info page tries the next smaller metadata/value size and a compact
 "None · Y" rating hint before cutting it; its label/value column widths stay fixed and Retro tries the next distinct pixel-grid step; if Retro keeps two sizes on the same pixel grid, the Favourite mark takes one visible step down before losing the year; long metadata also tries the next distinct Retro size and an existing console alias (such as NES), reserving the complete year before trimming only an unknown system name; Credits and keyboard notes also try one smaller size. The Brick recent-games hint is "Recent" (German "Zuletzt"). Pixel Path keeps its short-screen grades under their stage names, one step smaller and closer, reserving the selected explanation and live line above the hints. The Performance readings measure the single-column labels as they do in two columns. The Extras subtitle fits at 28 or 24; Spanish keeps the no-Wi-Fi explanation short. Sleep & power allows its existing footer up to eight lines on a short Brick screen, so both the screen-off note and selected explanation remain complete; the existing list scrolls above that reserved area.
+
+**The same millimetres on every handheld** (`type_scale::density_for`, `in_brick_mm`; "equalize the
+fonts"). The design's sizes are canvas pixels, and a canvas pixel is 11.7 a millimetre on the Smart Pro but 16.5 on the
+Mini V2, 18 on the RG35XX Plus (1280x960 shown at 640x480) and 20.3 on the 720x720 square: Body 28 was 1.4-1.7 mm on the
+1080-line screens and 1.1-1.4 mm on the square against the Brick's 2.0. Every handheld whose panel diagonal is known
+(`device::Model::panel_inches`, the maker's figure) therefore paints each size at least as many millimetres as the Brick
+paints it in the same text size (Normal: `brick_base`; Large: its growth or `brick_base`, whichever is
+larger): the canvas's pixels a millimetre over the Brick's 15.75, at most 1.3 times on a canvas of 1080 lines and more and
+1.15 times on the small panels' 960 lines, about the RG35XX Plus's own 1.143 that their pages are fitted at (`density_max`;
+the RG28XX's 2.83" would need 1.41, the RG34XX's 1.27, and at more the first start's look step lost its last line in
+German), never past 64 px, and nothing from 64 px up. Body 28 in Normal is 35 px on the RG35XX Plus, 33 on the Mini V2,
+40 on the square, 31 on the 1920x1080 screens and the RG40XX (as on the Brick); Large is the Brick's Large in millimetres
+(Body 35 there: 40 on the Plus, 37 on the Mini V2, 45 on the square). Screens whose design is larger already keep it (the
+Smart Pro's 2.4 mm, the Brick Pro, the Nova, the Odin 2 and Portal, the RG503, the RG DS Plus's two 4.3" screens). Rows, line steps and label columns follow
+(`row`, `line`, `wide`). Only the handheld's own screen: an HDMI picture, a TV or an unknown handheld keeps the rules above.
+The wide and square pages keep their page factor on top (half of the growth, `wide_px`). Measured per model and size by
+`type_scale::tests::every_handheld_paints_type_at_the_bricks_millimetres` (a new model without a diagonal fails there).
 
 A short screen is 720 to 899 lines (`kit::short_screen`: the Brick's 1024x768 and the Smart Pro's 1280x720, both painted
 natively). Pages tuned to 768 lines take the Smart Pro's 48 fewer only under 768 (`c.h < 768`), so the Brick's pictures
@@ -383,7 +416,7 @@ for the new size (its layouts are kept per width and size).
 `POCKETUI_TEXT_BOXES=<file>` makes the text painter record where each string's ink went (`text::boxes`). The snapshot
 writes one line for text that runs into another string or into a hint bar (`O`), for two strings on one line closer than
 a space (`T`) and for text cut by the left or right edge of what it is painted into (`E`) or by the picture's own top or bottom edge (`V`: a heading half off the screen). `tests/text_size.rs` renders
-every state of `tests/i18n-states.txt` in Medium and in Large, English and German, and fails on any line. Pages mark what is covered
+every state of `tests/i18n-states.txt` in Large, English and German, and fails on any line. Pages mark what is covered
 (a dialog, a sheet), covered by an overlay of their own (the letter an L2/R2 jump shows
 over the list).
 
@@ -410,7 +443,7 @@ rendering and touch mapping do not use this UI scaler.
 Use a rounded four-pixel box average for exact 2:1 reduction and exact area coverage for fractional reductions.
 Keep the canvas and coverage tables between frames, and reduce only when the UI already needs a frame. Text is
 rasterised on the logical canvas with the rest of the page; there is no second text pass that could move glyphs away
-from their measured layout. Normal, Medium and Large remain the player's text-size choices. Snapshots use the same
+from their measured layout. Normal and Large remain the player's text-size choices. Snapshots use the same
 logical dimensions and reduction; their text-box findings describe the logical canvas before reduction.
 By default (`POCKETUI_PAINT=scaled` and safe mode keep the reduction above) 640×480, 720×480 and 720×720 are
 painted without the logical buffer: the same layout in the same logical coordinates, divided by 2 as it is painted ([dev/native-paint.md](dev/native-paint.md)); page painters
@@ -433,7 +466,7 @@ H700 scaled-layout measurements record JPEG inspection and performance limits.
 - **Home:** Curator and Search, the recent games (the last one is "Continue"), Favourites and the pinned rows,
   PC streaming, then the systems; a wider gap on the shelf where one group ends. Systems lead to that system's game
   shelf (same component). Home opens on Continue.
-- **One visual language** (the owner's decision, 2026-10-28, after the trailer showed lists of bars with a small
+- **One visual language** (after the trailer showed lists of bars with a small
   cover beside a cabinet of tiny cases): every entry is a spine standing on the same board, the same light and the
   same baseline for all; only the case's shape changes, and heights differ only where the real media do. Games stand
   as their system's case (`media::Medium::of`), systems, Curator, Favourites, Search and PC streaming as plain
@@ -674,7 +707,9 @@ hint ("X Credits").
 **Search** is the row of Home above Continue in the list looks (under Curator's, which is on top since 2026-10-26), a
 plain spine ("All games" at its right end); Home opens on Continue, so Search is one press up and nothing moved for
 the player who doesn't use it. The Cabinet
-has no row for it: Up on its top shelf opens it, with "UP Search" in the hints there.
+has no row for it: Up on its top shelf opens it. The shelf counter says so there, "▲ Search  1 / 7" in Dust 24
+("▲ Search" alone with one shelf; the "▲" it draws for the shelf above anyway); the hints add "UP Search" only where
+a fifth hint fits (05.12.2026).
 
 The search screen is built from the shelf's own parts. "Search" in Dust 28 where a list's title goes, the query
 in Title 50 on a paper field (the label: this is what is being worked on) with an ink caret, the count of games
@@ -756,6 +791,22 @@ plates (holder, card, ink) and the slot's light; covers, case art, console pictu
 Each set passes the same 4.5:1 test in both appearances, its plates too, and has a page colour of its own. The
 overlays over a game stay Warm's dark.
 
+**Era themes** (`palette::Colours::era`, `src/era_room.rs`; 0.9: the **80s**, **90s** and **2000s**): a set that
+also changes the room. Behind the Cabinet and the Shelf look a wall is painted once into a picture (`era_room::wall`,
+kept in `CabinetUi::backdrop` per size, board line, page and room light) and copied where the plain page colour was
+filled: plaster with a gradient and fine grain above a moulded rail, a lower wall of panels (a 128 px PixelLab texture,
+mirrored at its edges) down to the board, soft shadows, all quantised with a 4x4 Bayer dither. The rail sits near the
+showcase's top in the Cabinet and under the shown case in the Shelf look, never at a fixed line; the plaster behind the
+header stays calm (a test holds neighbouring blocks within 12 steps). In the Shelf look the band behind the spines is one
+colour a row, so its scrolling tiles start as the wall and stay opaque. The room's lamp stands on the top board left of the console (`era_lamp_spot`, placed after the TV; when
+that place changes the frame is painted once more), its light and a glow behind the TV baked into the wall
+(`era_room::light`, dithered, fading out up the plaster); the room's other pieces (`media::Prop::beside_in`) stand where
+the plant, the lamp or the cactus would. The wall is copied as the screen's buffer once painted (one copy per frame,
+replacing the plain fill). `era_cabinet_taken` gives the room's pieces as rects for the seasons' placement to keep clear of. The 2000s cabinet is brushed aluminium
+(`era_room::metal` in `cabinet_art::wood`, its grain run across instead of up); no era room while the Retro style is
+on (`palette::era_now`: Retro brings its own palette). Static: no light that moves, no
+timer. The TV keeps following each console's era.
+
 **Automatic** is light from 07:00 to 20:00 local time (`localtime_r`, so the zone from the first start), fixed
 times rather than a sunrise guess from a zone name. It looks at the clock every 30 s and switches only after
 8 s without input (or at once, unseen, while a game hides the menus). The change crossfades over 600 ms by
@@ -766,7 +817,7 @@ The physical idea taken literally: a dark walnut cabinet, one shelf per system (
 then Favourites), every game standing in its real case.
 
 ### Media (`src/media.rs`, `assets/media`)
-**Shelf and Cabinet always show cases** (0.1.4, the owner's rule): never a bare cartridge. Twenty-one kinds of case, one
+**Shelf and Cabinet always show cases** (0.1.4): never a bare cartridge. Twenty-one kinds of case, one
 pixel-art template each (spine and front, `assets/media/<kind>-spine.png`, `-front.png`), shared by the Cabinet and the
 Shelf look (`Medium::of`):
 - **Own cases for the popular systems:** the cardboard boxes of the Super Nintendo / Super Famicom, the Nintendo 64 (both
@@ -776,7 +827,7 @@ Shelf look (`Medium::of`):
   case, the PSP's UMD case, the DS case, the original Xbox's black case with its green band. Kept because they already
   look right: the Master System's and Game Gear's case with the white grid, the 3DS case, the Vita case with its blue
   band; a plain DVD case stays for Curator's boxes.
-- **One generic pocket-ui case for every other system** (`Medium::is_generic`, the owner, 2026-10-29): warm dark plastic, the
+- **One generic pocket-ui case for every other system** (`Medium::is_generic`): warm dark plastic, the
   cover in a clear sleeve, a band at the top of the front in the system's colour with its console picture and short name
   (`media::system_band`; the band alone on the spine). One size per kind of medium: a cartridge system's
   (`GenericCart`, 130 × 180 mm, a generic cartridge inside), a disc system's (`GenericDisc`, DVD size, a disc inside),
@@ -789,13 +840,13 @@ Shelf look (`Medium::of`):
   template size (`Template::res`), the cover's and title's places one flat grey (`case/<kind>.json`). A cover of
   another shape (a European Saturn cover) is fitted whole, never cut; a DS or 3DS case's nearly square box art may lose up
   to `cabinet_art::CASE_TRIM` of its longer side (its scan's margin) and the rest of the insert takes the cover's own
-  edge colour (`cover_fit_case`; review 26.11.2026: thick grey bars above and below). The cardboard boxes, the Mega Drive's
+  edge colour (`cover_fit_case`; thick grey bars above and below). The cardboard boxes, the Mega Drive's
   and the Master System's cases are still drawn (`draw_media.py`). The table is printed by
   `assets/media/case/tools/table.py`.
 - **What is inside** (`media::Game`, `assets/media/game/<kind>.png`): every cartridge and game card is made from a
   photo of the real thing (Evan Amos and other public-domain / CC0 photos on Wikimedia Commons, listed with their URLs
   in `assets/media/game/SOURCES.md`), logos and lettering painted out, converted with PixelLab `image-to-pixelart`
-  (2–3 variants each, the closest to the photo kept; the owner's decision of 2026-10-29: drawn cartridges did not read
+  (2–3 variants each, the closest to the photo kept; drawn cartridges did not read
   like the originals): the Super Famicom / PAL and the US SNES cartridge (`Game::of` picks the US one for a game whose
   file says USA or Canada), N64, NES, Game Boy, Game Boy Color, GBA, the DS card, Mega Drive, Master System, Game Gear,
   the PC Engine HuCard, and a neutral cartridge for every other cartridge system (grey, taking the system's plastic).
@@ -841,7 +892,7 @@ Shelf look (`Medium::of`):
   box; the launch's first frame) from the cover already on the case's front, so nothing is decoded on the UI thread;
   the templates are decoded on the cabinet's reader thread (`media::warm`). The launch scales the made disc on its way
   to the drive, as a cartridge's picture; over the drive a GameCube disc and a UMD keep their size to a 12 cm one.
-- **Real sizes, one scale** (the owner, 2026-10-29): every case is drawn from the real thing's millimetres at 0.63 template
+- **Real sizes, one scale**: every case is drawn from the real thing's millimetres at 0.63 template
   pixels a millimetre (a DVD case's 190 mm is 120 px; `Medium::mm`, `Game::mm`), so a GBA box stands lower than a Game
   Boy box, a jewel case is wider than tall, a PS2 case tall. What is inside keeps its real size to its case
   (`Game::size_beside`): a SNES cartridge nearly fills its box, a DS card is small in its case, never under 48 screen
@@ -871,9 +922,9 @@ Shelf look (`Medium::of`):
   fold and rubbed corners over the cover (`box_wear`). Its spine carries its system's printed band, the same on every box of
   the system (`spine_print`); the Super Nintendo's, Game Boy's and Game Boy Advance's spine under it is in the cover's
   colour (taken without the system's printed strip; printed white and grey on every box as the real ones, they made a
-  shelf a white or grey wall, the owner on the R36S, 2026-11-24), the NES's box black; a US Nintendo 64 box's spine is
+  shelf a white or grey wall, on the R36S), the NES's box black; a US Nintendo 64 box's spine is
   its own art, so it is printed in its cover's colour (taken without the cover's red strip) with the red block and its
-  white logo square at the top (`n64_badge`, no logo; the owner, 2026-10-30, after the real boxes); the
+  white logo square at the top (`n64_badge`, no logo; after the real boxes); the
   cartridges inside take their system's plastic (`cabinet_art::plastic`: Game Boy grey, GBA indigo-grey, N64
   charcoal…); cases are drawn in their own colours. Every template pixel is solid or empty (the decoder reads
   half-transparent as empty).
@@ -1024,6 +1075,26 @@ Three rows of Settings → Look → Cozy extras, all on from the start, Shelf lo
   `POCKETUI_RIG_ASSETS=<dir>` reads rigs from disk for working on them. Vita and all others: the
   plain animation below (the PSP: no medium, see above); Quick, a frozen game, and Motion Reduced or Off:
   no rig except the SP's bottom-slot geometry, and no hold (`cabinet::starts_cozy`).
+- **Old computers' floppy disks** (0.9, `media::floppy_of`, `insert_scene::way_in`): a DOS PC's, an Amiga's and an Atari
+  ST's games come on a 3.5-inch disk (`assets/media/game/floppy35.png`), a C64's, a C128's, an Apple II's and an X68000's
+  on a 5.25-inch one (`floppy525.png`), both PixelLab from public-domain photos with a flat paper label: the game's own
+  label from ScreenScraper, else its box art (the 5.25-inch label's wide strip shows the top of the art), else its name
+  written by hand as on a copied disk (`tape_label::write_on`; a label too small for letters gets a stroke of ink,
+  `tape_label::scribble`, never blank paper or letters broken into dots). In the plain animation (Cozy and Quick alike,
+  these machines have no rig) the disk goes all the way in (`slot_depth`, as wide against its machine as the real one,
+  `slot_share`, no minimum size), scaled smoothly on its way so its writing stays writing, without the cartridges'
+  seating squash. It lies down over the second half of its flight (`shown_h`: `FLAT`, 0.3 of its height, as a disk
+  lying flat looks from the pictures' height) and is pushed in away from the player (`Way::IntoTheFront`, cut at the
+  slot's line, `slot_clip`): into the DOS PC's drive (`pc.png`, an IBM PS/1 with its drive in its base, its room a sixth
+  taller, `insert_scene::scene_room`) and into the 1541's door beside the C64 (`system_art::scene_get`:
+  `assets/systems/scene/c64.png`, the C64's own picture unchanged with its drive behind it to the right, its room a
+  third wider; the C64's card and TV keep `c64.png`). The Amiga 500's goes into its right side (`Way::FromTheRight`):
+  on an arc high over the machine (`flight`), then in to the left, cut at the side's edge and behind the machine's
+  outline, never over the machine (on the RG DS deck it comes from the table: up over the machine first). The Atari ST, the Apple II and the others without a picture put theirs into the crate of games like
+  every system without one. The drive's sound (`Sound::FloppyIn`, the 5.25-inch drive's latch `Sound::Floppy525In`,
+  real CC0 recordings levelled like the set) hits as it is in. The ZX Spectrum's games come on a tape (`Game::Tape`,
+  `tape.png`, CC0 photo): it goes down into the +2's deck behind its door, with `Sound::TapeIn`. Computer cartridges
+  (MSX, Atari 800) and arcade boards keep the lights-up start (`lights_up_only`). The console deck (RG DS) puts the disk in the same way.
 - **The game box** (X on a game; SELECT switches to the page and back, `game_box.rs`): the card as the game's box in its case's style, front and
   back, turned over with Left/Right in 280 ms (Motion Off: at once) by narrowing one face to its edge and widening
   the other. The front is the case as it stands on the shelf, opened: its game slides out of it to its right in
@@ -1035,7 +1106,7 @@ Three rows of Settings → Look → Cozy extras, all on from the start, Shelf lo
   ScreenScraper's run has brought the box's real back (`box-2D-back`, `App::real_back`, read on the picture thread) and
   Real box backs is On (Off unless switched, so pocket-ui's own back with the player's progress stays the usual),
   turning the box over shows it first, under the title band, across the back's width and at most
-  `game_box::REAL_BACK_VIEWS` views tall (scaled once, `BoxView::back_scaled`; review 26.11.2026: whole in the
+  `game_box::REAL_BACK_VIEWS` views tall (scaled once, `BoxView::back_scaled`; whole in the
   view it was small); its top at rest, the rest of it, the pictures, the description and the facts as the back scrolls. Without
   one the back is as before. R2 zooms a real back (owner 26.11.2026: too small to read on a small handheld;
   `BoxView::zoom_toggle`, `paint_zoom`): it fills the room between the top line and the hints at about twice the
@@ -1144,10 +1215,23 @@ public-domain photo of a 90s portable; `assets/media/tv/SOURCES.md`), its glass 
   fits anyway (a SNES box in the library), while the widest case would come closer to it than 64 px. There the case
   out of the shelf keeps 64 px from the TV (32 of the panel; 28 elsewhere and from a console), so a full shelf's
   rightmost game never stands against the bigger TV.
+- **The TV by the console's era** (`cabinet_tv_art::TvModel`, 0.9): an 80s wood TV for consoles up to the 16-bit
+  generation (Atari, NES, Master System, PC Engine, Mega Drive, SNES, Neo Geo), a 90s black one for the 32/64-bit
+  generation and the Dreamcast (PlayStation, Saturn, N64, 3DO, Jaguar, 32X, Neo Geo CD, Virtual Boy), a 2000s silver one
+  for PS2, GameCube, Xbox, Wii and later; arcade, ports, computers and fantasy consoles keep the beige portable above.
+  The era TVs are drawn at twice the template's density and fitted into the beige TV's box at its size (aspect kept,
+  bottom and middle as placed), so the case and the console beside it keep their room; under one screen pixel a
+  template pixel (the RG35XX Plus) they are averaged down with glass and body apart, so no marker colour bleeds into the
+  bezel and the grille does not shimmer, and between whole factors (the Brick's 1.16, the Mini V2's 1.63) each screen
+  pixel takes the template pixels it covers by their share, so thin lines keep one width instead of one and two pixels by
+  turns (`body_for`).
 - **A handheld in its place**: the TV's height and up to 1.25 times its width, reaching into the console's place (empty
   on a handheld's shelf), so a GBA or a PSP is not fitted to the TV's narrow box.
-- **The picture**: the downloaded screenshot, else the resume state's preview or the frame kept at Quit, else the
-  cover, else the console's picture on the dark tube; cut to fill the glass from its middle. The CRT look: the corners
+  Its game lies in its glass as the glass stands in the picture (`cabinet_tv::glass_quad`, `lcd_in`: the four corners,
+  in perspective), so a tilted GBA's game tilts with it; the live showcase too (`warp_map`). The DS's two screens keep
+  one straight picture.
+- **The picture**: the player's own last moment (the resume state's preview or the frame kept at Quit: where Continue
+  takes them), else the downloaded screenshot, else the cover, else the console's picture on the dark tube; cut to fill the glass from its middle. The CRT look: the corners
   pulled in a little (a curved tube), every second line darker (scanlines at the picture's scale), darker towards the
   rim, a little warmer, and a soft glow from each pixel's neighbours. Never animated: no flicker, no noise.
 - **Changing**: the next game's picture crossfades in over 220 ms once it is made (Motion Off: at once); until then

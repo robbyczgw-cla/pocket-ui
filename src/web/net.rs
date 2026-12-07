@@ -49,7 +49,7 @@ pub struct Listen {
     pub addr: SocketAddr,
     pub iface: String,
     /// The interface's index when the plan was made: part of the comparison, so that a socket tied to an interface
-    /// that was made anew with the same name and address is opened again (review F13). 0 for fixed addresses.
+    /// that was made anew with the same name and address is opened again. 0 for fixed addresses.
     pub index: u32,
     /// The Wi-Fi (home network) socket: its browsers always pair with the code, nobody is let in by Tailscale.
     pub lan: bool,

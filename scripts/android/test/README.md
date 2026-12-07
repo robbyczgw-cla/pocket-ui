@@ -116,7 +116,7 @@ The host BIOS reader rule consumes the exact Rust fault corpus from
 corpus exporter and the real Java BIOS installer, then checks missing, empty,
 truncated, flipped and wrong-encoding streams for all six supported BIOS names.
 A failed replacement must preserve the kept BIOS and remove its partial file.
-Run it on the Air with `tools/air-build.sh -m arm -x <worktree> bash scripts/android/test/file-reader-rule.sh --bios-only`.
+Run it on a machine with Rust, Python 3 and a JDK (17 or newer): `bash scripts/android/test/file-reader-rule.sh --bios-only`.
 This is a native JVM companion, not an Android ContentResolver/Activity test.
 
 ## Shared Java file-reader rule
@@ -178,3 +178,7 @@ views remain covered by their own host painter/model rules.
 `OrientationTest.java` (with `Orientation.java`) runs on the JVM: `javac -cp android.jar -d out android/java/xyz/pocketui/app/Orientation.java
 scripts/android/test/OrientationTest.java && java -cp out:android.jar xyz.pocketui.app.OrientationTest`. A square panel (the RG Rotate's 720x720)
 follows the system's turn; everything else keeps the controller-landscape rule.
+
+`FrameRateTest.java` (with `FrameRate.java`) runs on the JVM: `javac -d out android/java/xyz/pocketui/app/FrameRate.java
+scripts/android/test/FrameRateTest.java && java -cp out xyz.pocketui.app.FrameRateTest`. A panel below 80 Hz never gets a
+frame-rate vote; a faster one on Android 11+ gets the core's own rate.

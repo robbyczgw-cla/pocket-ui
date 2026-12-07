@@ -210,15 +210,15 @@ impl PortPerfPage {
             ],
             Row::Fan if !self.smooth_fan => [
                 "How early the fan starts while this port plays.".to_string(),
-                "Needs Smooth fan (Settings › Playing › Performance & fan). Without it, ports keep the system's own cooling.".to_string(),
+                "Needs Smooth fan (Settings › System › Advanced › Performance & fan). Without it, ports keep the system's own cooling.".to_string(),
             ],
             Row::Fan => ["How early the fan starts while this port plays.".to_string(), fan_blurb(self.choice.fan, true)],
             Row::Defaults if !self.fan_control => [
-                "Forget this port's own choice: Settings › Playing › Performance applies again.".to_string(),
+                "Forget this port's own choice: Settings › System › Advanced › Performance applies again.".to_string(),
                 format!("There: Games: performance {}.", performance_label(self.defaults.0)),
             ],
             Row::Defaults => [
-                "Forget this port's own choice: Settings › Playing › Performance & fan applies again.".to_string(),
+                "Forget this port's own choice: Settings › System › Advanced › Performance & fan applies again.".to_string(),
                 format!(
                     "There: Games: performance {}, Games: fan {}.",
                     performance_label(self.defaults.0),

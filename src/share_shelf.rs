@@ -105,7 +105,7 @@ pub struct Entry {
 
 impl Entry {
     /// The case's colours: from its box art when it has one.
-    fn look(&self) -> Look {
+    pub fn look(&self) -> Look {
         let colors = self.cover.as_ref().and_then(|i| media::cover_colors(&media::trim_system_band(i, self.medium.game()).px));
         media::case_look(&self.system, self.stripe, self.medium, colors)
     }
@@ -339,7 +339,7 @@ fn wall(c: &mut Canvas) {
 }
 
 /// One case's front, as the Shelf look makes it: the cover cut to the label, the stickers on it.
-fn front_of(text: &mut Text, e: &Entry, f: f32) -> Pic {
+pub fn front_of(text: &mut Text, e: &Entry, f: f32) -> Pic {
     let k = f / media::shelf_scale();
     let (_, _, lw, lh) = media::label_rect(e.medium, k);
     let cover = e.cover.as_ref().map(|i| art::cover_fit_case(i, lw, lh, e.medium));
@@ -347,6 +347,18 @@ fn front_of(text: &mut Text, e: &Entry, f: f32) -> Pic {
     let mut pic = media::front(text, e.medium, k, e.look(), &title, cover.as_ref(), if cover.is_some() { None } else { e.console }, &e.system_name);
     case_stickers::on_front_of(text, &mut pic, &e.stickers, e.medium, k, &title, cover.is_some(), if cover.is_some() { None } else { e.console }, e.seed);
     pic
+}
+
+/// pocket-ui's mark centred on `cx` (`cx` its right end when `right`), its top at `y`: the cartridge and the name, quiet
+/// (the year's posters, `year_shelf::poster`).
+pub fn mark_at(c: &mut Canvas, text: &mut Text, cx: i32, y: i32) {
+    let (mw, mh) = ui_art::size(Art::Logo, MARK_K);
+    let px = 34;
+    let name = "pocket-ui";
+    let w = text.width(Face::Title, px, name);
+    let x = cx - (mw + 18 + w) / 2;
+    ui_art::paint(c, Art::Logo, x, y, MARK_K);
+    text.draw(c, Face::Title, px, x + mw + 18, y + mh / 2 + px as i32 / 3, mix(pal().void, pal().chalk, 150), name);
 }
 
 /// pocket-ui's mark in the bottom right corner: the cartridge and the name, quiet.
@@ -548,7 +560,7 @@ mod tests {
 
     #[test]
     fn every_size_of_collection_makes_a_whole_picture_with_every_case_on_it_and_the_mark_in_the_corner() {
-        let room = Earned { plant: 2, trophy: true, hundred: true, figures: Vec::new() };
+        let room = Earned { plant: 2, trophy: true, hundred: true, figures: Vec::new(), cups: Vec::new() };
         let deco = trophy_room(&room);
         for n in [1, 2, 5, 9, 14, MAX_CASES] {
             let mut text = Text::new();
@@ -584,7 +596,7 @@ mod tests {
     #[test]
     fn the_same_shelf_makes_the_same_picture_every_time() {
         let mut text = Text::new();
-        let room = Earned { plant: 3, trophy: true, hundred: false, figures: Vec::new() };
+        let room = Earned { plant: 3, trophy: true, hundred: false, figures: Vec::new(), cups: Vec::new() };
         let deco = trophy_room(&room);
         let a = compose(&mut text, &entries(7), &Room { deco: &deco, earned: &room }).unwrap();
         let b = compose(&mut Text::new(), &entries(7), &Room { deco: &deco, earned: &room }).unwrap();
@@ -613,7 +625,7 @@ mod tests {
     fn the_rooms_pieces_cast_no_box_of_shadow_on_the_wall() {
         // On the light page the plant stood in a grey rectangle: a shadow the size of its picture, corners and all.
         crate::palette::set_blend(255);
-        let room = Earned { plant: 2, trophy: true, hundred: true, figures: Vec::new() };
+        let room = Earned { plant: 2, trophy: true, hundred: true, figures: Vec::new(), cups: Vec::new() };
         let deco = trophy_room(&room);
         let mut text = Text::new();
         let list: Vec<Entry> = [Medium::Snes, Medium::Gba, Medium::Gb].iter().map(|&m| entry(m, "Game")).collect();

@@ -1,11 +1,11 @@
 //! ScreenScraper on the shelf (docs/SCREENSCRAPER.md "The spines on the shelf"), as the player sees it.
 //!
-//! * **Off, offline, or nothing downloaded yet: exactly today's shelf** (the owner, 26.11.2026: no message, no note, no
+//! * **Off, offline, or nothing downloaded yet: exactly today's shelf** (no message, no note, no
 //!   wait, nothing new on the shelf). The Shelf and the Cabinet look with ScreenScraper switched On, in a run without
 //!   any network (`POCKETUI_MOCK`), paint the very same pixels as with it Off: painted spines, no line by the clock.
 //! * **A real spine, where there is one; the painted one beside it, never a gap.** With one game's spine photo in
-//!   `boxsides/`, that game's spine changes and the picture is otherwise the same shelf. Switched Off it stays (the owner:
-//!   Off means no network; what is downloaded stays visible).
+//!   `boxsides/`, that game's spine changes and the picture is otherwise the same shelf. Switched Off it stays
+//!   (Off means no network; what is downloaded stays visible).
 //!
 //! Needs python3 (and, on Linux without a compositor, scripts/wayland-stub.py), as tests/spine_titles.rs.
 
@@ -128,7 +128,7 @@ fn a_real_spine_shows_where_there_is_one_and_the_painted_ones_stay_beside_it() {
     for (i, state) in ["shelf:snes:shelf:games:0", "shelf:snes:cabinet:games:0"].into_iter().enumerate() {
         let painted = shot(&tmp, &lib, &stub, &format!("painted-{i}"), state, true, false);
         let real = shot(&tmp, &lib, &stub, &format!("real-{i}"), state, true, true);
-        // Product decision (the owner, 26.11.2026): Off sends nothing, and spines already on the card stay on the shelf.
+        // Product decision: Off sends nothing, and spines already on the card stay on the shelf.
         let off = shot(&tmp, &lib, &stub, &format!("real-off-{i}"), state, false, true);
         assert!(off == real, "{state}: switched Off, the downloaded spine stays");
         assert_eq!(painted.len(), real.len());
@@ -144,7 +144,7 @@ fn a_real_spine_shows_where_there_is_one_and_the_painted_ones_stay_beside_it() {
     }
 }
 
-/// The owner, 26.11.2026: while spines come in, the shelf says so in a small line by the clock; when the day's share is used,
+/// While spines come in, the shelf says so in a small line by the clock; when the day's share is used,
 /// that the rest comes tomorrow. Visible words where the quiet dot is otherwise, in the corner only; switched off, no line.
 #[test]
 fn the_shelf_tells_spines_coming_in_and_more_tomorrow_only_while_it_is_on() {

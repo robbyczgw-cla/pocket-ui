@@ -40,7 +40,9 @@ pub(crate) enum Page {
     Setup(u8),
     /// A category's list (which category).
     SettingsList(u8),
-    /// A page of Settings (Battery, Updates, ...), opened from a category's list.
+    /// Settings → System → Advanced (one level deeper than a category list, one above its sub-pages).
+    SettingsAdvanced,
+    /// A page of Settings (Battery, Updates, ...), opened from a category's list or from Advanced.
     Sub(std::mem::Discriminant<SettingsPage>),
     Manual,
     Card(u8),
@@ -59,8 +61,34 @@ impl Page {
             Page::Shelf(_) | Page::Favorites | Page::Switcher => 1,
             Page::Screen(_, d) | Page::Setup(d) | Page::Card(d) | Page::Console(d) | Page::Curator(_, d) | Page::Search(d) => d,
             Page::SettingsList(_) | Page::PortFiles => 2,
-            Page::Sub(_) | Page::Manual => 3,
+            Page::SettingsAdvanced | Page::Manual => 3,
+            Page::Sub(_) => 4,
         }
+    }
+}
+
+/// Depth of a Setup overlay: 0 on first start, 4 when opened from `System › Advanced` (so Remote access pushes
+/// from Advanced and pops back), 3 when opened from a top-level Settings list.
+fn setup_depth(onboarded: bool, settings_page: Option<SettingsPage>) -> u8 {
+    if !onboarded {
+        0
+    } else if matches!(settings_page, Some(SettingsPage::Advanced(_))) {
+        4
+    } else {
+        3
+    }
+}
+
+fn transition_enter(from: Page, to: Page, sel_y: Option<i32>) -> Enter {
+    match to {
+        Page::Switcher => Enter::Fade,
+        Page::Card(_) if from.depth() < to.depth() => match sel_y {
+            Some(from_y) => Enter::Rise { from_y },
+            None => Enter::Push,
+        },
+        _ if to.depth() > from.depth() => Enter::Push,
+        _ if to.depth() < from.depth() => Enter::Pop,
+        _ => Enter::Fade,
     }
 }
 
@@ -267,11 +295,12 @@ impl App {
             return Some(Page::Manual);
         }
         if self.setup.is_some() {
-            return Some(Page::Setup(if self.onboarded { 3 } else { 0 }));
+            return Some(Page::Setup(setup_depth(self.onboarded, self.settings_page)));
         }
         if let Some(p) = self.settings_page {
             return Some(match p {
                 SettingsPage::List(row) | SettingsPage::Tabs(row) => Page::SettingsList(super::app_settings_groups::group_of(row) as u8),
+                SettingsPage::Advanced(_) => Page::SettingsAdvanced,
                 SettingsPage::Manual => Page::Manual,
                 other => Page::Sub(std::mem::discriminant(&other)),
             });
@@ -350,16 +379,7 @@ impl App {
         self.motion.rest();
         self.motion.transition = None;
         let (Some(from), Some(to)) = (last, page) else { return };
-        let enter = match to {
-            Page::Switcher => Enter::Fade,
-            Page::Card(_) if from.depth() < to.depth() => match self.motion.sel_y {
-                Some(from_y) => Enter::Rise { from_y },
-                None => Enter::Push,
-            },
-            _ if to.depth() > from.depth() => Enter::Push,
-            _ if to.depth() < from.depth() => Enter::Pop,
-            _ => Enter::Fade,
-        };
+        let enter = transition_enter(from, to, self.motion.sel_y);
         self.motion.transition = Transition::new(enter, now, 112); #[cfg(feature = "brick")] pocket_ui::brick_gpu::begin(&mut self.motion.transition);
     }
 
@@ -484,6 +504,15 @@ mod tests {
         assert!(Page::Manual.depth() > Page::SettingsList(4).depth());
         assert!(Page::Setup(3).depth() > Page::SettingsList(0).depth(), "Settings › Look › Layout");
         assert_eq!(Page::Setup(0).depth(), 0, "the first start");
+        // System › Advanced (3) and Remote access (Setup opened from Advanced, 4): push in, pop back.
+        let adv = Page::SettingsAdvanced;
+        let ssh = Page::Setup(setup_depth(true, Some(SettingsPage::Advanced(0))));
+        assert_eq!(transition_enter(Page::SettingsList(6), adv, None), Enter::Push, "System → Advanced pushes");
+        assert_eq!(transition_enter(adv, Page::SettingsList(6), None), Enter::Pop, "Advanced → System pops");
+        assert_eq!(transition_enter(adv, ssh, None), Enter::Push, "Advanced → Remote access pushes");
+        assert_eq!(transition_enter(ssh, adv, None), Enter::Pop, "Remote access → Advanced pops");
+        assert_eq!(setup_depth(true, Some(SettingsPage::List(0))), 3);
+        assert_eq!(setup_depth(false, None), 0);
     }
 
     #[test]

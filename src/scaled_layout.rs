@@ -114,6 +114,8 @@ pub fn set_step(logical: (u32, u32), panel: (u32, u32)) {
     STEP.store(step.max(1), std::sync::atomic::Ordering::Relaxed);
     #[cfg(test)]
     STEP.with(|s| s.store(step.max(1), std::sync::atomic::Ordering::Relaxed));
+    // The same canvas and panel tell the type how many of its pixels make a millimetre there (`type_scale::set_screen`).
+    crate::type_scale::set_screen(logical, panel);
 }
 
 pub fn step() -> u32 {

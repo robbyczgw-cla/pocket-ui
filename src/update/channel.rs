@@ -38,6 +38,10 @@ pub struct Manifest {
     pub format: u32,
     #[serde(default)]
     pub app: Option<Release>,
+    /// Optional hakuX Xbox core package for ROCKNIX handhelds that can run Xbox (`hakux::supported`).
+    /// Weak devices ignore it; capable devices download and install it when missing, damaged or older.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hakux: Option<Release>,
     #[serde(default)]
     pub os: Option<Release>,
     /// The SD card image and the install package for a ROCKNIX card, for people (the website's download page, a

@@ -696,6 +696,7 @@ pub struct Started<D> {
     pub node: String,
     pub name: String,
     pub dev: D,
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     stop: std::sync::Arc<ReaderStop>,
 }
 
@@ -839,6 +840,29 @@ pub mod android {
             _ => return None,
         })
     }
+    /// The key a tap on a hint pill presses (Android's player, its list menu): `button`'s way back, one code per button.
+    /// The player knew only B and A, so the pause menu's "< > Slot" and "< > Change" took no tap (04.12.2026).
+    pub fn key(b: Button) -> Option<i32> {
+        Some(match b {
+            Button::Up => 19,
+            Button::Down => 20,
+            Button::Left => 21,
+            Button::Right => 22,
+            Button::East => 96,
+            Button::South => 4,
+            Button::North => 99,
+            Button::West => 100,
+            Button::L1 => 102,
+            Button::R1 => 103,
+            Button::L2 => 104,
+            Button::R2 => 105,
+            Button::L3 => 106,
+            Button::R3 => 107,
+            Button::Start => 108,
+            Button::Select => 109,
+            _ => return None,
+        })
+    }
     /// Where Android's A/B/X/Y sit on a pad. Android has no one answer: `BUTTON_A` is the letter printed on the
     /// button, and an Xbox pad prints A at the bottom while a Nintendo pad prints it on the right (AYN's Odin has
     /// both as its "Controller style"; a Switch Pro Controller's key layout is the Nintendo one).
@@ -876,6 +900,61 @@ pub mod android {
         } else {
             Arrangement::Xbox
         }
+    }
+    /// A pad whose letters its maker's id already tells: Nintendo's own (057e), Microsoft's (045e: Xbox pads and every
+    /// pad in X-input mode) and Sony's (054c, the PlayStation shapes sit where Xbox letters do). Settings › Controls ›
+    /// Buttons › Game buttons leaves them alone.
+    pub fn known_maker(vendor: u16) -> bool {
+        matches!(vendor, 0x057e | 0x045e | 0x054c)
+    }
+    /// Settings › Controls › Buttons › Game buttons (Android, settings.json `game_buttons`): where a handheld's own pad has
+    /// its A in games. Android has no one answer (`Arrangement`): Retroid, Anbernic and AYN have a switch of their own that
+    /// makes the right button send `BUTTON_A` ("Nintendo"), and nothing Android tells an app says which way it stands. Auto
+    /// is the identity's answer (`arrangement`: the Odin by its Controller style, every other as Xbox). A choice applies to
+    /// every pad but those whose maker tells (`known_maker`), so an Xbox or PlayStation pad picked up beside the handheld
+    /// keeps its places. Menus are not touched: Android's A confirms there (`button_layout::effective_on`).
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+    #[serde(rename_all = "lowercase")]
+    pub enum GameButtons {
+        #[default]
+        Auto,
+        /// A at the bottom (Android's own convention).
+        Xbox,
+        /// A on the right.
+        Nintendo,
+    }
+    impl GameButtons {
+        pub const ALL: [GameButtons; 3] = [GameButtons::Auto, GameButtons::Xbox, GameButtons::Nintendo];
+        /// The value on the Settings row.
+        pub fn label(self) -> &'static str {
+            match self {
+                GameButtons::Auto => "Auto",
+                GameButtons::Xbox => "Xbox",
+                GameButtons::Nintendo => "Nintendo",
+            }
+        }
+        /// The next value to the right (`forward`) or left, round the three.
+        pub fn step(self, forward: bool) -> GameButtons {
+            let i = GameButtons::ALL.iter().position(|g| *g == self).unwrap_or(0);
+            GameButtons::ALL[(i + if forward { 1 } else { 2 }) % 3]
+        }
+        /// Where this pad's A/B/X/Y sit in games with this choice.
+        pub fn arrangement_of(self, vendor: u16, product: u16) -> Arrangement {
+            match self {
+                _ if known_maker(vendor) => arrangement(vendor, product),
+                GameButtons::Auto => arrangement(vendor, product),
+                GameButtons::Xbox => Arrangement::Xbox,
+                GameButtons::Nintendo => Arrangement::Nintendo,
+            }
+        }
+    }
+    static GAME_BUTTONS: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+    /// The choice in use: the Handheld view sets it from settings.json and its Settings row, its save writes it back.
+    pub fn set_game_buttons(g: GameButtons) {
+        GAME_BUTTONS.store(g as u8, std::sync::atomic::Ordering::Relaxed);
+    }
+    pub fn game_buttons() -> GameButtons {
+        GameButtons::ALL.get(GAME_BUTTONS.load(std::sync::atomic::Ordering::Relaxed) as usize).copied().unwrap_or_default()
     }
     /// Player: the libretro joypad bit of an Android key, by where the button sits (`Arrangement::Xbox`).
     pub fn retro_bit(key: i32) -> Option<u16> {
@@ -1954,7 +2033,7 @@ pub mod linux {
 
     /// HOME on an RK3566 board (`device::rk3566_home`): the F key (InputPlumber's keyboard sends it as F1, the bare
     /// `adc-keys-home` as BTN_BACK) or, on the boards without one, the right stick's click. None: the usual `button`.
-    pub(super) fn rk3566_home_key(home: Option<crate::device::Rk3566Home>, code: KeyCode) -> Option<Button> {
+    pub(crate) fn rk3566_home_key(home: Option<crate::device::Rk3566Home>, code: KeyCode) -> Option<Button> {
         use crate::device::Rk3566Home;
         match (home?, code) {
             (Rk3566Home::FKey, KeyCode::KEY_F1 | KeyCode::BTN_BACK) => Some(Button::Mode),
@@ -2020,7 +2099,7 @@ pub mod linux {
         // A swivel already turned when this reader starts sends no event (the kernel reports changes only). Read on a
         // second, short-lived fd of the same node, opened after this reader's: EVIOCGSW drops the switch events queued on
         // the fd it is asked on (evdev_handle_get_val flushes them), so asked on ours a lid closed between our open and
-        // the question was gone, and only logged (review 01.12.2026). Asked on another fd, that close is still
+        // the question was gone, and only logged. Asked on another fd, that close is still
         // queued here and read as an event.
         let level = if dev.supported_switches().is_some_and(|s| s.contains(SwitchCode::SW_LID)) {
             use std::os::fd::AsRawFd;
@@ -2036,7 +2115,7 @@ pub mod linux {
         let end = read_loop(source, &mut dev, stop, &tracked);
         let undo = held.borrow_mut().release(source);
         // No made-up release of the power key: sleep forgets a pulled device's press instead (`PowerKey::forget_source`);
-        // a release would end it as a press (sleep, or run a held power menu entry; review 29.11.2026).
+        // a release would end it as a press (sleep, or run a held power menu entry).
         for e in undo.into_iter().filter(|e| !matches!(e, PadEvent::Button { button: super::Button::Power, .. })) {
             send(e);
         }
@@ -2311,7 +2390,7 @@ mod volume_key_device_tests {
     use evdev::KeyCode;
 
     /// The Mini V2 (2026-10-28, `/proc/bus/input/devices`): Vol+ is `gpio-keys`, Vol- is `pm8941_resin`, a device with
-    /// that one key. Alex's "Vol- changes the volume and shows nothing": the resin node was not read.
+    /// that one key. "Vol- changes the volume and shows nothing": the resin node was not read.
     #[test]
     fn each_device_with_a_volume_key_is_read_also_when_it_has_only_vol_down() {
         let keys = |list: &'static [KeyCode]| move |c: KeyCode| list.contains(&c);
@@ -2338,7 +2417,7 @@ mod noise_device_tests {
         wanted(|c| keys.contains(&c), |p| props.contains(&p), inputplumber, lid)
     }
 
-    /// Alex's Mini V2 (`/proc/bus/input/devices`, 2026-11-14): InputPlumber shows the built-in pad as a virtual
+    /// A Mini V2 (`/proc/bus/input/devices`, 2026-11-14): InputPlumber shows the built-in pad as a virtual
     /// DualSense (uhid) with four nodes. Only the pad is read; its motion sensors (PROP 0x40), its touchpad (PROP 0x5,
     /// BTN_TOUCH) and its headset jack never are, so none of them can wake the dark screen or keep it awake.
     #[test]

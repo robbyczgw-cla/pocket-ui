@@ -11,17 +11,25 @@ use std::process::Command;
 
 include!("common/root.rs");
 
-/// The tree as the player sees it without a store catalog: category, then its rows. Every row is one of a category; no
-/// row opens a list of more rows (For tinkerers is gone: Sync and PC streaming are rows of Connections).
+/// The tree as the player sees it without a store catalog: category, then its rows.
+/// Power-user rows live under System › Advanced (`ADVANCED`).
 const TREE: [(&str, &[&str]); 8] = [
-    ("Connections", &["Wi-Fi", "Bluetooth", "Tailscale", "Remote access (SSH)", "Sync", "Pocket Sync", "Web companion", "PC streaming"]),
-    ("Look", &["Layout", "Appearance", "Colours", "Style", "Text size", "Motion", "Game start animation", "Cozy extras", "Lived-in shelf"]),
-    ("Screen & sound", &["Brightness", "Volume", "Screen colour", "Night light", "Menu sounds", "Case sounds", "Photos of big moments", "Screenshots"]),
-    ("Controls", &["Buttons", "Controller setup", "Test buttons", "Haptics", "Game rumble", "LEDs"]),
-    ("Playing", &["On start", "Continue where I quit", "Console boot screen", "Remind me where I was", "Screen frames", "Over the game", "Zoom in the pause menu", "Performance & fan", "RetroAchievements"]),
-    ("Games", &["Add games", "Box art & downloads", "Game check", "Emulators", "Systems on the shelf", "Shelf space", "Curator", "From EmulationStation"]),
-    ("System", &["Updates", "Language", "Sleep & power", "Battery", "Time", "Storage", "Backup & reset", "Kids mode"]),
-    ("Help & tools", &["Manual", "Tour", "How you like to play", "First-start setup", "Tools", "Report a problem", "About"]),
+    ("Connections", &["Wi-Fi", "Bluetooth", "Pocket Sync"]),
+    ("Look", &["Layout", "Appearance", "Colours", "Style", "Text size", "Motion", "Game start animation", "Cozy extras", "Seasons"]),
+    ("Screen & sound", &["Brightness", "Volume", "Night light", "Menu sounds", "Case sounds", "Mono audio"]),
+    ("Controls", &["Buttons", "Haptics", "Game rumble", "LEDs"]),
+    ("Playing", &["On start", "Continue where I quit", "Remind me where I was", "Screen frames", "RetroAchievements"]),
+    ("Games", &["Add games", "Box art & downloads", "Game check", "Emulators", "Systems on the shelf", "Curator", "Photos of big moments", "Screenshots"]),
+    ("System", &["Updates", "Language", "Sleep & power", "Battery", "Time", "Storage", "Backup & reset", "Kids mode", "Advanced"]),
+    ("Help & tools", &["Shortcuts", "Manual", "Tour", "How you like to play", "First-start setup", "Report a problem", "About"]),
+];
+
+/// Rows under Settings › System › Advanced on the mock desktop profile (Linux, no H700-only Cartridge mode, no Android-only rows).
+const ADVANCED: [&str; 16] = [
+    "Tailscale", "Remote access (SSH)", "Sync", "Web companion", "PC streaming",
+    "Screen colour", "Controller setup", "Test buttons", "Console boot screen",
+    "Over the game", "Zoom in the pause menu", "Performance & fan", "Shelf space",
+    "From EmulationStation", "RomM", "Tools",
 ];
 
 struct Stub(std::process::Child, PathBuf);
@@ -63,7 +71,7 @@ fn spanish(en: &str) -> String {
 }
 
 /// The rows of Settings → Look → Cozy extras and System → Sleep & power, in their order.
-const COZY: [&str; 21] = ["TV on the cabinet", "TV plays the game", "Stickers on cases", "Printed discs", "Playful cases", "Sealed new games", "Old-TV switch-on", "Old-TV switch-off", "Handheld switch-on", "Power lights", "Light by time of day", "Evening TV glow", "Decorations", "Progress from saves", "Game connections", "Rediscover", "GBA console", "Mega Drive / Genesis", "SNES / Super Famicom", "NES / Famicom", "PC Engine / TurboGrafx-16"];
+const COZY: [&str; 24] = ["TV on the cabinet", "TV plays the game", "Stickers on cases", "Printed discs", "Playful cases", "Sealed new games", "Old-TV switch-on", "Old-TV switch-off", "Handheld switch-on", "Power lights", "Light by time of day", "Evening TV glow", "Decorations", "Trophies", "Progress from saves", "Game connections", "Rediscover", "Soft lamp light", "Lived-in shelf", "GBA console", "Mega Drive / Genesis", "SNES / Super Famicom", "NES / Famicom", "PC Engine / TurboGrafx-16"];
 /// The GBA console's row on Cozy extras (the console names follow it).
 fn gba_row() -> usize {
     COZY.iter().position(|r| *r == "GBA console").unwrap()
@@ -204,6 +212,23 @@ fn every_choice_is_a_row_and_shows_whole() {
                         }
                         local.extend(s.faults.iter().map(|f| format!("{lang} {size} {text} {state}: {f}")));
                     }
+                }
+                // System › Advanced: every row whole when selected, title shown, no cut line, no overlap.
+                let adv_title = if lang == "de" { german("Advanced") } else { "Advanced".to_string() };
+                for (r, row) in ADVANCED.iter().enumerate() {
+                    let state = format!("settings:advanced:{r}");
+                    let s = shot(tmp, stub, &state, lang, size, text, true);
+                    let row_name = if lang == "de" { german(row) } else { row.to_string() };
+                    if !s.visible.iter().any(|v| *v == adv_title) {
+                        local.push(format!("{lang} {size} {text} {state}: title {adv_title:?} not shown: {:?}", s.visible));
+                    }
+                    if !s.visible.iter().any(|v| *v == row_name) {
+                        local.push(format!("{lang} {size} {text} {state}: row {row_name:?} not shown whole: {:?}", s.visible));
+                    }
+                    if s.visible.iter().any(|v| v.ends_with('…') && !v.starts_with('…')) {
+                        local.push(format!("{lang} {size} {text} {state}: a line is cut: {:?}", s.visible));
+                    }
+                    local.extend(s.faults.iter().map(|f| format!("{lang} {size} {text} {state}: {f}")));
                 }
                 // Controls → Buttons: both rows, and which button confirms, in words and on the picture.
                 for state in ["buttons:0", "buttons:1:r"] {

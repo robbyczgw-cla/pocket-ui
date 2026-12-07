@@ -103,8 +103,9 @@ fn minimal_cards_and_split_open_the_info_page_and_nothing_is_cut_off() {
                     let (seen, problems) = shot(tmp.path(), stub.as_ref(), &state, size, lang, text_size);
                     let name = format!("{state} {size} {lang} {text_size}");
                     assert!(seen.contains(title), "{name}: no title\n{seen}");
-                    // The info page names Y Status; the four-hint bar leaves SELECT Details out (`kit::top_hints`).
-                    let (details, played, turn) = if lang == "de" { ("Status", "Gespielt", "Umdrehen") } else { ("Status", "Played", "Turn over") };
+                    // The info page's bar names SELECT Details, its one way to the card's page (since 0.9; before, four places
+                    // left it out for Y Status, which a wider bar still shows).
+                    let (details, played, turn) = if lang == "de" { ("Details", "Gespielt", "Umdrehen") } else { ("Details", "Played", "Turn over") };
                     assert!(seen.contains(details) && seen.contains(played) && !seen.contains(turn), "{name}: not the info page\n{seen}");
                     // Something visible where a description would be, never a gap.
                     let about = ["Command an army", "description", "Beschreibung"];

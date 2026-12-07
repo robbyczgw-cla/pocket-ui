@@ -796,22 +796,131 @@ pub fn all_time(log: &Log) -> AllTime {
 
 // ---- the review --------------------------------------------------------------------------------------------------
 
-/// One full-screen card of a Year (or Month) in review.
+/// One full-screen card of a Year (or Month) in review ("Your year on pocket-ui", painted by `year_shelf`).
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(tag = "card", rename_all = "snake_case")]
 pub enum Card {
-    /// The period in three numbers.
-    Overview { secs: u64, sessions: u32, untimed: u32, days: u32, games: u32, counting_since: Option<i64> },
-    TopGame { game: GameTime, percent: u32 },
-    TopSystem { system: String, secs: u64, untimed: u32, games: u32, percent: u32, only: bool },
-    Genres { line: String, genres: Vec<GenreTime> },
-    First { moment: Moment },
-    Longest { moment: Moment },
-    CameBack { comeback: Comeback },
-    Completed { games: Vec<(GameTime, i64)> },
-    Streak { streak: Streak },
-    /// "You might like next", from Echoes (filled in by the caller, which has the index).
-    Next { name: String, system: String, path: String, reason: String },
+    /// The period in three numbers; the most played games stand on the shelf as spines. `short`: a player with only a
+    /// few sessions (`SHORT_SESSIONS`) gets the short version: this card, the first game and the finale.
+    Overview { secs: u64, sessions: u32, untimed: u32, days: u32, games: u32, counting_since: Option<i64>, short: bool },
+    /// The first game of the period, and the games that were new to the player (at most four besides it).
+    First { moment: Moment, new_games: u32, new: Vec<GameTime> },
+    /// The most played game, its box out of the shelf; the next two stand beside it as spines.
+    TopGame { game: GameTime, percent: u32, next: Vec<GameTime> },
+    /// The five (at least three) most played, as a stack; `line`: what the player leaned into (Curator's tags), may be
+    /// empty.
+    Stack { games: Vec<GameTime>, line: String },
+    /// The console played most, on its TV with its most played game; `systems`: the three most played consoles.
+    TopSystem { system: String, secs: u64, untimed: u32, games: u32, percent: u32, only: bool, top: Option<GameTime>, systems: Vec<SystemTime> },
+    /// When the player plays (from the sessions' start times), the longest streak, how often a game went on after sleep.
+    Rhythm { rhythm: Rhythm, streak: Option<Streak> },
+    /// The longest session and the game come back to, side by side (either may be missing, not both).
+    Sittings { longest: Option<Moment>, back: Option<Comeback> },
+    /// Photos of big moments from the games' albums taken in the period, newest first (filled in by the caller, which
+    /// knows the data folder: `photos_in`); `total` of them in all.
+    Photos { photos: Vec<PhotoNote>, total: u32 },
+    /// Games marked Completed in the period, and the RetroAchievements tally of the period's games (filled in by the
+    /// caller: `(unlocked, games with achievements)`).
+    Trophies { games: Vec<(GameTime, i64)>, achievements: Option<(u32, u32)> },
+    /// The last card: the whole shelf, three numbers, Y saves the posters.
+    Finale { short: bool },
+}
+
+/// A photo of a big moment, as the review shows it (the picture is read by the caller).
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct PhotoNote {
+    pub file: String,
+    pub at: i64,
+    /// The note in English parts ("Badge 3", "4 h 12 min"), each translated when painted (`album::Photo::note`).
+    pub note: Vec<String>,
+    pub game: String,
+    pub system: String,
+}
+
+/// What kind of player the start times say.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PlayTime {
+    /// Half or more of the sessions began between 21:00 and 04:00.
+    NightOwl,
+    /// Two in five or more began between 05:00 and 10:00.
+    EarlyBird,
+    /// Over half of the time played was on Saturdays and Sundays.
+    Weekends,
+    /// None of these: the hour played most.
+    Evenings,
+}
+
+/// When the sessions of a period began (local time) and how often a game went on after sleep.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct Rhythm {
+    pub kind: PlayTime,
+    /// Sessions looked at: dated, counted as sessions, begun in the period.
+    pub sessions: u32,
+    /// Percent of them begun from 21:00 to 04:00.
+    pub night: u32,
+    /// Percent begun from 05:00 to 10:00.
+    pub early: u32,
+    /// Percent of the time played on Saturdays and Sundays.
+    pub weekend: u32,
+    /// The hour (0-23) the most sessions began in.
+    pub peak: u32,
+    /// Times a game went on after sleep (light sleep or a suspend) in the middle of a session.
+    pub woke: u32,
+}
+
+/// The fewest dated sessions a Rhythm card speaks of: under it, a "night owl" would be two evenings.
+pub const RHYTHM_SESSIONS: u32 = 5;
+/// A period with at most this many sessions gets the short review (overview, first game, finale).
+pub const SHORT_SESSIONS: u32 = 3;
+
+/// When the period's sessions began, by the local hour and weekday they began on.
+pub fn rhythm(log: &Log, period: Period, today: i64) -> Rhythm {
+    let mut hours = [0u32; 24];
+    let (mut n, mut night, mut early, mut woke) = (0u32, 0u32, 0u32, 0u32);
+    let (mut weekend_secs, mut all_secs) = (0u64, 0u64);
+    for s in &log.sessions {
+        let day = local_day(s.start, s.tz);
+        if s.start < CLOCK_SET || day > today || !period.contains(day) || !counts_as_session(s.secs, s.ended) {
+            continue;
+        }
+        let local = s.start as i64 + s.tz as i64;
+        let h = (local.rem_euclid(DAY) / 3600) as usize;
+        hours[h] += 1;
+        n += 1;
+        night += u32::from(h >= 21 || h < 4);
+        early += u32::from((5..10).contains(&h));
+        woke += s.parts.len().saturating_sub(1) as u32;
+    }
+    // The time by the days it was played on (a Friday night that runs past midnight is partly Saturday's), every
+    // session's, in the period only: also short plays and sessions begun before it.
+    for s in log.sessions.iter().filter(|s| s.start >= CLOCK_SET && s.secs > 0) {
+        for (at, secs) in s.stretches() {
+            split(at, s.tz, secs, |d, t| {
+                if period.contains(d) && d <= today {
+                    all_secs += t;
+                    if weekday(d) >= 5 {
+                        weekend_secs += t;
+                    }
+                }
+            });
+        }
+    }
+    let pct = |a: u64, b: u64| if b == 0 { 0 } else { ((a * 100 + b / 2) / b) as u32 };
+    // The busiest hour; on a tie the later one (evenings are what a handheld is for).
+    let peak = (0..24).rev().max_by_key(|&h| hours[h]).unwrap_or(20) as u32;
+    // The thresholds compare the counts themselves, not the rounded percentages.
+    let kind = if n > 0 && night * 2 >= n {
+        PlayTime::NightOwl
+    } else if n > 0 && early * 5 >= n * 2 {
+        PlayTime::EarlyBird
+    } else if weekend_secs * 100 > all_secs * 55 {
+        PlayTime::Weekends
+    } else {
+        PlayTime::Evenings
+    };
+    let (night, early, weekend) = (pct(night as u64, n as u64), pct(early as u64, n as u64), pct(weekend_secs, all_secs));
+    Rhythm { kind, sessions: n, night, early, weekend, peak, woke }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -831,36 +940,173 @@ fn percent(part: u64, whole: u64) -> u32 {
     }
 }
 
-/// The cards of a period's review, in order. Only cards there is something true to say on: a quiet month has two.
+/// The cards of a period's review, in order. Only cards there is something true to say on: a player with a few
+/// sessions gets three (`SHORT_SESSIONS`), a period with nothing one (the overview, which says so). Photos and the
+/// RetroAchievements tally need the data folder: the caller adds them (`add_photos`, `add_achievements`).
 pub fn review(log: &Log, period: Period, today: i64, d: &dyn Describe) -> Review {
     let s = summarise(log, period, today, d);
-    let mut cards = vec![Card::Overview { secs: s.secs, sessions: s.sessions, untimed: s.untimed, days: s.days_played, games: s.games.len() as u32, counting_since: s.counting_since }];
+    let title = period.label(today);
+    let short = s.sessions <= SHORT_SESSIONS;
+    let overview = Card::Overview { secs: s.secs, sessions: s.sessions, untimed: s.untimed, days: s.days_played, games: s.games.len() as u32, counting_since: s.counting_since, short };
+    if s.is_empty() {
+        return Review { period, title, summary: s, cards: vec![overview] };
+    }
+    let mut cards = vec![overview];
+    let first_card = s.first.clone().map(|m| {
+        let new: Vec<GameTime> = s.games.iter().filter(|g| g.new && g.game != m.game.game).take(4).cloned().collect();
+        Card::First { moment: m, new_games: s.new_games, new }
+    });
+    if short {
+        cards.extend(first_card);
+        cards.push(Card::Finale { short: true });
+        return Review { period, title, summary: s, cards };
+    }
+    cards.extend(first_card);
     if let Some(top) = s.games.first().filter(|g| g.secs > 0) {
-        cards.push(Card::TopGame { game: top.clone(), percent: percent(top.secs, s.secs) });
+        cards.push(Card::TopGame { game: top.clone(), percent: percent(top.secs, s.secs), next: s.games.iter().skip(1).filter(|g| g.secs > 0).take(2).cloned().collect() });
+    }
+    let timed: Vec<GameTime> = s.games.iter().filter(|g| g.secs > 0).take(5).cloned().collect();
+    if timed.len() >= 3 {
+        cards.push(Card::Stack { games: timed, line: s.leaned_into.clone() });
     }
     if let Some(sys) = s.systems.first().filter(|x| x.secs > 0) {
-        cards.push(Card::TopSystem { system: sys.system.clone(), secs: sys.secs, untimed: sys.untimed, games: sys.games, percent: percent(sys.secs, s.secs), only: s.systems.len() == 1 });
+        let top = s.games.iter().find(|g| g.system == sys.system).cloned();
+        cards.push(Card::TopSystem {
+            system: sys.system.clone(),
+            secs: sys.secs,
+            untimed: sys.untimed,
+            games: sys.games,
+            percent: percent(sys.secs, s.secs),
+            only: s.systems.len() == 1,
+            top,
+            systems: s.systems.iter().take(3).cloned().collect(),
+        });
     }
-    if !s.leaned_into.is_empty() {
-        cards.push(Card::Genres { line: s.leaned_into.clone(), genres: s.genres.iter().take(3).cloned().collect() });
+    let r = rhythm(log, period, today);
+    if r.sessions >= RHYTHM_SESSIONS {
+        cards.push(Card::Rhythm { rhythm: r, streak: s.longest_streak.filter(|st| st.days >= 3) });
     }
-    if let Some(m) = s.first.clone() {
-        cards.push(Card::First { moment: m });
-    }
-    if let Some(m) = s.longest.clone().filter(|m| m.secs >= MIN_SESSION_SECS) {
-        cards.push(Card::Longest { moment: m });
-    }
-    if let Some(c) = s.comebacks.first().cloned() {
-        cards.push(Card::CameBack { comeback: c });
+    let longest = s.longest.clone().filter(|m| m.secs >= 20 * 60);
+    let back = s.comebacks.first().cloned();
+    if longest.is_some() || back.is_some() {
+        cards.push(Card::Sittings { longest, back });
     }
     if !s.completed.is_empty() {
-        cards.push(Card::Completed { games: s.completed.clone() });
+        cards.push(Card::Trophies { games: s.completed.clone(), achievements: None });
     }
-    if let Some(st) = s.longest_streak.filter(|st| st.days >= 2) {
-        cards.push(Card::Streak { streak: st });
-    }
-    let title = period.label(today);
+    cards.push(Card::Finale { short: false });
     Review { period, title, summary: s, cards }
+}
+
+impl Review {
+    /// The photos of big moments taken in the period (`photos_in`), as a card before the trophies (or the finale).
+    pub fn add_photos(&mut self, photos: Vec<PhotoNote>) {
+        if photos.is_empty() || self.short() {
+            return;
+        }
+        let total = photos.len() as u32;
+        let at = self.cards.iter().position(|c| matches!(c, Card::Trophies { .. } | Card::Finale { .. })).unwrap_or(self.cards.len());
+        self.cards.insert(at, Card::Photos { photos: photos.into_iter().take(3).collect(), total });
+    }
+
+    /// The RetroAchievements tally of the period's games: `(unlocked, games with achievements)`. Five or more make the
+    /// trophy card, or add to it.
+    pub fn add_achievements(&mut self, unlocked: u32, games: u32) {
+        if unlocked < 5 || self.short() {
+            return;
+        }
+        if let Some(Card::Trophies { achievements, .. }) = self.cards.iter_mut().find(|c| matches!(c, Card::Trophies { .. })) {
+            *achievements = Some((unlocked, games));
+            return;
+        }
+        let at = self.cards.iter().position(|c| matches!(c, Card::Finale { .. })).unwrap_or(self.cards.len());
+        self.cards.insert(at, Card::Trophies { games: Vec::new(), achievements: Some((unlocked, games)) });
+    }
+
+    /// The short version (a player with a few sessions).
+    pub fn short(&self) -> bool {
+        matches!(self.cards.first(), Some(Card::Overview { short: true, .. }))
+    }
+
+    /// The games the period's posters show: the most played first (at most five with time).
+    pub fn poster_games(&self) -> Vec<GameTime> {
+        let timed: Vec<GameTime> = self.summary.games.iter().filter(|g| g.secs > 0).take(5).cloned().collect();
+        if timed.is_empty() {
+            self.summary.games.iter().take(5).cloned().collect()
+        } else {
+            timed
+        }
+    }
+}
+
+/// The photos of big moments in the albums under `album_root` (`<data>/album`) taken in `period` (each on its local day,
+/// with the UTC offset `tz_at` gives for its own moment; none dated after `today`), newest first. Reads each game's small index file (`album::list`); never the pictures.
+pub fn photos_in(album_root: &std::path::Path, period: Period, today: i64, tz_at: &dyn Fn(i64) -> i32) -> Vec<PhotoNote> {
+    let mut out = Vec::new();
+    let Ok(systems) = std::fs::read_dir(album_root) else { return out };
+    for sys in systems.flatten() {
+        let system = sys.file_name().to_string_lossy().into_owned();
+        let Ok(games) = std::fs::read_dir(sys.path()) else { continue };
+        for g in games.flatten() {
+            let game = g.file_name().to_string_lossy().into_owned();
+            for p in crate::album::list(&g.path()) {
+                let day = local_day(p.at.max(0) as u64, tz_at(p.at));
+                if p.at >= CLOCK_SET as i64 && period.contains(day) && day <= today {
+                    out.push(PhotoNote { file: p.file.to_string_lossy().into_owned(), at: p.at, note: p.note.clone(), game: game.clone(), system: system.clone() });
+                }
+            }
+        }
+    }
+    out.sort_by(|a, b| b.at.cmp(&a.at));
+    out
+}
+
+/// Every file played in `period` (each version of a merged game on its own): the files whose RetroAchievements tallies
+/// count (`achievements_of`).
+pub fn played_files(log: &Log, period: Period, today: i64) -> Vec<GameTime> {
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for s in &log.sessions {
+        let day = local_day(s.start, s.tz);
+        if s.start < CLOCK_SET || day > today {
+            continue;
+        }
+        // The summary's rule: a counted start in the period, or time played inside it (a session from the evening before
+        // that ran past midnight).
+        let started = period.contains(day) && counts_as_session(s.secs, s.ended);
+        let mut inside = false;
+        if !started && s.secs > 0 {
+            for (at, secs) in s.stretches() {
+                split(at, s.tz, secs, |d, _| inside |= period.contains(d) && d <= today);
+            }
+        }
+        if !(started || inside) {
+            continue;
+        }
+        if let Some(g) = log.games.get(s.game).filter(|_| seen.insert(s.game)) {
+            out.push(GameTime { game: s.game, path: g.path.clone(), name: g.name.clone(), system: g.system.clone(), ..Default::default() });
+        }
+    }
+    out
+}
+
+/// The RetroAchievements tally of `games` (the period's): unlocked achievements summed over the games' kept counts
+/// (`achievements::snapshot::Summary`, written after each played session and by the card's lookup), and how many of
+/// them have a set. The counts are all-time ones: RetroAchievements keeps no unlock dates here, so the card says
+/// "across the games you played", never "this year".
+pub fn achievements_of(data_dir: &std::path::Path, games: &[GameTime]) -> (u32, u32) {
+    // Per RetroAchievements game, the newest kept tally (two files of one set: revisions it counts as one game).
+    let mut sets: std::collections::HashMap<u32, (u64, u32)> = std::collections::HashMap::new();
+    for g in games {
+        let Some(sum) = crate::achievements::snapshot::Summary::load(data_dir, &g.system, std::path::Path::new(&g.path)) else { continue };
+        if sum.game_id != 0 && sum.total > 0 {
+            let e = sets.entry(sum.game_id).or_insert((sum.updated, sum.unlocked));
+            if sum.updated > e.0 {
+                *e = (sum.updated, sum.unlocked);
+            }
+        }
+    }
+    (sets.values().map(|v| v.1).sum(), sets.len() as u32)
 }
 
 // ---- the read API for other parts of pocket-ui (the web companion) ---------------------------------------------
@@ -887,8 +1133,8 @@ struct StatsKey {
 /// What `stats_json` last worked out, and for which log and day: a page that asks again gets it without counting.
 static STATS_CACHE: std::sync::Mutex<Option<(StatsKey, serde_json::Value)>> = std::sync::Mutex::new(None);
 
-/// A hash of everything in a log that the numbers come from (games, sessions with their parts, statuses, carried
-/// totals, damage): two logs with the same counts are still told apart. A few
+/// A hash of everything in a log that the numbers come from (games, sessions with their parts and whether they
+/// continued a saved moment, statuses, carried totals, damage): two logs with the same counts are still told apart. A few
 /// hundred microseconds for years of play, against the milliseconds counting takes.
 fn fingerprint(log: &Log) -> u64 {
     use std::hash::{Hash, Hasher};
@@ -897,7 +1143,7 @@ fn fingerprint(log: &Log) -> u64 {
         (&g.path, &g.name, &g.system).hash(&mut h);
     }
     for s in &log.sessions {
-        (s.game, s.start, s.tz, s.secs, s.ended, &s.emulator).hash(&mut h);
+        (s.game, s.start, s.tz, s.secs, s.ended, &s.emulator, s.continued).hash(&mut h);
         for p in &s.parts {
             (p.at, p.secs).hash(&mut h);
         }
@@ -1170,7 +1416,7 @@ mod tests {
         assert_eq!(y26.games.len(), 1, "but the game was played in 2026 too");
     }
 
-    /// The pause menu's "played 42 min today" (review polish 21.11.2026): today's part of the game's sessions only (one
+    /// The pause menu's "played 42 min today": today's part of the game's sessions only (one
     /// from last night counts from midnight), not another game's, and the running session only since midnight.
     #[test]
     fn played_today_counts_this_game_since_midnight_and_the_running_session() {
@@ -1289,7 +1535,7 @@ mod tests {
         assert!(plain.leaned_into.is_empty() && plain.genres.is_empty());
     }
 
-    /// Review #9: with Merge versions the game is one, but each console keeps the time played on it.
+    /// With Merge versions the game is one, but each console keeps the time played on it.
     #[test]
     fn merged_versions_leave_each_console_its_own_time() {
         let today = day_of(2026, 10, 23);
@@ -1310,7 +1556,7 @@ mod tests {
         assert_eq!(top, Some(("nds".to_string(), 56, false)));
     }
 
-    /// Review #14: two different logs with the same counts and the same last session are two
+    /// Two different logs with the same counts and the same last session are two
     /// histories, not one from the cache.
     #[test]
     fn the_read_api_cache_tells_logs_apart() {
@@ -1325,6 +1571,11 @@ mod tests {
         // The same log in another time zone is another day's count.
         let east = stats_value(&a, at(2026, 10, 25, 23, 30), TZ + 3600).unwrap();
         assert_eq!(east["today"], "2026-10-26");
+        // A session that went back to its saved moment is another log, for whatever counts it later.
+        let mut c = a.clone();
+        c.sessions[0].continued = true;
+        assert_ne!(fingerprint(&c), fingerprint(&a));
+        assert_eq!(fingerprint(&a.clone()), fingerprint(&a));
     }
 
     #[test]
@@ -1364,33 +1615,88 @@ mod tests {
         let log = build(games, sessions, Vec::new(), Vec::new());
         let r = review(&log, Period::of(Span::Year, today), today, &Tags);
         assert_eq!(r.title, "2026");
-        let kinds: Vec<&str> = r
-            .cards
-            .iter()
-            .map(|c| match c {
-                Card::Overview { .. } => "overview",
-                Card::TopGame { .. } => "top game",
-                Card::TopSystem { .. } => "top system",
-                Card::Genres { .. } => "genres",
-                Card::First { .. } => "first",
-                Card::Longest { .. } => "longest",
-                Card::CameBack { .. } => "came back",
-                Card::Completed { .. } => "completed",
-                Card::Streak { .. } => "streak",
-                Card::Next { .. } => "next",
-            })
-            .collect();
-        assert_eq!(kinds, ["overview", "top game", "top system", "genres", "first", "longest", "came back", "streak"], "Tetris came back in November after 263 days");
-        match &r.cards[1] {
-            Card::TopGame { game, percent } => assert_eq!((game.name.as_str(), *percent), ("Burnout 3", 93)),
+        assert_eq!(kinds(&r), ["overview", "first", "top game", "top system", "sittings", "finale"], "four sessions: no stack (two games), no rhythm (under five); Tetris came back in November after 263 days");
+        match &r.cards[2] {
+            Card::TopGame { game, percent, next } => assert_eq!((game.name.as_str(), *percent, next.len()), ("Burnout 3", 93, 1)),
             c => panic!("{c:?}"),
         }
         let empty = review(&log, Period::of(Span::Month, today), today, &Tags);
         assert_eq!(empty.title, "December 2026");
-        assert_eq!(empty.cards.len(), 1, "a month with nothing: the overview only");
+        assert_eq!(kinds(&empty), ["overview"], "a month with nothing: the overview only, which says so");
         // Serialises for the web companion.
         let json = serde_json::to_string(&r).unwrap();
         assert!(json.contains("\"card\":\"top_game\"") && json.contains("\"span\":\"year\""), "{json}");
+    }
+
+    /// The tally reads the files the summary counts: a game played into the month from the evening before, not an instant
+    /// exit.
+    #[test]
+    fn the_tally_reads_the_files_the_summary_counts() {
+        let today = day_of(2026, 12, 20);
+        let games = vec![game("Night", "snes"), game("Blink", "gb"), game("Old", "gba")];
+        let night = session(0, at(2026, 11, 30, 23, 0), 7200);
+        let blink = session(1, at(2026, 12, 3, 20, 0), 0);
+        let old = session(2, at(2026, 11, 2, 20, 0), 3600);
+        let log = build(games, vec![night, blink, old], Vec::new(), Vec::new());
+        let files: Vec<String> = played_files(&log, Period::of(Span::Month, today), today).into_iter().map(|g| g.name).collect();
+        assert_eq!(files, ["Night"], "December's: the night that ran into it, not the instant exit nor November's game");
+    }
+
+    fn kinds(r: &Review) -> Vec<&'static str> {
+        r.cards
+            .iter()
+            .map(|c| match c {
+                Card::Overview { .. } => "overview",
+                Card::First { .. } => "first",
+                Card::TopGame { .. } => "top game",
+                Card::Stack { .. } => "stack",
+                Card::TopSystem { .. } => "top system",
+                Card::Rhythm { .. } => "rhythm",
+                Card::Sittings { .. } => "sittings",
+                Card::Photos { .. } => "photos",
+                Card::Trophies { .. } => "trophies",
+                Card::Finale { .. } => "finale",
+            })
+            .collect()
+    }
+
+    /// A new player (a few sessions) gets three cards, never a lone number; a keen one all of them in order, and the
+    /// photos and the tally the caller adds land before the finale.
+    #[test]
+    fn a_few_sessions_make_the_short_version_and_a_full_year_every_card() {
+        let today = day_of(2026, 12, 20);
+        let games = vec![game("Sonic 2", "megadrive"), game("Tetris", "gb")];
+        let log = build(games.clone(), vec![session(0, at(2026, 12, 9, 20, 15), 1800), session(0, at(2026, 12, 10, 21, 0), 1320)], Vec::new(), Vec::new());
+        let mut r = review(&log, Period::of(Span::Year, today), today, &Tags);
+        assert!(r.short());
+        assert_eq!(kinds(&r), ["overview", "first", "finale"]);
+        r.add_photos(vec![PhotoNote { file: "a.jpg".into(), at: 1, note: vec!["Badge 1".into()], game: "x".into(), system: "gb".into() }]);
+        r.add_achievements(40, 2);
+        assert_eq!(kinds(&r), ["overview", "first", "finale"], "the short version stays short");
+        // A keen player: late evenings, five games, a streak, a game finished.
+        let names = ["A", "B", "C", "D", "E"];
+        let games: Vec<Game> = names.iter().map(|n| game(n, "snes")).collect();
+        let mut sessions = Vec::new();
+        for d in 0..20 {
+            let day = 1 + d as u32;
+            let mut s = session(d % 5, at(2026, 11, day, 22, 30), 3600 + 600 * (5 - (d % 5) as u64));
+            if d % 4 == 0 {
+                s.parts = vec![crate::play_log::Part { at: s.start, secs: 1200 }, crate::play_log::Part { at: s.start + 4000, secs: 1200 }];
+            }
+            sessions.push(s);
+        }
+        let done = StatusChange { game: 2, at: at(2026, 11, 25, 23, 0), tz: TZ, status: crate::library_meta::Status::Completed };
+        let log = build(games, sessions, vec![done], Vec::new());
+        let mut r = review(&log, Period::of(Span::Year, today), today, &Tags);
+        r.add_photos(vec![PhotoNote { file: "a.jpg".into(), at: 1, note: vec!["Badge 1".into()], game: "x".into(), system: "snes".into() }]);
+        r.add_achievements(40, 2);
+        assert_eq!(kinds(&r), ["overview", "first", "top game", "stack", "top system", "rhythm", "sittings", "photos", "trophies", "finale"]);
+        let Some(Card::Rhythm { rhythm, streak }) = r.cards.iter().find(|c| matches!(c, Card::Rhythm { .. })) else { panic!() };
+        assert_eq!((rhythm.kind, rhythm.night, rhythm.peak), (PlayTime::NightOwl, 100, 22));
+        assert_eq!(rhythm.woke, 5, "every fourth session went on after sleep once");
+        assert_eq!(streak.map(|s| s.days), Some(20));
+        let Some(Card::Trophies { achievements, games }) = r.cards.iter().find(|c| matches!(c, Card::Trophies { .. })) else { panic!() };
+        assert_eq!((games.len(), *achievements), (1, Some((40, 2))));
     }
 
     #[test]

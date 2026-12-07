@@ -20,6 +20,34 @@ use crate::text::{Face, Text};
 const W: i32 = 1240;
 const H: i32 = 1080;
 
+thread_local! {
+    static SHOWN_W: std::cell::Cell<i32> = const { std::cell::Cell::new(0) };
+}
+
+/// Paints previews for a picture `w` pixels wide (the update tour's small ones beside a row): a preview whose words must
+/// stay readable there paints them larger (`readable`). Outside it, the cards' usual size.
+pub fn shown_at<R>(w: i32, paint: impl FnOnce() -> R) -> R {
+    // Set back when the paint ends, also by a panic.
+    struct Was(i32);
+    impl Drop for Was {
+        fn drop(&mut self) {
+            SHOWN_W.with(|s| s.set(self.0));
+        }
+    }
+    let _was = Was(SHOWN_W.with(|s| s.replace(w)));
+    paint()
+}
+
+/// `px` on the 1240-wide canvas, grown so that the picture `shown_at` names shows it at least at the design's smallest
+/// size, 21 px (RG556 QA 06.12.2026: the Trophies picture's words were about 9 px beside the tour's row).
+pub fn readable(px: u32) -> u32 {
+    let w = SHOWN_W.with(|s| s.get());
+    if w <= 0 || w >= W {
+        return px;
+    }
+    px.max(((21 * W + w - 1) / w) as u32)
+}
+
 fn stripe(system: &str) -> u32 {
     bezel::system_colour(system)
 }
@@ -335,6 +363,7 @@ fn card(c: &mut Canvas, text: &mut Text, focus: usize) {
         port: None,
         port_update: false,
         app_game: false,
+        this_game_in_more: false,
         console_page: false,
         keys: None,
         surprise: None,
@@ -588,7 +617,7 @@ pub fn sounds(c: &mut Canvas, text: &mut Text) {
         let h = (v.abs() as i32).max(1);
         c.rect(x0 + x, y0 - h, 1, 2 * h, pal().dust);
     }
-    hints(c, text, &[("B", "Back"), ("A", "Change"), ("Left/Right", "How loud")]);
+    hints(c, text, &[("B", "Back"), ("A", "Change"), ("< >", "How loud")]);
 }
 
 pub fn haptics(c: &mut Canvas, text: &mut Text) {
@@ -623,7 +652,7 @@ pub fn leds(c: &mut Canvas, text: &mut Text) {
         text.draw(c, Face::Body, 36, pad + 36, base, if i == 0 { pal().ink } else { pal().text }, name);
         crate::kit::row_value(c, text, 36, c.w - pad - 36, base, value, i == 0);
     }
-    hints(c, text, &[("B", "Back"), ("Left/Right", "Change")]);
+    hints(c, text, &[("B", "Back"), ("< >", "Change")]);
 }
 
 // ---- finding and playing -----------------------------------------------------------------------------------------
@@ -718,7 +747,7 @@ pub fn runs_on(c: &mut Canvas, text: &mut Text) {
         text.draw(c, Face::Body, 30, 66, y, pal().text, line);
         y += 44;
     }
-    hints(c, text, &[("B", "Back"), ("Left/Right", "Change")]);
+    hints(c, text, &[("B", "Back"), ("< >", "Change")]);
 }
 
 // ---- accounts and the system ---------------------------------------------------------------------------------
@@ -812,7 +841,7 @@ pub fn perf_fan(c: &mut Canvas, text: &mut Text) {
         text.draw(c, Face::Body, 30, 330, y, pal().text, v);
         y += 44;
     }
-    hints(c, text, &[("B", "Back"), ("Left/Right", "Change")]);
+    hints(c, text, &[("B", "Back"), ("< >", "Change")]);
 }
 
 
@@ -1031,6 +1060,24 @@ mod tests {
         crate::scaled_layout::set_step((1240, 1080), (1240, 1080));
     }
 
+    /// RG556 QA 06.12.2026: the Trophies picture beside the update tour's row showed its words at about 9 px. Shown at the
+    /// widths of the tour's small pictures, its sizes come out at least at the design's smallest, 21 px; elsewhere they
+    /// stay as designed.
+    #[test]
+    fn words_of_a_small_picture_come_out_readable() {
+        assert_eq!(readable(28), 28);
+        for w in [200, 235, 300, 372, 411, 620] {
+            for px in [28, 30, 60] {
+                let shown = shown_at(w, || readable(px));
+                assert!(shown as i32 * w >= 21 * W && shown >= px, "w {w}: {px} px -> {shown}");
+            }
+        }
+        assert_eq!(shown_at(1000, || readable(28)), 28);
+        assert_eq!(readable(28), 28, "shown_at ends with its paint");
+        let _ = std::panic::catch_unwind(|| shown_at(235, || panic!("a paint that fails")));
+        assert_eq!(readable(28), 28, "and also when its paint panics");
+    }
+
     #[test]
     fn the_sample_scene_is_not_one_colour() {
         let img = sample_scene(240, 160);
@@ -1088,5 +1135,157 @@ mod profile_tests {
             assert!(painted.lines().any(|line| line == want), "{card}: {painted}");
             assert!(!painted.lines().any(|line| line == hidden), "{card}: {painted}");
         }
+    }
+}
+
+/// Text size (the update tour's choice): the two sizes side by side, Normal and Large, each with a line as the menus show
+/// it. Nothing else of the screen: the choice changes only this.
+pub fn text_size(c: &mut Canvas, text: &mut Text) {
+    c.clear(pal().void);
+    let half = c.w / 2;
+    for (k, (name, title, body)) in [("Normal", 67u32, 28u32), ("Large", 100u32, 42u32)].into_iter().enumerate() {
+        let x = 110 + k as i32 * half;
+        // Each size on a card of its own, as a page of the menus.
+        crate::retro::pill(c, x - 50, 150, half - 120, 780, 28, pal().pill);
+        text.draw(c, Face::Body, 32, x, 220, pal().dust, name);
+        text.draw(c, Face::Title, title, x, 470, pal().chalk, "Aa");
+        text.draw(c, Face::Body, body, x, 640, pal().chalk, "Continue");
+        text.draw(c, Face::Body, body, x, 640 + body as i32 * 2, pal().dust, "Super Metroid");
+    }
+}
+
+/// Trophies (Cozy extras → Trophies): the Cabinet's Trophies shelf with made-up cups, grouped by console under the
+/// consoles' plaques, the first one in a soft light. The real cups and plaques, larger than on the shelf (the card shows
+/// this picture small); no files.
+pub fn trophies(c: &mut Canvas, text: &mut Text) {
+    use crate::cabinet_art as art;
+    use crate::media::{rescaled, Prop, CUP_SCALE, SHELF_SCALE};
+    use crate::trophies::{plaque, Tier};
+    c.clear(pal().void);
+    // The cups 1.8 times their Cabinet size on a 1080-line screen.
+    const K: f32 = 1.8;
+    let f = SHELF_SCALE * CUP_SCALE * K;
+    // The cabinet's back wall and its boards, in walnut.
+    let (x0, x1, floor) = (MARGIN - 20, c.w - MARGIN + 20, 900);
+    let wall_top = 420;
+    c.rect(x0, wall_top, x1 - x0, floor - wall_top, 0x2b1d15);
+    for k in 0..((x1 - x0) / 60) {
+        c.rect(x0 + k * 60, wall_top, 2, floor - wall_top, 0x24180f);
+    }
+    c.rect(x0 - 24, wall_top - 40, x1 - x0 + 48, 40, 0x5a3e2c);
+    c.rect(x0 - 24, floor, x1 - x0 + 48, 44, 0x5a3e2c);
+    c.rect(x0 - 24, floor, x1 - x0 + 48, 5, 0x6e4c36);
+    let groups: [(&str, &str, &[Tier]); 3] = [
+        ("snes", "SNES", &[Tier::Gold, Tier::Silver, Tier::Bronze]),
+        ("gba", "GBA", &[Tier::Gold, Tier::Silver]),
+        ("megadrive", "MD", &[Tier::Silver, Tier::Bronze]),
+    ];
+    let cups: Vec<Vec<art::Pic>> = groups.iter().map(|(_, _, t)| t.iter().map(|t| rescaled(Prop::Cup(*t).pic(), K)).collect()).collect();
+    let (gap, ggap) = ((6.0 * f) as i32, (16.0 * f) as i32);
+    let total: i32 = cups.iter().map(|g| g.iter().map(|p| p.w).sum::<i32>() + gap * (g.len() as i32 - 1)).sum::<i32>() + ggap * 2;
+    let mut x = (c.w - total) / 2;
+    let tallest = cups.iter().flatten().map(|p| p.h).max().unwrap_or(0);
+    let mut first = true;
+    let lp = readable(30);
+    let tab_h = 44.max(lp as i32 + 14);
+    for ((system, short, _), g) in groups.iter().zip(&cups) {
+        let gx0 = x;
+        for p in g {
+            if first {
+                // The selected cup: a soft light from above.
+                art::glow(c, x + p.w / 2, floor - p.h / 3, p.w, p.h * 2 / 3, 0xffd8a0, 0.3);
+                first = false;
+            }
+            art::soft_shadow(c, x + p.w / 6, floor - 4, p.w * 2 / 3, 4, 6, 0.4, (0, c.h));
+            art::blit(c, p, x, floor - p.h, 256, (0, c.h));
+            x += p.w + gap;
+        }
+        let cx = (gx0 + x - gap) / 2;
+        let pl = plaque(system, f);
+        let tab_y = floor - tallest - 24 - tab_h;
+        art::blit(c, &pl, cx - pl.w / 2, tab_y - 8 - pl.h, 256, (0, c.h));
+        // Shown small, the console's short name alone, large enough to read.
+        let label = if lp > 30 { short.to_string() } else { format!("{short} · {}", g.len()) };
+        let tw = text.width(Face::Body, lp, &label);
+        c.rect(cx - tw / 2 - 12, tab_y, tw + 24, tab_h, pal().label);
+        text.draw(c, Face::Body, lp, cx - tw / 2, tab_y + tab_h * 3 / 4, pal().ink, &label);
+        x += ggap - gap;
+    }
+    let (title, small) = (readable(60), readable(28));
+    if small > 28 {
+        // Shown small: the cup's game and tier only (the row beside it names Trophies), in readable sizes.
+        let y = 40 + title as i32;
+        text.draw(c, Face::Title, title, MARGIN, y, pal().chalk, "Sample game");
+        // The tier with what it means where that fits whole, else its name alone (never cut at the edge).
+        let tier = Some(Tier::Gold.english()).filter(|t| text.width(Face::Body, small, t) <= c.w - 2 * MARGIN).unwrap_or("Gold");
+        text.draw(c, Face::Body, small, MARGIN, y + 20 + small as i32, pal().dust, tier);
+        return;
+    }
+    text.draw(c, Face::Body, 28, MARGIN, 110, pal().dust, "Trophies");
+    text.draw(c, Face::Title, 60, MARGIN, 210, pal().chalk, "Sample game");
+    text.draw(c, Face::Body, 28, MARGIN, 270, pal().dust, Tier::Gold.english());
+}
+
+/// Settings › Look › Seasons (`seasons`): the Christmas Cabinet the tour shows, a little closer than on Home so the
+/// card's small picture still shows the pieces: the cabinet with five sample cases, its lamp and the TV on the top
+/// board; the dark fir garland with its bows and warm lights on the board's face, the wreath on the wall and the advent
+/// wreath, placed and painted by the season's own code (`seasons::layout`, `season_art`). No file: the art is built in.
+pub fn seasons(c: &mut Canvas, text: &mut Text) {
+    use crate::cabinet_art::{blit, compartment, top_board};
+    use crate::media::{self, Medium, Prop};
+    use crate::seasons::{layout, Mode, Rect, Room, Season};
+    c.clear(pal().void);
+    let (w, h) = (c.w, c.h);
+    let z = 1.6; // closer than Home's 768-line room
+    let s = z * h as f32 / 1080.0 * 1080.0 / 768.0;
+    let (x0, top_h) = (40, (40.0 * z) as i32);
+    let show_bottom = h * 60 / 100;
+    let board_top = show_bottom - top_h;
+    let inner = h * 30 / 100;
+    // the cabinet: its compartment under the top board, five cases and the lamp in it
+    let wall = compartment(w - 2 * x0, inner, 1);
+    blit(c, &wall, x0, show_bottom, 256, (0, h));
+    let floor = show_bottom + inner + 3;
+    let mut x = x0 + (40.0 * z) as i32;
+    // The spines stand in the compartment, under its top board: scaled to most of its height, and nothing of them
+    // painted outside it (drawn at 3.4 they rose through the board, the candles and the garland).
+    let tall = media::spine(text, Medium::Snes, 1.0, media::case_look("snes", 0x3d5a8a, Medium::Snes, None), "").h.max(1);
+    let k = (inner as f32 * 0.82 / tall as f32).min(3.4);
+    for (i, color) in [0x3d5a8au32, 0x8a3d3d, 0x3d7a4a, 0x7a5a2a, 0x5a3d7a].into_iter().enumerate() {
+        let look = media::case_look("snes", color, Medium::Snes, Some((color, 0xe8dcc0)));
+        let spine = media::spine(text, Medium::Snes, k, look, if i == 2 { "Sample game" } else { "" });
+        blit(c, &spine, x, floor - spine.h, 256, (show_bottom, floor));
+        x += spine.w + 4;
+    }
+    let lamp = media::rescaled(Prop::Lamp.pic(), z);
+    blit(c, &lamp, w * 55 / 100, floor - lamp.h, 256, (0, h));
+    // the TV on the top board, at its right end
+    let tv = crate::cabinet_tv::body(h as f32 * 0.30 / crate::cabinet_tv::template().body.h as f32);
+    let tv_x = w - x0 - 30 - tv.pic.w;
+    blit(c, &tv.pic, tv_x, board_top + (6.0 * z) as i32 - tv.pic.h, 256, (0, h));
+    let room = Room {
+        cabinet: true,
+        x0,
+        x1: w - x0,
+        board_top,
+        face_bottom: show_bottom,
+        stand: board_top - 6,
+        wall_top: h * 12 / 100,
+        k: 4,
+        s,
+        // the TV, the top strip, and the corner where the tour's "Preview: On" pill stands over the picture (it grows with
+        // Large text: the wreath hangs clear of it)
+        taken: vec![Rect::new(tv_x - (40.0 * z) as i32, 0, w, show_bottom), Rect::new(0, 0, w, h * 12 / 100), Rect::new(0, 0, w * 45 / 100, h * 26 / 100)],
+        soft: Vec::new(),
+    };
+    let l = layout(&room, Season::Christmas, Mode::On, &|p| {
+        let pic = crate::season_art::piece_pic(p, 1);
+        (pic.w, pic.h)
+    });
+    let mut board = top_board(w - 2 * x0, top_h);
+    crate::season_art::face(&l, &mut board, x0, board_top, s);
+    blit(c, &board, x0, board_top, 256, (0, h));
+    for p in crate::season_art::patches(&l, s, board_top, &room.taken) {
+        blit(c, &p.pic, p.x, p.y, 256, (0, h));
     }
 }

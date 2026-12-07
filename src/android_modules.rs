@@ -149,7 +149,7 @@ pub mod rumble;
 
 pub mod frozen;
 pub mod frozen_phone;
-/// armGBA, the optional Game Boy Advance, Game Boy and Game Boy Color core: its own moments beside the others' (`armgba`).
+/// armGBA, the Game Boy Advance default and a Game Boy and Game Boy Color choice: its own moments beside the others' (`armgba`).
 pub mod armgba;
 pub mod save_transfer;
 pub mod save_copy;
@@ -167,11 +167,14 @@ pub mod cabinet_tv;
 pub mod font_style;
 pub mod retro;
 pub mod room_light;
+pub mod era_room;
 pub mod tv_glow;
 pub mod room_deco;
 pub mod room_props;
-/// The window on the room's wall: the sky now and the season on its sill (Cozy extras → Window).
-pub mod room_window;
+/// Cups for RetroAchievements progress (bronze, silver, gold) from the kept tallies (Cozy extras → Trophies).
+pub mod trophies;
+pub mod seasons;
+pub mod season_art;
 pub mod button_prompts;
 pub mod cozy_extras;
 pub mod insert_rig;

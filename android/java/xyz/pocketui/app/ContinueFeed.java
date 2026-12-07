@@ -49,7 +49,7 @@ final class ContinueFeed {
 
     /** The list in `dir`; a missing, unreadable or other layout's list is empty (the widget's empty state, never a gap).
      *  Kids Mode as `kids.json` beside it says now (`kids`), over whatever list was written before: switched on a moment ago,
-     *  before the view wrote its new list, the home screen still shows only the picked games (a recheck 03.12.). */
+     *  before the view wrote its new list, the home screen still shows only the picked games. */
     static ContinueFeed read(File dir) {
         File file = new File(dir, "feed.json");
         ContinueFeed feed;
@@ -156,7 +156,7 @@ final class ContinueFeed {
     }
 
     /** The shortcut's id for a game: stable while it is on the list (a launcher keeps a pinned one by it), and two games
-     *  never share one (review 03.12.: String.hashCode gave "Aa.sfc" and "BB.sfc" the same, and a pin moved to the other). */
+     *  never share one (String.hashCode gave "Aa.sfc" and "BB.sfc" the same, and a pin moved to the other). */
     static String shortcutId(String path) {
         try {
             byte[] d = java.security.MessageDigest.getInstance("SHA-256").digest(path.getBytes("UTF-8"));

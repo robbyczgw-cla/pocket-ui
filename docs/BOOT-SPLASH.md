@@ -39,6 +39,8 @@ Now:
      Retroid Pocket Mini V2", "for R36S" (`splash::device_label`: "for " and `Model::name`, from the device tree as on the
      About page). On a handheld pocket-ui does not know there is no line, and the picture is as before.
    - After a minute without sway it says "Still starting…". It never just goes blank.
+   - A start that takes longer than 10 s for a reason pocket-ui knows says what it is doing instead, with a thin bar and
+     the time left when the step has an estimate ([A start that says what it does](#a-start-that-says-what-it-does)).
    - After about three minutes the bar holds still (nothing more to draw, no more CPU) until the end.
    - Settings → Look → Motion: Off shows the picture still, with no fades; Reduced keeps the fades (nothing on
      it moves anyway).
@@ -279,6 +281,49 @@ it prints its numbers with `--nocapture` (these figures are from the spine pictu
 fade writes about 210 rows, a colour step about 190). Memory: the picture and a copy of the frame buffer, 5.4 MB each. On the device:
 not measured yet (its end line in the journal says frames, bytes and CPU seconds).
 
+## A start that says what it does
+
+Since 2026-12-06 (`src/start_stage.rs`). A normal start needs no words. A start that takes longer for a reason pocket-ui
+knows says so in one calm line in Dust, in the note's place, from 10 s after the picture came up (`start_stage::SAY_AFTER`;
+a quicker start never shows it), fading in like the other lines:
+
+- **"Checking the card after an unexpected power-off…"**, with a thin bar as wide as the wordmark (filled part in Dust
+  over a darker track) and "About 40 s left" under it, in steps of 5 s ("About 3 min left" from 90 s on). Past its
+  estimate the line says "Almost done…" and the bar waits short of its end (`BAR_WAITS_AT`): it never claims to be done
+  before the step is. The line moves up for the bar; the time left takes the note's usual baseline.
+  The SD image's `deploy/image/games-mount.sh` checks the GAMES drive when it was not closed properly (exFAT has no
+  journal; a clean drive costs nothing) and writes the stage file `/run/pocket-ui-start` meanwhile: `card-check <since>
+  <estimate>`, the start in whole seconds of `/proc/uptime` (both sides' clock from power on, before any network time) and
+  the estimate: the last check's time on this card (`/storage/.pocket-games-check-secs`), else one from the drive's size
+  (about 1 s per 8 GB, at least 10 s), at most the check's own limit of 120 s. The file goes when the check is done.
+  pocket-splash reads it once a second (`Watch::stage`) and logs the stage once; a file far past its estimate (10 min,
+  `STALE_AFTER`) is taken for a writer that died and shows nothing. While a stage shows, the picture is drawn again once a
+  second (`STAGE_STEP`), not more.
+- **"Reading your games…"** when pocket-ui itself has no game list yet: a first start with a big library, a card without
+  the list's cache, a games card in cartridge mode. The boot screen has ended by then (sway or pocket-fb has the screen), so
+  this wait was black. Now, when the list is not read 1.5 s after pocket-ui's start (`app_start_wait::SHOW_AFTER`; a cached
+  start takes milliseconds), pocket-ui opens its window early and shows the same picture with that line at once (the start
+  has been long already), the bar under the wordmark changing colour as on the boot screen. When the list is there the
+  picture fades to black (250 ms) and the same window goes to the shelf, whose first frame fades in as after the boot screen.
+  Presses that came meanwhile reach the shelf first, in order. On every Linux handheld: the ROCKNIX image, the TrimUI card
+  and the dArkOS port; Android shows its own start picture until the first frame. While the picture is up, pocket-ui beats
+  in `<frame file>.waiting` every 2 s; ROCKNIX's launcher (`deploy/run-pocket-ui.sh`) then holds its black screen guard
+  off up to 5 minutes (`WAIT_SECS`) instead of 45 s, so a big first scan is no longer ended and counted as a crash; a beat
+  that stops for 10 s is a hang as before. The TrimUI card's guard allows 5 minutes anyway. Only the shelf's own first
+  frame makes a version the known good one. When the display goes away during the wait, pocket-ui exits at once and its
+  launcher starts it again. `POCKETUI_START_WAIT=0` switches it off.
+- **"Getting ready for the first start…"** stays the first start's line from the first frame; a stage takes its place
+  while it runs, and stays past the minute instead of "Still starting…".
+
+All lines are in the 10 languages from the boot screen's own small table (`build_i18n.rs` `SPLASH_LINES`, `i18n::splash_line`),
+so pocket-splash still links no full translation table. Snapshots: `pocket-splash --snapshot OUT.png --at 20 --stage
+card-check:20:60` (or `--stage library`).
+
+Not here, because they run before any pocket-ui program, in ROCKNIX's initramfs: ROCKNIX's own check of its two
+partitions after a power cut (`check_disks`, before `/flash/post-flash.sh` is read) and the checksum pocket-ui's
+`mount-storage.sh` takes of a system update it staged. There only the early picture shows (its art is made ahead, without
+these lines); a line there needs new early art and a boot path tested on a device first.
+
 ## The fade into the shelf
 
 `src/boot_fade.rs`: pocket-ui's first frames after the Pocket started come up from black over 300 ms (eased out), so
@@ -327,8 +372,14 @@ over 300 ms, as the shelf does after pocket-splash: on Android every start of it
   start, an update waiting, no frame buffer, no folder, the debug shell and the power off).
 - `scripts/test-brick-card.sh`: the early entry puts the picture up and returns; the start takes it over (one picture, gone
   before pocket-ui); a stale PID is never taken or killed; the Brick Pro's own picture.
+- `splash::tests` for a long start (`a_long_start_says_what_it_does_after_ten_seconds`,
+  `a_stages_line_bar_and_time_left_fit_every_screen_and_language`, `a_stage_redraws_about_once_a_second`) and
+  `start_stage::tests` (the file's line, a stale writer, the bar never full early and never back, the time left in steps,
+  every line in every language); `deploy/image/test-mount-storage.sh` (the GAMES drive's check writes its line with the
+  estimate from the size, the last check and the limit, and removes it; a clean drive writes none).
 - Snapshots: `pocket-splash --snapshot OUT.png [--size WxH] [--at S] [--stop-at S] [--first-start] [--motion off]
-  [--device KEY | --subtitle TEXT] [--after-early]` (the picture landscape, without a screen).
+  [--device KEY | --subtitle TEXT] [--after-early] [--stage card-check[:ELAPSED[:ESTIMATE]] | library]` (the picture
+  landscape, without a screen).
 
 ## Device test (for the person at the device)
 

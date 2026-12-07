@@ -352,9 +352,11 @@ impl App {
         } else if cramped {
             (0, 26i32.min(row - if tiny { 31 } else { 28 }))
         } else if tight {
-            (0, 40)
+            // The line under the value stands a line of its type lower (40 at the design's size; Large at the Brick's
+            // millimetres on the 720x720 square ran the value and its line into each other).
+            (0, type_scale::line(28, 12))
         } else {
-            ((full - row) / 2, 40 - (full - row) / 2)
+            ((full - row) / 2, type_scale::line(28, 12) - (full - row) / 2)
         };
         let (dot_x, name_x, value_x) = (pad + 34, pad + 74, pad + 74 + pocket_ui::type_scale::wide(162, 28));
         let Some(path) = path else {

@@ -1,24 +1,21 @@
-//! A series' cover and its spine's logo on the Shelf look by series (`pocket_ui::series_look`, docs/SERIES-SHELF.md
+//! A series' cover on the Shelf look by series (`pocket_ui::series_look`, docs/SERIES-SHELF.md
 //! "Its cover and its spine"). A child of `app_cabinet`: it uses the cabinet's reader thread and caches.
 //!
 //! - **The cover** (`series_front`): the series' games in rank order (`App::series_ranked`: key games first), the
 //!   first four with box art on the card (the library's own pictures, nothing is downloaded for it), each read as a
 //!   game's front is (`cover_label`, `case_look`, on the reader thread) and made into its case; stacked once all are
 //!   read, and kept per series and size until new covers come (`CabinetUi::covers_changed`). Until then the plain front.
-//! - **The logo** (`series_logo`): ScreenScraper's `wheel` of the first of the series' first [`LOGO_LOOK`] ranked games
-//!   that has one on the card, shown while Real spines is On; read with its alpha and stood up on the reader thread.
 
 use std::rc::Rc;
 use std::time::Instant;
 
 use pocket_ui::cabinet_art::Pic;
 use pocket_ui::media::{self, Medium};
-use pocket_ui::screenscraper::Face;
-use pocket_ui::series_look::{collage, COLLAGE_MAX, LOGO_LOOK};
+use pocket_ui::series_look::{collage, COLLAGE_MAX};
 
 use std::path::PathBuf;
 
-use super::{Info, Kind, Slot};
+use super::{Info, Slot};
 use crate::{App, Item};
 
 /// Series' fronts kept at once (`keep_series_front`).
@@ -43,7 +40,7 @@ impl App {
         if let Some(done) = self.cabinet.series_fronts.get(&key) {
             return done.clone().map_or(SeriesFront::Plain, SeriesFront::Cases);
         }
-        // Being stacked: nothing to do until it is in (no case made again in each frame meanwhile; a recheck).
+        // Being stacked: nothing to do until it is in (no case made again in each frame meanwhile).
         if self.cabinet.series_composing.contains(&key) {
             return SeriesFront::Reading;
         }
@@ -129,6 +126,7 @@ impl App {
         let done = self.cabinet.series_composed.clone();
         let generation = self.cabinet.series_gen;
         let failed = key.clone();
+        let proxy = self.proxy.clone();
         let spawned = std::thread::Builder::new().name("series-cover".into()).spawn(move || {
             // Whatever happens, it reports back: the shelf stops waiting for it (`pending`).
             let pic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -139,6 +137,7 @@ impl App {
             if let Ok(mut done) = done.lock() {
                 done.push((key, generation, pic));
             }
+            let _ = proxy.send_event(crate::UserEvent::CabinetArt);
         });
         if spawned.is_err() {
             // No thread: the plain front, for good (until the series' covers change).
@@ -175,47 +174,8 @@ impl App {
         self.cabinet.series_fronts.insert(key, front);
     }
 
-    /// Series `i`'s logo, stood up, once it is read; None while Real spines is Off, for a series without one on the card
-    /// and until it is read (module docs).
-    pub(super) fn series_logo(&mut self, i: usize) -> Option<Rc<Pic>> {
-        if !pocket_ui::series_look::SERIES_LOGOS || !self.screenscraper_shows(Face::BoxSide) {
-            return None;
-        }
-        let name = self.series.shelves.get(i)?.name.clone();
-        let file = match self.cabinet.logo_files.get(&name) {
-            Some(f) => f.clone(),
-            None => {
-                let data_dir = self.data_dir.clone();
-                let any = *self.cabinet.logo_dir.get_or_insert_with(|| pocket_ui::background_io::exists(data_dir.join(Face::Wheel.folder())));
-                let f = if any {
-                    self.series_logo_order(i).into_iter().take(LOGO_LOOK).find_map(|it| {
-                        let info = self.case_info(it);
-                        // One that can't be read (broken, all see-through) leaves the next its place.
-                        pocket_ui::screenscraper::existing(&data_dir, Face::Wheel, &info.system, &info.rom).filter(|f| !matches!(self.cabinet.logos.get(f), Some(Slot::Missing)))
-                    })
-                } else {
-                    None
-                };
-                self.cabinet.logo_files.insert(name.clone(), f.clone());
-                f
-            }
-        }?;
-        if !self.cabinet.logos.contains_key(&file) {
-            self.want(&file, Kind::Logo);
-        }
-        match self.cabinet.logos.get(&file) {
-            Some(Slot::Ready(logo)) => Some(logo.clone()),
-            // Not readable: the next game's logo is looked for.
-            Some(Slot::Missing) => {
-                self.cabinet.logo_files.remove(&name);
-                None
-            }
-            _ => None,
-        }
-    }
-
     /// For tests/series_shelf.rs, after a snapshot by series: what each series' cover and spine show, a line each:
-    /// `series-look <name>|cases=<n>|plain|logo` (`cases=0`: the plain front; `name`: the spine's printed name).
+    /// `series-look <name>|cases=<n>|name` (`cases=0`: the plain front; `name`: the spine's printed name).
     pub(crate) fn series_look_report(&mut self) {
         for i in 0..self.series.shelves.len() {
             let cases = match self.series_front(i, Medium::Keep, 1.0) {
@@ -226,8 +186,7 @@ impl App {
                 SeriesFront::Plain => 0,
                 SeriesFront::Reading => usize::MAX,
             };
-            let spine = if self.series_logo(i).is_some() { "logo" } else { "name" };
-            println!("series-look {}|cases={cases}|{spine}", self.series.shelves[i].name);
+            println!("series-look {}|cases={cases}|name", self.series.shelves[i].name);
         }
     }
 
@@ -236,13 +195,5 @@ impl App {
         let Item::Series(i) = item else { return false };
         let Some(shelf) = self.series.shelves.get(i) else { return false };
         matches!(self.cabinet.series_fronts.get(&(shelf.name.clone(), fh)), Some(Some(_)))
-    }
-
-    /// `series_logo` of an entry that is a series.
-    pub(super) fn series_logo_of(&mut self, item: Item) -> Option<Rc<Pic>> {
-        match item {
-            Item::Series(i) => self.series_logo(i),
-            _ => None,
-        }
     }
 }

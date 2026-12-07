@@ -5,7 +5,13 @@
   </picture>
 </h1>
 
-<p align="center"><sub>Free &amp; open source · v0.8 alpha · Handhelds &amp; Android</sub></p>
+<p align="center"><sub>Free &amp; open source · Handhelds &amp; Android</sub></p>
+
+<p align="center">
+  <a href="https://github.com/robbyczgw-cla/pocket-ui/releases/latest"><img src="https://img.shields.io/github/v/release/robbyczgw-cla/pocket-ui?style=flat-square&label=Latest%20release&color=c87941" alt="Latest release"></a>
+  <a href="https://discord.gg/sDqUV4M49g"><img src="https://img.shields.io/badge/Discord-Join-5865F2?style=flat-square&logo=discord&logoColor=white" alt="Discord"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/Licence-GPL--2.0--or--later-6b5b4f?style=flat-square" alt="GPL-2.0-or-later licence"></a>
+</p>
 
 <p align="center"><b>pocket-ui puts every game in its real box on your handheld:</b><br>
 pull it off the shelf, click it in, and pick up right where you left off.</p>
@@ -28,20 +34,24 @@ pull it off the shelf, click it in, and pick up right where you left off.</p>
   case open, or flip it over to read the back.
 - **Pop it in and play.** The cartridge clicks into the console, the old TV warms up, and you're in. Quit, and
   everything packs neatly back onto the shelf.
-- **Instant Continue.** Your recent games sit slightly ajar on the shelf. One press drops you right back into the exact
-  moment you left off.
-- **The case knows your progress.** For dozens of classics, flipping the box shows how far you've gotten, read straight
-  from your save: badges, stars, hearts, missions and play clock.
-- **One pause menu for every console.** Eight visual save slots, Earlier to jump back a few minutes, screen frames and
-  CRT looks from Game Boy to GameCube.
+- **Instant Continue.** Your recent games sit pulled partway out on the shelf. One press drops you right back into the
+  exact moment you left off.
+- **The case knows your progress.** For dozens of classics, flipping the box shows your progress straight from your
+  save: badges, stars, hearts, missions and play time.
+- **One pause menu for every console.** Eight visual save slots, an Earlier option to rewind a few minutes, screen
+  frames and CRT looks from Game Boy to GameCube.
+
+<p align="center">
+  <a href="https://youtu.be/kzV0gkhulpw"><img src="docs/media/tour-poster.webp" width="720" alt="Watch the pocket-ui tour on YouTube: your games on a shelf with their real spines, cartridges clicking into consoles, box backs with progress read from your save, and pocket-ui on Android"></a><br>
+  <sub><b><a href="https://youtu.be/kzV0gkhulpw">Watch the 2:50 tour on YouTube</a></b> · Real boxes, cartridges, save progress and Android</sub>
+</p>
 
 ## Real boxes from ScreenScraper
 
-Since 0.8, switch on **ScreenScraper** (Settings › Games › Box art & downloads) and your shelf fills with the real
-thing: every spine just as it was printed on the box, real cartridge and disc labels, real box backs and the original
-game manuals. Disc games (PS1, PS2, PSP, GameCube, Wii, Dreamcast, Saturn and Sega CD) get real spines, labels and
-backs too, read straight from the disc serial. No account needed; a free screenscraper.fr account gives you a higher
-daily limit.
+Turn on **ScreenScraper** (Settings → Games → Box art & downloads) and your shelf fills with the real thing: every spine
+just as it was printed on the box, real cartridge and disc labels, real box backs and the original game manuals. Disc
+games (PS1, PS2, PSP, GameCube, Wii, Dreamcast, Saturn and Sega CD) get real spines, labels and backs too, matched
+straight from the disc serial. No account is required, though a free screenscraper.fr account raises your daily limit.
 
 <table align="center">
   <tr>
@@ -58,19 +68,20 @@ daily limit.
   </tr>
 </table>
 
-Also since 0.8:
+Also included:
 
-- **Shelves by series.** Set Settings › Look › Layout › Order to By series: Zelda, Mario, Sonic, Final Fantasy and every
-  other series of yours on its own shelf, from every console in release order. X opens the series card with its key
-  games, and the biggest series come with a short history.
-- **One shelf per console, whatever its region.** Mega Drive and Genesis, SNES and Super Famicom, NES and Famicom share
-  a shelf, and you pick the name you grew up with.
-- **Smoother N64 on the TrimUI Brick**, Dreamcast in widescreen, and menus in Simplified Chinese, Vietnamese and
-  Japanese.
-- **pocket-ui for Android** starts like the handhelds, wakes straight back into your game, shows its own volume bar and
-  can open its pause menu over other emulator apps (Handheld view: Settings › Games › Emulators › Pause menu in emulator apps).
+- **Shelves by series.** Set Settings → Look → Layout → Order to By series to give Zelda, Mario, Sonic, Final Fantasy
+  and your other series their own shelves, combining games from every console in release order. Press X to open a series
+  card with its key games and, for the biggest series, a short history.
+- **One shelf per console, whatever its region.** Mega Drive and Genesis, SNES and Super Famicom, and NES and Famicom
+  each share one shelf, using the regional name you grew up with.
+- **Tuned for the hardware.** Smooth N64 performance on the TrimUI Brick, widescreen Dreamcast support, and menus in ten
+  languages including Simplified Chinese, Vietnamese and Japanese.
+- **pocket-ui for Android** opens straight to the same shelf experience, wakes right back into your game, shows its own
+  volume bar and can open its pause menu over external emulator apps (Handheld view: Settings → Games → Emulators → Pause
+  menu in emulator apps).
 
-All the details: [CHANGELOG.md](CHANGELOG.md) and the [Releases page](https://github.com/robbyczgw-cla/pocket-ui/releases).
+Full release history: [CHANGELOG.md](CHANGELOG.md) and the [Releases page](https://github.com/robbyczgw-cla/pocket-ui/releases).
 
 ## Image or app?
 
@@ -80,37 +91,39 @@ All the details: [CHANGELOG.md](CHANGELOG.md) and the [Releases page](https://gi
     <th width="50%">pocket-ui for Android · app</th>
   </tr>
   <tr>
-    <td valign="top">For retro handhelds from Anbernic, Retroid, AYN and TrimUI: flash a spare microSD card, power on, and
-    boot straight to your shelf like a dedicated console. Your stock system stays untouched; swap cards to switch back.
-    For the TrimUI Brick and Smart Pro, just unzip the TrimUI package onto an empty card. Already on dArkOS? Launch
-    <b>pocket-ui beta for dArkOS</b> right from the Ports menu.<br><br>
+    <td valign="top">For retro handhelds from Anbernic, Retroid, AYN and TrimUI. Flash a spare microSD card, power on,
+    and boot straight to your shelf like a dedicated console. Your stock system stays untouched, so you can swap cards to
+    switch back at any time. On the TrimUI Brick and Smart Pro, just unzip the TrimUI package onto an empty card. Already
+    using dArkOS? Launch <b>pocket-ui beta for dArkOS</b> straight from the Ports menu.<br><br>
     <b><a href="https://pocketui.xyz/install">Get the image for your handheld</a></b></td>
-    <td valign="top">Got an Android handheld with built-in controls, like a Retroid Pocket or AYN Odin 2? Run pocket-ui as
-    a frontend app: same shelf, same real boxes, same instant Continue, classic consoles built right in, and your own
-    emulator apps for PS2, GameCube and more. No flashing needed. Includes an optional pause menu over emulator apps
-    (HOME or SELECT + START), a Continue widget on your Android launcher, and Android TV / Google TV support. Preview
-    build for Android 8 or newer.<br><br>
+    <td valign="top">Have an Android handheld with built-in controls, such as a Retroid Pocket or AYN Odin 2? Run
+    pocket-ui as a frontend app with no flashing needed. You get the same shelf, real boxes and instant Continue, with
+    classic consoles built in and support for your own emulator apps for PS2, GameCube and more. It also includes an
+    optional pause menu over external emulator apps (HOME or SELECT + START), a Continue widget for your Android
+    launcher, and Android TV / Google TV support. Preview build for Android 8 or newer.<br><br>
     <b><a href="https://pocketui.xyz/install#android">Get the app (APK)</a></b></td>
   </tr>
 </table>
 
 ## And there's more
 
-- **Retro mode** in one toggle, **Kids Mode**, **Game check** for missing BIOS files and duplicates, and one-press
+- One-toggle **Retro mode**, **Kids Mode**, **Game check** to catch missing BIOS files and duplicates, and one-press
   **Wi-Fi updates**.
-- **Pocket Sync** keeps your saves in step between all your Pockets over home Wi-Fi or Tailscale. Pair once with a
-  six-digit code; no PC, no account, no cloud, and it never overwrites a save without asking.
-- **Web companion** (Settings › Connections): browse and edit your library from your phone or computer, drop in ROMs
-  and BIOS files, and see your play history.
-- **Your own RomM server** right on the shelf.
+- **Pocket Sync** keeps your saves in sync across all your handhelds over home Wi-Fi or Tailscale. Pair once with a
+  six-digit code. No PC, account or cloud is needed, and it never overwrites a save without asking.
+- **Web companion** (Settings → Connections) lets you browse and organize your library from a phone or computer, upload
+  ROMs and BIOS files, and view your play history.
+- **RomM integration** connects your own RomM server straight to the shelf.
 
-[See everything it does](https://pocketui.xyz/features). Free and open source, with no account and no ads, only an anonymous device count you can switch off ([details](https://pocketui.xyz/legal#app-online)). Menus in
-English, German, Spanish, Brazilian Portuguese, French, Italian, Korean, Simplified Chinese, Vietnamese and Japanese.
+[See the full feature list](https://pocketui.xyz/features). pocket-ui is free and open source, with no account and no
+ads. It only sends an anonymous device count, which you can turn off ([details](https://pocketui.xyz/legal#app-online)).
+Menus are available in English, German, Spanish, Brazilian Portuguese, French, Italian, Korean, Simplified Chinese,
+Vietnamese and Japanese.
 
 **Supported systems:** Game Boy, GBC, GBA, NES, SNES, Mega Drive, Master System, Game Gear, PC Engine, PlayStation, N64,
-PSP, Dreamcast, Nintendo DS, Saturn, arcade and PortMaster ports. Stronger handhelds like the AYN Odin 2 also play PS2,
-GameCube, Wii and 3DS. Nintendo DS works great without a touchscreen too: move the stylus with the D-pad and flip
-layouts with one button. [See what plays on your handheld](https://pocketui.xyz/systems)
+PSP, Dreamcast, Nintendo DS, Saturn, arcade and PortMaster ports. More powerful handhelds like the AYN Odin 2 also play
+PS2, GameCube, Wii and 3DS. Nintendo DS works well even without a touchscreen: move the stylus with the D-pad and swap
+screen layouts with one button. [See what plays on your handheld](https://pocketui.xyz/systems).
 
 ## Get the image
 
@@ -118,69 +131,82 @@ Three quick steps:
 
 1. **Download the image for your handheld** from [pocketui.xyz/install](https://pocketui.xyz/install) (about 1.3 GB).
 2. **Flash it to a spare microSD card** with [balenaEtcher](https://etcher.balena.io) or Raspberry Pi Imager (no need to
-   unzip). 8 GB works for most models; use 16 GB+ for the RG28XX and RG35XX 2024. The R36S has its own card, see the table below.
-3. **Slide it into slot 1 and power on.** First boot sets up the card, restarts once, and greets you to pick language,
-   Wi-Fi and look.
+   unzip). An 8 GB card works for most models; use 16 GB or larger for the RG28XX and RG35XX 2024. For the R36S, see the
+   table below.
+3. **Slide it into slot 1 and power on.** First boot sets up the card, restarts once, and walks you through choosing your
+   language, Wi-Fi and look.
 
-Your handheld's stock system stays untouched: swap your original card back in and everything is right as you left it.
-Add games from your phone or computer over Wi-Fi via Settings → Games → Add games.
+Your handheld's stock system stays untouched. Swap your original card back in and everything is just as you left it. Add
+games from your phone or computer over Wi-Fi via Settings → Games → Add games.
 
-| Brand | Models | |
+| Brand | Models | How to install |
 |---|---|---|
-| **Anbernic** | RG35XX Plus, RG35XX SP, RG35XX H, RG35XX Pro, RG35XX 2024, RG28XX, RG34XX, RG34XX-SP, RG40XX H, RG40XX V, RG CubeXX, RG-SP | [Image per model](https://pocketui.xyz/install#anbernic). Dedicated builds for newer-screen Plus/SP and RG40XX H DDR3. Original 2023 RG35XX not supported. |
-| **Retroid** | Pocket Mini V2 | [Image](https://pocketui.xyz/install#retroid), plus one step: Boot mode → Loader. Android stays untouched. |
-| **AYN** | Odin 2, Odin 2 Mini, Odin 2 Portal | [Image](https://pocketui.xyz/install#odin), after installing ROCKNIX's boot helper once (it replaces the bootloader; Android apps and data stay). |
-| **TrimUI** | Brick (incl. Brick Hammer); Smart Pro and Brick Pro experimental | [Unzip the TrimUI package onto an empty FAT32 card](https://pocketui.xyz/install#brick); nothing is flashed. |
-| **Retroid, beta** | Pocket 5, Flip 2, Pocket 6, Pocket Nova | [Beta images](https://pocketui.xyz/install#rp5-uefi), see notes below. Some need OpenABL once (it replaces the bootloader; Android apps and data stay). |
-| **R36S, beta** | Genuine R36S and the R36XX (other clones aren't covered yet) | [Own card](https://pocketui.xyz/install#r36s) in TF1; your original card stays in TF2 with your games. No Wi-Fi needed, updates come as a zip, and the first start takes up to 10 minutes. |
-| **Anbernic, pre-alpha** | RG556 (pocket-ui OS beside Android), RG Rotate (on a microSD card, Android stays) | Pre-alpha test builds, at your own risk, no warranty: [RG556](https://pocketui.xyz/install#rg556), [RG Rotate](https://pocketui.xyz/install#rgrotate). Back up first. The RG Rotate needs a modified bootloader (SPL) first, see the install page. |
-| **RK3566, experimental** | One generic card for RK3566 handhelds, not tested on a real handheld yet | [Card and notes](https://pocketui.xyz/install#rk3566); read the notes before flashing. |
-| **Already on dArkOS** | 640×480 dArkOS handhelds, including the R36S | [pocket-ui beta for dArkOS](https://pocketui.xyz/install#darkos): unzip into `ports`; nothing is flashed. |
-| **Already on ROCKNIX** | any of the above | [Install on top in five minutes, remove any time](https://pocketui.xyz/install#way-1) |
+| **Anbernic** | RG35XX Plus, RG35XX SP, RG35XX H, RG35XX Pro, RG35XX 2024, RG28XX, RG34XX, RG34XX-SP, RG40XX H, RG40XX V, RG CubeXX, RG-SP | [Image per model](https://pocketui.xyz/install#anbernic). Includes dedicated builds for newer-screen Plus/SP units and the RG40XX H (DDR3). The original 2023 RG35XX is not supported. |
+| **Retroid** | Pocket Mini V2 | [SD card image](https://pocketui.xyz/install#retroid), plus one boot-menu step: Boot mode → Loader. Android stays untouched. |
+| **AYN** | Odin 2, Odin 2 Mini, Odin 2 Portal | [SD card image](https://pocketui.xyz/install#odin), after installing ROCKNIX's boot helper once (it replaces the bootloader; your Android apps and data stay). |
+| **TrimUI** | Brick (incl. Brick Hammer); Smart Pro and Brick Pro experimental | [Unzip the TrimUI package onto an empty FAT32 card](https://pocketui.xyz/install#brick). Nothing is flashed. |
+| **Retroid, beta** | Pocket 5 (standard & Visionox), Flip 2 (standard & Visionox), Pocket 6, Pocket Nova, Pocket Classic | [Beta images](https://pocketui.xyz/install#rp5-uefi); see the notes below. Some models need OpenABL once (it replaces the bootloader; your Android apps and data stay). |
+| **R36S, beta** | Genuine R36S and the R36XX (other clones are not covered yet) | [Dedicated card](https://pocketui.xyz/install#r36s) in TF1 while your original card stays in TF2 with your games. No Wi-Fi needed, updates come as a zip, and first boot takes up to 10 minutes. |
+| **Anbernic, pre-alpha** | RG556 (pocket-ui OS beside Android), RG Rotate (on a microSD card, Android stays) | Pre-alpha test builds, at your own risk with no warranty: [RG556](https://pocketui.xyz/install#rg556), [RG Rotate](https://pocketui.xyz/install#rgrotate). Back up first. The RG Rotate requires a modified bootloader (SPL) first; see the install page. |
+| **RK3566, experimental** | Generic image for RK3566 handhelds (not yet tested on real hardware) | [Image and notes](https://pocketui.xyz/install#rk3566). Read the notes before flashing. |
+| **Already on dArkOS** | 640×480 dArkOS handhelds, including the R36S | [pocket-ui beta for dArkOS](https://pocketui.xyz/install#darkos): unzip into `ports`. Nothing is flashed. |
+| **Already on ROCKNIX** | Any of the supported models above | [Install on top in five minutes, and remove it any time](https://pocketui.xyz/install#way-1). |
 
-**Retroid beta images:** no boot on real hardware is confirmed yet, and testers are very welcome. Original screens only,
-not the 12 GB Visionox models. On Pocket 5 and Flip 2, boot from Retroid's **Loader** option if your menu has it (nothing
-gets flashed). If it only shows **UEFI**, install OpenABL once with the `openabl` folder from a ROCKNIX SM8250 card. On
-Pocket 6 and Nova, try Retroid's **UEFI** with Secure Boot off first, or fall back to OpenABL from a ROCKNIX SM8550 card.
-OpenABL replaces the bootloader (`abl_a` and `abl_b`), while your Android apps and data stay. Run the backup exactly once before flashing and copy both files to
-your computer. Running it again after flashing overwrites the original backup on the handheld. Follow the
-[install guide](docs/INSTALL-DUAL-BOOT.md#installing-openabl-once) for the steps and the way back.
+**Retroid beta images:** These builds have not yet been confirmed to boot on real hardware, so tester reports are very
+welcome. Match the image to your screen: 12 GB Pocket 5 and Flip 2 models with the Visionox screen need the dedicated
+Visionox beta image, while all other models use the standard image (flashing the wrong one simply leaves the screen
+black). The Pocket Classic beta image supports the original Classic, Classic Rev Q and Classic 6 Rev Q (it requires
+ROCKNIX's OpenABL already installed and is not for the six-button Classic without Rev Q).
 
-**Download:** pick your handheld at [pocketui.xyz/install](https://pocketui.xyz/install) and get the right file in one click. Looking for every file and the checksums? They are on the [Releases page](https://github.com/robbyczgw-cla/pocket-ui/releases/latest).
+On the Pocket 5 and Flip 2, boot from Retroid's **Loader** option if your boot menu shows it, since nothing gets
+flashed. If your menu only shows **UEFI**, install OpenABL once using the `openabl` folder from a ROCKNIX SM8250 card.
+On the Pocket 6 and Nova, try Retroid's **UEFI** with Secure Boot turned off first, or fall back to OpenABL from a
+ROCKNIX SM8550 card. OpenABL replaces the bootloader (`abl_a` and `abl_b`), while your Android apps and data stay. Run
+the backup script once before flashing and copy both backup files to your computer, because running it again after
+flashing overwrites your original backup. Follow the [install guide](docs/INSTALL-DUAL-BOOT.md#installing-openabl-once)
+for the full steps and how to undo it.
+
+**Download:** Pick your handheld at [pocketui.xyz/install](https://pocketui.xyz/install) to get the right file in one
+click. Looking for every release file and checksum? Find them on the
+[Releases page](https://github.com/robbyczgw-cla/pocket-ui/releases/latest).
 
 ## Quick answers
 
-- **Do I lose my stock system?** No. pocket-ui OS lives on its own microSD card. On a Brick or one of the Anbernic models
-  above, put your original card back in to return to stock. On Retroid and AYN, choose Android in the boot menu as
-  described in the [install guide](docs/INSTALL-DUAL-BOOT.md).
-- **What about my ROM folders and saves?** Bring them as they are. pocket-ui reads common folder names without renaming
-  anything. In-game saves (`.srm`, `.sav`) sitting beside their ROM keep working; save states don't carry across
-  different emulators.
-- **Which BIOS files do I need?** Most consoles need none. Saturn, Famicom Disk System, CD add-ons, PS2 and some arcade
-  sets do: drop yours in `roms/bios` and run Settings → Games → Game check to see what's missing.
-- **Are any games included?** No, bring your own. An empty shelf offers a [starter pack](docs/STARTER-PACK.md) of free
-  homebrew games.
-- **Is it free?** Yes. Free and open source, with no account and no ads. An anonymous count of device models and versions
-  is on by default and switches off under Settings → System → Updates ([details](https://pocketui.xyz/legal#app-online)).
+- **Do I lose my stock system?** No. pocket-ui OS runs from its own microSD card. On a TrimUI Brick or any of the
+  Anbernic models above, put your original card back in to return to stock. On Retroid and AYN handhelds, choose Android
+  in the boot menu as described in the [install guide](docs/INSTALL-DUAL-BOOT.md).
+- **What about my ROM folders and saves?** Keep them as they are. pocket-ui reads common folder names without renaming
+  anything. In-game saves (`.srm`, `.sav`) sitting next to their ROM keep working, though save states do not carry
+  across different emulators.
+- **Which BIOS files do I need?** Most consoles do not need any. Saturn, Famicom Disk System, CD add-ons, PS2 and some
+  arcade sets do. Drop them into `roms/bios` and run Settings → Games → Game check to see what is missing.
+- **Are any games included?** No, you bring your own. An empty shelf offers a [starter pack](docs/STARTER-PACK.md) of
+  free homebrew games.
+- **Is it free?** Yes. It is free and open source, with no account and no ads. An anonymous count of device models and
+  versions is on by default and can be turned off under Settings → System → Updates
+  ([details](https://pocketui.xyz/legal#app-online)).
 
 More answers in the [FAQ](https://pocketui.xyz/faq).
 
 ## Learn more
 
-- [Try it in your browser](https://pocketui.xyz/try): real pocket-ui in a browser tab, nothing to install
-- [Guide](https://pocketui.xyz/guide): walk through your first evening with screenshots
-- [Manual](https://pocketui.xyz/docs/): the complete user guide, searchable, with the TrimUI Brick's and Android's own pages (also on your handheld under Settings → Help & tools → Manual; [source here](docs/user/index.md))
+- [Try it in your browser](https://pocketui.xyz/try): test pocket-ui right in a browser tab with nothing to install
+- [Guide](https://pocketui.xyz/guide): a visual walkthrough of your first evening
+- [Manual](https://pocketui.xyz/docs/): the complete searchable user guide, including dedicated TrimUI Brick and Android
+  pages (also on your handheld under Settings → Help & tools → Manual; [source here](docs/user/index.md))
 - [What's new](CHANGELOG.md): full changelog
-- [Status](docs/STATUS.md): every feature and where it's been tested
-- Discord: https://discord.gg/sDqUV4M49g (help, ideas and device testers)
+- [Status](docs/STATUS.md): every feature and where it has been tested
+- [Discord](https://discord.gg/sDqUV4M49g): help, ideas and device testing
 
-Run into a bug? Use **Settings → Help & tools → Report a problem** to pack your logs into one zip (on Android it copies or shares the report, in the Handheld view and under Settings → Report a problem in the Mobile view), then
-[open an issue](https://github.com/robbyczgw-cla/pocket-ui/issues) or email robby@robbyczesany.com. Real-hardware reports help a ton.
+Run into a bug? Use **Settings → Help & tools → Report a problem** to pack your logs into one zip file. On Android it
+copies or shares the report ([where to find it in each view](docs/user/android-mvp.md#report-a-problem)). Then
+[open an issue](https://github.com/robbyczgw-cla/pocket-ui/issues) or email robby@robbyczesany.com. Real-hardware
+reports are a huge help.
 
 ## How it's made
 
-pocket-ui is built by Robby Czesany with AI coding agents (Claude and Codex). The agents write most of the code; he
-designs how it looks and feels and tests it on real handhelds. Questions are welcome in
+pocket-ui is created by Robby Czesany with AI coding agents (Claude and Codex). The agents write most of the code while
+he designs the look and feel and tests everything on real handhelds. Questions are welcome in
 [Discussions](https://github.com/robbyczgw-cla/pocket-ui/discussions).
 
 ## For developers
@@ -202,8 +228,8 @@ pocket-ui is free software under the **GNU General Public License, version 2 or 
 (`GPL-2.0-or-later`), without any warranty. The full text is in [LICENSE](LICENSE). Copyright (C) 2026 Robby Czesany.
 
 pocket-ui is based on [ROCKNIX](https://rocknix.org) and is not endorsed by the ROCKNIX team. It includes no games,
-ROMs or BIOS files. Everything that is not ours keeps its own licence, and some cores that ROCKNIX ships are for
-non-commercial use only: read [NOTICE.md](NOTICE.md) before you redistribute an image.
+ROMs or BIOS files. Everything we did not write keeps its own licence, and some cores shipped by ROCKNIX are for
+non-commercial use only. Read [NOTICE.md](NOTICE.md) before redistributing an image.
 
 ## Credits
 

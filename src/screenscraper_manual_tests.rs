@@ -157,7 +157,7 @@ fn an_unreadable_manual_is_marked_and_its_row_goes() {
     assert_eq!(files(&data.join(FOLDER)), ["snes/Game/us.unreadable"], "only the mark");
 }
 
-/// review 26.11.2026 (P1): one picture used on every page was written out again for each page; a small file could fill the
+/// One picture used on every page was written out again for each page; a small file could fill the
 /// card. Pages that together are more than the file are not readable, and nothing is left behind.
 #[test]
 fn one_picture_on_many_pages_is_not_written_again_and_again() {
@@ -177,7 +177,7 @@ fn one_picture_on_many_pages_is_not_written_again_and_again() {
     assert!(files(&t.join("out")).is_empty(), "nothing written: {:?}", files(&t.join("out")));
 }
 
-/// review 26.11.2026 (P2): a 430 ends ScreenScraper's day in the ledger, as in the pictures' run: opening the manual again
+/// A 430 ends ScreenScraper's day in the ledger, as in the pictures' run: opening the manual again
 /// sends nothing more today.
 #[test]
 fn a_430_ends_the_day_and_nothing_more_goes_today() {
@@ -262,7 +262,7 @@ fn the_index_says_whether_a_game_has_one_without_a_request() {
     assert_eq!(available(&data, "gba", &rom, "en"), None, "another system's index");
     assert_eq!(listed(&data, "snes").into_iter().collect::<Vec<_>>(), ["Super Game (Europe)"]);
     assert!(listed(&data, "gba").is_empty());
-    // review 26.11.2026 (P2): a broken manual of one region marks that region only; the other one is still offered, and
+    // A broken manual of one region marks that region only; the other one is still offered, and
     // with every region marked the row goes.
     std::fs::create_dir_all(game_dir(&data, "snes", &rom)).unwrap();
     std::fs::write(unreadable_mark(&data, "snes", &rom, "de"), b"").unwrap();
@@ -273,7 +273,7 @@ fn the_index_says_whether_a_game_has_one_without_a_request() {
     assert!(listed(&data, "snes").is_empty(), "every region marked: no row");
 }
 
-/// review 26.11.2026 (P2): the cache belongs to the manual picked. A player who switches to German gets the German one;
+/// The cache belongs to the manual picked. A player who switches to German gets the German one;
 /// once it is there the English one goes (one manual per game on the card). Stems that differ only after a dot, and
 /// a stem that ends like a staging folder, never share or lose a folder.
 #[test]
@@ -300,7 +300,7 @@ fn the_cache_follows_the_language_and_stems_with_dots_stay_apart() {
     assert!(files(&data).iter().all(|f| !f.contains("/.")), "no staging left: {:?}", files(&data));
 }
 
-/// review 26.11.2026 (P1): the region comes from the network and became a folder name; "../.." could have left the
+/// The region comes from the network and became a folder name; "../.." could have left the
 /// manuals' folder, and the folder there would have been removed. Now a region is two or three lowercase letters or
 /// "xx", and nothing outside the manuals' folder is ever removed.
 #[test]

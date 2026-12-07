@@ -1,0 +1,13 @@
+{
+ "screen": [
+  9,
+  8,
+  64,
+  49
+ ],
+ "size": [
+  82,
+  77
+ ],
+ "notes": "screen = bounding rect of the #FF00FF pixels (the curved glass, rounded corners). Early 2000s silver CRT, brushed silver-grey frame, dark speaker strip with small buttons under the screen; no logo."
+}

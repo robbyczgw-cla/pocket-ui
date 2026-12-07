@@ -105,14 +105,14 @@ impl App {
             return Some(SettingsPage::Sync);
         }
         let Some(page) = self.sync.page.as_mut() else {
-            return Some(super::SettingsPage::List(super::settings_row("Sync")));
+            return Some(super::settings_back("Sync"));
         };
         let action = page.press(b, CONFIRM, CANCEL);
         match action {
             Action::Nothing => {}
             Action::Close => {
                 self.sync.page = None;
-                return Some(SettingsPage::List(super::settings_row("Sync")));
+                return Some(super::settings_back("Sync"));
             }
             Action::SetEnabled(on) => {
                 page.busy = Some(if on { "Turning Syncthing on" } else { "Turning Syncthing off" });
@@ -212,7 +212,7 @@ impl App {
     }
 
     /// A game starts: the folders it writes (battery saves, states, a standalone emulator's own) are paused until
-    /// it ends, so nothing Syncthing brings in meanwhile is overwritten by the game (review N1).
+    /// it ends, so nothing Syncthing brings in meanwhile is overwritten by the game.
     pub(crate) fn sync_game_started(&mut self, system: &str) {
         sync::hold_for_game(&self.sync.prefs, system);
         self.sync_conflicts_playing();

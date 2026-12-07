@@ -13,14 +13,23 @@ pub struct Image {
 
 /// The largest picture read from a file: 8192 pixels a side, 16.7 million pixels (64 MB as 0RGB). Covers, previews,
 /// screenshots and frames are far below. A file claiming more is treated as damaged *before* anything is allocated
-/// for it (review N2: a 196-byte PNG claiming 100 x 50,000,000 pixels made pocket-ui ask for 20 GB and abort, again
+/// for it (a 196-byte PNG claiming 100 x 50,000,000 pixels made pocket-ui ask for 20 GB and abort, again
 /// at every start, from the shelf's covers or the menu's previews).
 pub const MAX_EDGE: u32 = 8192;
 pub const MAX_PIXELS: u64 = 4096 * 4096;
+/// On 1 GB boards (`device::small_memory`) cap decoded pictures at 2048 x 2048 (16 MB as 0RGB instead of 64 MB) so an
+/// oversized cover or photo cannot spike RSS into OOM.
+pub const SMALL_MEMORY_MAX_PIXELS: u64 = 2048 * 2048;
 
-/// Whether a picture of `w` x `h` may be decoded (see [`MAX_EDGE`]).
+/// Whether a picture of `w` x `h` may be decoded for a device with `small_memory` (~1 GB RAM).
+pub fn size_ok_for(w: u32, h: u32, small_memory: bool) -> bool {
+    let max_pixels = if small_memory { SMALL_MEMORY_MAX_PIXELS } else { MAX_PIXELS };
+    w > 0 && h > 0 && w <= MAX_EDGE && h <= MAX_EDGE && w as u64 * h as u64 <= max_pixels
+}
+
+/// Whether a picture of `w` x `h` may be decoded (see [`MAX_EDGE`], [`SMALL_MEMORY_MAX_PIXELS`]).
 pub fn size_ok(w: u32, h: u32) -> bool {
-    w > 0 && h > 0 && w <= MAX_EDGE && h <= MAX_EDGE && w as u64 * h as u64 <= MAX_PIXELS
+    size_ok_for(w, h, crate::device::small_memory())
 }
 
 /// A PNG reader past the header, with palette, grey and 16-bit expanded to 8-bit channels; None for a broken file or
@@ -40,6 +49,11 @@ pub fn png_reader<R: std::io::Read>(r: R) -> Option<png::Reader<R>> {
 /// Screenshot of the whole output via `grim` (PPM or PNG on stdout). None when grim fails or does not answer in `timeout`.
 pub fn capture_screen(timeout: Duration) -> Option<Image> {
     let mut grim = Command::new("grim");
+    // Two screens (the RG DS Plus): the upper one's, where the game and the menu are (`second_screen::grim_output`).
+    #[cfg(target_os = "linux")]
+    if let Some(output) = crate::second_screen::grim_output() {
+        grim.args(["-o", &output]);
+    }
     grim.args(["-t", "ppm", "-"]);
     #[cfg(all(target_os = "linux", feature = "brick"))]
     if crate::brick_profile::standalone() {
@@ -265,23 +279,34 @@ impl Image {
     /// where nearest-neighbour would shimmer.
     pub fn resized(&self, w: i32, h: i32) -> Image {
         let (w, h) = (w.max(1) as u32, h.max(1) as u32);
+        if self.w == 0 || self.h == 0 {
+            return Image { w, h, px: vec![0; (w * h) as usize] };
+        }
+        let x_spans: Vec<(usize, usize)> = (0..w)
+            .map(|tx| {
+                let x0 = (tx * self.w / w) as usize;
+                let x1 = ((tx + 1) * self.w / w).max(tx * self.w / w + 1).min(self.w) as usize;
+                (x0, x1)
+            })
+            .collect();
+        let sw = self.w as usize;
         let mut px = Vec::with_capacity((w * h) as usize);
         for ty in 0..h {
-            let (y0, y1) = (ty * self.h / h, ((ty + 1) * self.h / h).max(ty * self.h / h + 1));
-            for tx in 0..w {
-                let (x0, x1) = (tx * self.w / w, ((tx + 1) * self.w / w).max(tx * self.w / w + 1));
-                let (mut r, mut g, mut b, mut n) = (0u32, 0u32, 0u32, 0u32);
-                for sy in y0..y1.min(self.h) {
-                    for sx in x0..x1.min(self.w) {
-                        let p = self.px[(sy * self.w + sx) as usize];
-                        r += p >> 16 & 0xff;
-                        g += p >> 8 & 0xff;
+            let y0 = (ty * self.h / h) as usize;
+            let y1 = ((ty + 1) * self.h / h).max(ty * self.h / h + 1).min(self.h) as usize;
+            let rows = y1.saturating_sub(y0) as u32;
+            for &(x0, x1) in &x_spans {
+                let (mut r, mut g, mut b) = (0u32, 0u32, 0u32);
+                for sy in y0..y1 {
+                    let row = &self.px[sy * sw + x0..sy * sw + x1];
+                    for &p in row {
+                        r += (p >> 16) & 0xff;
+                        g += (p >> 8) & 0xff;
                         b += p & 0xff;
-                        n += 1;
                     }
                 }
-                let n = n.max(1);
-                px.push((r / n) << 16 | (g / n) << 8 | b / n);
+                let n = (rows * x1.saturating_sub(x0) as u32).max(1);
+                px.push((r / n) << 16 | (g / n) << 8 | (b / n));
             }
         }
         Image { w, h, px }
@@ -392,7 +417,7 @@ mod tests {
 
     #[test]
     fn a_picture_claiming_absurd_dimensions_is_refused_before_anything_is_allocated() {
-        // Review N2: 100 x 50,000,000 made the decoder buffer 15 GB (and pocket-ui abort) from a 200-byte file.
+        // 100 x 50,000,000 made the decoder buffer 15 GB (and pocket-ui abort) from a 200-byte file.
         let dir = TestDir::new("image-n2");
         let bomb = dir.join("cover.png");
         std::fs::write(&bomb, png_claiming(100, 50_000_000)).unwrap();
@@ -429,8 +454,11 @@ mod tests {
 
     #[test]
     fn sizes_allowed() {
-        assert!(size_ok(1, 1) && size_ok(1240, 1080) && size_ok(4096, 4096) && size_ok(8192, 2048));
-        assert!(!size_ok(0, 10) && !size_ok(8193, 1) && !size_ok(1, 8193) && !size_ok(8192, 8192) && !size_ok(100, 50_000_000));
+        assert!(size_ok_for(1, 1, false) && size_ok_for(1240, 1080, false) && size_ok_for(4096, 4096, false) && size_ok_for(8192, 2048, false));
+        assert!(!size_ok_for(0, 10, false) && !size_ok_for(8193, 1, false) && !size_ok_for(1, 8193, false) && !size_ok_for(8192, 8192, false) && !size_ok_for(100, 50_000_000, false));
+        // 1 GB handheld cap: normal covers and 1080p frames fit, a 4K/64 MB spike is refused.
+        assert!(size_ok_for(1, 1, true) && size_ok_for(1920, 1080, true) && size_ok_for(2048, 2048, true) && size_ok_for(4096, 1024, true));
+        assert!(!size_ok_for(2049, 2048, true) && !size_ok_for(4096, 4096, true) && !size_ok_for(8192, 2048, true));
     }
 
     #[test]

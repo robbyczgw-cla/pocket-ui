@@ -21,7 +21,7 @@ pub const SOURCES: &[&str] = &[
     "report-bluetooth-profile", "report-portal", "report-previous-portal", "report-store", "report-share-password", "report-remote-password", "report-hostname", "report-system-cfg", "report-core-error", "report-live-log", "report-previous-log",
     "pixel-disc-plain", "pixel-disc-rvz", "pixel-disc-wia", "pixel-disc-ciso", "pixel-disc-wbfs", "pixel-disc-gcz-stored", "pixel-disc-gcz-deflate",
     "installed-title-font", "installed-body-font", "elf-executable", "web-sessions", "timezone-file", "timezone-list",
-    "sleep-resume", "power-restore", "rescue-es-note", "pixel-report", "pixel-standalone", "recent-searches", "wiki-cache", "eject-note", "sram-file", "sram-oversize", "rtc-file",
+    "sleep-resume", "power-restore", "rescue-es-note", "pixel-report", "pixel-standalone", "recent-searches", "wiki-cache", "eject-note", "first-seen", "sram-file", "sram-oversize", "rtc-file",
     "ra-account", "ra-mastery", "ra-pending", "ra-offline", "ra-summary", "ra-snapshot", "ra-console-progress", "port-catalog", "port-installed", "cheat-pack", "cheat-download",
     "android-core-manifest", "android-core-archive", "j2me-jar", "j2me-jad", "j2me-options", "j2me-remap", "j2me-java", "android-apps", "android-mobile-history", "android-sidecar",
     "emu-dolphin-gfx", "emu-dolphin-main", "emu-dolphin-game", "emu-gc-custom", "emu-gc-stock", "emu-wii-custom", "emu-wii-stock", "emu-azahar", "emu-pcsx2", "emu-pcsx2-game", "emu-system",
@@ -123,6 +123,7 @@ pub fn location(source: &str, d: &Path) -> PathBuf {
         "pixel-report" => d.join("pixel-report.json"), "pixel-standalone" => d.join("storage/.config/dolphin-emu/GFX.ini"),
         "recent-searches" => d.join("data/search.json"), "wiki-cache" => pocket_ui::wiki_text::cache_path(&d.join("data"),GAME),
         "eject-note" => pocket_ui::eject::LastPicture::path(&d.join("data")),
+        "first-seen" => d.join("data").join(pocket_ui::first_seen::FILE),
         "sram-file" | "sram-oversize" => d.join("saves/Reader Rule Game.srm"), "rtc-file" => d.join("saves/Reader Rule Game.rtc"),
         "brick-assets-manifest" => d.join("asset-packages.json"), "brick-asset-archive" => d.join("asset-part.tar.gz"), "brick-delta-file" => d.join("brick-card/app/assets/rule.dat"), "brick-app-archive" => d.join("brick-app.tar.gz"),
         "brick-seed-source" => d.join("brick-seed/source/rule.bin"), "brick-seed-target" => d.join("brick-seed/target/rule.bin"), "brick-seed-marker" => d.join("brick-seed/target/.pocket-ui-data"), "brick-seed-archive" => d.join("brick-seed.tar.gz"),
@@ -217,6 +218,7 @@ pub fn seed(source: &str, d: &Path) -> Vec<u8> {
         "pixel-standalone" => { std::fs::write(d.join("Rule.dol"),b"reader rule executable").unwrap(); emu_seed("emu-dolphin-gfx").into_bytes() },
         "recent-searches" => br#"{"list":["Reader Rule Game"]}"#.to_vec(), "wiki-cache" => b"Reader Rule Game is a made-up game for the file-source rule.".to_vec(),
         "eject-note" => serde_json::to_vec(&pocket_ui::eject::LastPicture {key:KEY.into(),picture:None,rect:None,window:(640,480),saved:true,at_ms:1794139200000}).unwrap(),
+        "first-seen" => format!("pocket-ui first seen 1\t2026-12-01\n-\t{}\n2026-12-03\t{}\n", d.join("gb/Other Game.gb").display(), d.join("gb/Reader Rule Game.gb").display()).into_bytes(),
         "sram-file" | "sram-oversize" | "rtc-file" => { let _=memory_core(d); vec![23;match source {"sram-file"=>8192,"sram-oversize"=>65536,_=>16}] },
         "brick-assets-manifest" => brick_asset_manifest(&brick_asset_archive()),
         "brick-asset-archive" => brick_asset_archive(),
@@ -360,6 +362,14 @@ pub fn probe(source: &str, d: &Path, file: &Path, bytes: Option<&[u8]>, valid: b
         "recent-searches" => {let got=pocket_ui::search::Recent::load(&data);if valid {assert_eq!(got.list,vec![GAME]);}}
         "wiki-cache" => {let got=pocket_ui::wiki_text::cached(&data,GAME);if valid {assert!(got.unwrap().contains("made-up game"));}}
         "eject-note" => {let got=pocket_ui::eject::LastPicture::take(&data,1794139200001);if valid {assert!(got.unwrap().saved);}}
+        "first-seen" => {
+            // 4 December 2026 is day 20791: the game seen on the 3rd is new that week, whatever the file held.
+            let game=d.join("gb/Reader Rule Game.gb").display().to_string();let got=pocket_ui::first_seen::read(&data);
+            if valid {assert_eq!((got.new_in(20785,20791),got.day(&game)),(1,Some(Some(20790))));}
+            let r=pocket_ui::first_seen::record(&data,[game.as_str()],20800).unwrap();
+            if valid {assert_eq!(r,pocket_ui::first_seen::Recorded::Nothing);assert_eq!(std::fs::read(file).unwrap(),bytes.unwrap());}
+            assert!(pocket_ui::first_seen::read(&data).day(&game).is_some(),"after a scan the game is known");
+        }
         "sram-file" | "sram-oversize" | "rtc-file" => {
             let shared=memory_core(d);let core=pocket_ui::libretro::Core::load(&shared,&d.join("gb/Reader Rule Game.gb"),&data,&d.join("saves"),&[]).unwrap();
             if valid {unsafe {let library=libloading::Library::new(&shared).unwrap();let memory:libloading::Symbol<unsafe extern "C" fn(u32)->*const u8>=library.get(b"retro_get_memory_data").unwrap();let id=if source=="rtc-file" {1}else{0};let n=if id==0 {8192}else{16};assert_eq!(std::slice::from_raw_parts(memory(id),n),vec![23;n]);}}

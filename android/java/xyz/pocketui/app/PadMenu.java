@@ -42,8 +42,8 @@ final class PadMenu {
 
     /**
      * `press`: keys can be pressed in the app (Shizuku or root). Without that the menu still brings back the shelf and the
-     * emulator's own menu. No "Save and quit": a pressed key says nothing about whether the emulator saved (a review
-     * 26.11.2026), so ending the app after it could lose the game; the emulator's own menu ends it.
+     * emulator's own menu. No "Save and quit": a pressed key says nothing about whether the emulator saved,
+     * so ending the app after it could lose the game; the emulator's own menu ends it.
      */
     PadMenu(boolean press) {
         rows = press ? new int[]{CONTINUE, SAVE, LOAD, SHELF, EMULATOR_MENU, TEACH_SAVE, TEACH_LOAD} : new int[]{CONTINUE, SHELF, EMULATOR_MENU};

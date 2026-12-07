@@ -100,10 +100,12 @@ done
 family_pins SM8550
 [ "$FAM_IMG" = "$SM8550_IMG" ] && [ -n "$FAM_FW_SHARED" ] && ok "family_pins gives the family's pins" || bad "family_pins"
 for f in $FAM_FW_SHARED; do [ -s "deploy/image/firmware-licences/$f" ] || bad "shared licence text missing: $f"; done
-# Classic Rev Q only: selecting a family must never inherit another model or release.
+# One Classic card with the three Classic trees of 20261101: selecting a family must never inherit another model or release.
 family_pins SM4450
 [ "$FAM_IMG" = "$SM4450_IMG" ] && [ "$ROCKNIX_TAG" = 20261101 ] && ok "Classic uses its SM4450 20261101 base" || bad "Classic base"
-[ "$(echo "$FAM_MODELS" | awk 'NF { print $1, $4 }')" = "rp-classic Retroid_Pocket_Classic_Rev_Q" ] && ok "Classic beta accepts only Rev Q" || bad "Classic models"
+[ "$(echo "$FAM_MODELS" | awk 'NF { print $1, $2, $4 }')" = "rp-classic - Retroid_Pocket_Classic" ] && ok "one Classic card, the trees in SM4450_TREES" || bad "Classic models"
+[ "$(echo "$SM4450_TREES" | awk 'NF { printf "%s ", $1 }')" = "sm4450-retroid-pocket-classic sm4450-retroid-pocket-classic-revq sm4450-retroid-pocket-classic-6-revq " ] &&
+  ! echo "$SM4450_TREES" | grep -q rg55g1 && ok "the Classic card keeps the three Classic trees, not the RG55G1's" || bad "Classic trees"
 echo "$FAM_SYSTEM_REMOVE" | grep -qx usr/share/bootloader/openabl && ok "Classic drops the ABL flash payload" || bad "Classic keeps ABL"
 ! echo "$FAM_SYSTEM_REMOVE" | grep -q RPClassic && ok "Classic keeps its audio/battery firmware" || bad "Classic firmware removed"
 for t in README SOURCE-OFFER; do
@@ -117,20 +119,34 @@ if [ -f scripts/image/pins-rk3566.sh ]; then
 hex "$RK3566_GZ_SHA256" 64 && hex "$RK3566_IMG_SHA256" 64 && hex "$RK3566_KERNEL_MD5" 32 && hex "$RK3566_SYSTEM_MD5" 32 \
   && hex "$RK3566_LOADER_MD5" 32 && hex "$RK3566_EXTLINUX_MD5" 32 && hex "$RK3566_COMMIT" 40 && ok "RK3566 pins are hashes" || bad "an RK3566 pin is not a hash"
 case $RK3566_POCKET_SYSTEM_MD5 in unset) ok "RK3566_POCKET_SYSTEM_MD5 is unset (first build)" ;; *) hex "$RK3566_POCKET_SYSTEM_MD5" 32 && ok "RK3566_POCKET_SYSTEM_MD5 is a hash" || bad "RK3566_POCKET_SYSTEM_MD5" ;; esac
-[ "$(echo "$RK3566_MODELS" | awk 'NF { printf "%s %s %s %s;", $1, $2, $4, $5 }')" = "rg-ds-plus rk3568-anbernic-rg-ds-plus Anbernic_RG_DS_Plus ;rk3566 - RK3566_handhelds generic;" ] \
-  && ok "RK3566: the RG DS Plus with its own tree (not the plain RG DS's), and the Generic card" || bad "RK3566_MODELS changed"
+[ "$(echo "$RK3566_MODELS" | awk 'NF { printf "%s %s %s %s;", $1, $2, $4, $5 }')" = "rg-ds-plus rk3568-anbernic-rg-ds-plus Anbernic_RG_DS_Plus ;rk3566 - RK3566_handhelds generic;x55 rk3566-powkiddy-x55 Powkiddy_X55 ;" ] \
+  && ok "RK3566: the RG DS Plus with its own tree (not the plain RG DS's), the Generic card and the X55's" || bad "RK3566_MODELS changed"
+# The X55's card is ROCKNIX's Specific image as it is for the X55: its tree is the one extlinux.conf names (build.sh keeps
+# that file unchanged for it, and changes the FDT line for every other Specific card).
+[ "$RK3566_DEFAULT_FDT" = /device_trees/rk3566-powkiddy-x55.dtb ] && is_default_fdt RK3566 x55 && ! is_default_fdt RK3566 rg-ds-plus \
+  && ! is_default_fdt RK3566 rk3566 && ! is_default_fdt H700 rg35xx-plus && ! is_generic RK3566 x55 \
+  && ok "is_default_fdt: the x55 card only" || bad "is_default_fdt"
+[ "$(image_hostname x55)" = pocket-x55 ] && ok "the X55 card's name on the network: pocket-x55" || bad "X55 hostname"
 # The Generic card (pins.sh is_generic): its own image's loader and extlinux.conf, its trees and the profile's names.
 hex "$RK3566_GENERIC_GZ_SHA256" 64 && hex "$RK3566_GENERIC_IMG_SHA256" 64 && hex "$RK3566_GENERIC_LOADER_MD5" 32 && hex "$RK3566_GENERIC_EXTLINUX_MD5" 32 \
   && [ "$RK3566_GENERIC_IMG" = "ROCKNIX-RK3566.aarch64-$RK3566_TAG-Generic.img" ] && [ "${RK3566_GENERIC_URL##*/}" = "$RK3566_GENERIC_IMG.gz" ] \
   && ok "the Generic pins are hashes, of the same release" || bad "a Generic pin"
 is_generic RK3566 rk3566 && ! is_generic RK3566 rg-ds-plus && ! is_generic H700 rg35xx-plus && ! is_ddr3 RK3566 rk3566 \
   && ok "is_generic: the rk3566 card only" || bad "is_generic"
+# Every RK3566_BOARDS row with a tree of its own (one compatible), by its tree's model (RK3566_TREE_MODELS where that is not its
+# name), except the X55, whose card is its own (the Generic U-Boot does not detect it).
 trees=$(echo "$RK3566_GENERIC_TREES" | awk 'NF { print $3 }' | tr _ ' ' | sort | tr '\n' '|')
-want=$(sed -n 's/^    board("[^"]*", "\([^"]*\)", &\["[a-z]*,[a-z0-9-]*"\].*/\1/p' src/device_model.rs | grep -E '^(Anbernic RG353|Anbernic RG503|Powkiddy)' | sort | tr '\n' '|')
+tm=$(grep '^pub const RK3566_TREE_MODELS' src/device_model.rs | grep -o '("[^"]*", "[^"]*")' | sed 's/^("\([^"]*\)", "\([^"]*\)")$/\1|\2/')
+want=$(sed -n '/^pub const RK3566_BOARDS/,/^];/s/^    board("\([^"]*\)", "\([^"]*\)", &\["[a-z]*,[a-z0-9-]*"\].*/\1|\2/p' src/device_model.rs | grep -v '^x55|' \
+  | while IFS='|' read -r k n; do t=$(echo "$tm" | awk -F '|' -v k="$k" '$1 == k { print $2 }'); echo "${t:-$n}"; done | sort | tr '\n' '|')
 [ -n "$want" ] && [ "$trees" = "$want" ] && ok "RK3566_GENERIC_TREES names every RK3566_BOARDS model with a tree of its own" || bad "RK3566_GENERIC_TREES ($trees) vs RK3566_BOARDS ($want)"
-for blk in GENERIC; do
-  [ "$(grep -c "^#if $blk\$" deploy/image/README-rk3566.txt.in)" = "$(grep -c '^#endif$' deploy/image/README-rk3566.txt.in)" ] && ok "README-rk3566: every #if has its #endif" || bad "README-rk3566 #if/#endif"
-done
+[ "$(grep -c '^#if \(GENERIC\|DEFAULTFDT\|OWNFDT\)$' deploy/image/README-rk3566.txt.in)" = "$(grep -c '^#endif$' deploy/image/README-rk3566.txt.in)" ] && ok "README-rk3566: every #if has its #endif" || bad "README-rk3566 #if/#endif"
+notes_blocks 0 0 0 0 0 0 1 <deploy/image/README-rk3566.txt.in >"${TMPDIR:-/tmp}/pu-x55.$$"
+! grep -Eq '^#(if|else|endif)|3539|upper screen|one line changed|Generic' "${TMPDIR:-/tmp}/pu-x55.$$" && grep -q 'already names the' "${TMPDIR:-/tmp}/pu-x55.$$" \
+  && ok "the X55's notes: its unchanged extlinux.conf, none of the RG DS Plus's or the Generic card's lines" || bad "README-rk3566 DEFAULTFDT blocks"
+notes_blocks 0 0 0 0 0 <deploy/image/README-rk3566.txt.in | grep -q 3539 && ! notes_blocks 0 0 0 0 0 <deploy/image/README-rk3566.txt.in | grep -q 'already names the' \
+  && ! notes_blocks 0 0 1 0 0 <deploy/image/README-rk3566.txt.in | grep -Eq '3539|already names the' && ok "OWNFDT blocks: the RG DS Plus card only" || bad "README-rk3566 OWNFDT blocks"
+rm -f "${TMPDIR:-/tmp}/pu-x55.$$"
 family_pins RK3566
 [ "$ROCKNIX_TAG" = 20261101 ] && [ "$ROCKNIX_COMMIT" = "$RK3566_COMMIT" ] && [ "$ROCKNIX_LICENSE_FILES" = 75 ] && [ "$FAM_IMG" = "$RK3566_IMG" ] \
   && ok "family_pins RK3566 gives ROCKNIX 20261101's tag, commit and licence count" || bad "family_pins RK3566: $ROCKNIX_TAG $ROCKNIX_COMMIT"
@@ -153,11 +169,37 @@ hex "$RK3326_GZ_SHA256" 64 && hex "$RK3326_IMG_SHA256" 64 && hex "$RK3326_KERNEL
   && hex "$RK3326_BOOTSCR_MD5" 32 && hex "$RK3326_EXTLINUX_MD5" 32 && hex "$RK3326_COMMIT" 40 && hex "$RK3326_IMPORTPANEL_SHA256" 64 && hex "$RK3326_ROCKNIX_DTBO_SHA256" 64 \
   && hex "$RK3326_PYFDT_SHA256" 64 && ok "RK3326 pins are hashes" || bad "an RK3326 pin is not a hash"
 case $RK3326_POCKET_SYSTEM_MD5 in unset) ok "RK3326_POCKET_SYSTEM_MD5 is unset (first build)" ;; *) hex "$RK3326_POCKET_SYSTEM_MD5" 32 && ok "RK3326_POCKET_SYSTEM_MD5 is a hash" || bad "RK3326_POCKET_SYSTEM_MD5" ;; esac
-[ "$RK3326_IMG" = "ROCKNIX-RK3326.aarch64-$RK3326_TAG-a.img" ] && [ "${RK3326_URL##*/}" = "$RK3326_IMG.gz" ] && ok "RK3326: ROCKNIX's \"a\" image (the genuine R36S's), not \"b\" (EE clones)" || bad "RK3326 image name"
-[ "$(echo "$RK3326_MODELS" | awk 'NF { printf "%s %s %s %s;", $1, $2, $4, $5 }')" = "r36s rk3326-gameconsole-r36s Game_Console_R36S ;r36s-devtest rk3326-gameconsole-r36s Game_Console_R36S devtest;" ] \
-  && ok "RK3326: the R36S card and its device-test twin, both on the R36S tree" || bad "RK3326_MODELS changed"
+[ "$RK3326_IMG" = "ROCKNIX-RK3326.aarch64-$RK3326_TAG-a.img" ] && [ "${RK3326_URL##*/}" = "$RK3326_IMG.gz" ] && ok "RK3326: the base is ROCKNIX's \"a\" image (the genuine R36S's)" || bad "RK3326 image name"
+[ "$(echo "$RK3326_MODELS" | awk 'NF { printf "%s %s %s %s;", $1, $2, $4, $5 }')" = "r36s rk3326-gameconsole-r36s Game_Console_R36S ;r36s-devtest rk3326-gameconsole-r36s Game_Console_R36S devtest;g350 rk3326-batlexp-g350 BatleXP_G350 b;eeclone rk3326-gameconsole-eeclone Generic_EE_clone b;rgb20s rk3326-powkiddy-rgb20s Powkiddy_RGB20S b;rgb10x rk3326-powkiddy-rgb10x Powkiddy_RGB10X b;" ] \
+  && ok "RK3326: the R36S card and its device-test twin on the R36S tree; the G350, EE clone, RGB20S and RGB10X on image b" || bad "RK3326_MODELS changed"
+echo "$RK3326_MODELS" | while read -r name dtb md5 model _; do
+  [ -n "$name" ] || continue
+  hex "$md5" 32 && [ -n "$model" ] && case $dtb in rk3326-*) ;; *) false ;; esac || { echo "FAIL: bad RK3326 model line '$name $dtb $md5 $model'" >&2; exit 1; }
+done && ok "every RK3326_MODELS line has name, an rk3326 tree, md5 and model" || bad "RK3326_MODELS line"
+[ -z "$(echo "$RK3326_MODELS" | awk 'NF { print $1 }' | sort | uniq -d)" ] && ok "RK3326 image names are unique" || bad "duplicate RK3326 image name"
+[ -z "$(echo "$RK3326_MODELS" | awk 'NF && $5 != "devtest" { print $2 }' | sort | uniq -d)" ] && ok "each RK3326 card but the device-test twin has its own tree" || bad "two RK3326 cards share a tree"
 is_devtest RK3326 r36s-devtest && ! is_devtest RK3326 r36s && ! is_devtest H700 rg35xx-plus && ! is_generic RK3326 r36s && ! is_ddr3 RK3326 r36s-devtest \
-  && ok "is_devtest: the r36s-devtest card only" || bad "is_devtest"
+  && ! is_devtest RK3326 g350 && ok "is_devtest: the r36s-devtest card only" || bad "is_devtest"
+# Image b (pins-rk3326.sh RK3326_B_*): its pins are hashes of ROCKNIX's b image of the same tag, and exactly the four b cards use it.
+hex "$RK3326_B_GZ_SHA256" 64 && hex "$RK3326_B_IMG_SHA256" 64 && hex "$RK3326_B_LOADER_MD5" 32 && hex "$RK3326_B_BOOTSCR_MD5" 32 \
+  && [ "$RK3326_B_IMG" = "ROCKNIX-RK3326.aarch64-$RK3326_TAG-b.img" ] && [ "$RK3326_B_URL" = "${RK3326_URL%/*}/$RK3326_B_IMG.gz" ] \
+  && [ "$RK3326_B_LOADER_MD5" != "$RK3326_LOADER_MD5" ] && [ "$RK3326_B_BOOTSCR_MD5" != "$RK3326_BOOTSCR_MD5" ] \
+  && ok "RK3326 image b: the same tag's b image, its own loader and boot.scr pins" || bad "RK3326_B pins"
+bmodels=$(for m in $(echo "$RK3326_MODELS" | awk 'NF { print $1 }'); do ! is_image_b RK3326 "$m" || printf '%s ' "$m"; done)
+[ "$bmodels" = "g350 eeclone rgb20s rgb10x " ] && ! is_image_b H700 rg35xx-plus && ! is_image_b RK3566 rk3566 && ok "is_image_b: the G350, EE clone, RGB20S and RGB10X cards" || bad "is_image_b: $bmodels"
+r36s_cards=$(for m in $(echo "$RK3326_MODELS" | awk 'NF { print $1 }'); do ! rk3326_r36s_card "$m" || printf '%s ' "$m"; done)
+[ "$r36s_cards" = "r36s r36s-devtest " ] && ok "only the R36S cards carry r36s-panels/ and the screen hook" || bad "rk3326_r36s_card: $r36s_cards"
+# What make-image-family.sh --family RK3326 --models "<a b card>" looks up before it downloads anything: the card's line, a
+# name and a tree for the notes, the early picture, image b's pins, the hostname, the notes' blocks.
+REPO=$ROOT
+. scripts/image/early-splash.sh
+for m in $bmodels; do
+  line=$(echo "$RK3326_MODELS" | awk -v m="$m" '$1 == m')
+  key=$(early_splash_key RK3326 "$m") && [ -f "deploy/image/early-splash/art/$key.rle" ] && [ "$key" = "$m" ] \
+    && [ "$(echo "$line" | awk '{ print NF }')" = 5 ] && [ "$(image_hostname "$m")" = "pocket-$m" ] \
+    && grep -q "^ *board(\"$m\", \"$(echo "$line" | awk '{ print $4 }' | tr _ ' ')\"" src/device_model.rs \
+    && ok "RK3326 $m: the kit finds its line, tree, early picture and profile row" || bad "RK3326 $m: something the kit needs is missing"
+done
 [ "$(image_hostname r36s)" = pocket-r36s ] && ok "the R36S card's name on the network: pocket-r36s" || bad "R36S hostname"
 [ "$RK3326_FDT_COMMENT" = "  # FDT /your-custom-devicetree.dtb" ] && ok "RK3326: the commented FDT line build.sh turns into the R36S's" || bad "RK3326_FDT_COMMENT"
 [ "$(echo "$RK3326_PANELS" | awk 'NF { print $1 }' | tr '\n' ' ')" = "r36s-panel1 r36s-panel2 r36s-panel3 r36s-panel4 r36s_clone rg351mp-v2 rg351v-v2 " ] \
@@ -172,9 +214,17 @@ family_pins RK3326
 family_pins H700
 [ "$ROCKNIX_TAG" = 20261001 ] && ok "the other families stay on 20261001 after an RK3326 lookup" || bad "family_pins H700 after RK3326: $ROCKNIX_TAG"
 [ -z "$RK3326_GAMES_DRIVE_MODELS" ] && ! grep -q GAMES deploy/image/README-rk3326.txt.in && ok "RK3326: no GAMES drive, the notes don't name it" || bad "RK3326 GAMES drive"
-[ "$(grep -c '^#if DEVTEST$' deploy/image/README-rk3326.txt.in)" = "$(grep -c '^#endif$' deploy/image/README-rk3326.txt.in)" ] && ok "README-rk3326: every #if has its #endif" || bad "README-rk3326 #if/#endif"
+[ "$(grep -c '^#if ' deploy/image/README-rk3326.txt.in)" = "$(grep -c '^#endif$' deploy/image/README-rk3326.txt.in)" ] \
+  && [ -z "$(awk '/^#if /{ if (o) print NR; o = 1 } /^#endif$/{ o = 0 }' deploy/image/README-rk3326.txt.in)" ] && ok "README-rk3326: every #if has its #endif, none nested" || bad "README-rk3326 #if/#endif"
 ! notes_blocks 0 0 0 0 <deploy/image/README-rk3326.txt.in | grep -q "169.254.170.2" && notes_blocks 0 0 0 1 <deploy/image/README-rk3326.txt.in | grep -q "ssh root@169.254.170.2" \
   && ok "only the device-test card's notes name the USB network and SSH" || bad "DEVTEST block of README-rk3326"
+ra=$(notes_blocks 0 0 0 0 0 0 <deploy/image/README-rk3326.txt.in); rb=$(notes_blocks 0 0 0 0 1 0 <deploy/image/README-rk3326.txt.in); re=$(notes_blocks 0 0 0 0 1 1 <deploy/image/README-rk3326.txt.in)
+echo "$ra" | grep -q "r36s-panels/" && echo "$ra" | grep -q '"a" image' && ! echo "$ra" | grep -q 'U-Boot from its "b" image' \
+  && ok "the R36S notes: r36s-panels/, image a's U-Boot" || bad "README-rk3326 for the R36S"
+! echo "$rb" | grep -q "r36s-panels" && ! echo "$rb" | grep -q "R36S" && echo "$rb" | grep -q 'U-Boot from its "b" image' && echo "$rb" | grep -q "nobody has started this card" \
+  && ! echo "$rb" | grep -q "EE-clones" && ok "a b card's notes: image b's U-Boot, untested, no R36S screen files" || bad "README-rk3326 for a b card"
+echo "$re" | grep -q "rocknix.org/devices/unbranded/EE-clones" && echo "$re" | grep -q "stock/" && ! echo "$re" | grep -q "r36s-panels" \
+  && ok "the EE clone's notes: ROCKNIX reads its screen from the stock tree" || bad "README-rk3326 for the EE clone"
 for t in README SOURCE-OFFER; do
   for ph in $(grep -o '@[A-Z_]*@' "deploy/image/$t-rk3326.txt.in" | sort -u); do
     echo "$known" | grep -qx "$ph" || bad "$t-rk3326.txt.in: $ph is not filled in by make-image-family.sh"
@@ -223,22 +273,40 @@ done
 for text in 'A normal release image.' 'Experimental feature settings are optional.' 'This is not a test image.' 'Firmware terms for this test image remain open.' 'Experimentalist: a project name.' ''; do
   if printf '%s\n' "$text" | image_test_warning; then bad "missing card warning accepted: $text"; else ok "no card warning: $text"; fi
 done
-for generic in 0 1; do
-  notes_blocks 0 0 "$generic" <deploy/image/README-rk3566.txt.in | image_test_warning && ok "RK3566 notes have a clear warning (generic=$generic)" || bad "RK3566 warning missing (generic=$generic)"
+for kind in "0 0" "1 0" "0 1"; do
+  set -- $kind
+  notes_blocks 0 0 "$1" 0 0 0 "$2" <deploy/image/README-rk3566.txt.in | image_test_warning && ok "RK3566 notes have a clear warning (generic=$1 defaultfdt=$2)" || bad "RK3566 warning missing (generic=$1 defaultfdt=$2)"
 done
 # armGBA on a card (02.12.2026: every card built with --armgba failed the image check's "exactly the expected files", because
 # the list did not know cores/armgba*): the expected lines come from the staged SHA256SUMS (as armgba-files.sh writes it:
 # "./NAME" for the folder's files, "../armgba_libretro.so" for the core), nothing else and nothing outside the folder.
 T=$(mktemp -d)
-mkdir -p "$T/cores/armgba"; : >"$T/cores/armgba_libretro.so"; : >"$T/cores/armgba/LICENSE"; : >"$T/cores/armgba/source.tar.gz"
+mkdir -p "$T/cores/armgba"; : >"$T/cores/armgba_libretro.so"; : >"$T/cores/armgba/LICENSE"; : >"$T/cores/armgba/SOURCE-OFFER.txt"
 (cd "$T/cores/armgba" && { find . -type f ! -name SHA256SUMS | LC_ALL=C sort | xargs sha256sum; sha256sum ../armgba_libretro.so; } >SHA256SUMS)
 want="755 0:0 d ./pocket-ui/releases/9.9/cores
 755 0:0 f ./pocket-ui/releases/9.9/cores/armgba_libretro.so
 755 0:0 d ./pocket-ui/releases/9.9/cores/armgba
 644 0:0 f ./pocket-ui/releases/9.9/cores/armgba/SHA256SUMS
 644 0:0 f ./pocket-ui/releases/9.9/cores/armgba/LICENSE
-644 0:0 f ./pocket-ui/releases/9.9/cores/armgba/source.tar.gz"
+644 0:0 f ./pocket-ui/releases/9.9/cores/armgba/SOURCE-OFFER.txt"
 [ "$(sh scripts/armgba-files.sh --expected 9.9 "$T/cores" 2>/dev/null)" = "$want" ] && grep -q 'armgba-files.sh --expected "$V"' scripts/image/check-h700.sh \
   && ok "armGBA: the image check expects the core, its folder and exactly the files its SHA256SUMS names" || bad "armGBA expected list"
+# hakuX (Xbox): non-Xbox families refuse --hakux at CLI parsing; hakux-files.sh --check and --expected work on a valid bundle.
+for fam in H700 RK3566 RK3326 SM4450; do
+  sh scripts/make-image-family.sh --family "$fam" --hakux "$T" >/dev/null 2>&1 \
+    && bad "--hakux accepted for non-Xbox family $fam" || ok "$fam image builder refuses --hakux"
+done
+mkdir -p "$T/hk-in/licenses" "$T/hk-stage/licenses"
+printf '\177ELFfake' >"$T/hk-in/hakux_libretro.so"
+printf 'gpl\n' >"$T/hk-in/licenses/COPYING"
+! sh scripts/hakux-files.sh "$T/hk-in" "$T/hk-out" >/dev/null 2>&1 \
+  && ok "hakux-files.sh refuses an unpinned hakux_libretro.so" || bad "hakux-files.sh accepted unpinned .so"
+printf '\177ELFfake' >"$T/hk-stage/hakux_libretro.so"
+cp deploy/hakux/hakux_libretro.info deploy/hakux/SOURCE.txt "$T/hk-stage/"
+printf 'gpl\n' >"$T/hk-stage/licenses/COPYING"
+(cd "$T/hk-stage" && find . -type f ! -name SHA256SUMS | LC_ALL=C sort | xargs sha256sum >SHA256SUMS)
+! sh scripts/hakux-files.sh --check "$T/hk-stage" >/dev/null 2>&1 \
+  && sh scripts/hakux-files.sh --expected 9.9 "$T/hk-stage" | grep -qx '755 0:0 f ./pocket-ui/releases/9.9/hakux/hakux_libretro.so' \
+  && ok "hakux-files.sh --check enforces pinned digest and --expected emits expected lines" || bad "hakux-files.sh --check/--expected"
 rm -rf "$T"
 exit $fail

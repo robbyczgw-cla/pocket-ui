@@ -103,8 +103,7 @@ fn plan_dialog(c: &Canvas, text: &mut Text, d: &Dialog, current: pocket_ui::type
         return p;
     }
     let sizes: &[TextSize] = match current {
-        TextSize::Large => &[TextSize::Large, TextSize::Medium, TextSize::Normal],
-        TextSize::Medium => &[TextSize::Medium, TextSize::Normal],
+        TextSize::Large => &[TextSize::Large, TextSize::Normal],
         TextSize::Normal => &[TextSize::Normal],
     };
     let mut best = None;
@@ -170,10 +169,13 @@ fn paint_page(c: &mut Canvas, text: &mut Text, hits: &mut HitMap, page: &RescueP
     // On two lines when it is wider than the page (German, larger text); the panel moves down with it.
     let sub = text.wrap_prose(Face::Body, NU_SMALL, "Safe mode: only recovery tools are loaded. Your games and saves are safe.", width);
     let sub_step = pocket_ui::type_scale::line(NU_SMALL, 12);
+    // Lower by as much as its letters would meet the title's (Large on the 720x720 square in Vietnamese); the panel
+    // follows (`sub_extra`).
+    let clear = sub.first().map_or(0, |l| text.lower_under((Face::Title, 50, "Safe mode"), (Face::Body, NU_SMALL, l), 48));
     for (k, l) in sub.iter().take(2).enumerate() {
-        text.draw(c, Face::Body, NU_SMALL, left, pad + 58 + 48 + k as i32 * sub_step, pal().quiet, l);
+        text.draw(c, Face::Body, NU_SMALL, left, pad + 58 + 48 + clear + k as i32 * sub_step, pal().quiet, l);
     }
-    let sub_extra = (sub.len().clamp(1, 2) as i32 - 1) * sub_step + pocket_ui::type_scale::grow(NU_SMALL);
+    let sub_extra = (sub.len().clamp(1, 2) as i32 - 1) * sub_step + pocket_ui::type_scale::grow(NU_SMALL) + clear;
 
     // What happened, in a panel.
     let w = &page.what;
@@ -298,7 +300,7 @@ impl App {
         self.select_alone = false;
         self.start_tap.disarm();
         // Android's handheld view has its own (`DialogKind::AndroidLeave`: Restart pocket-ui, Report a problem): the Linux
-        // ways out (EmulationStation) are none there, Android has Home (review of 12.11.2026, #12). Until 03.12.2026 SELECT +
+        // ways out (EmulationStation) are none there, Android has Home. Until 03.12.2026 SELECT +
         // START opened nothing there at all.
         self.leave = Some(Dialog::new(kind.here(pocket_ui::device::android_profile())));
         self.request_redraw();
@@ -472,7 +474,7 @@ impl KidsDoor {
         false
     }
 
-    fn paint(&self, c: &mut Canvas, text: &mut Text) {
+    fn paint(&self, c: &mut Canvas, text: &mut Text, hits: &mut HitMap) {
         let (w, h) = (c.w, c.h);
         super::app_kids::paint_backdrop(c, 0, 0, w, h, self.theme);
         let k = self.theme.colours();
@@ -483,7 +485,8 @@ impl KidsDoor {
             for l in text.wrap_at_most(face, px, s, w - (60.0 * u) as i32, 2) {
                 let tw = text.width(face, px, &l);
                 text.draw(c, face, px, (w - tw) / 2, y, ink, &l);
-                y += (px as f32 * 1.25) as i32;
+                // 1.25 lines of the size painted (`type_scale::px`: Large at the Brick's millimetres on the square).
+                y += (pocket_ui::type_scale::px(px) as f32 * 1.25) as i32;
             }
         };
         if let Some(gate) = &self.gate {
@@ -509,6 +512,10 @@ impl KidsDoor {
             if gate.wrong >= pocket_ui::kids::WRONG_BEFORE_HELP {
                 centre(text, c, Face::Body, 34.0, 750.0, k.ink, &format!("Forgot it? Put a file called {} on the card and restart.", pocket_ui::kids::RESET_FILE));
             }
+            // The same keys as Kids Mode's own PIN (`app_kids`), named: in safe mode a grown-up met the dials with no word
+            // on how to turn them (since the 0.9 hint-bar check). While a wrong PIN waits, only B does anything.
+            let hints: &[(&str, &str)] = if gate.waiting(std::time::Instant::now()).is_some() { &[("B", "Back")] } else { &[("D-PAD", "Numbers"), ("A", "Next"), ("B", "Back")] };
+            paint_hints(c, text, hits, hints);
             return;
         }
         paint_plaster(c, k, 130.0);
@@ -580,7 +587,8 @@ impl Rescue {
             return;
         }
         if let Some(door) = &self.kids {
-            door.paint(c, &mut self.text);
+            self.hits.clear();
+            door.paint(c, &mut self.text, &mut self.hits);
             return;
         }
         paint_page(c, &mut self.text, &mut self.hits, &self.page);

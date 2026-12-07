@@ -68,6 +68,11 @@ CRASH_RESET_SECS=${POCKETUI_CRASH_RESET_SECS:-600}
 # The black screen guard. Generous: a first start after an update reads the whole library before its first picture.
 FIRST_FRAME_SECS=${POCKETUI_FIRST_FRAME_SECS:-45}
 FRAME_FILE=${POCKETUI_FRAME_FILE:-/tmp/pocket-ui.frame}
+# While pocket-ui shows the boot picture as it reads a big game list (src/app_start_wait.rs) it beats in FRAME_FILE.waiting
+# every 2 s: then the guard waits up to WAIT_SECS instead of FIRST_FRAME_SECS. A beat that stays the same for
+# WAIT_BEAT_SECS is a hang as before. Only the shelf's own picture (FRAME_FILE) counts for the known good version.
+WAIT_SECS=${POCKETUI_WAIT_SECS:-300}
+WAIT_BEAT_SECS=${POCKETUI_WAIT_BEAT_SECS:-10}
 # The process id of the running pocket-ui, for the black screen guard.
 UI_PID_FILE=${POCKETUI_UI_PID_FILE:-/tmp/pocket-ui.pid}
 # Time limit of one helper call (swaymsg, systemctl, quantum); pocket-core --restore-system gets twice as long.
@@ -469,6 +474,9 @@ stop_game() {
 clean_up() {
   # The fan first: the rest can take a while (a game ending).
   fan_handback "pocket-ui ended"
+  dual_note=${POCKETUI_SECOND_RESTORE_FILE:-/tmp/pocket-ui-second.restore}
+  dual_level=
+  [ -f "$dual_note" ] && dual_level=$(cat "$DARK_FILE" 2>/dev/null)
   if [ -f "$DARK_FILE" ]; then
     level=$(cat "$DARK_FILE" 2>/dev/null)
     backlight=${POCKETUI_BACKLIGHT:-$(for d in /sys/class/backlight/*; do [ -f "$d/brightness" ] && echo "$d" && break; done)}
@@ -496,6 +504,13 @@ clean_up() {
   fi
   # After stop_game: a runemu.sh that ended normally has put the screen back itself.
   scanout_reset_stale
+  # Only a dual-panel run leaves this note. The helper checks the RG DS Plus profile again, restores both lights
+  # (including a crash in sleep), and powers the outputs back on after the emulator's cleanup.
+  if [ -f "$dual_note" ] && [ -x "$ROOT/pocket-ui" ]; then
+    if bounded "$HELPER_SECS" "$ROOT/pocket-ui" --restore-second-screen "$dual_level" >>"$LOG" 2>&1; then
+      rm -f "$dual_note"
+    fi
+  fi
 }
 
 # Hands the screen to EmulationStation: in essway mode by exec, by hand by starting the essway unit. $1: why.
@@ -560,6 +575,9 @@ use_release() {
 # screen: neither runs the shelf). $1: --safe in safe mode.
 watch_run() {
   i=0
+  beat=
+  beat_at=0
+  framed_at=
   while :; do
     sleep 1
     i=$((i + 1))
@@ -567,6 +585,16 @@ watch_run() {
     case $pid in '' | *[!0-9]*) continue ;; esac
     kill -0 "$pid" 2>/dev/null || return 0
     if [ ! -f "$FRAME_FILE" ]; then
+      # The boot picture while the game list is read: a beat that moves holds the guard off, up to WAIT_SECS.
+      b=$(cat "$FRAME_FILE.waiting" 2>/dev/null)
+      if [ -n "$b" ] && [ "$b" != "$beat" ]; then
+        [ -n "$beat" ] || log "pocket-ui shows the boot picture while it reads the game list: waiting up to ${WAIT_SECS} s"
+        beat=$b
+        beat_at=$i
+      fi
+      if [ -n "$beat" ] && [ $((i - beat_at)) -lt "$WAIT_BEAT_SECS" ] && [ $i -lt "$WAIT_SECS" ]; then
+        continue
+      fi
       if [ $i -ge "$FIRST_FRAME_SECS" ]; then
         log "no picture ${FIRST_FRAME_SECS} s after the start (black screen): ending pocket-ui"
         kill -TERM "$pid" 2>/dev/null
@@ -575,7 +603,10 @@ watch_run() {
         kill -KILL "$pid" 2>/dev/null
         return 0
       fi
-    elif [ $i -ge "$STABLE_SECS" ]; then
+    elif [ -z "$framed_at" ]; then
+      framed_at=$i
+    # After a long wait for the game list, STABLE_SECS count from the shelf's picture, not from the start.
+    elif [ $i -ge "$STABLE_SECS" ] && { [ -z "$beat" ] || [ $((i - framed_at)) -ge "$STABLE_SECS" ]; }; then
       if [ "$1" != --safe ] && [ ! -e "$CHARGE_FILE" ] && [ -L current ]; then
         cur=$(readlink current)
         if [ "$(readlink known-good 2>/dev/null)" != "$cur" ]; then
@@ -590,7 +621,7 @@ watch_run() {
 # One run of pocket-ui ($@: its arguments), in the foreground (a background job would start with SIGINT and SIGQUIT
 # ignored, and pass that on to every game). Sets code, framed (1 when it showed a picture) and ran (seconds).
 run_ui() {
-  rm -f "$FRAME_FILE" "$UI_PID_FILE"
+  rm -f "$FRAME_FILE" "$FRAME_FILE.waiting" "$UI_PID_FILE"
   watch_run "$@" &
   watcher=$!
   watch_fan &
@@ -604,7 +635,7 @@ run_ui() {
   wait "$fan_watcher" 2>/dev/null
   framed=0
   [ -f "$FRAME_FILE" ] && framed=1
-  rm -f "$UI_PID_FILE"
+  rm -f "$UI_PID_FILE" "$FRAME_FILE.waiting"
   echo "exit code $code" >>"$LOG"
 }
 

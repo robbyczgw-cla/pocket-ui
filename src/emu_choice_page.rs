@@ -222,8 +222,8 @@ impl EmuChoicePage {
     }
 
     /// A save that didn't reach the file (the Brick's late write error): the page stands on what the file says again, so
-    /// the next Save changes writes the choice instead of finding it already there (review 03.12.2026).
-    /// A change made after that save and not saved yet stays on the page (review 03.12.2026).
+    /// the next Save changes writes the choice instead of finding it already there.
+    /// A change made after that save and not saved yet stays on the page.
     pub fn restore(&mut self, cfg: Cfg) {
         let draft = self.unsaved().then(|| (self.runner.clone(), self.ra.clone()));
         self.cfg = cfg;
@@ -330,7 +330,10 @@ impl EmuChoicePage {
         match row {
             // Nothing plays it (Android without an app for it, a console without an emulator): as the Emulators list says it,
             // never "Default ()".
-            Row::RunsOn if self.runner.emulator.is_empty() => NO_EMULATOR.to_string(),
+            // On Android a system only an app plays names that app, as the shelf card and the console page do.
+            Row::RunsOn if self.runner.emulator.is_empty() => {
+                self.subject.phone.as_ref().and_then(|_| crate::consoles::app_missing(&self.subject.system)).unwrap_or_else(|| NO_EMULATOR.to_string())
+            }
             Row::RunsOn if self.runner == self.default => format!("Default ({})", self.runner_label(&self.runner)),
             Row::RunsOn => self.runner_label(&self.runner),
             Row::Ra(i) => {
@@ -851,7 +854,7 @@ mod tests {
         all
     }
 
-    /// review 03.12.2026: the Brick's write failed after the page had taken the choice as saved; Save changes again found
+    /// The Brick's write failed after the page had taken the choice as saved; Save changes again found
     /// nothing to change and said "Saved" while the old emulator still started. After `restore` the same choice is
     /// written again.
     #[test]
@@ -1161,26 +1164,31 @@ mod tests {
 
     /// Snapshots 03.12.2026: GameCube on a phone without an app for it said "No emulator yet" in Settings › Games ›
     /// Emulators, and A there opened a Runs on reading "Default ()" with a line about "another app". Red before: the empty
-    /// runner was labelled as the default. The same for a Linux console without an emulator.
+    /// runner was labelled as the default. The same for a Linux console without an emulator. RG556 QA 06.12.2026: on Android
+    /// the page names the missing app as the shelf card and the console page do ("Cemu (not installed)"), not "No emulator yet".
     #[test]
     fn a_console_nothing_plays_says_so_instead_of_an_empty_default() {
-        let subject = |phone: bool| Subject {
-            system: "gc".into(),
-            system_name: "GameCube".into(),
-            game: None,
-            emulators: Vec::new(),
-            pocket_core: None,
-            pocket_cores: &[],
-            default_override: None,
-            file_ok: true,
-            fell_back: false,
-            phone: phone.then(PhoneSubject::default),
-        };
-        for phone in [true, false] {
-            let page = EmuChoicePage::new(subject(phone), Cfg::default(), Cfg::default(), |_| true);
-            assert_eq!(page.value(Row::RunsOn), "No emulator yet", "phone {phone}");
-            let [_, line] = page.describe(Row::RunsOn);
-            assert!(!line.is_empty() && !line.contains("Another app starts"), "phone {phone}: {line}");
+        for (system, app) in [("gc", "Dolphin (not installed)"), ("wiiu", "Cemu (not installed)")] {
+            // The console page's and the shelf card's words (`app_not_installed`).
+            assert_eq!(crate::consoles::app_missing(system).as_deref(), Some(app));
+            let subject = |phone: bool| Subject {
+                system: system.into(),
+                system_name: system.into(),
+                game: None,
+                emulators: Vec::new(),
+                pocket_core: None,
+                pocket_cores: &[],
+                default_override: None,
+                file_ok: true,
+                fell_back: false,
+                phone: phone.then(PhoneSubject::default),
+            };
+            for phone in [true, false] {
+                let page = EmuChoicePage::new(subject(phone), Cfg::default(), Cfg::default(), |_| true);
+                assert_eq!(page.value(Row::RunsOn), if phone { app } else { "No emulator yet" }, "{system} phone {phone}");
+                let [_, line] = page.describe(Row::RunsOn);
+                assert!(!line.is_empty() && !line.contains("Another app starts"), "{system} phone {phone}: {line}");
+            }
         }
     }
 

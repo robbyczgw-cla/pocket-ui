@@ -197,7 +197,7 @@ fn the_brick_shows_the_looks_in_the_plus_proportions() {
     assert!(bad.is_empty(), "{}", bad.join("\n"));
 }
 
-/// Brick review 20.11.2026: in the Cabinet a shelf of DVD cases (Curator's, the Continue shelf with a PlayStation 2 game) was
+/// In the Cabinet a shelf of DVD cases (Curator's, the Continue shelf with a PlayStation 2 game) was
 /// taller than the room under the showcase on the Brick, so it faded out under the hints with no board and no name plate
 /// ("Curator" missing; the Plus shows every plate); and the console of the way into a game stood 8 lines over the hint bar
 /// (the Plus: 18 of 960), so a HuCard going into a PC Engine's front was cut by the bar. The selected shelf keeps its plate

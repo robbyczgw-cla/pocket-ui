@@ -95,7 +95,7 @@ All three installs (card hook, Ports installer, SSH package) also accept ROCKNIX
 models of [DEVICES.md](DEVICES.md#anbernic-h700-handhelds-2026-10-27-installable-2026-10-29-experimental), experimental.
 The card for those is flashed from ROCKNIX's H700 image (DDR4 first, DDR3 if it doesn't start) and needs the model's
 `dtb.img` on its FAT partition; the step-by-step guide is in
-[Getting started](user/other-handhelds.md#anbernic-h700-handhelds-experimental). Another H700 handheld is refused with a
+[Getting started](user/other-handhelds.md#anbernic-h700-handhelds). Another H700 handheld is refused with a
 sentence and nothing is written.
 
 ### MiniLoong Pocket 1 on AURKNIX
@@ -118,9 +118,11 @@ boot mode back to Loader the same way. [V] on the author's device.
 
 ## Pocket 5 and Flip 2: "Loader" or "UEFI"
 
-The Pocket 5 and Flip 2 cards (`pocket-ui-<version>-rp5.img.xz`, `pocket-ui-<version>-flip2.img.xz`) are beta: no boot on
-real hardware is confirmed yet. Original screens only: on **12 GB devices with the Visionox screen** the picture stays
-black with these cards, so don't flash those. Write the card like the Mini V2 card above, then power off and hold
+The Pocket 5 and Flip 2 cards (`pocket-ui-<version>-rp5.img.xz`, `pocket-ui-<version>-flip2.img.xz`, plus the Visionox
+beta cards `pocket-ui-<version>-rp5-visionox.img.xz` and `pocket-ui-<version>-flip2-visionox.img.xz`) are beta: no boot on
+real hardware is confirmed yet. **Match the card to your screen:** 12 GB models with the Visionox screen take the Visionox
+beta cards, while all other models take the standard cards (flashing the wrong one simply leaves the screen black). Write
+the card like the Mini V2 card above, then power off and hold
 **Vol Down** + **Power** to open Retroid's boot menu:
 
 - **Boot mode: Loader** (older firmware): pick it and **Start**, as for the Mini V2. Nothing is flashed to the handheld.

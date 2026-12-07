@@ -14,6 +14,9 @@ def check(manifest, channel, repo):
         name = app['url'].rsplit('/', 1)[1]
         assert app.get('preferred_sources') == [github + name], 'new clients require a signed GitHub preference'
         assert github + name in app.get('mirrors', []), '0.3.0/0.3.1 retain the GitHub fallback'
+        if 'hakux' in manifest:
+            hakux = manifest['hakux']
+            assert hakux['url'].startswith(github), 'hakuX companion archive must live on GitHub Releases'
     elif channel == 'brick':
         assert app['url'].startswith(github), 'Brick requires GitHub first'
         name = app['url'].rsplit('/', 1)[1]

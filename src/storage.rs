@@ -599,7 +599,15 @@ pub fn low_notice(free: u64, android: bool) -> String {
     if android {
         return format!("This device is nearly full: {} left. Android's storage settings show what takes up space.", size_localized(free));
     }
-    format!("The SD card is nearly full: {} left. Settings › System › Storage shows what takes up space.", size_localized(free))
+    format!("The SD card is nearly full ({} left). Saves need room too, so free a little space.", size_localized(free))
+}
+
+/// [`low_notice`] as the shelf shows it: A to Storage (not on Android, whose Storage page has only Hidden games),
+/// SELECT to the manual (docs/DESIGN.md "Messages").
+pub fn low_notice_leading(free: u64, android: bool) -> crate::notice::Notice {
+    let n = crate::notice::Notice::new(low_notice(free, android));
+    let n = if android { n } else { n.go(crate::notice::Go::Storage) };
+    n.more(crate::notice::more::NEARLY_FULL)
 }
 
 /// Unix seconds now.
@@ -883,7 +891,13 @@ mod tests {
         assert_eq!(check(Some(RECOVERED), w(true)), Check::Recovered);
         assert_eq!(check(Some(5_000_000_000), w(false)), Check::Fine);
         assert_eq!(check(None, w(false)), Check::Fine, "free space unknown: nothing");
-        assert_eq!(low_notice(812_000_000, false), "The SD card is nearly full: 812 MB left. Settings › System › Storage shows what takes up space.");
+        assert_eq!(low_notice(812_000_000, false), "The SD card is nearly full (812 MB left). Saves need room too, so free a little space.");
+        assert!(low_notice(812_000_000, true).starts_with("This device is nearly full: 812 MB left."));
+        // 0.9 (#9): A shows what takes the space (the line no longer names the way there), SELECT the manual.
+        let n = low_notice_leading(812_000_000, false);
+        assert_eq!((n.leads_to(), n.more_at()), (Some(&crate::notice::Go::Storage), Some(crate::notice::more::NEARLY_FULL)));
+        // Android: its Storage page has only Hidden games, so A has nowhere to lead.
+        assert_eq!(low_notice_leading(812_000_000, true).leads_to(), None);
     }
 
     /// VDEV-ROUND-2026-10-25 #11: files copied in over file sharing showed in Storage only after 10 minutes.

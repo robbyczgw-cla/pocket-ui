@@ -50,6 +50,32 @@ undo through the quick slot).
   `step` (30 s still picture of play, 3 presses on 2 buttons with Start, lit; software frames only; rewind, fast-forward,
   Load and restart reset it). Stuck: no save at all, a Quit renames pocket-core's taken Continue back (`slots::untake`),
   the shelf's notice `freeze_guard::KEPT`. Dolphin, Azahar and hakuX are never judged.
+- **A Continue that didn't load** (2026-12-06, after Dolphin never opened a Super Mario Sunshine Continue on the Mini V2,
+  the game started fresh and two Quits in a row pushed the good Auto out through Previous quit): every resume load is
+  watched with inotify on the state file (Dolphin's `.s00` link, Azahar's quick-slot link, ARMSX2's slot 99, hakuX's
+  `.state.auto`; `standalone::watched`, `Loaded`, `Opened`), on a thread of its own from before the request, so a read
+  during Dolphin's ~330 ms chord is timed as it happens. Only a file held open ≥ 25 ms (read whole) counts (a header read takes microseconds). A file never
+  opened within 10 s is asked for once more after 4 s (the turn is free meanwhile), unless a Save, Load or resume save
+  came between (`ACTIONS_DONE`); a file only peeked at (a header read: Dolphin turning down another game id, state version,
+  or a load blocked by RetroAchievements hardcore, which never opens it) is not. From the start (ARMSX2: once PINE names
+  the game, before the names are published) until that confirmation, or the player's own Load → Where I quit that the
+  emulator reads, the launch is `UNLOADED_FOR`: its first new Auto (Quit, sleep, options restart) is written only after the
+  Auto it replaces is copied whole to `<auto>.kept-<YYYYMMDD-HHMMSS>` (UTC, a name nothing has, copied under `.part` and
+  renamed, with its picture; a real copy, as hakuX writes in place; never replaced or deleted by pocket-ui and not counted
+  by `storage::auto_state_base`). That Auto also becomes Previous quit, by copy on exFAT. No copy possible (a full card):
+  nothing is saved over it (`Resumed::Failed`; the shelf says `NOT_RESUMED_NO_ROOM`). A load on a card without hard links puts a whole copy into the transit
+  slot (`link_for_load`), and the next start's `recover_from` recognises a leftover by its bytes as well as its inode; a
+  leftover save it renames over the Continue keeps that Continue as a dated copy first (no room: the Continue stays and
+  the leftover goes aside as `.pocket-ui-unmoved-<time>`). The pause menu's line
+  `NOT_RESUMED_MENU` (after the load gave up) and the shelf's notice `NOT_RESUMED` after the game (only when the load was
+  tried, or a new Auto was written) say so. A session that ends within `SHORT_SESSION` (60 s from the launch) while
+  its Continue is still `UNLOADED_FOR` and no Save or Load of the player's has gone through (`MOVED_FOR`) saves
+  nothing at all (`Resumed::Kept`: no new Auto, no Previous quit rotation, no dated copy), for Quit, sleep and options
+  restart alike; a Save or Load the player asks for (`TOUCHED_FOR`, set when asked) also stops the resume's chord from
+  loading the Continue over it (06.12.2026: each 7.5 s Quit had written the fresh boot, 2.2 MB,
+  as the Continue, and the next start loaded that). Before this the log said "resume done" whatever Dolphin did. Why Sunshine's
+  load didn't open is not settled yet: Dolphin's source points at RetroAchievements hardcore (blocks loads, not saves, only
+  for games it recognises) or a missed chord; a device check decides.
 - **One action at a time, for one game** (2026-10-23): Save, Load, Quit, the resume load
   after a start, the save before sleep and power-off, the save of an options restart and the setting hotkeys / "Advanced…"
   chord each take a turn (`standalone::turn`, one mutex) and wait for the action before to finish, so Dolphin's slot steps
@@ -96,7 +122,17 @@ There is also a `libretro-core` nightly; pocket-core can't host it until it offe
   status, disc serial/CRC, plus `GetStats` (fps, frame times, thread load), `Get/SetSetting` (live).
   `deploy/pine.py` speaks it from SSH. State files: `/storage/roms/savestates/ps2/<serial> (<CRC>).NN.p2s`.
   - Save = slot 1 (ARMSX2's own default slot), Quit/resume = slot 0. Save takes ~0.6 s.
-  - Quit: save slot 0 → SIGTERM (ARMSX2 shuts the VM down, memory cards flushed) → wait until PINE reports no VM →
+  - Start (05.12.2026): ROCKNIX's `start_armsx2.sh` runs `armsx2-qt -bigpicture -fullscreen`, which showed the Big
+    Picture main menu until the VM ran and the desktop game list after Quit. pocket-ui keeps runemu.sh and that script
+    and gives runemu.sh a mount namespace of its own in which a copy of the script with `-batch -nogui -fullscreen` is
+    bound over `/usr/bin/start_armsx2.sh` (`src/armsx2_launch.rs`; the copy is made from the installed script at every
+    start, nothing on the card changes). The namespace and the bind happen in the forked child just before runemu.sh is
+    exec'd (by the controller bridge, which starts it): no extra process, the same process tree, signals and exit status
+    as before, and a step that fails (no mount namespace, the bind refused) only means ROCKNIX's script runs as it is.
+    A script without that exact line starts as before too. The same on every card whose ROCKNIX plays PS2 (Snapdragon
+    and RK3566: ROCKNIX's package only fills in the GPU lines).
+  - Quit: save slot 0 → SIGTERM (ARMSX2 shuts the VM down, memory cards flushed) → wait until PINE reports no VM;
+    with `-batch` ARMSX2 then ends by itself. Started as ROCKNIX's script has it, a
     second SIGTERM ends the process (`-bigpicture` without `-batch` would otherwise stay in its game list). The second
     SIGTERM is PCSX2's forced exit (`quick_exit(1)`), so runemu.sh logs "exiting with 1" after every Quit; pocket-ui
     counts no failure for it (`on_start::ended_failed`). On the RG556 (ARMSX2 2.7.1, 01.12.2026) the VM shutdown also
@@ -129,6 +165,17 @@ There is also a `libretro-core` nightly; pocket-core can't host it until it offe
     scripts; before 2026-10-22 only `gamecube.hotkey_enable_button` was read.
   - Resume: 3 s after Dolphin's window appears, slot 1 is loaded (Dolphin's OSD shows "Slot 1 selected" /
     "Loaded state" briefly).
+  - Continue start (2026-12-06, `src/dolphin_launch.rs`): the chord came ~8.5 s after the launch, after the game's intro
+    had played; on the Mini V2 the player took that for a fresh start and quit at 7.5 s (MKDD, Retro Track GP, Beach
+    Spikers). Dolphin's own `-s <file>` (`--save_state`, nogui too; `CpuThread` loads it before the first emulated frame,
+    `DeleteSavestateAfterBoot::No`) is passed through a copy of ROCKNIX's `start_dolphin_gc.sh` / `start_dolphin_wii.sh`
+    whose launch line gets `${POCKETUI_DOLPHIN_STATE:+-s "${POCKETUI_DOLPHIN_STATE}"}` (the state's path comes in the
+    environment, so no quoting of ours), bound over the script in runemu.sh's own mount namespace like PS2's
+    (`armsx2_launch::bind_before_exec_at`); written only when the start resumes a Continue (`standalone::boot_state`).
+    Only when the copy was written, the Auto file is watched from just before the process starts (`booting_on`, `BootWatch`): held open ≥ 25 ms = in the game at once
+    (`resumed_after_all`); not by the time the chord would go out (window + 3 s, +1 s grace) = the chord as before, then
+    the existing retry and notice. A script without that exact line, no namespace or a failed bind: ROCKNIX's script as
+    it is, the chord loads it. RetroAchievements hardcore blocks `-s` like the chord (`CheckIfStateLoadIsAllowed`).
 - **Azahar: its Qt keyboard shortcuts**, pressed on InputPlumber's keyboard (`SendButtonChord` takes
   `Keyboard:Key…` names too; the Mini V2's composite device has a `keyboard` target): Quick Save = Alt+S,
   Quick Load = Alt+L, the same keys ROCKNIX's gptokeyb sends for HOME+R1/L1. See "Wii and 3DS".
@@ -310,7 +357,7 @@ for a ROM name it can't match, the 3DS page says so and keeps nothing.
 `emu_settings::Restart`, a small state machine: Saving → Closing → Starting → Loading → Done, or Failed.
 `standalone::save_and_close` writes the resume slot exactly like Quit (PINE slot 0 / Dolphin slot 1 via hotkeys) and
 closes the emulator **only if the state was written**; then `game_exited` starts the same game again and the existing
-start path loads that slot. The menu shows "Applying…" meanwhile; the Quit escalation (35 s) covers a hang. If
+start path loads that slot. The menu shows "Applying…" meanwhile; the Quit escalation (46 s) covers a hang. If
 nothing was saved the game is paused again under the menu with "Couldn't save the game, so the new options apply at
 its next start." After Save or Load a restart waits for the next start (two state writes never overlap).
 
@@ -319,8 +366,8 @@ its next start." After Save or Load a restart waits for the next start (two stat
   Mini V2). pocket-ui resumes the game (window in front, fullscreen) and presses Guide+North through InputPlumber;
   pocket-ui itself ignores that HOME because another button joins it. ARMSX2's big-picture pause menu pauses the VM
   (PINE status 1) and has all of its settings, including per-game ones. pocket-ui watches PINE: back to running → done;
-  VM gone (the player chose Close Game there, which leaves ARMSX2 in its game list) → pocket-ui closes ARMSX2 the Quit
-  way and the shelf comes back. There is no PINE message to open the menu.
+  VM gone (the player chose Close Game there; with `-batch` ARMSX2 ends by itself, else it stays in its game list) →
+  pocket-ui closes whatever is left the Quit way and the shelf comes back. There is no PINE message to open the menu.
 - **GameCube and Wii:** Dolphin nogui has no settings UI, so there is no Advanced row.
 - **3DS:** Azahar's menu bar is hidden in fullscreen and no shortcut opens its settings dialog: no Advanced row.
 
@@ -354,14 +401,14 @@ Left out: `enable_cheats` (ROCKNIX's game INIs list cheats, but nothing here cho
 (`custom_profile_is_own`: GC custom vs. the south profile, Wii custom.ini vs. vremote.ini after pocket-ui's guard).
 A ROM name ROCKNIX's lookup can't match gets a page that says so and keeps nothing.
 
-**Default button layout (the owner's choice, 2026-10-22): GameCube A on the right**, like GBA and the printed letters. At
+**Default button layout: GameCube A on the right**, like GBA and the printed letters. At
 start pocket-ui sets `gamecube.gamecube_controller_profile=east` when system.cfg has no non-empty value for it
 (`with_gamecube_layout_default`, like `cap_gpu_if_unset`); a platform choice is never replaced, and per-game keys
 win anyway. On the east profile GC A = `Button E`, B = `Button S`, X = `Button N`, Y = `Button W`, so the setting
 hotkeys follow (`hotkey_profile` → `east.stacked` or `east.inline` with swapped shoulders; Y/X/B are
 InputPlumber North/West/South there).
 
-**Default shaders (the owner's test on the Mini V2, Mario Kart: Double Dash, 2026-10-22):** ROCKNIX's
+**Default shaders (on the Mini V2: Mario Kart: Double Dash, 2026-10-22):** ROCKNIX's
 `ShaderCompilationMode = 0` (synchronous) dropped to 30 fps again and again; with `gamecube.shader_mode=3`
 (asynchronous, skip drawing) plus the performance governors below: "much better, not perfect". pocket-ui sets
 `gamecube.shader_mode=3` and `wii.shader_mode=3` at start where they have no value (`START_DEFAULTS`, together
@@ -505,7 +552,7 @@ Read from the sources ROCKNIX 20261001 builds: PPSSPP v1.20.2 `afbc66a3` (`Core/
   VSync and Skip buffer effects (the latter turns auto frame skip off, `UseAutoFrameSkip`). A game with PPSSPP's own
   game-specific config (`PSP/SYSTEM/<ID>_ppsspp.ini`, made in PPSSPP's menu) keeps those values: they win over ppsspp.ini,
   and the page doesn't know (it would need the disc's ID). The RG556 card's script clamps the resolution to its scan-out
-  size after ours, so 4x there can play as less while the page says 4x. Review 29.11.: both left as notes.
+  size after ours, so 4x there can play as less while the page says 4x. Both left as notes.
 - **Before PPSSPP's first start** there is no ppsspp.ini (the script copies ROCKNIX's): Frame skip and Screen scaling
   apply from the second start; the ROCKNIX keys from the first.
 - **Other standalone emulators:** see the next section. Cemu, RPCS3 and Vita3K are guests (`standalone::guest`).
@@ -541,7 +588,7 @@ ROCKNIX 20261001 builds, and the values ROCKNIX's own `es_features.cfg` offers:
   ROCKNIX's own keys did nothing there. `flycast_launch_config` adds the missing lines with Flycast's defaults before each
   start. Renderer left out (`@GRENDERER@` per image). Per-game sections Flycast writes itself (`[<game id>]`) win, except
   `config.rend.Resolution`: ROCKNIX's unanchored `/rend.Resolution =/` rewrites that line too (upstream). Before Flycast's very
-  first start there is no emu.cfg (the script copies ROCKNIX's): the rows apply from the second start (review, 30.11.).
+  first start there is no emu.cfg (the script copies ROCKNIX's): the rows apply from the second start.
   Super wide is the screen's own shape (4:3 on a 4:3 handheld), On is 16:9. A game Flycast forces to full framebuffer emulation (Densha de Go! 2)
   ignores Resolution and Widescreen. With Rice, Show FPS shows only where the GL
   driver draws ROCKNIX's HUD.
@@ -557,7 +604,7 @@ ROCKNIX 20261001 builds, and the values ROCKNIX's own `es_features.cfg` offers:
   handheld (`DEVICE_HAS_DUAL_SCREEN`, only the parked RG DS) ROCKNIX's unset path is a second window (`enable_second_screen`,
   whose `sed '/x/d$ a …'` lines sed rejects) with its own swap handling; a chosen Screen sizes or Swap screens takes the
   one-window path instead (Even with Swap on: ScreenSizing 4 + ScreenSwap 1, unset: 5). pocket-ui doesn't know the device has
-  two screens, so leave both rows unset there (review, 30.11.).
+  two screens, so leave both rows unset there.
 - **Gopher64** `ca4a20f5` (`src/ui/config.rs`): config.json `video.upscale` (u32), `integer_scaling`, `widescreen`, `crt`,
   `emulation.overclock`; the script rewrites them on every start (1 and false unset); the template has every line.
 - **xemu** `cbffb57d` (config_spec.yml): `display.quality.surface_scale`, `display.ui.aspect_ratio` (native, auto, 4x3,
@@ -568,14 +615,14 @@ ROCKNIX 20261001 builds, and the values ROCKNIX's own `es_features.cfg` offers:
   (DSperate 3.0.1) reads no `speed_hack` and the binary has no --cpu-uc (RG556 device test 30.11.); unset adds none, so dsperate.ini decides: ROCKNIX's has `layout = horizontal` on every
   image, the rest are DSperate's defaults. A player's own edit of dsperate.ini is what plays while unset, though the page
   shows the first choice. LCD grid, chunky pixels, VSync and autosave left out (looks, and pocket-ui's own Continue).
-  Known limits (review, 30.11.): ROCKNIX passes no "off" flags, so a feature switched on in DSperate's own per-game settings
+  Known limits: ROCKNIX passes no "off" flags, so a feature switched on in DSperate's own per-game settings
   stays on when the page says Off. No Layout row: ROCKNIX's `nds["<file>"].screen_layout` is melonDS's Screen sizes too
   (numbers there, names here), so writing it would wipe the other emulator's choice for that game; and no Main screen row,
   which only matters in the single, picture-in-picture and big + small layouts, not in ROCKNIX's side by side. Frame skip
   follows DSperate's frameskip_mode (adaptive by default: only while behind).
 - **Supermodel** (`supermodel-sa`, DirtBagXon's model3emu-code-sinden `b13fdd50`, `Src/OSD/SDL/Main.cpp`): start_supermodel.sh
   passes `"${OPTIONS}"` as one quoted argument (" -fullscreen -res=…"), which Supermodel's parser takes for a second ROM file,
-  so none of ROCKNIX's per-game keys reach it (review, 30.11.). The script runs Supermodel in `/storage/.config/supermodel`,
+  so none of ROCKNIX's per-game keys reach it. The script runs Supermodel in `/storage/.config/supermodel`,
   which reads `Config/Supermodel.ini`: defaults, then `[ Global ]`, then the section named after the game's MAME set
   (`fileConfig[game.name]`; the game is found by the files in the zip), later lines winning (`Util/ConfigBuilders.cpp`).
   `supermodel_launch_config` keeps a block of `[ <set> ]` sections at the end of that file, between two `; pocket-ui`
@@ -588,7 +635,7 @@ ROCKNIX 20261001 builds, and the values ROCKNIX's own `es_features.cfg` offers:
   Left out: Resolution (`XResolution`/`YResolution` are the picture's size on the screen, not a render scale: `-res=496,384`
   is a small picture in the middle), Show FPS (this fork prints the frame rate to stdout only), frame skip (none), VSync and
   Throttle. With Stretch on, Widescreen shows no more at the sides in the New renderer (New3D widens the view only
-  without Stretch; review, 30.11.). Known limits: a zip not named like its set gets no section (the set name is the zip's name in lower case;
+  without Stretch). Known limits: a zip not named like its set gets no section (the set name is the zip's name in lower case;
   names with other characters than letters, digits and `_` are skipped); before Supermodel's first start there is no ini
   (the script copies the whole folder only while it's missing, so pocket-ui never creates it). Gopher64's script
   rewrites lines of its pretty-printed JSON; a config.json written compact or sorted would defeat it (Gopher64 itself writes
@@ -921,7 +968,7 @@ The unit tests check each ignore file against sample paths, ROMs of every kind a
   the emulator has open. The ids pocket-ui paused are kept in `/storage/.config/pocket-ui/sync/held`: a folder the
   user paused by hand stays paused, and one left paused when pocket-ui stopped mid-game is resumed after its next
   start, once no ARMSX2, Dolphin or Azahar process is left. An options restart keeps the folders paused (no scan
-  in between). Since review N1 (2026-10-22) **every** game holds `pocket-saves` and `pocket-states` the same way:
+  in between). Since 2026-10-22 **every** game holds `pocket-saves` and `pocket-states` the same way:
   pocket-core and RetroArch keep the battery save in memory and rewrite it every few seconds, which silently
   overwrote a newer `.srm` Syncthing had just brought in (Syncthing took the rewrite for a later local change and
   sent it on, no conflict). Paused, the incoming version waits; on resume both sides have changed and Syncthing

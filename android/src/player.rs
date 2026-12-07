@@ -1,8 +1,9 @@
 //! pocket-core inside the APK: shared libretro host, save semantics and audio engine on the EGL thread.
 use jni::{
+    errors::LogErrorAndDefault,
     objects::{JObject, JString},
-    sys::{jboolean, jfloat, jint, jstring},
-    JNIEnv,
+    sys::{jboolean, jfloat, jint},
+    Env, EnvUnowned,
 };
 use pocket_ui::{
     core_options::FileOption,
@@ -144,11 +145,19 @@ struct Player {
     text: Text,
     pixels: Vec<u32>,
     overlay_size: Option<(u32, u32)>,
+    /// True when the last painted gameplay overlay had zero visible elements (skip GL overlay pass).
+    overlay_empty: bool,
     /// Only pressed touch controls changed since the overlay was uploaded: the rows to upload again (`pad_changed`).
     pad_band: Option<(i32, i32)>,
     touch_visible: bool,
+    /// Raw libretro software frame uploaded directly to GLES (zero per-frame RGB/Image copies); converted lazily to `frame` on demand.
+    cpu_frame: Option<pocket_ui::libretro::Frame>,
+    cpu_frame_seq: u64,
     frame: Option<std::sync::Arc<Image>>,
     hw_picture: Option<pocket_ui::hw_render::Picture>,
+    /// Per-10s diagnostic samples of `glClear` idle wait and paint thread CPU time (microseconds).
+    paint_wait_us: Vec<u32>,
+    paint_cpu_us: Vec<u32>,
     /// The album's camera (`pocket_ui::album`) for a game from the Handheld view: its album, caches and switch are the
     /// view's (`<data>/handheld`). None with Photos of big moments off.
     album: Option<pocket_ui::album::Camera>,
@@ -227,6 +236,13 @@ struct Player {
     options_path: PathBuf,
     buttons: u16,
     pulses: u16,
+    /// Player 1's held keys and the joypad bit each went down as: its release lets go of that bit, also when the pad's
+    /// arrangement changed meanwhile (the roster came, Game buttons); else B could stay held.
+    /// Keyed by the device and the key: a second pad pressed before the first roster seated it presses as player 1, and its
+    /// release must let player 1's bit go, wherever its seat is by then.
+    pressed_as: std::collections::HashMap<(i32, i32), u16>,
+    /// The device of the key `key` handles now (`key_of`); `i32::MIN` for keys from elsewhere (touch, the menu).
+    key_device: i32,
     stick_buttons: u16,
     /// L2/R2 when the pad reports them as axes (`pad::android::Trigger`); their bits join `stick_buttons`.
     triggers: [pocket_ui::pad::android::Trigger; 2],
@@ -284,6 +300,15 @@ struct Player {
     video_frames: u64,
     diagnostic_buttons_seen: u16,
     last_flush: Instant,
+    /// A panel with a mode of 80 Hz or more (the frame-rate vote went through, or it runs that fast now): its rate is
+    /// read every second.
+    fast_panel: bool,
+    /// When a fast panel's rate was last read.
+    rate_checked: Instant,
+    /// Until then a fast panel's rate is read every tenth of a second, not every second: a vote (the game's start, a core
+    /// that changes its rate) is when Android switches the panel, and a pacer counting the old rate shows frames twice or
+    /// skips them until it knows.
+    rate_watch_until: Instant,
     save_trouble: Option<pocket_ui::save_trouble::Trouble>,
     moment_failed: bool,
     timeline: pocket_ui::timeline::Timeline,
@@ -324,7 +349,7 @@ struct Player {
     /// (`Graphics::render_preview`), for this key of choices and layout; pending while a frame is still being made.
     live: pocket_ui::preview::Live,
     /// The Picture values (Linux's, `VideoSettings`: Look, frame and its finish, scaling) and the layout the preview was made for.
-    live_key: Option<(usize, pocket_ui::video::VideoSettings, (i32, i32, i32, i32))>,
+    live_key: Option<(usize, pocket_ui::video::VideoSettings, ((i32, i32, i32, i32), (u32, u32), (u32, u32), (i32, i32, i32, i32)))>,
     live_pending: bool,
     live_tries: u32,
     /// The screen's density as the last frame reported it.
@@ -361,7 +386,7 @@ struct Player {
 }
 
 /// How long a start waits for a restore of its game's saves (`save_copy::lock_game`). It waits on the GL thread, which
-/// Android's `onPause` waits for: short, well under the 5 s of an unresponsive app (recheck 03.12.2026).
+/// Android's `onPause` waits for: short, well under the 5 s of an unresponsive app.
 const RESTORE_WAIT: Duration = Duration::from_secs(2);
 /// What a row of the list menu's Options page does (`Player::list_option_rows`).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -388,7 +413,7 @@ impl Player {
         let data = pocket_ui::platform::data_dir();
         // Decode shared effects beside core loading, before the first visible-frame CRT hook.
         pocket_ui::ui_sound::start();
-        // review 03.12.2026 #3: a restore bringing this game's saves back from the chosen folder holds its lock. The
+        // A restore bringing this game's saves back from the chosen folder holds its lock. The
         // core would start with no save and later write over what came back, so the start waits for it a moment, and
         // says so when it takes longer. Without the lock no game starts: a start that can't make it can't know.
         let save_lock = match pocket_ui::save_copy::lock_game(&data, &key, RESTORE_WAIT) {
@@ -536,6 +561,10 @@ impl Player {
         let hardcore = pocket_ui::achievements::hardcore::at_start(&data, &system, Path::new(rom));
         let resume = if start.resume && !hardcore { core.resume(&pocket_ui::slots::auto_path(&base)) } else { pocket_ui::libretro::Resume::NoState };
         let mut note = start.note;
+        // The handheld view's word for this start (`app_android::launch`: a swap, a save that didn't come from RomM).
+        if let Some(n) = launch["start_note"].as_str().filter(|n| !n.trim().is_empty()) {
+            note.insert(0, n.to_string());
+        }
         if let Some(file) = boot_missing {
             note.push(pocket_ui::boot_screen::missing_note(file));
         }
@@ -557,8 +586,13 @@ impl Player {
             }
             log::info!("content: direct core={} path={} copied_bytes=0", core_id, rom);
         }
+        let voted = vote_frame_rate(core.av.timing.fps);
         let display_hz = display_refresh_hz();
+        // Fast by the panel's modes, not only by a vote that went through: the first vote finds no surface when the game
+        // starts before its window, and Java applies it later.
+        let fast_panel = voted || display_hz >= pocket_ui::core_pacing::HIGH_REFRESH_HZ || pocket_ui::platform::android::string("fastPanel") == "true";
         let pacer = pocket_ui::core_pacing::Pacer::new(core.av.timing.fps, display_hz);
+        let hint_target = pocket_ui::perf_hint::target_for_core(core.av.timing.fps, display_hz);
         let mut audio = pocket_ui::audio::Audio::open(core.av.timing.sample_rate, pocket_ui::audio::needs_jitter_reserve(&system));
         if let Some(audio) = &mut audio {
             audio.set_paced_timing(core.av.timing.sample_rate, core.av.timing.fps, display_hz);
@@ -591,10 +625,10 @@ impl Player {
         } else {
             None
         };
-        let (hw_picture, frame) = match resumed_frame.or(initial_frame) {
-            Some(DeliveredPicture::Shared(picture)) => (Some(picture), None),
-            Some(DeliveredPicture::Cpu(frame)) => (None, Some(player_video::image(frame))),
-            None => (None, None),
+        let (hw_picture, cpu_frame, cpu_frame_seq, frame) = match resumed_frame.or(initial_frame) {
+            Some(DeliveredPicture::Shared(picture)) => (Some(picture), None, 0, None),
+            Some(DeliveredPicture::Cpu(frame)) => (None, Some(frame), 1, None),
+            None => (None, None, 0, None),
         };
         if let Err(error) = pocket_ui::timeline::migrate_android(&base) { log::warn!("Earlier migration deferred: {error}"); }
         let mut timeline = pocket_ui::timeline::Timeline::default();
@@ -624,10 +658,15 @@ impl Player {
             text: Text::builtin().following_font(),
             pixels: vec![],
             overlay_size: None,
+            overlay_empty: false,
             pad_band: None,
             touch_visible: pocket_ui::platform::android::string("hasGamepad") != "true",
+            cpu_frame,
+            cpu_frame_seq,
             frame,
             hw_picture,
+            paint_wait_us: Vec::new(),
+            paint_cpu_us: Vec::new(),
             game_area: None,
             pad_extent: None,
             window: (0, 0),
@@ -689,6 +728,8 @@ impl Player {
             options_path,
             buttons: 0,
             pulses: 0,
+            pressed_as: std::collections::HashMap::new(),
+            key_device: i32::MIN,
             stick_buttons: 0,
             triggers: Default::default(),
             pads,
@@ -721,12 +762,15 @@ impl Player {
             pacer,
             pacing: Default::default(),
             placement,
-            hint: pocket_ui::perf_hint::Hint::new(pocket_ui::perf_hint::target_for(display_hz)),
+            hint: pocket_ui::perf_hint::Hint::new(hint_target),
             display_hz,
             frames: 0,
             video_frames: 0,
             diagnostic_buttons_seen: 0,
             last_flush: now,
+            fast_panel,
+            rate_checked: now,
+            rate_watch_until: now + Duration::from_secs(3),
             save_trouble: None,
             moment_failed: false,
             timeline,
@@ -772,12 +816,15 @@ impl Player {
         match self.core.delivered(frame) {
             Some(DeliveredPicture::Shared(picture)) => {
                 self.hw_picture = Some(picture);
+                self.cpu_frame = None;
                 self.gfx.shared_picture_changed();
                 self.frame = None;
             }
             Some(DeliveredPicture::Cpu(frame)) => {
                 self.hw_picture = None;
-                self.frame = Some(player_video::image(frame));
+                self.cpu_frame = Some(frame);
+                self.cpu_frame_seq = self.cpu_frame_seq.wrapping_add(1).max(1);
+                self.frame = None;
             }
             None => return,
         }
@@ -789,6 +836,8 @@ impl Player {
         if self.frame.is_none() {
             if let Some((hw, picture)) = self.core.hw.as_ref().zip(self.hw_picture) {
                 self.frame = Some(player_video::image(hw.capture(picture)));
+            } else if let Some(frame) = self.cpu_frame.as_ref() {
+                self.frame = Some(player_video::image_ref(frame));
             }
         }
     }
@@ -819,7 +868,7 @@ impl Player {
         let now = Instant::now();
         let wants_picture = cam.wants_picture();
         let keep = self.album_ring.back().is_none_or(|(t, _)| now.duration_since(*t) >= Duration::from_secs(2));
-        if keep {
+        if keep || (wants_picture && self.album_ring.is_empty()) {
             self.capture_picture();
         }
         if wants_picture {
@@ -922,7 +971,10 @@ impl Player {
         self.core.set_pointer(None);
         // The last visible image stays behind the menu until the new state delivers a frame.
         self.hw_picture = None;
-        if let Some(image) = loaded_picture { self.frame = Some(std::sync::Arc::new(image)); }
+        if let Some(image) = loaded_picture {
+            self.cpu_frame = None;
+            self.frame = Some(std::sync::Arc::new(image));
+        }
         self.held = Default::default();
         self.buttons = 0;
         self.fingers.clear();
@@ -942,7 +994,7 @@ impl Player {
             let fresh = pocket_ui::low_battery::parse_android(&pocket_ui::platform::android::string("batteryLevel"));
             if !pocket_ui::low_battery::still_switch_off(fresh) {
                 log::info!("player battery: a charger came after the critical reading; the game stays open");
-                // "Battery empty. Saving…" no longer holds; the guard asks again should the charger go (review 03.12.).
+                // "Battery empty. Saving…" no longer holds; the guard asks again should the charger go.
                 if self.note.iter().any(|line| line == pocket_ui::low_battery::EMPTY_TEXT) {
                     self.note.clear();
                     self.note_until = None;
@@ -958,11 +1010,11 @@ impl Player {
                 Err(e) => {
                     log::error!("player battery: save failed, the game stays open: {e}");
                     // Over the game in the pill, and in the pause menu's own line when it is open (the pill shows only
-                    // over a running game; review 26.11.), as Save & quit says it.
+                    // over a running game), as Save & quit says it.
                     self.message = said(e, pocket_ui::save_trouble::MOMENT_FAILED);
                     self.last_ok = false;
                     self.note = vec![self.message.clone()];
-                    // Zoom and the achievements list paint no message line (review 26.11.): back to the menu's page that
+                    // Zoom and the achievements list paint no message line: back to the menu's page that
                     // does, as B would go there.
                     if matches!(self.menu, Menu::Zoom | Menu::Achievements) {
                         self.menu = Menu::Pause;
@@ -1124,6 +1176,14 @@ impl Player {
     /// A key of one device. In the game a pad that plays player 2 to 4 only holds its own buttons; the keys that
     /// open the pause menu, and every key while a menu is open, are anybody's.
     fn key_of(&mut self, device: i32, key: i32, down: bool) -> bool {
+        // A release whose press went to player 1 lets player 1's bit go, also when the roster seated the pad elsewhere
+        // since.
+        if !down {
+            if let Some(bit) = self.pressed_as.remove(&(device, key)) {
+                self.buttons &= !(1 << bit);
+                return !self.paused;
+            }
+        }
         if !self.paused && !matches!(key, 4 | 82 | 110) {
             match self.pads.player_of(device) {
                 Some(0) => (),
@@ -1135,7 +1195,10 @@ impl Player {
             }
         }
         self.arrangement = self.pads.arrangement_of(device);
-        self.key(key, down)
+        self.key_device = device;
+        let goes_on = self.key(key, down);
+        self.key_device = i32::MIN;
+        goes_on
     }
     /// The sticks, hat and triggers of one device, as `key_of`.
     fn analog_of(&mut self, device: i32, axes: [f32; 4], hat: [f32; 2], triggers: [f32; 2]) -> bool {
@@ -1375,9 +1438,11 @@ impl Player {
             }
         } else if let Some(bit) = pocket_ui::pad::android::retro_bit_on(key, self.arrangement) {
             if down {
+                self.pressed_as.insert((self.key_device, key), bit);
                 self.buttons |= 1 << bit;
                 self.pulses |= 1 << bit;
             } else {
+                let bit = self.pressed_as.remove(&(self.key_device, key)).unwrap_or(bit);
                 self.buttons &= !(1 << bit);
             }
         }
@@ -1486,6 +1551,8 @@ impl Player {
         } else {
             match item {
                 Some(pause_list::Item::Disc) => self.disc_row.map(|d| d.note()),
+                // Saves fail: A still tries the save and keeps the menu open if it fails instead of promising the moment.
+                Some(pause_list::Item::Quit) if !self.recovery_required && self.save_trouble.is_some() => Some("Saving fails right now. A tries again and stays here if it fails.".to_string()),
                 Some(pause_list::Item::Quit) if !self.recovery_required => Some("Next time, A continues from this moment.".to_string()),
                 _ => None,
             }
@@ -1560,20 +1627,21 @@ impl Player {
             .collect()
     }
     /// The Picture page on a `w`×`h` overlay: how many rows its list shows and where the preview goes, as Linux's
-    /// (`pause_page::picture_page`, the longest line of its rows' values setting the room).
+    /// (`pause_page::picture_page`): the same for every console, the list scrolls.
     fn picture_layout(&mut self, w: i32, h: i32) -> (usize, pocket_ui::preview::Layout) {
-        let range = pocket_ui::render_scale::here(&self.system);
-        // Laid out for the most rows the page can have (Linux's `max_rows`): the preview stays put while a row comes and goes.
-        let rows = pause_options::picture_max_rows(&self.system, range);
-        let descs = pause_options::picture_descs(&self.system, range);
-        pocket_ui::pause_page::picture_page(&mut self.text, w, h, rows, &descs)
+        let (rows, layout) = pocket_ui::pause_page::picture_page(&mut self.text, w, h);
+        // The overlay's canvas is laid out at Linux's size for the menu's viewport (1280x960 on a 640x480 one, `view`, the
+        // window less a camera hole) and drawn into it: the preview is asked for and painted in its pixels
+        // (`preview::Layout::step`).
+        (rows, layout.with_step(pocket_ui::preview::step_for((w, h), (self.view.2.max(1) as u32, self.view.3.max(1) as u32))))
     }
     /// The Picture page's preview for the choices as they are now (Linux: pocket-core's `preview`): the paused game drawn
     /// offscreen as it is played, with the look, the frame and the scaling chosen (`Graphics::render_preview`), then cut
     /// into the whole screen and the 1:1 detail (`preview::from_screen`). Only when a choice or the layout changed; a frame
     /// still being made on its thread asks for the next frame (`live_pending`).
     fn refresh_live(&mut self, layout: pocket_ui::preview::Layout) {
-        let key = (self.picture.scaling, self.picture.video, layout.detail);
+        // Anew when the layout, the size asked, the window or the game's place in it (safe insets) changed.
+        let key = (self.picture.scaling, self.picture.video, (layout.detail, layout.asked(), self.window, self.game_view));
         if self.live_key == Some(key) && !self.live_pending {
             return;
         }
@@ -1583,7 +1651,8 @@ impl Player {
         match self.screen_picture() {
             Some((rgba, drawn, _)) => {
                 let (sw, sh) = (self.window.0.max(1), self.window.1.max(1));
-                let (detail, whole) = pocket_ui::preview::from_screen(&rgba, sw, sh, layout.detail.2.max(1) as u32, layout.detail.3.max(1) as u32);
+                let (aw, ah) = layout.asked();
+                let (detail, whole) = pocket_ui::preview::from_screen(&rgba, sw, sh, aw, ah);
                 let img = |p: pocket_ui::preview::Pixels| Image { w: p.w, h: p.h, px: p.px };
                 self.live.set(img(whole), img(detail));
                 self.live_pending = !drawn && self.live_tries < 120;
@@ -1667,7 +1736,7 @@ impl Player {
         Some(shaped)
     }
     fn preview(&mut self, state: &Path) -> Option<std::sync::Arc<Image>> {
-        // Only a picture of the game's present shape: a DS moment saved in another screen layout has its own (review 27.11.).
+        // Only a picture of the game's present shape: a DS moment saved in another screen layout has its own.
         let aspect = self.core.av.geometry.aspect_ratio;
         let live = self.frame.as_ref().map(|f| (f.w, f.h));
         self.previews
@@ -2354,6 +2423,7 @@ impl Player {
                 // reads as its own (`POCKETUI_SCREENSHOTS`): the Screenshots page and the game card show them.
                 let game = if self.rom_stem.is_empty() { &self.title } else { &self.rom_stem };
                 let path = pocket_ui::screenshot_name::target(&self.data.join("screenshots"), &self.system, game, &pocket_ui::screenshot_name::Stamp::now());
+                self.capture_picture();
                 self.frame.as_deref().ok_or_else(|| "No frame yet".into()).and_then(|image| png(&path, image))
             }
             6 => {
@@ -2513,10 +2583,10 @@ impl Player {
             if phase == 2 && pressed_here {
                 self.menu_drag = None;
                 if let Some(&(_, b)) = self.list_hint_hits.iter().find(|(a, _)| a.contains(x, y)) {
-                    match b {
-                        pocket_ui::pad::Button::South => { self.key(4, true); }
-                        pocket_ui::pad::Button::East => { self.key(96, true); }
-                        _ => (),
+                    // The pill's key as the pad sends it: B, A and both halves of "< > Slot" / "< > Change" (04.12.2026:
+                    // only B and A took a tap).
+                    if let Some(key) = pocket_ui::pad::android::key(b) {
+                        self.key(key, true);
                     }
                 } else if let Some(&(_, i)) = self.list_hits.iter().find(|(a, _)| a.contains(x, y)) {
                     if self.menu == Menu::Achievements {
@@ -2793,6 +2863,23 @@ impl Player {
         // a presentation misses vsync. Core calls remain on the EGL thread for hardware cores.
         // One core frame per display refresh near the display's rate, as pocket-core on Linux (`core_pacing`): the
         // wall clock against the core's own rate repeated and doubled pictures for seconds every ten (SNES, 17.11.).
+        // A fast panel's rate again every second, before the pacer counts: it may switch to 60 Hz for the game's vote
+        // (`vote_frame_rate`) or back, and a pacer that counts 60 Hz while the calls come at 120 runs the game twice as
+        // fast until it knows. A 60 Hz panel keeps its look every ten seconds (below), as before 01.12.2026.
+        let rate_every = if Instant::now() < self.rate_watch_until { Duration::from_millis(100) } else { Duration::from_secs(1) };
+        if self.fast_panel && self.rate_checked.elapsed() >= rate_every {
+            self.rate_checked = Instant::now();
+            let hz = display_refresh_hz();
+            if (hz - self.display_hz).abs() > 0.01 {
+                log::info!("player display rate: {:.2} Hz (was {:.2})", hz, self.display_hz);
+                self.display_hz = hz;
+                self.hint.retarget(pocket_ui::perf_hint::target_for_core(self.core.av.timing.fps, hz));
+                self.pacer.set_rates(self.core.av.timing.fps, hz);
+                if let Some(audio) = &mut self.audio {
+                    audio.set_paced_timing(self.core.av.timing.sample_rate, self.core.av.timing.fps, hz);
+                }
+            }
+        }
         let call = Instant::now();
         let due = if !self.paused && self.reminder.is_none() { self.pacer.due(call) } else { 0 };
         if due > 0 {
@@ -2867,7 +2954,7 @@ impl Player {
             if self.touch_visible {
                 if let Some((axes, consumed)) = play_cards::touch_analog(&self.system, touch) {
                     // The touch pad's arrows steer the stick; an axis no touch arrow holds keeps the gamepad's (a held stick
-                    // stays held when a double tap brings the touch controls back, review 03.12.2026).
+                    // stays held when a double tap brings the touch controls back).
                     let pad = sticks.unwrap_or(ds.axes);
                     self.core.set_analog(std::array::from_fn(|i| if axes[i] != 0 { axes[i] } else { pad[i] }));
                     buttons &= !consumed;
@@ -2902,8 +2989,14 @@ impl Player {
             core_time += run_started.elapsed();
             pocket_ui::mark!("android-core-run", "phase=end frame={} samples={}", self.frames, samples.len() / 2);
             if let Some(av) = av {
+                // A rate that is no number gets no vote (the pacer keeps the one before, `Pacer::set_rates`).
+                if self.fast_panel && av.timing.fps.is_finite() && av.timing.fps != self.core.av.timing.fps {
+                    vote_frame_rate(av.timing.fps);
+                    self.rate_watch_until = Instant::now() + Duration::from_secs(3);
+                }
                 self.core.av = av;
                 self.pacer.set_rates(av.timing.fps, self.display_hz);
+                self.hint.retarget(pocket_ui::perf_hint::target_for_core(av.timing.fps, self.display_hz));
                 if let Some(audio) = &mut self.audio {
                     audio.set_paced_timing(av.timing.sample_rate, av.timing.fps, self.display_hz);
                 }
@@ -2944,11 +3037,26 @@ impl Player {
                 let cpu = pocket_ui::core_pacing::current_cpu();
                 let mhz = pocket_ui::core_pacing::cpu_mhz(std::path::Path::new("/"), cpu);
                 let fast = self.placement.label();
-                log::info!("player pacing: {} adpf={}", self.pacing.line(self.pacer.locked(), self.core.av.timing.fps, self.display_hz, cpu, mhz, &fast), self.hint.label());
+                let p50_ms = |v: &mut Vec<u32>| -> f64 {
+                    if v.is_empty() {
+                        return 0.0;
+                    }
+                    v.sort_unstable();
+                    let m = v[v.len() / 2] as f64 / 1000.0;
+                    v.clear();
+                    m
+                };
+                let wait_ms = p50_ms(&mut self.paint_wait_us);
+                let cpu_ms = p50_ms(&mut self.paint_cpu_us);
+                log::info!(
+                    "player pacing: {} adpf={} paint_wait_ms_p50={wait_ms:.2} paint_cpu_ms_p50={cpu_ms:.2}",
+                    self.pacing.line(self.pacer.refreshes_per_frame(), self.core.av.timing.fps, self.display_hz, cpu, mhz, &fast),
+                    self.hint.label()
+                );
                 let hz = display_refresh_hz();
                 if (hz - self.display_hz).abs() > 0.01 {
                     self.display_hz = hz;
-                    self.hint.retarget(pocket_ui::perf_hint::target_for(hz));
+                    self.hint.retarget(pocket_ui::perf_hint::target_for_core(self.core.av.timing.fps, hz));
                     self.pacer.set_rates(self.core.av.timing.fps, hz);
                     if let Some(audio) = &mut self.audio {
                         audio.set_paced_timing(self.core.av.timing.sample_rate, self.core.av.timing.fps, hz);
@@ -3004,6 +3112,10 @@ impl Player {
         if !self.paused && self.reminder.is_none() {
             // The pacing line judges the pacer (repeats, doubles): while fast-forward or rewind runs, what it asked for.
             self.pacing.call(call, if back || ff.is_some() { due } else { ticks }, core_time);
+            // A fast panel's refresh between two core frames (60 fps on 120 Hz) is a planned rest, no repeat.
+            if due == 0 && self.pacer.resting() {
+                self.pacing.rest();
+            }
             self.pacing.missed(self.pacer.missed());
             if ticks > 0 && self.placement.is_slow(pocket_ui::core_pacing::current_cpu()) {
                 self.pacing.on_slow_cpu();
@@ -3048,18 +3160,28 @@ impl Player {
         }
         pocket_ui::mark!("android-present", "phase=begin frame={}", self.frames);
         let paint_started = Instant::now();
+        let paint_cpu0 = pocket_ui::run_ahead::thread_cpu_ms();
         self.paint();
+        let paint_wall = paint_started.elapsed();
+        let paint_cpu = Duration::from_secs_f64((pocket_ui::run_ahead::thread_cpu_ms() - paint_cpu0).max(0.0) / 1000.0);
+        // Subtract idle sleep inside `glClear` (Mali deferred `dequeueBuffer` vsync wait) so the pacer, ADPF, and
+        // `paint_ms_p50` reflect real work rather than swapchain waiting.
+        let clear_idle = self.gfx.last_clear_idle();
+        let work_wall = call.elapsed().saturating_sub(clear_idle);
+        let paint_active = paint_wall.saturating_sub(clear_idle);
         // Include the picture handoff and painting before GLSurfaceView waits for the next refresh.
         if !back && ff.is_none() && ticks > 0 {
-            self.pacer.took(call.elapsed() / ticks);
+            self.pacer.took(work_wall / ticks);
         }
         // The refresh's work for the performance hint (the GL thread runs the core): every played turn, a light one too.
         if due > 0 {
-            self.hint.report(call.elapsed());
+            self.hint.report(work_wall);
         }
         pocket_ui::mark!("android-present", "phase=end frame={}", self.frames);
         if !self.paused && self.reminder.is_none() {
-            self.pacing.phases(Duration::ZERO, paint_started.elapsed());
+            self.pacing.phases(Duration::ZERO, paint_active);
+            self.paint_wait_us.push(clear_idle.as_micros().min(u32::MAX as u128) as u32);
+            self.paint_cpu_us.push(paint_cpu.as_micros().min(u32::MAX as u128) as u32);
         }
         if self.frames > 0 && !self.first_frame {
             // The tests' end of "A or tap to the game's first frame" (the launcher logs the start).
@@ -3150,7 +3272,10 @@ impl Player {
         };
         // Where the picture goes, and in which pixels (`picture::Settings::place`).
         let shared = self.hw_picture;
-        let picture_size = shared.map(|p| p.size).or_else(|| self.frame.as_ref().map(|p| (p.w, p.h)));
+        let picture_size = shared
+            .map(|p| p.size)
+            .or_else(|| self.cpu_frame.as_ref().map(|f| (f.width, f.height)))
+            .or_else(|| self.frame.as_ref().map(|p| (p.w, p.h)));
         let space = picture_size.map(|size| self.picture.place(
             (self.window.0 as i32, self.window.1 as i32), self.view, (w,h), size,
             self.core.core.av.geometry.aspect_ratio as f64, self.touch_visible,
@@ -3235,10 +3360,37 @@ impl Player {
                     _ => p,
                 };
                 GamePicture::Shared { texture: p.texture, size: p.size, texture_size: p.texture_size, bottom_left: p.bottom_left }
-            }).or_else(|| self.frame.as_deref().map(GamePicture::Software));
+            }).or_else(|| self.cpu_frame.as_ref().map(|frame| GamePicture::Raw { frame, seq: self.cpu_frame_seq }))
+                .or_else(|| self.frame.as_deref().map(GamePicture::Software));
             picture.zip(game_rect.map(|r| match squeezed { Some((y, h)) => Area { y, h, ..r }, None => r }))
         };
         let sample = shared.is_some() && game.is_some();
+        // True when active gameplay has zero visible overlay elements (no touch pad, OSD, toasts, FPS, badges, or unlock cards).
+        let empty_overlay = !self.paused
+            && !self.touch_visible
+            && self.reminder.is_none()
+            && self.note.is_empty()
+            && self.save_trouble.is_none()
+            && !self.moment_failed
+            && !(self.picture.over_game && !self.fps.line().is_empty())
+            && self.speed.badge.is_empty()
+            && self.held.held().is_none()
+            && self.level_bar.is_none()
+            && self.ra.as_mut().is_none_or(|ra| ra.card(Instant::now()).is_none());
+        if empty_overlay && game.is_some() {
+            self.controls.clear();
+            self.dpad = None;
+            self.menu_button = Area::new(0, 0, 0, 0);
+            self.card_label.clear();
+            self.overlay_empty = true;
+            self.overlay_size = Some(self.logical);
+            self.core.frontend_current();
+            self.gfx.backdrop = 0;
+            let hw = self.core.hw.as_ref().filter(|_| sample);
+            self.gfx.present_frame(&self.pixels, (w, h), self.view, game, player_graphics::Upload::Empty, &crt, frame_plan.as_ref(), (pic_size, pic_view));
+            if let Some(hw) = hw { hw.after_sampling(); }
+            return;
+        }
         // Painted before the picture's borrow above (`paint_pad_band`); presented with it.
         let band_painted = band_only.filter(|_| band_ready);
         if let Some((y0, y1)) = band_painted {
@@ -3248,13 +3400,14 @@ impl Player {
             if let Some(hw) = hw { hw.after_sampling(); }
             return;
         }
-        if !self.paused && self.overlay_size == Some(self.logical) && band_only.is_none() {
+        if !self.paused && !self.overlay_empty && self.overlay_size == Some(self.logical) && band_only.is_none() {
             self.core.frontend_current();
             let hw = self.core.hw.as_ref().filter(|_| sample);
             self.gfx.present_frame(&self.pixels, (w, h), self.view, game, player_graphics::Upload::None, &crt, frame_plan.as_ref(), (pic_size, pic_view));
             if let Some(hw) = hw { hw.after_sampling(); }
             return;
         }
+        self.overlay_empty = false;
         let held_label = self.held.held().map(|b| self.control_label(b as u16).to_string());
         self.pixels.resize((w * h) as usize, 0);
         let rows = self.rows();
@@ -3274,7 +3427,7 @@ impl Player {
             }
         }
         // The pad as uploaded: a band upload holds only while the repaint puts every control where it was (a core that
-        // changed its picture's size moves the pad; review, 02.12.2026).
+        // changed its picture's size moves the pad).
         let layout_before = (std::mem::take(&mut self.controls), self.dpad, self.menu_button);
         self.menu_button = if self.touch_visible {
             Area::new(w / 2 - 70, h - 78, 140, 64)
@@ -3322,8 +3475,10 @@ impl Player {
             // screen showed it, in the menu's own pixels (`game_area`): the menu is laid out larger than the window on
             // a small panel (the RG Rotate's 720x720 on 1440x1440), and the window's pixels left the game a quarter of
             // the screen in the top left corner behind Options (01.12.2026).
+            // Not behind the Picture page's preview, which is the game's picture there (Linux's `picture_preview_shown`):
+            // beside it the paused game read as a second picture (RG Rotate 05.12.2026, 720x720).
             c.clear(pal().void);
-            if let Some((image, rect)) = self.frame.as_deref().zip(game_area) {
+            if let Some((image, rect)) = self.frame.as_deref().zip(game_area).filter(|_| picture_page.is_none()) {
                 c.blit_scaled(image, rect.x, rect.y, rect.w, rect.h);
                 c.shade_rect(0, 0, w, h, pal().void, 225);
             }
@@ -3952,6 +4107,20 @@ fn touch_pause(c: &mut Canvas, text: &mut Text, v: &TouchView) -> TouchOut {
     out.places = places;
     out
 }
+/// The core's frame rate as a vote to Android's compositor (`FrameRate.java`): on a panel of 80 Hz or more Android may
+/// switch to the game's rate; on a 60 Hz panel there is no vote. The line says which.
+fn vote_frame_rate(core_fps: f64) -> bool {
+    match pocket_ui::platform::android::strings("requestFrameRate", &[&format!("{core_fps:.4}")]) {
+        Ok(why) if why.is_empty() => {
+            log::info!("player frame rate vote: {core_fps:.4} fps (fixed source)");
+            true
+        }
+        Ok(why) | Err(why) => {
+            log::info!("player frame rate vote: none ({why})");
+            false
+        }
+    }
+}
 fn display_refresh_hz() -> f64 {
     pocket_ui::platform::android::string("displayRefreshRate").parse::<f64>().ok()
         .filter(|hz| hz.is_finite() && (10.0..=480.0).contains(hz)).unwrap_or(60.0)
@@ -3965,129 +4134,141 @@ fn said(error: String, instead: &'static str) -> String {
     shown
 }
 
-fn string(env: &mut JNIEnv, value: JString) -> String {
-    env.get_string(&value).map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()
+fn string(env: &Env, value: &JString) -> String {
+    value.try_to_string(env).unwrap_or_default()
 }
 /// Native Android dialogs use the same tables and language as the player, initialized by nativeCreate before its
 /// error callback. The Java UI thread follows the process language, as the renderer's GL thread does.
 #[no_mangle]
-pub extern "system" fn Java_xyz_pocketui_app_PlayerActivity_nativeTranslate(mut env: JNIEnv, _: JObject, value: JString) -> jstring {
-    let text = pocket_ui::i18n::tr(&string(&mut env, value));
-    env.new_string(text).map(|s| s.into_raw()).unwrap_or(std::ptr::null_mut())
+pub extern "system" fn Java_xyz_pocketui_app_PlayerActivity_nativeTranslate<'local>(
+    mut env: EnvUnowned<'local>, _: JObject<'local>, value: JString<'local>,
+) -> JString<'local> {
+    env.with_env(|env| {
+        let text = pocket_ui::i18n::tr(&string(env, &value));
+        env.new_string(text)
+    })
+    .resolve::<LogErrorAndDefault>()
 }
 #[no_mangle]
-pub extern "system" fn Java_xyz_pocketui_app_PlayerActivity_nativeCreate(
-    mut env: JNIEnv,
-    activity: JObject,
-    core: JString,
-    rom: JString,
-    system: JString,
-    key: JString,
-    title: JString,
-) -> jstring {
-    android_logger::init_once(android_logger::Config::default().with_tag("PocketMvp").with_max_level(log::LevelFilter::Info));
-    let initialized = env
-        .get_java_vm()
-        .map_err(|e| e.to_string())
-        .and_then(|vm| unsafe { pocket_ui::platform::android::initialize(vm.get_java_vm_pointer(), activity.as_raw()) });
-    if let Err(error) = initialized {
-        return env.new_string(error).map(|s| s.into_raw()).unwrap_or(std::ptr::null_mut());
-    }
-    // The launch carries the current preferences, so a fast launch cannot race the async disk writer.
-    let prefs: serde_json::Value = serde_json::from_str(&pocket_ui::platform::android::string("playerSettings"))
-        .unwrap_or_else(|_| pocket_ui::android_games::load_preferences(&pocket_ui::platform::data_dir()));
-    // As `Preferences::chosen_language`: the choice, or what an older version wrote, or the phone's.
-    let language = prefs["language"].as_str().map(pocket_ui::i18n::Lang::from_locale).or(prefs["german"].as_bool().map(|g| if g { pocket_ui::i18n::Lang::De } else { pocket_ui::i18n::Lang::En })).unwrap_or_else(|| pocket_ui::i18n::Lang::from_system_locale(&pocket_ui::platform::android::string("language")));
-    pocket_ui::i18n::set(language);
-    let font_scale = pocket_ui::platform::android::string("fontScale").parse::<f32>().unwrap_or(1.0);
-    pocket_ui::type_scale::set_system_scale(font_scale);
-    let text_size = prefs["text_size"].as_str().unwrap_or("normal");
-    pocket_ui::type_scale::set(if font_scale >= 1.25 || text_size == "large" {
-        pocket_ui::text_size::TextSize::Large
-    } else if font_scale >= 1.12 || text_size == "medium" {
-        pocket_ui::text_size::TextSize::Medium
-    } else {
-        pocket_ui::text_size::TextSize::Normal
-    });
-    // The launcher's look settings (colours, font, hint symbols, motion, Cozy extras) apply here too.
-    macro_rules! pref {
-        ($ty:ty, $key:expr) => {
-            serde_json::from_value::<$ty>(prefs[$key].clone()).unwrap_or_default()
-        };
-    }
-    let extras = pref!(pocket_ui::cozy_extras::Extras, "extras");
-    pocket_ui::palette::set_colours(pref!(pocket_ui::palette::Colours, "colours"));
-    pocket_ui::font_style::set(pref!(pocket_ui::font_style::FontStyle, "font"));
-    pocket_ui::retro::set_colours(pref!(pocket_ui::retro::Colours, "retro_colours"));
-    pocket_ui::button_prompts::set(pref!(pocket_ui::button_prompts::PromptStyle, "prompts"));
-    pocket_ui::motion::set_level(pref!(pocket_ui::motion::Motion, "motion"));
-    pocket_ui::motion::set_cozy(prefs["cozy"].as_bool().unwrap_or(true));
-    pocket_ui::cozy_extras::set(extras);
-    let core = string(&mut env, core);
-    let rom = string(&mut env, rom);
-    let system = string(&mut env, system);
-    let key = string(&mut env, key);
-    let title = string(&mut env, title);
-    // Game rumble for every game (haptics.json, as on Linux; a game from the handheld view brings that view's switch,
-    // `rumble::player_games_rumble`) and this game's strength, before the core's first frame can ask for a rumble.
-    pocket_ui::rumble::set_games_rumble_live(pocket_ui::rumble::player_games_rumble(&prefs, &pocket_ui::platform::data_dir()));
-    pocket_ui::rumble::set_strength(pocket_ui::rumble::Strength::parse(prefs["picture"][pause_options::RUMBLE_KEY].as_str().unwrap_or("medium")));
-    let error = PLAYER.with(|slot| {
-        slot.borrow_mut().take();
-        let frozen = prefs["frozen_shown"].as_bool().unwrap_or(false);
-        match Player::new(&core, &rom, system, key, title, prefs["light"].as_bool().unwrap_or(false), frozen) {
-            Ok(mut player) => {
-                // The sidecar came from this game's SAF document. No database is downloaded or shared by name.
-                // Hardcore: no cheats, and no Cheats rows in Options (`achievements::hardcore`).
-                if matches!(player.core.name.as_str(), "mGBA" | "armGBA" | "Gambatte" | "Nestopia" | "bsnes") && !player.hardcore() {
-                    player.cheats = pocket_ui::cheats::CheatMenu::from_text(player.data.join("android-cheats").join(format!("{}.json",player.key)), prefs["cheat_text"].as_str().unwrap_or(""));
-                    if let Some(cheats) = &player.cheats { player.core.set_cheats(&cheats.codes()); }
-                }
-                // A game from the Handheld view: its pause menu is the handhelds' (`pause_list`).
-                player.list_menu = prefs["pause_menu"].as_str() == Some("handheld");
-                // Rumble as Speed, rumble, fan › Rumble says for this game (Linux's `Extras::apply_settings`), now with its
-                // defaults; Game rumble (off wins over it) was set before the core started, above.
-                pocket_ui::rumble::set_strength(pocket_ui::rumble::Strength::parse(player.picture.value(pause_options::RUMBLE_KEY).unwrap_or("medium")));
-                player.sounds_muted = prefs["muted"].as_bool().unwrap_or(false);
-                player.haptics = prefs["haptics"].as_bool().unwrap_or(false);
-                player.text_size = serde_json::from_value(prefs["text_size"].clone()).unwrap_or_default();
-                // Options › Controls (Linux's page): the button choices from the game's settings (`ctl.*`).
-                player.load_controls();
-                if player.resumed && (player.hw_picture.is_some() || player.frame.is_some()) {
-                    let r=&prefs["reminder"];
-                    if let Some(ago)=r["ago"].as_str() {
-                        log::info!("Android reminder: {ago}");
-                        player.reminder=Some(pocket_ui::where_was_i::Card{ago:ago.into(),played:r["played"].as_str().map(str::to_string),progress:r["progress"].as_str().map(str::to_string),art:None,note:r["note"].as_str().map(str::to_string)});
-                    }
-                }
-                if !player.note.is_empty() && player.system == "psp" && !player.resumed {
-                    player.pause(true);
-                    player.menu=Menu::Recovery;
-                }
-                // Cozy's switch-on also over a continued moment (`cabinet::starts_cozy`).
-                let cozy = pocket_ui::cabinet::starts_cozy(prefs["cozy"].as_bool().unwrap_or(true), pocket_ui::motion::Motion::Full);
-                player.crt_done = player.paused || !cozy || !extras.tv_switch_on || pocket_ui::platform::android::string("batterySaver") == "true";
-                player.core.frontend_current();
-                *slot.borrow_mut() = Some(player);
-                player_battery::start();
-                String::new()
-            }
-            // The dialog "Game couldn't start" shows our sentence, never a library's words (`said`). A game from the
-            // Handheld view goes back at once instead and its shelf says it (`save_trouble::report_start_failed`); the
-            // Java side sees `pause_menu` too and shows no dialog then.
-            Err(e) => { let sentence = said(e, pocket_ui::save_trouble::START_FAILED);
-                if prefs["pause_menu"].as_str() == Some("handheld") {
-                    pocket_ui::save_trouble::report_start_failed(&pocket_ui::platform::data_dir().join("player-start-error"), &sentence);
-                }
-                pocket_ui::i18n::tr(&sentence)
-            }
+pub extern "system" fn Java_xyz_pocketui_app_PlayerActivity_nativeCreate<'local>(
+    mut env: EnvUnowned<'local>,
+    activity: JObject<'local>,
+    core: JString<'local>,
+    rom: JString<'local>,
+    system: JString<'local>,
+    key: JString<'local>,
+    title: JString<'local>,
+) -> JString<'local> {
+    env.with_env(|env| -> jni::errors::Result<JString<'local>> {
+        android_logger::init_once(android_logger::Config::default().with_tag("PocketMvp").with_max_level(log::LevelFilter::Info));
+        let initialized = env
+            .get_java_vm()
+            .map_err(|e| e.to_string())
+            .and_then(|vm| unsafe { pocket_ui::platform::android::initialize(vm.get_raw(), activity.as_raw()) });
+        if let Err(error) = initialized {
+            return env.new_string(error);
         }
-    });
-    env.new_string(error).map(|s| s.into_raw()).unwrap_or(std::ptr::null_mut())
+        // The launch carries the current preferences, so a fast launch cannot race the async disk writer.
+        let prefs: serde_json::Value = serde_json::from_str(&pocket_ui::platform::android::string("playerSettings"))
+            .unwrap_or_else(|_| pocket_ui::android_games::load_preferences(&pocket_ui::platform::data_dir()));
+        // As `Preferences::chosen_language`: the choice, or what an older version wrote, or the phone's.
+        let language = prefs["language"].as_str().map(pocket_ui::i18n::Lang::from_locale).or(prefs["german"].as_bool().map(|g| if g { pocket_ui::i18n::Lang::De } else { pocket_ui::i18n::Lang::En })).unwrap_or_else(|| pocket_ui::i18n::Lang::from_system_locale(&pocket_ui::platform::android::string("language")));
+        pocket_ui::i18n::set(language);
+        let font_scale = pocket_ui::platform::android::string("fontScale").parse::<f32>().unwrap_or(1.0);
+        pocket_ui::type_scale::set_system_scale(font_scale);
+        let text_size = prefs["text_size"].as_str().unwrap_or("normal");
+        // Two sizes since 05.12.2026: a saved "medium" is Large, as in the launcher's settings; a system font between is the
+        // system scale's own (`set_system_scale`).
+        pocket_ui::type_scale::set(if font_scale >= 1.25 || text_size == "large" || text_size == "medium" {
+            pocket_ui::text_size::TextSize::Large
+        } else {
+            pocket_ui::text_size::TextSize::Normal
+        });
+        // The launcher's look settings (colours, font, hint symbols, motion, Cozy extras) apply here too.
+        macro_rules! pref {
+            ($ty:ty, $key:expr) => {
+                serde_json::from_value::<$ty>(prefs[$key].clone()).unwrap_or_default()
+            };
+        }
+        let extras = pref!(pocket_ui::cozy_extras::Extras, "extras");
+        pocket_ui::palette::set_colours(pref!(pocket_ui::palette::Colours, "colours"));
+        pocket_ui::font_style::set(pref!(pocket_ui::font_style::FontStyle, "font"));
+        pocket_ui::retro::set_colours(pref!(pocket_ui::retro::Colours, "retro_colours"));
+        pocket_ui::button_prompts::set(pref!(pocket_ui::button_prompts::PromptStyle, "prompts"));
+        pocket_ui::motion::set_level(pref!(pocket_ui::motion::Motion, "motion"));
+        pocket_ui::motion::set_cozy(prefs["cozy"].as_bool().unwrap_or(true));
+        pocket_ui::cozy_extras::set(extras);
+        pocket_ui::audio::set_mono(prefs["mono_audio"].as_bool().unwrap_or(false));
+        let core = string(env, &core);
+        let rom = string(env, &rom);
+        let system = string(env, &system);
+        let key = string(env, &key);
+        let title = string(env, &title);
+        // Game rumble for every game (haptics.json, as on Linux; a game from the handheld view brings that view's switch,
+        // `rumble::player_games_rumble`) and this game's strength, before the core's first frame can ask for a rumble.
+        pocket_ui::rumble::set_games_rumble_live(pocket_ui::rumble::player_games_rumble(&prefs, &pocket_ui::platform::data_dir()));
+        pocket_ui::rumble::set_strength(pocket_ui::rumble::Strength::parse(prefs["picture"][pause_options::RUMBLE_KEY].as_str().unwrap_or("medium")));
+        let error = PLAYER.with(|slot| {
+            slot.borrow_mut().take();
+            let frozen = prefs["frozen_shown"].as_bool().unwrap_or(false);
+            match Player::new(&core, &rom, system, key, title, prefs["light"].as_bool().unwrap_or(false), frozen) {
+                Ok(mut player) => {
+                    // The sidecar came from this game's SAF document. No database is downloaded or shared by name.
+                    // Hardcore: no cheats, and no Cheats rows in Options (`achievements::hardcore`).
+                    if matches!(player.core.name.as_str(), "mGBA" | "armGBA" | "Gambatte" | "Nestopia" | "bsnes") && !player.hardcore() {
+                        player.cheats = pocket_ui::cheats::CheatMenu::from_text(player.data.join("android-cheats").join(format!("{}.json",player.key)), prefs["cheat_text"].as_str().unwrap_or(""));
+                        if let Some(cheats) = &player.cheats { player.core.set_cheats(&cheats.codes()); }
+                    }
+                    // A game from the Handheld view: its pause menu is the handhelds' (`pause_list`).
+                    player.list_menu = prefs["pause_menu"].as_str() == Some("handheld");
+                    // Settings › Controls › Buttons › Game buttons (the Handheld view's settings.json): where the pads' A sits.
+                    player.pads.set_game_buttons(pref!(pocket_ui::pad::android::GameButtons, "game_buttons"));
+                    // Rumble as Speed, rumble, fan › Rumble says for this game (Linux's `Extras::apply_settings`), now with its
+                    // defaults; Game rumble (off wins over it) was set before the core started, above.
+                    pocket_ui::rumble::set_strength(pocket_ui::rumble::Strength::parse(player.picture.value(pause_options::RUMBLE_KEY).unwrap_or("medium")));
+                    player.sounds_muted = prefs["muted"].as_bool().unwrap_or(false);
+                    player.haptics = prefs["haptics"].as_bool().unwrap_or(false);
+                    player.text_size = serde_json::from_value(prefs["text_size"].clone()).unwrap_or_default();
+                    // Options › Controls (Linux's page): the button choices from the game's settings (`ctl.*`).
+                    player.load_controls();
+                    if player.resumed && (player.hw_picture.is_some() || player.frame.is_some()) {
+                        let r=&prefs["reminder"];
+                        if let Some(ago)=r["ago"].as_str() {
+                            log::info!("Android reminder: {ago}");
+                            player.reminder=Some(pocket_ui::where_was_i::Card{ago:ago.into(),played:r["played"].as_str().map(str::to_string),progress:r["progress"].as_str().map(str::to_string),art:None,note:r["note"].as_str().map(str::to_string)});
+                        }
+                    }
+                    if !player.note.is_empty() && player.system == "psp" && !player.resumed {
+                        player.pause(true);
+                        player.menu=Menu::Recovery;
+                    }
+                    // Cozy's switch-on also over a continued moment (`cabinet::starts_cozy`), with the Motion the player chose (set
+                    // from the view's settings above): Reduced motion played the old-TV switch-on regardless.
+                    let cozy = pocket_ui::cabinet::starts_cozy(prefs["cozy"].as_bool().unwrap_or(true), pocket_ui::motion::level());
+                    player.crt_done = player.paused || !cozy || !extras.tv_switch_on || pocket_ui::platform::android::string("batterySaver") == "true";
+                    player.core.frontend_current();
+                    *slot.borrow_mut() = Some(player);
+                    player_battery::start();
+                    String::new()
+                }
+                // The dialog "Game couldn't start" shows our sentence, never a library's words (`said`). A game from the
+                // Handheld view goes back at once instead and its shelf says it (`save_trouble::report_start_failed`); the
+                // Java side sees `pause_menu` too and shows no dialog then.
+                Err(e) => { let sentence = said(e, pocket_ui::save_trouble::START_FAILED);
+                    if prefs["pause_menu"].as_str() == Some("handheld") {
+                        pocket_ui::save_trouble::report_start_failed(&pocket_ui::platform::data_dir().join("player-start-error"), &sentence);
+                    }
+                    pocket_ui::i18n::tr(&sentence)
+                }
+            }
+        });
+        env.new_string(error)
+    })
+    .resolve::<LogErrorAndDefault>()
 }
 #[no_mangle]
 pub extern "system" fn Java_xyz_pocketui_app_PlayerActivity_nativeFrame(
-    mut env: JNIEnv,
+    mut env: EnvUnowned,
     activity: JObject,
     w: jint,
     h: jint,
@@ -4106,7 +4287,7 @@ pub extern "system" fn Java_xyz_pocketui_app_PlayerActivity_nativeFrame(
         let mut slot = slot.borrow_mut();
         let result = slot.as_mut().map_or(2, |p| p.frame(w, h, density, [left, top, right, bottom], [hole_left, hole_top, hole_right, hole_bottom], font_scale));
         // The accessibility tree (TalkBack, Switch Access, UI tests) only while Android has a service listening: it was
-        // gathered and turned into JSON at every frame of every game, 60 times a second, for nobody (review 02.12.2026).
+        // gathered and turned into JSON at every frame of every game, 60 times a second, for nobody.
         let listening = ACCESSIBILITY.load(std::sync::atomic::Ordering::Relaxed);
         if let Some(p) = slot.as_mut().filter(|_| !listening) {
             // The tree as published last is forgotten: a service that comes back gets the screen as it is then.
@@ -4116,10 +4297,18 @@ pub extern "system" fn Java_xyz_pocketui_app_PlayerActivity_nativeFrame(
             let nodes = p.semantic_nodes();
             if nodes != p.semantics {
                 p.semantics = nodes;
-                if let Ok(text) = env.new_string(&p.semantics) {
+                env.with_env(|env| -> jni::errors::Result<()> {
+                    let text = env.new_string(&p.semantics)?;
                     let object = JObject::from(text);
-                    let _ = env.call_method(&activity, "publishSemantics", "(Ljava/lang/String;)V", &[jni::objects::JValue::Object(&object)]);
-                }
+                    env.call_method(
+                        &activity,
+                        jni::jni_str!("publishSemantics"),
+                        jni::jni_sig!((text: java.lang.String) -> void),
+                        &[jni::JValue::Object(&object)],
+                    )?;
+                    Ok(())
+                })
+                .resolve::<LogErrorAndDefault>();
             }
         }
 
@@ -4142,26 +4331,26 @@ pub extern "system" fn Java_xyz_pocketui_app_PlayerActivity_nativeFrame(
 /// publishes what is on screen (`semantic_nodes`) whenever it changes.
 static ACCESSIBILITY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 #[no_mangle]
-pub extern "system" fn Java_xyz_pocketui_app_PlayerActivity_nativeAccessibility(_: JNIEnv, _: JObject, on: jboolean) {
+pub extern "system" fn Java_xyz_pocketui_app_PlayerActivity_nativeAccessibility(_: EnvUnowned, _: JObject, on: jboolean) {
     // Any thread (Android's UI thread calls it): only the flag, the player lives on the GL thread.
-    ACCESSIBILITY.store(on != 0, std::sync::atomic::Ordering::Relaxed);
+    ACCESSIBILITY.store(on, std::sync::atomic::Ordering::Relaxed);
 }
 #[no_mangle]
-pub extern "system" fn Java_xyz_pocketui_app_PlayerActivity_nativeKey(_: JNIEnv, _: JObject, key: jint, down: jboolean, controller: jboolean, device: jint) -> jboolean {
+pub extern "system" fn Java_xyz_pocketui_app_PlayerActivity_nativeKey(_: EnvUnowned, _: JObject, key: jint, down: jboolean, controller: jboolean, device: jint) -> jboolean {
     PLAYER.with(|slot| {
         slot.borrow_mut().as_mut().is_some_and(|p| {
-            if controller != 0 && down != 0 {
+            if controller && down {
                 p.input_mode(false);
             }
-            let result = p.key_of(device, key, down != 0);
+            let result = p.key_of(device, key, down);
             p.core.frontend_current();
             result
         })
-    }) as jboolean
+    })
 }
 #[no_mangle]
 pub extern "system" fn Java_xyz_pocketui_app_PlayerActivity_nativeAnalog(
-    _: JNIEnv,
+    _: EnvUnowned,
     _: JObject,
     x: jfloat,
     y: jfloat,
@@ -4182,22 +4371,22 @@ pub extern "system" fn Java_xyz_pocketui_app_PlayerActivity_nativeAnalog(
             p.core.frontend_current();
             result
         })
-    }) as jboolean
+    })
 }
 #[no_mangle]
-pub extern "system" fn Java_xyz_pocketui_app_PlayerActivity_nativeTouch(_: JNIEnv, _: JObject, id: jint, x: jfloat, y: jfloat, phase: jint) -> jboolean {
+pub extern "system" fn Java_xyz_pocketui_app_PlayerActivity_nativeTouch(_: EnvUnowned, _: JObject, id: jint, x: jfloat, y: jfloat, phase: jint) -> jboolean {
     PLAYER.with(|slot| {
         slot.borrow_mut().as_mut().is_some_and(|p| {
             let result = p.touch(id, x, y, phase);
             p.core.frontend_current();
             result
         })
-    }) as jboolean
+    })
 }
 /// A parked GL thread has no current context yet. Silence it now and let the
 /// next drawable frame perform the normal suspend/save work.
 #[no_mangle]
-pub extern "system" fn Java_xyz_pocketui_app_PlayerActivity_nativeQuietAudio(_: JNIEnv, _: JObject) {
+pub extern "system" fn Java_xyz_pocketui_app_PlayerActivity_nativeQuietAudio(_: EnvUnowned, _: JObject) {
     PLAYER.with(|slot| {
         if let Some(p) = slot.borrow_mut().as_mut() {
             p.audio.take();
@@ -4206,7 +4395,7 @@ pub extern "system" fn Java_xyz_pocketui_app_PlayerActivity_nativeQuietAudio(_: 
 }
 
 #[no_mangle]
-pub extern "system" fn Java_xyz_pocketui_app_PlayerActivity_nativeSuspend(_: JNIEnv, _: JObject) {
+pub extern "system" fn Java_xyz_pocketui_app_PlayerActivity_nativeSuspend(_: EnvUnowned, _: JObject) {
     PLAYER.with(|slot| {
         if let Some(p) = slot.borrow_mut().as_mut() {
             if p.suspended {return;}
@@ -4240,14 +4429,16 @@ pub extern "system" fn Java_xyz_pocketui_app_PlayerActivity_nativeSuspend(_: JNI
         }
     });
     // Android may end the process in the background without another word: the core options handed to the card writer
-    // (`fsutil::write_json_soon`) are on the disk first (review 03.12.2026, 2c).
+    // (`fsutil::write_json_soon`) are on the disk first.
     pocket_ui::fsutil::settle();
 }
 
 /// The gamepads now connected (one line each, `android_pads::Device::parse`): who plays which player.
 #[no_mangle]
-pub extern "system" fn Java_xyz_pocketui_app_PlayerActivity_nativeRoster(mut env: JNIEnv, _: JObject, roster: JString) {
-    let text = string(&mut env, roster);
+pub extern "system" fn Java_xyz_pocketui_app_PlayerActivity_nativeRoster(mut env: EnvUnowned, _: JObject, roster: JString) {
+    let text = env
+        .with_env(|env| Ok::<_, jni::errors::Error>(string(env, &roster)))
+        .resolve::<LogErrorAndDefault>();
     let devices: Vec<_> = text.lines().filter_map(pocket_ui::android_pads::Device::parse).collect();
     PLAYER.with(|slot| {
         if let Some(p) = slot.borrow_mut().as_mut() {
@@ -4261,14 +4452,14 @@ pub extern "system" fn Java_xyz_pocketui_app_PlayerActivity_nativeRoster(mut env
 }
 /// Input-device removal must release every source and latch before a replacement controller is used.
 #[no_mangle]
-pub extern "system" fn Java_xyz_pocketui_app_PlayerActivity_nativeControllers(_: JNIEnv,_:JObject,connected:jboolean,interrupted:jboolean) {
+pub extern "system" fn Java_xyz_pocketui_app_PlayerActivity_nativeControllers(_: EnvUnowned,_:JObject,connected:jboolean,interrupted:jboolean) {
     PLAYER.with(|slot|{if let Some(p)=slot.borrow_mut().as_mut(){
-        if interrupted != 0 {
+        if interrupted {
             p.buttons=0;p.pulses=0;p.stick_buttons=0;p.triggers=Default::default();p.pads.release_all();p.stick_direction=0;p.hat_repeat=Default::default();p.fingers.clear();p.held=Default::default();
             p.core.set_analog([0;4]);p.stylus.clear();p.stylus_finger=None;p.core.set_pointer(None);
             if !p.paused {p.pause(true);}
         }
-        p.input_mode(connected==0);
+        p.input_mode(!connected);
         p.core.frontend_current();
     }});
 }
@@ -4276,10 +4467,10 @@ pub extern "system" fn Java_xyz_pocketui_app_PlayerActivity_nativeControllers(_:
 /// settings' row makes it (`volume_steps::key_step`), shown in pocket-ui's level bar. False when Android says nothing
 /// about its volume (the key then did nothing).
 #[no_mangle]
-pub extern "system" fn Java_xyz_pocketui_app_PlayerActivity_nativeVolumeKey(_: JNIEnv, _: JObject, up: jboolean) -> jboolean {
+pub extern "system" fn Java_xyz_pocketui_app_PlayerActivity_nativeVolumeKey(_: EnvUnowned, _: JObject, up: jboolean) -> jboolean {
     let levels = pocket_ui::platform::android::strings("volumeLevels", &[]).ok();
-    let Some(now) = levels.as_deref().and_then(pocket_ui::volume_steps::Levels::parse) else { return 0 };
-    let next = pocket_ui::volume_steps::key_step(now, up != 0);
+    let Some(now) = levels.as_deref().and_then(pocket_ui::volume_steps::Levels::parse) else { return false };
+    let next = pocket_ui::volume_steps::key_step(now, up);
     if next.index != now.index {
         if let Err(e) = pocket_ui::platform::android::strings("setVolumeIndex", &[&next.index.to_string()]) {
             log::warn!("player volume: {e}");
@@ -4294,19 +4485,19 @@ pub extern "system" fn Java_xyz_pocketui_app_PlayerActivity_nativeVolumeKey(_: J
             p.overlay_size = None;
         }
     });
-    1
+    true
 }
 /// START or HOME + Vol (PlayerActivity's `VolumeCombo` decides): the brightness, as Linux's combos (`volume_steps::key_moves`),
 /// with pocket-ui's level bar. A HOME used for it is no tap: letting it go opens no pause menu. A game from the handheld view
 /// hands the level back to the shelf, as Linux's brightness is the device's.
 #[no_mangle]
-pub extern "system" fn Java_xyz_pocketui_app_PlayerActivity_nativeBrightnessKey(_: JNIEnv, _: JObject, up: jboolean) -> jboolean {
+pub extern "system" fn Java_xyz_pocketui_app_PlayerActivity_nativeBrightnessKey(_: EnvUnowned, _: JObject, up: jboolean) -> jboolean {
     let Some((known, from_shelf)) = PLAYER.with(|slot| slot.borrow_mut().as_mut().map(|p| {
         p.speed.combo_used();
         (p.brightness, p.list_menu)
-    })) else { return 0 };
+    })) else { return false };
     let now = known.or_else(|| pocket_ui::platform::android::strings("brightnessState", &[]).ok().and_then(|l| l.trim().parse::<u8>().ok())).unwrap_or(50);
-    let pct = pocket_ui::volume_steps::brightness_key_step(now, up != 0);
+    let pct = pocket_ui::volume_steps::brightness_key_step(now, up);
     PLAYER.with(|slot| {
         if let Some(p) = slot.borrow_mut().as_mut() {
             p.brightness = Some(pct);
@@ -4318,10 +4509,10 @@ pub extern "system" fn Java_xyz_pocketui_app_PlayerActivity_nativeBrightnessKey(
         Ok(said) if said.is_empty() => {}
         Ok(said) | Err(said) => log::warn!("player brightness: {said}"),
     }
-    1
+    true
 }
 #[no_mangle]
-pub extern "system" fn Java_xyz_pocketui_app_PlayerActivity_nativeZoom(_: JNIEnv,_:JObject,factor:jfloat) {
+pub extern "system" fn Java_xyz_pocketui_app_PlayerActivity_nativeZoom(_: EnvUnowned,_:JObject,factor:jfloat) {
     PLAYER.with(|slot|{if let Some(p)=slot.borrow_mut().as_mut(){
         // The handhelds' menu has Linux's Zoom page under Options (`open_list_zoom`); a pinch is the Mobile view's.
         if p.paused && !p.list_menu && p.frame.is_some() && matches!(p.menu,Menu::Pause|Menu::Zoom) {
@@ -4333,12 +4524,17 @@ pub extern "system" fn Java_xyz_pocketui_app_PlayerActivity_nativeZoom(_: JNIEnv
 /// In front again. `screen_was_off`: it went to the background because the screen went off (the power key): the game goes
 /// on as on Linux, without the menu's sound, unless the menu was open (`android_wake`). Home or another app: paused.
 #[no_mangle]
-pub extern "system" fn Java_xyz_pocketui_app_PlayerActivity_nativeForeground(_: JNIEnv,_:JObject,screen_was_off:jboolean) -> jboolean {
+pub extern "system" fn Java_xyz_pocketui_app_PlayerActivity_nativeForeground(_: EnvUnowned,_:JObject,screen_was_off:jboolean) -> jboolean {
     PLAYER.with(|slot| {
         let mut player = slot.borrow_mut();
-        let Some(p) = player.as_mut() else { return 0 };
+        let Some(p) = player.as_mut() else { return false };
         let suspended = std::mem::replace(&mut p.suspended, false);
-        let back = pocket_ui::android_wake::Back { screen_was_off: screen_was_off != 0, menu_was_open: p.menu_at_suspend, recovery: p.recovery_required };
+        // Back in front: Java gives the new Surface the vote again (`applyFrameRate`), so the panel may switch now; its rate
+        // is read often for the next seconds, as after a vote.
+        if suspended {
+            p.rate_watch_until = Instant::now() + Duration::from_secs(3);
+        }
+        let back = pocket_ui::android_wake::Back { screen_was_off, menu_was_open: p.menu_at_suspend, recovery: p.recovery_required };
         let goes_on = suspended && p.paused && pocket_ui::android_wake::game_goes_on(back);
         if goes_on {
             log::info!("player wake: the game goes on");
@@ -4349,6 +4545,6 @@ pub extern "system" fn Java_xyz_pocketui_app_PlayerActivity_nativeForeground(_: 
             log::info!("player back in front: {back:?}, paused {}", p.paused);
         }
         p.core.frontend_current();
-        goes_on as jboolean
+        goes_on
     })
 }

@@ -26,19 +26,46 @@ use std::time::{Duration, Instant};
 pub const LOCK_BAND: std::ops::Range<f64> = 0.95..1.05;
 /// At most this many core frames in one refresh (a compositor far below the core's rate).
 pub const MAX_PER_REFRESH: u32 = 4;
+/// Panels at least this fast lock a core to every second, third or fourth refresh ([`refreshes_per_frame`]): a 60 fps
+/// game on the 120 Hz panels of the Retroid Pocket 6, the Odin 2 Portal, the Odin 3 and the Thor. Below it (every 60 Hz
+/// handheld) the rule is the one-per-refresh band alone, as before 01.12.2026: a 30 fps core on 60 Hz still goes by time.
+pub const HIGH_REFRESH_HZ: f64 = 80.0;
+/// The band for a core run every second to fourth refresh: tighter than [`LOCK_BAND`], because a locked game runs at the
+/// panel's pace and its sound is pitched by the same factor. Every console near 60 Hz fits (PlayStation's interlaced
+/// 59.29 on 120 Hz is 1.2 % off); a PAL game on 144 Hz (50 against 48, 4 %) goes by time instead of a pitch a hi-fi ear
+/// hears, and on a panel this fast a picture held one refresh longer is half a 60 Hz refresh.
+pub const DIVISOR_BAND: std::ops::Range<f64> = 0.98..1.02;
+/// The most refreshes one core frame is shown for (a 30 fps core on 120 Hz).
+pub const MAX_DIVISOR: u32 = 4;
 
-/// Whether the core runs once per display refresh: its rate within 5 % of the display's.
-pub fn locked(core_fps: f64, display_hz: f64) -> bool {
-    core_fps > 0.0 && display_hz > 0.0 && LOCK_BAND.contains(&(display_hz / core_fps))
+/// How many display refreshes show each core frame when the core is locked to the panel: 1 within 5 % of the display's
+/// rate; on a panel of [`HIGH_REFRESH_HZ`] or more also 2, 3 or 4 where the display's rate is that multiple of the core's
+/// within [`DIVISOR_BAND`] (60 on 120, 30 on 90, 48 on 144, 50 on 100). None: frames go by time.
+pub fn refreshes_per_frame(core_fps: f64, display_hz: f64) -> Option<u32> {
+    if !(core_fps > 0.0 && display_hz > 0.0) {
+        return None;
+    }
+    if LOCK_BAND.contains(&(display_hz / core_fps)) {
+        return Some(1);
+    }
+    if display_hz < HIGH_REFRESH_HZ {
+        return None;
+    }
+    (2..=MAX_DIVISOR).find(|&k| DIVISOR_BAND.contains(&(display_hz / (core_fps * k as f64))))
 }
 
-/// The factor the core's sample rate is multiplied by: a core run once per refresh plays its samples at the display's
-/// pace (Linux's `skew`); 1.0 when frames go by time.
+/// Whether the core is locked to the display's refreshes ([`refreshes_per_frame`]): once per refresh within 5 % of the
+/// display's rate, or every second to fourth refresh on a fast panel.
+pub fn locked(core_fps: f64, display_hz: f64) -> bool {
+    refreshes_per_frame(core_fps, display_hz).is_some()
+}
+
+/// The factor the core's sample rate is multiplied by: a locked core plays its samples at the display's pace (Linux's
+/// `skew`; a core every second refresh at half of it); 1.0 when frames go by time.
 pub fn audio_skew(core_fps: f64, display_hz: f64) -> f64 {
-    if locked(core_fps, display_hz) {
-        display_hz / core_fps
-    } else {
-        1.0
+    match refreshes_per_frame(core_fps, display_hz) {
+        Some(k) => display_hz / (core_fps * k as f64),
+        None => 1.0,
     }
 }
 
@@ -267,11 +294,15 @@ pub struct Pacer {
     per_frame: f64,
     /// Refreshes the last call came late by: the screen showed the previous picture again that often.
     missed: u32,
+    /// Locked every second to fourth refresh: the refreshes counted since the last core frame's (0 on its refresh).
+    phase: u32,
+    /// The last call was one of those refreshes between two core frames: no frame was due, by plan.
+    resting: bool,
 }
 
 impl Pacer {
     pub fn new(core_fps: f64, display_hz: f64) -> Self {
-        let mut p = Pacer { core: 60.0, refresh: 60.0, grid: None, owed: 0.0, per_frame: 0.0, missed: 0 };
+        let mut p = Pacer { core: 60.0, refresh: 60.0, grid: None, owed: 0.0, per_frame: 0.0, missed: 0, phase: 0, resting: false };
         p.set_rates(core_fps, display_hz);
         p
     }
@@ -306,33 +337,64 @@ impl Pacer {
     /// share of the time they stand for, so a core that keeps up with the game's own speed keeps it. Judged against one
     /// refresh instead, every refresh a frame ran over counted as time the game lost (0.8.1: a SNES at 10 ms a frame ran
     /// at 36 frames a second on a 90 Hz phone, its sound starved and crackled; Galaxy A06, Discord 02.12.2026).
-    fn affordable(&self, refreshes: u32) -> u32 {
+    ///
+    /// None off the display's rate on a fast panel (80 Hz or more) when the core can't keep up in this window: the call
+    /// runs one core frame and the rest is time the game loses ([`Pacer::due`]).
+    fn affordable(&self, refreshes: u32) -> Option<u32> {
         if refreshes <= 1 || self.per_frame <= 0.0 {
-            return refreshes;
+            return Some(refreshes);
         }
         if self.locked() {
             let fit = (CATCH_UP_SHARE / self.refresh / self.per_frame).floor();
-            return refreshes.min(fit.max(1.0) as u32);
+            return Some(refreshes.min(fit.max(1.0) as u32));
         }
         let owed = (refreshes as f64 * self.core / self.refresh + 1e-9).floor();
         let fit = (CATCH_UP_SHARE * refreshes as f64 / self.refresh / self.per_frame).floor();
         if fit >= owed {
-            return refreshes;
+            return Some(refreshes);
         }
-        // A core that can't keep up in this window: one refresh's worth, as before (after a stall a slow core must not
-        // run a burst of frames that keeps the loop from the next refreshes too).
+        if self.refresh >= HIGH_REFRESH_HZ {
+            return None;
+        }
+        // Below 80 Hz, as before: one refresh's worth (after a stall a slow core must not run a burst of frames that keeps
+        // the loop from the next refreshes too). 60 Hz handhelds pace exactly as they did (`panels_below_80_hz_...`).
         let fit = (CATCH_UP_SHARE / self.refresh / (self.per_frame * self.core / self.refresh)).floor();
-        refreshes.min(fit.max(1.0) as u32)
+        Some(refreshes.min(fit.max(1.0) as u32))
     }
 
     /// A core that changes its rate, or a display that does.
     pub fn set_rates(&mut self, core_fps: f64, display_hz: f64) {
-        self.core = core_fps.clamp(10.0, 240.0);
-        self.refresh = display_hz.clamp(10.0, 480.0);
+        let before = self.refreshes_per_frame();
+        // A rate that is no number (a core's broken timing) keeps the one before: clamp keeps NaN, and NaN frames are none.
+        if core_fps.is_finite() {
+            self.core = core_fps.clamp(10.0, 240.0);
+        }
+        if display_hz.is_finite() {
+            self.refresh = display_hz.clamp(10.0, 480.0);
+        }
+        // Into or out of a lock every second to fourth refresh (a core that changes its rate, a panel that switches
+        // between 120 and 60 Hz): the frame that just ran is the new rhythm's start, and no time owed by the old one is
+        // carried over. Changes on a 60 Hz panel never get here and keep what they had.
+        let after = self.refreshes_per_frame();
+        if before != after && (before.unwrap_or(1) > 1 || after.unwrap_or(1) > 1) {
+            self.phase = 0;
+            self.owed = 0.0;
+        }
     }
 
     pub fn locked(&self) -> bool {
         locked(self.core, self.refresh)
+    }
+
+    /// Refreshes per core frame when locked ([`refreshes_per_frame`]); None when frames go by time.
+    pub fn refreshes_per_frame(&self) -> Option<u32> {
+        refreshes_per_frame(self.core, self.refresh)
+    }
+
+    /// The last [`Pacer::due`] ran nothing because the core is locked every second to fourth refresh and this was one in
+    /// between: the picture stays as planned, nothing repeated ([`Stats::rest`]).
+    pub fn resting(&self) -> bool {
+        self.resting
     }
 
     /// After a pause, a menu or a reminder: the next call runs one frame and starts the grid again.
@@ -340,6 +402,8 @@ impl Pacer {
         self.grid = None;
         self.owed = 0.0;
         self.missed = 0;
+        self.phase = 0;
+        self.resting = false;
     }
 
     /// The core frames due at this call. One per refresh that passed since the last counted one (normally one; two after
@@ -347,10 +411,12 @@ impl Pacer {
     /// start). Off the display's rate: the core's frames that fit in the refreshes that passed.
     pub fn due(&mut self, now: Instant) -> u32 {
         let period = 1.0 / self.refresh;
+        self.resting = false;
         let Some(grid) = self.grid else {
             self.grid = Some(now);
             self.owed = 0.0;
             self.missed = 0;
+            self.phase = 0;
             return 1;
         };
         let since = now.saturating_duration_since(grid).as_secs_f64();
@@ -364,6 +430,7 @@ impl Pacer {
             self.grid = Some(now);
             self.owed = 0.0;
             self.missed = 0;
+            self.phase = 0;
             return 1;
         }
         let counted = grid + Duration::from_secs_f64(refreshes * period);
@@ -374,9 +441,22 @@ impl Pacer {
         let band = period / 8.0;
         let follow = if drift.abs() > band { (drift - band.copysign(drift)) * 0.1 } else { 0.0 };
         self.grid = Some(if follow >= 0.0 { counted + Duration::from_secs_f64(follow) } else { counted - Duration::from_secs_f64(-follow) });
+        if let Some(k) = self.refreshes_per_frame().filter(|&k| k > 1) {
+            return self.due_every(k, refreshes as u32, now);
+        }
         self.missed = refreshes as u32 - 1;
         // The refreshes it owes beyond this one run only when they fit; the others are time the game loses.
-        let affordable = self.affordable(refreshes as u32);
+        let Some(affordable) = self.affordable(refreshes as u32) else {
+            // Off the display's rate on a fast panel, a core that can't keep up in this window (a 60 fps game at 20 ms a
+            // frame on a 90 Hz panel, its calls every second refresh): one core frame for this call, never a burst after a
+            // stall. One refresh's worth, as on 60 Hz, was two thirds of a frame there and 0.42 of one for PAL on 120 Hz:
+            // the game ran at 30 and 12 frames a second where every call could have run one.
+            self.owed = 0.0;
+            if self.grid.is_some_and(|g| g > now) {
+                self.grid = Some(now);
+            }
+            return 1;
+        };
         // Rounding a late call up can put the counted refresh in its future. If the core cannot
         // catch up, that future grid would then idle beyond one full period after this call.
         // Discarding the debt must not also invent a wait. Light cores retain their catch-up grid.
@@ -390,11 +470,49 @@ impl Pacer {
         self.owed += refreshes as f64 * period;
         let frame = 1.0 / self.core;
         // A frame that is due exactly now is due (no rounding below it: that made a doubled picture next time).
-        let n = (self.owed / frame + 1e-6).floor();
+        let mut n = (self.owed / frame + 1e-6).floor();
         self.owed -= n * frame;
+        // On a fast panel, a core slower than the game itself (a frame takes longer than the game's frame time) may be asked
+        // by the time carried over from earlier calls for more frames than this call's refreshes hold (PAL at 24 ms a frame
+        // on 120 Hz: a call every fourth refresh, every third of them asked for two, 48 ms in 33): no more than fit in them,
+        // the rest is time the game loses. A core that keeps up on average keeps its catch-up frames
+        // (60 fps at 12 ms on 90 Hz needs one now and then). Below 80 Hz as before.
+        if self.refresh >= HIGH_REFRESH_HZ && self.per_frame * self.core > 1.0 {
+            let fit = (refreshes as f64 * period / self.per_frame + 1e-9).floor().max(1.0);
+            if n > fit {
+                n = fit;
+                self.owed = 0.0;
+            }
+        }
         // Do not keep a debt beyond what one call can pay back.
         self.owed = self.owed.min(frame * MAX_PER_REFRESH as f64);
         (n as u32).min(MAX_PER_REFRESH)
+    }
+
+    /// [`Pacer::due`] for a core locked every `k`-th refresh (a 60 fps game on 120 Hz: k = 2), `refreshes` counted since
+    /// the last call. A core frame on each `k`-th refresh of the grid, none in between ([`Pacer::resting`]). A late call
+    /// that passed a frame's refresh runs it (the picture came late: [`Pacer::missed`]); one that only passed a refresh in
+    /// between runs nothing extra and misses nothing. Frames owed beyond one run only when they fit, as at 1:1.
+    fn due_every(&mut self, k: u32, refreshes: u32, now: Instant) -> u32 {
+        let total = self.phase % k + refreshes;
+        let frames = total / k;
+        // The frame refreshes passed before the call's own: their pictures came late.
+        self.missed = (total - 1) / k;
+        self.phase = total % k;
+        if frames == 0 {
+            self.resting = true;
+            return 0;
+        }
+        // The frames must fit in the share of the time until the next frame's refresh (k refreshes after one on time,
+        // fewer after a late one): a compositor calling every third refresh still gets the game's 60 frames a second.
+        let until_next = (k - self.phase) as f64 / self.refresh;
+        let fit = if self.per_frame > 0.0 { ((CATCH_UP_SHARE * until_next / self.per_frame).floor() as u32).max(1) } else { frames };
+        let run = frames.min(fit).min(MAX_PER_REFRESH);
+        // As at 1:1: dropping a debt must not leave the grid in this call's future (a wait of more than a refresh).
+        if run < frames && self.grid.is_some_and(|g| g > now) {
+            self.grid = Some(now);
+        }
+        run
     }
 }
 
@@ -415,6 +533,9 @@ pub struct Stats {
     paint_us: Vec<u32>,
     /// Calls whose core frames ran on one of the slowest cluster's CPUs (see [`Placement`]).
     slow_cpu: u32,
+    /// Calls between two core frames of a core locked every second to fourth refresh ([`Pacer::resting`]): planned,
+    /// not repeated pictures.
+    rests: u32,
     last: Option<Instant>,
 }
 
@@ -448,6 +569,15 @@ impl Stats {
         self.missed += refreshes;
     }
 
+    /// The last [`Stats::call`] ran nothing by plan ([`Pacer::resting`]: a refresh between two core frames on a fast
+    /// panel): a rest, not a repeated picture.
+    pub fn rest(&mut self) {
+        if self.none > 0 {
+            self.none -= 1;
+            self.rests += 1;
+        }
+    }
+
     /// The call's core frames ran on a CPU of the slowest cluster.
     pub fn on_slow_cpu(&mut self) {
         self.slow_cpu += 1;
@@ -473,9 +603,10 @@ impl Stats {
         self.missed
     }
 
-    /// The log line's numbers, and a fresh count after it. `cpu` is the CPU the thread is on now and `mhz` its clock,
-    /// `fast_cpus` the CPUs it is kept to ([`Placement::label`]).
-    pub fn line(&mut self, locked: bool, core_fps: f64, display_hz: f64, cpu: i32, mhz: u32, fast_cpus: &str) -> String {
+    /// The log line's numbers, and a fresh count after it. `per_frame` is [`Pacer::refreshes_per_frame`] (the line's
+    /// `mode=`: `per-refresh`, `every-2-refreshes` with the `rests=` at the end, `by-time`), `cpu` the CPU the thread is
+    /// on now and `mhz` its clock, `fast_cpus` the CPUs it is kept to ([`Placement::label`]).
+    pub fn line(&mut self, per_frame: Option<u32>, core_fps: f64, display_hz: f64, cpu: i32, mhz: u32, fast_cpus: &str) -> String {
         let core = percentiles(&mut self.core_us);
         let gap = percentiles(&mut self.gap_us);
         let readback = percentiles(&mut self.readback_us);
@@ -496,9 +627,15 @@ impl Stats {
             readback.1,
             paint.0,
             paint.1,
-            if locked { "per-refresh" } else { "by-time" },
+            match per_frame {
+                Some(1) => "per-refresh".to_string(),
+                Some(k) => format!("every-{k}-refreshes"),
+                None => "by-time".to_string(),
+            },
             self.slow_cpu,
         );
+        // A 60 Hz panel's line stays as it was; a fast panel's names the planned rests beside the repeats.
+        let line = if per_frame.is_some_and(|k| k > 1) || self.rests > 0 { format!("{line} rests={}", self.rests) } else { line };
         let last = self.last;
         *self = Stats { last, ..Stats::default() };
         line
@@ -787,12 +924,12 @@ mod tests {
         stats.call(at(33), 2, Duration::from_millis(12));
         stats.on_slow_cpu();
         assert_eq!(stats.repeated_and_doubled(), (1, 1));
-        let line = stats.line(true, 60.0988, 60.0, 4, 1286, "4-7");
+        let line = stats.line(Some(1), 60.0988, 60.0, 4, 1286, "4-7");
         assert!(line.starts_with("calls=3 repeated=1 doubled=1 missed=0 core_ms_p50=6.00"), "{line}");
         assert!(line.contains("gap_ms_max=17.00") && line.contains("mode=per-refresh") && line.contains("cpu=4"), "{line}");
         // Where the core ran: the CPU's clock, the calls on a little core, the CPUs it is kept to.
         assert!(line.ends_with("cpu=4 mhz=1286 slow_cpu_calls=1 fast_cpus=4-7"), "{line}");
-        assert!(stats.line(true, 60.0988, 60.0, 4, 1286, "4-7").contains("slow_cpu_calls=0"), "a fresh count after each line");
+        assert!(stats.line(Some(1), 60.0988, 60.0, 4, 1286, "4-7").contains("slow_cpu_calls=0"), "a fresh count after each line");
         assert_eq!(stats.calls(), 0);
     }
 
@@ -806,9 +943,9 @@ mod tests {
             stats.call(now, 1, Duration::from_millis(1));
             stats.phases(Duration::from_millis(readback), Duration::from_millis(paint));
         }
-        let line = stats.line(true, 60.0, 60.0, 5, 0, "all");
+        let line = stats.line(Some(1), 60.0, 60.0, 5, 0, "all");
         assert!(line.contains("readback_ms_p50=3.00 readback_ms_p99=40.00 paint_ms_p50=7.00 paint_ms_p99=9.00"), "{line}");
-        let empty = stats.line(true, 60.0, 60.0, 5, 0, "all");
+        let empty = stats.line(Some(1), 60.0, 60.0, 5, 0, "all");
         assert!(empty.contains("readback_ms_p50=0.00") && empty.contains("paint_ms_p99=0.00"), "a fresh count after each line: {empty}");
     }
 
@@ -969,6 +1106,21 @@ mod tests {
             let run = Loop { core_ms: 20.0, ..Loop::at(60.0988, panel) }.minute();
             assert_eq!(run.stats_doubled, 0, "a core slower than the game never catches up on {panel} Hz: {run:?}");
         }
+        // A PAL game too slow for its own speed on 120 Hz (24 ms a frame: a call every fourth refresh, 30 a second) runs a
+        // frame on every call; one refresh's worth was 0.42 of a frame there, 12 frames a second.
+        // Likewise a 60 fps game at 20 ms on 90 Hz: a call every second refresh, 45 frames a second, not 30.
+        for (core_fps, panel, core_ms, calls_per_s) in [(50.007, 120.0, 24.0, 30.0), (60.0988, 90.0, 20.0, 45.0)] {
+            let run = Loop { core_ms, ..Loop::at(core_fps, panel) }.minute();
+            assert!(run.frames as f64 >= calls_per_s * 61.0 * 0.95, "{core_fps} fps at {core_ms} ms on {panel} Hz: {} frames", run.frames);
+            assert_eq!(run.stats_doubled, 0, "{run:?}");
+        }
+        // A core whose timing says NaN keeps the rate before: the game goes on (clamp keeps NaN, which ran no frames).
+        let mut p = Pacer::new(60.0, 60.0);
+        p.set_rates(f64::NAN, 60.0);
+        p.set_rates(60.0, f64::NAN);
+        let start = Instant::now();
+        assert_eq!(p.due(start), 1);
+        assert_eq!(p.due(start + Duration::from_secs_f64(1.0 / 60.0)), 1, "a broken rate keeps the game going");
         // A PAL core too slow for its game (24 ms a frame) after a stall of eight refreshes: no burst.
         let mut pacer = Pacer::new(50.007, 60.0);
         let start = Instant::now();
@@ -1060,8 +1212,9 @@ mod tests {
     fn android_counts_missed_refreshes_without_doubling_expensive_turns() {
         let player = include_str!("../android/src/player.rs");
         let paint = player.find("        self.paint();").unwrap();
-        let report = player.find("self.pacer.took(call.elapsed() / ticks)").expect("Android reports the whole play turn");
-        assert!(paint < report, "readback and painting are part of the frame's cost");
+        let work = player.find("let work_wall = call.elapsed().saturating_sub(clear_idle);").expect("Android measures whole play turn minus clear wait");
+        let report = player.find("self.pacer.took(work_wall / ticks)").expect("Android reports the whole play turn");
+        assert!(paint < work && work < report, "readback and painting are part of the frame's cost");
 
         let start = Instant::now();
         for (cost_ms, expected) in [(30, [1, 1, 1, 1]), (3, [1, 2, 2, 2])] {
@@ -1122,5 +1275,425 @@ mod tests {
         let linux = players[0].1;
         assert!(linux.contains("pacer.next_refresh()") && linux.contains("\"player pacing: {}\""));
         assert!(players[1].1.contains("player pacing: {}"));
+    }
+
+
+    /// The pacer as it was until 01.12.2026 (one per refresh within 5 %, else by time), word for word: the reference the
+    /// 60 Hz panels are held to.
+    struct Before {
+        core: f64,
+        refresh: f64,
+        grid: Option<Instant>,
+        owed: f64,
+        per_frame: f64,
+        missed: u32,
+    }
+
+    impl Before {
+        fn new(core_fps: f64, display_hz: f64) -> Self {
+            let mut p = Before { core: 60.0, refresh: 60.0, grid: None, owed: 0.0, per_frame: 0.0, missed: 0 };
+            p.set_rates(core_fps, display_hz);
+            p
+        }
+        fn took(&mut self, per_frame: Duration) {
+            let t = per_frame.as_secs_f64();
+            self.per_frame = if self.per_frame == 0.0 { t } else { self.per_frame * 0.8 + t.min(self.per_frame * 2.0) * 0.2 };
+        }
+        fn missed(&self) -> u32 {
+            self.missed
+        }
+        fn next_refresh(&self) -> Option<Instant> {
+            self.grid.map(|g| g + Duration::from_secs_f64(1.0 / self.refresh))
+        }
+        /// As main's before the 120 Hz work (with the Galaxy A06 rule of 02.12.2026: a window the core keeps up with runs
+        /// in full, one it can't gets one refresh's worth).
+        fn affordable(&self, refreshes: u32) -> u32 {
+            if refreshes <= 1 || self.per_frame <= 0.0 {
+                return refreshes;
+            }
+            if self.locked() {
+                let fit = (CATCH_UP_SHARE / self.refresh / self.per_frame).floor();
+                return refreshes.min(fit.max(1.0) as u32);
+            }
+            let owed = (refreshes as f64 * self.core / self.refresh + 1e-9).floor();
+            let fit = (CATCH_UP_SHARE * refreshes as f64 / self.refresh / self.per_frame).floor();
+            if fit >= owed {
+                return refreshes;
+            }
+            let fit = (CATCH_UP_SHARE / self.refresh / (self.per_frame * self.core / self.refresh)).floor();
+            refreshes.min(fit.max(1.0) as u32)
+        }
+        fn set_rates(&mut self, core_fps: f64, display_hz: f64) {
+            self.core = core_fps.clamp(10.0, 240.0);
+            self.refresh = display_hz.clamp(10.0, 480.0);
+        }
+
+        fn locked(&self) -> bool {
+            LOCK_BAND.contains(&(self.refresh / self.core))
+        }
+        fn restart(&mut self) {
+            self.grid = None;
+            self.owed = 0.0;
+            self.missed = 0;
+        }
+        fn due(&mut self, now: Instant) -> u32 {
+            let period = 1.0 / self.refresh;
+            let Some(grid) = self.grid else {
+                self.grid = Some(now);
+                self.owed = 0.0;
+                self.missed = 0;
+                return 1;
+            };
+            let since = now.saturating_duration_since(grid).as_secs_f64();
+            let refreshes = (since / period + 0.5).floor();
+            if refreshes < 1.0 {
+                self.missed = 0;
+                return 0;
+            }
+            if refreshes > 60.0 {
+                self.grid = Some(now);
+                self.owed = 0.0;
+                self.missed = 0;
+                return 1;
+            }
+            let counted = grid + Duration::from_secs_f64(refreshes * period);
+            let drift = now.saturating_duration_since(counted).as_secs_f64() - counted.saturating_duration_since(now).as_secs_f64();
+            let band = period / 8.0;
+            let follow = if drift.abs() > band { (drift - band.copysign(drift)) * 0.1 } else { 0.0 };
+            self.grid = Some(if follow >= 0.0 { counted + Duration::from_secs_f64(follow) } else { counted - Duration::from_secs_f64(-follow) });
+            self.missed = refreshes as u32 - 1;
+            let affordable = self.affordable(refreshes as u32);
+            if affordable < refreshes as u32 && self.grid.is_some_and(|g| g > now) {
+                self.grid = Some(now);
+            }
+            let refreshes = affordable;
+            if self.locked() {
+                return refreshes.min(MAX_PER_REFRESH);
+            }
+            self.owed += refreshes as f64 * period;
+            let frame = 1.0 / self.core;
+            let n = (self.owed / frame + 1e-6).floor();
+            self.owed -= n * frame;
+            self.owed = self.owed.min(frame * MAX_PER_REFRESH as f64);
+            (n as u32).min(MAX_PER_REFRESH)
+        }
+    }
+
+
+    /// Every rate a 60 Hz handheld meets (60, 59.94, 60.10 Hz panels, a 50 Hz and a 75 Hz mode): the lock, the sound's
+    /// skew and every call's frames and misses are exactly the pacer's before 01.12.2026, through a minute with jitter,
+    /// stalls, a heavy core that can't catch up, a pause and a core that changes its rate.
+    #[test]
+    fn panels_below_80_hz_pace_exactly_as_before() {
+        let cores: Vec<f64> = NEAR_60.iter().chain(OFF_60).copied().chain([15.0, 20.0, 24.0, 25.0, 36.0, 40.0, 120.0, 0.0]).collect();
+        for display_hz in [60.0, 59.94, 60.1, 50.0, 75.0, 72.0, 30.0] {
+            for &core_fps in &cores {
+                let old = core_fps > 0.0 && LOCK_BAND.contains(&(display_hz / core_fps));
+                assert_eq!(locked(core_fps, display_hz), old, "core {core_fps} on {display_hz} Hz");
+                assert_eq!(refreshes_per_frame(core_fps, display_hz), old.then_some(1));
+                let skew = if old { display_hz / core_fps } else { 1.0 };
+                assert_eq!(audio_skew(core_fps, display_hz).to_bits(), skew.to_bits(), "skew of {core_fps} on {display_hz} Hz");
+                if core_fps <= 0.0 {
+                    continue;
+                }
+                for per_frame_ms in [0.0, 3.0, 9.0, 20.0] {
+                    let mut now = Pacer::new(core_fps, display_hz);
+                    let mut then = Before::new(core_fps, display_hz);
+                    let start = Instant::now();
+                    let period_us = 1e6 / display_hz;
+                    for i in 0..(display_hz * 60.0) as u64 {
+                        // Jitter, a late call every 97th, a stall of two seconds at 1500, a pause at 2500, a rate change.
+                        let mut at = (i as f64 * period_us) as i64 + 2_000 + jitter(i, 1_500);
+                        if i % 97 == 0 {
+                            at += (period_us * 1.6) as i64;
+                        }
+                        if i >= 1500 {
+                            at += 2_000_000;
+                        }
+                        if i == 2500 {
+                            now.restart();
+                            then.restart();
+                        }
+                        if i == 3000 {
+                            now.set_rates(core_fps * 0.999, display_hz);
+                            then.set_rates(core_fps * 0.999, display_hz);
+                        }
+                        let t = start + Duration::from_micros(at as u64);
+                        let (a, b) = (now.due(t), then.due(t));
+                        assert_eq!((a, now.missed(), now.next_refresh()), (b, then.missed(), then.next_refresh()), "core {core_fps} on {display_hz} Hz, {per_frame_ms} ms, call {i}");
+                        assert!(!now.resting(), "no planned rests below 80 Hz");
+                        if a > 0 && per_frame_ms > 0.0 {
+                            now.took(Duration::from_secs_f64(per_frame_ms / 1000.0));
+                            then.took(Duration::from_secs_f64(per_frame_ms / 1000.0));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// What a minute on a panel showed, counted as the `player pacing:` line counts it, and from the panel's side: how
+    /// many refreshes each core frame stayed on the screen.
+    #[derive(Debug, Default)]
+    struct Panel {
+        frames: u64,
+        /// Calls that ran nothing although no rest was planned (the line's `repeated=`).
+        repeated: u32,
+        /// Calls that ran two or more frames (`doubled=`).
+        doubled: u32,
+        /// Refreshes the calls came late by on a frame's refresh (`missed=`).
+        missed: u32,
+        /// Calls between two frames by plan (`rests=`).
+        rests: u32,
+        /// How many refreshes each picture stayed, by count: {2: 3598} for 60 fps on 120 Hz.
+        holds: std::collections::BTreeMap<u32, u32>,
+    }
+
+    /// A minute of a vsync-driven player (Android's `GLSurfaceView`: one call per refresh, `jitter_us` early or late)
+    /// at `display_hz` with a core at `core_fps`, judged after its first second. `before`: the pacer until 01.12.2026.
+    fn on_panel(core_fps: f64, display_hz: f64, jitter_us: i64, before: bool) -> Panel {
+        let mut new = Pacer::new(core_fps, display_hz);
+        let mut old = Before::new(core_fps, display_hz);
+        let mut stats = Stats::default();
+        let start = Instant::now();
+        let period_us = 1e6 / display_hz;
+        let mut out = Panel::default();
+        let mut since_picture = 0u32;
+        let skip = display_hz as u64;
+        for i in 0..(display_hz * 61.0) as u64 {
+            let t = start + Duration::from_micros(((i as f64 * period_us) as i64 + 2_000 + jitter(i, jitter_us)) as u64);
+            let (n, missed, resting) = if before { (old.due(t), old.missed(), false) } else { (new.due(t), new.missed(), new.resting()) };
+            if i < skip {
+                continue;
+            }
+            stats.call(t, n, Duration::from_millis(1));
+            if resting {
+                stats.rest();
+            }
+            stats.missed(missed);
+            since_picture += 1;
+            if n > 0 {
+                if out.frames > 0 {
+                    *out.holds.entry(since_picture).or_default() += 1;
+                }
+                since_picture = 0;
+                out.frames += n as u64;
+            }
+        }
+        (out.repeated, out.doubled) = stats.repeated_and_doubled();
+        out.missed = stats.missed_refreshes();
+        out.rests = stats.rests;
+        out
+    }
+
+    /// The cores a handheld meets (NTSC 60, 59.94, SNES 60.10, Game Boy 59.73, PAL 50) on 60, 90, 120 and 144 Hz panels
+    /// with a millisecond of jitter. Locked (60 Hz family on 120 Hz: every second refresh; 30 on 90 and 48 on 144: every
+    /// third) each picture stays the same number of refreshes all minute, nothing repeated, doubled or missed, and the
+    /// game keeps the panel's pace. Off any multiple (60 on 90 and 144, PAL on 120 and 144) frames go by time and keep
+    /// the core's own speed with an even mix of two neighbouring holds, never a 1-refresh flash beside a 3.
+    #[test]
+    fn fast_panels_show_every_picture_for_the_same_number_of_refreshes() {
+        // (core, panel, refreshes per frame when locked)
+        let cases: &[(f64, f64, Option<u32>)] = &[
+            (60.0, 60.0, Some(1)),
+            (59.94, 60.0, Some(1)),
+            (50.0, 60.0, None),
+            (60.0, 120.0, Some(2)),
+            (59.94, 120.0, Some(2)),
+            (60.0988, 120.0, Some(2)),
+            (59.7275, 120.0, Some(2)),
+            (59.29, 120.0, Some(2)),
+            (50.0, 120.0, None),
+            (50.007, 120.0, None),
+            (60.0, 90.0, None),
+            (59.94, 90.0, None),
+            (30.0, 90.0, Some(3)),
+            (50.0, 90.0, None),
+            (60.0, 144.0, None),
+            (59.94, 144.0, None),
+            (48.0, 144.0, Some(3)),
+            (50.0, 144.0, None),
+            (50.0, 100.0, Some(2)),
+            (30.0, 120.0, Some(4)),
+        ];
+        for &(core_fps, display_hz, want) in cases {
+            let case = format!("core {core_fps} on {display_hz} Hz");
+            assert_eq!(refreshes_per_frame(core_fps, display_hz), want, "{case}");
+            let run = on_panel(core_fps, display_hz, 1_000, false);
+            assert_eq!((run.doubled, run.missed), (0, 0), "{case}: {run:?}");
+            match want {
+                Some(k) => {
+                    assert_eq!(run.repeated, 0, "{case}: {run:?}");
+                    assert_eq!(run.holds.keys().copied().collect::<Vec<_>>(), vec![k], "{case}: {run:?}");
+                    let frames = display_hz * 60.0 / k as f64;
+                    assert!((run.frames as f64 - frames).abs() <= 1.0, "{case}: {} frames, want {frames}", run.frames);
+                    assert_eq!(run.rests as f64, frames * (k - 1) as f64, "{case}: every refresh between two frames a rest");
+                    let skew = display_hz / (core_fps * k as f64);
+                    assert!((audio_skew(core_fps, display_hz) - skew).abs() < 1e-12 && (skew - 1.0).abs() < 0.02, "{case}");
+                }
+                None => {
+                    assert_eq!(audio_skew(core_fps, display_hz), 1.0, "{case}");
+                    let frames = core_fps * 60.0;
+                    assert!((run.frames as f64 - frames).abs() <= 2.0, "{case}: {} frames, want {frames}", run.frames);
+                    let ratio = display_hz / core_fps;
+                    let (lo, hi) = (ratio.floor() as u32, ratio.ceil() as u32);
+                    assert!(run.holds.keys().all(|&h| h == lo || h == hi), "{case}: holds {:?}", run.holds);
+                    assert_eq!(run.rests, 0, "{case}");
+                }
+            }
+        }
+    }
+
+    /// The bug this is for: a SNES (60.10), a Game Boy (59.73) or a 59.94 game on a 120 Hz panel went by time until
+    /// 01.12.2026, and as the core's clock drifted through the refreshes a picture now and then stayed one refresh or
+    /// three instead of two: several stutters a minute. Locked, none, and the sound follows the panel's pace.
+    #[test]
+    fn a_60_hz_family_game_on_120_hz_no_longer_drifts_into_stutters() {
+        for core_fps in [60.0988, 59.7275, 59.94, 59.826] {
+            let old = on_panel(core_fps, 120.0, 1_000, true);
+            let odd: u32 = old.holds.iter().filter(|(&h, _)| h != 2).map(|(_, &n)| n).sum();
+            assert!(odd >= 4, "core {core_fps}: the old pacer was even on 120 Hz? {old:?}");
+            let new = on_panel(core_fps, 120.0, 1_000, false);
+            assert_eq!(new.holds.keys().copied().collect::<Vec<_>>(), vec![2], "core {core_fps}: {new:?}");
+        }
+    }
+
+    /// Late calls at 120 Hz with a core every second refresh: one that only skipped a refresh in between runs the frame
+    /// on time and misses nothing; one that skipped a frame's refresh runs it late (missed 1) or, landing on the next
+    /// frame's refresh, runs both when they fit; a heavy core runs one and drops the other. The grid stays.
+    #[test]
+    fn late_calls_on_a_fast_panel_miss_only_the_frames_they_passed() {
+        let start = Instant::now();
+        let p = 1e6 / 120.0;
+        let at = |r: f64| start + Duration::from_micros((r * p) as u64 + 300);
+        let mut pacer = Pacer::new(60.0, 120.0);
+        assert_eq!((pacer.due(at(0.0)), pacer.resting()), (1, false));
+        assert_eq!((pacer.due(at(1.0)), pacer.resting()), (0, true));
+        // Refresh 2 (a frame's) came on time, 3 (a rest) was skipped: the call at 4 runs the frame of 4, nothing missed.
+        assert_eq!(pacer.due(at(2.0)), 1);
+        assert_eq!((pacer.due(at(4.0)), pacer.missed()), (1, 0));
+        // Refresh 6 (a frame's) skipped: the call at 7 runs it late.
+        assert_eq!(pacer.due(at(5.0)), 0);
+        assert_eq!((pacer.due(at(7.0)), pacer.missed(), pacer.resting()), (1, 1, false));
+        // The grid stays: 8 is a frame's refresh again.
+        assert_eq!((pacer.due(at(8.0)), pacer.missed()), (1, 0));
+        // 10 skipped, the call lands on 12: two frames (10 and 12), the light core catches up.
+        pacer.took(Duration::from_millis(2));
+        assert_eq!(pacer.due(at(9.0)), 0);
+        assert_eq!((pacer.due(at(12.0)), pacer.missed()), (2, 1));
+        // A heavy core (7 ms a frame: two don't fit in three quarters of the two refreshes until the next frame's) runs one.
+        for _ in 0..30 {
+            pacer.took(Duration::from_millis(7));
+        }
+        assert_eq!(pacer.due(at(13.0)), 0);
+        assert_eq!((pacer.due(at(16.0)), pacer.missed()), (1, 1));
+        assert_eq!((pacer.due(at(17.0)), pacer.resting()), (0, true));
+        assert_eq!(pacer.due(at(18.0)), 1);
+        // A pause starts the grid again with a frame at once.
+        pacer.restart();
+        assert_eq!((pacer.due(at(18.6)), pacer.resting()), (1, false));
+        assert_eq!((pacer.due(at(19.6)), pacer.resting()), (0, true));
+        assert_eq!(pacer.due(at(20.6)), 1);
+    }
+
+    /// A compositor that calls only every third refresh of a 120 Hz panel (25 ms) with a light core (4 ms a frame): the
+    /// calls alternate one and two frames and the game keeps its 60 frames a second, as the pacer before 01.12.2026 did
+    /// by time (capping catch-up at one refresh's share ran it at 40).
+    #[test]
+    fn a_compositor_calling_every_third_refresh_keeps_the_game_at_60() {
+        let start = Instant::now();
+        let (mut new, mut old) = (Pacer::new(60.0, 120.0), Before::new(60.0, 120.0));
+        let (mut frames_new, mut frames_old) = (0u32, 0u32);
+        for i in 0..400u64 {
+            let t = start + Duration::from_micros(i * 25_000 + 300);
+            let (a, b) = (new.due(t), old.due(t));
+            if a > 0 {
+                new.took(Duration::from_millis(4));
+            }
+            if b > 0 {
+                old.took(Duration::from_millis(4));
+            }
+            frames_new += a;
+            frames_old += b;
+        }
+        assert!((frames_old as i64 - 600).abs() <= 2, "the old pacer: {frames_old}");
+        assert!((frames_new as i64 - 600).abs() <= 2, "ten seconds at 60 fps: {frames_new}");
+    }
+
+    /// A core that changes its rate right after a late frame (60 to 40 fps on 120 Hz): the frame that just ran starts the
+    /// new rhythm, so the next one comes three refreshes later, not two.
+    #[test]
+    fn a_new_divisor_starts_at_the_frame_that_just_ran() {
+        let start = Instant::now();
+        let at = |r: f64| start + Duration::from_micros((r * 1e6 / 120.0) as u64 + 300);
+        let mut pacer = Pacer::new(60.0, 120.0);
+        assert_eq!(pacer.due(at(0.0)), 1);
+        assert_eq!(pacer.due(at(1.0)), 0);
+        assert_eq!((pacer.due(at(3.0)), pacer.missed()), (1, 1));
+        pacer.set_rates(40.0, 120.0);
+        assert_eq!(pacer.refreshes_per_frame(), Some(3));
+        assert_eq!(pacer.due(at(4.0)), 0);
+        assert_eq!(pacer.due(at(5.0)), 0);
+        assert_eq!(pacer.due(at(6.0)), 1);
+    }
+
+    /// The panel switching under the game (Android may take 120 Hz down to 60 for the game's vote, `FrameRate.java`):
+    /// the player tells the pacer the new rate and the next refreshes run one frame each; back to 120, every second.
+    #[test]
+    fn a_panel_that_switches_between_120_and_60_hz_keeps_the_game_s_pace() {
+        let start = Instant::now();
+        let mut pacer = Pacer::new(60.0, 120.0);
+        let mut t = 0.0f64;
+        let mut frames = 0u32;
+        for _ in 0..240 {
+            frames += pacer.due(start + Duration::from_secs_f64(t));
+            t += 1.0 / 120.0;
+        }
+        pacer.set_rates(60.0, 60.0);
+        assert_eq!(pacer.refreshes_per_frame(), Some(1));
+        for _ in 0..120 {
+            frames += pacer.due(start + Duration::from_secs_f64(t));
+            t += 1.0 / 60.0;
+        }
+        pacer.set_rates(60.0, 120.0);
+        for _ in 0..240 {
+            frames += pacer.due(start + Duration::from_secs_f64(t));
+            t += 1.0 / 120.0;
+        }
+        assert!((frames as i64 - 360).abs() <= 1, "six seconds at 60 fps: {frames}");
+    }
+
+    /// The line on a fast panel: the mode names the refreshes per frame and the planned rests stand apart from the
+    /// repeats; a 60 Hz panel's line is unchanged (no `rests=`).
+    #[test]
+    fn the_pacing_line_names_planned_rests_on_a_fast_panel() {
+        let start = Instant::now();
+        let mut stats = Stats::default();
+        stats.call(start, 1, Duration::from_millis(3));
+        stats.call(start + Duration::from_millis(8), 0, Duration::ZERO);
+        stats.rest();
+        stats.call(start + Duration::from_millis(17), 0, Duration::ZERO);
+        let line = stats.line(Some(2), 60.0, 120.0, 4, 1286, "4-7");
+        assert!(line.starts_with("calls=3 repeated=1 doubled=0 missed=0"), "{line}");
+        assert!(line.contains("mode=every-2-refreshes") && line.ends_with("fast_cpus=4-7 rests=1"), "{line}");
+        assert!(stats.line(Some(1), 60.0, 60.0, 4, 0, "all").ends_with("fast_cpus=all"));
+        assert!(stats.line(None, 50.0, 60.0, 4, 0, "all").contains("mode=by-time"));
+    }
+
+    /// Android votes the game's rate only through `FrameRate.java` and only on fast panels; the player reads the panel's
+    /// rate every second and marks planned rests in its line.
+    #[test]
+    fn android_votes_the_core_rate_and_follows_the_panel() {
+        let player = include_str!("../android/src/player.rs");
+        assert!(player.contains("strings(\"requestFrameRate\"") && player.contains("vote_frame_rate(core.av.timing.fps)"));
+        assert!(player.contains("self.fast_panel && self.rate_checked.elapsed() >= rate_every"));
+        assert!(player.contains("Duration::from_millis(100)") && player.contains("rate_watch_until"), "read often right after a vote");
+        assert!(player.contains("self.pacer.resting()") && player.contains("self.pacing.rest()"));
+        let activity = include_str!("../android/java/xyz/pocketui/app/PlayerActivity.java");
+        assert!(activity.contains("FrameRate.vote(") && activity.contains("FRAME_RATE_COMPATIBILITY_FIXED_SOURCE"));
+        assert!(activity.contains("SDK_INT<30") && activity.contains("surfaceCreated(android.view.SurfaceHolder holder){if(frameRateVote>0f)applyFrameRate();}"));
+        let rule = include_str!("../android/java/xyz/pocketui/app/FrameRate.java");
+        assert!(rule.contains(&format!("HIGH_REFRESH_HZ = {}f;", HIGH_REFRESH_HZ as u32)), "Java and Rust agree on the fast panels");
+        assert!(include_str!("bin/pocket_core.rs").contains("self.pacing.rest()"));
     }
 }

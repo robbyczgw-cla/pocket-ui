@@ -1439,6 +1439,13 @@ fn capture_locked(
 
     let sha256 = combined_sha256(sram_bytes, rtc_bytes);
     if reason != Reason::BeforeRestore {
+        // The same capture a second time: a spool job drained from the card and from the tmpfs spool after the card's sync
+        // failed (`HistoryWorker::sync_pending_spool`), or kept for retry after its entry was written. Same second, reason,
+        // name and bytes is one capture, wherever in the list it is: the newest alone missed the earlier job of a game that
+        // had two in the spool, and the player saw it twice.
+        if manifest.entries.iter().any(|e| e.ts == now && e.reason == reason && e.sha256 == sha256 && e.orig_name == orig_name) {
+            return Ok(CaptureOutcome::Duplicate);
+        }
         if let Some(newest) = manifest.entries.first() {
             if newest.sha256 == sha256 && newest.orig_name == orig_name {
                 return Ok(CaptureOutcome::Duplicate);
@@ -1868,7 +1875,8 @@ pub fn has_shared_stem_twin<'a>(
 /// to park when restoring a battery save, covering both NDS cores (`melondsds` and `dsperate`) and
 /// both compressed (`.pstate.auto.z`) and legacy (`.pstate.auto`) + `.taken` files.
 /// Fails closed if any existing candidate is a symlink or non-regular file, or cannot be inspected.
-fn auto_park_moves(states_dir: &Path, system: &str, rom_stem: &str, now: u64) -> io::Result<Vec<FileMove>> {
+/// Every place a game's Continue state can be (both NDS cores, armGBA's own): what a restore parks.
+fn auto_bases(states_dir: &Path, system: &str, rom_stem: &str) -> Vec<PathBuf> {
     let base = states_dir.join(system).join(rom_stem);
     let mut bases = vec![base.clone()];
     if system == "nds" {
@@ -1882,6 +1890,22 @@ fn auto_park_moves(states_dir: &Path, system: &str, rom_stem: &str, now: u64) ->
     if crate::armgba::is_system(system) {
         bases.push(crate::armgba::state_base(&base, crate::armgba::CORE));
     }
+    bases
+}
+
+/// When the newest of the game's Continue states was written (every one a battery restore would park, `.taken` ones
+/// too); None when it has none.
+pub fn auto_state_time(states_dir: &Path, system: &str, rom_stem: &str) -> Option<u64> {
+    auto_bases(states_dir, system, rom_stem)
+        .iter()
+        .flat_map(|b| crate::slots::auto_candidates(&crate::slots::auto_path(b), false))
+        .filter_map(|p| fs::symlink_metadata(p).ok().filter(|m| m.is_file()))
+        .filter_map(|m| m.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok().map(|d| d.as_secs()))
+        .max()
+}
+
+fn auto_park_moves(states_dir: &Path, system: &str, rom_stem: &str, now: u64) -> io::Result<Vec<FileMove>> {
+    let bases = auto_bases(states_dir, system, rom_stem);
     let mut moves = Vec::new();
     let mut reserved = Vec::new();
     let mut seen_from = Vec::new();
@@ -2384,6 +2408,7 @@ pub fn restore_battery(
         limits,
         true,
         || Ok(()),
+        || Ok(()),
     )
 }
 
@@ -2419,7 +2444,28 @@ pub fn restore_battery_with_hook(
         limits,
         false,
         before_finalize,
+        || Ok(()),
     )
+}
+
+/// Like [`restore_battery`], with `precheck` asked under the history's lock before anything is touched: Err from it
+/// refuses the restore (`RestoreError::Io`) with nothing changed. A sync that decided on the save before the lock uses
+/// it to see the save is still the same (`romm_saves`).
+#[allow(clippy::too_many_arguments)]
+pub fn restore_battery_checked(
+    history_root: &Path,
+    save_root: &Path,
+    states_dir: &Path,
+    system: &str,
+    rom_stem: &str,
+    sram_path: &Path,
+    rtc_path: Option<&Path>,
+    entry_id: &str,
+    now: u64,
+    limits: Limits,
+    precheck: impl FnOnce() -> Result<(), String>,
+) -> Result<Restored, RestoreError> {
+    restore_battery_inner(history_root, save_root, states_dir, system, rom_stem, sram_path, rtc_path, entry_id, now, limits, true, || Ok(()), precheck)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2436,6 +2482,7 @@ fn restore_battery_inner(
     limits: Limits,
     auto_recover_prior: bool,
     before_finalize: impl FnOnce() -> Result<(), String>,
+    precheck: impl FnOnce() -> Result<(), String>,
 ) -> Result<Restored, RestoreError> {
     let _guard = lock_history(history_root).map_err(|e| RestoreError::Io(e.to_string()))?;
     if auto_recover_prior {
@@ -2455,6 +2502,9 @@ fn restore_battery_inner(
         }
     }
 
+    // The caller's last word under the history's lock (a RomM save sync: the save is still the one it decided on, no
+    // restore from Older saves came in between).
+    precheck().map_err(RestoreError::Io)?;
     // 1. Validate boundaries, mount containment, refuse symlinks, and check open Sync conflicts on SRAM and RTC.
     verify_no_symlinks_under(save_root, sram_path).map_err(|e| RestoreError::Io(e.to_string()))?;
     if !is_under_save_root(save_root, sram_path)
@@ -2681,7 +2731,7 @@ pub fn default_spool_dir() -> PathBuf {
 
 /// Where `pocket-core` hands off pending captures to `pocket-ui` on exit: a hidden folder in the history root, on the
 /// same card, written with `fsutil::write_atomic` (synced, renamed, folder synced), so a power cut or an empty battery
-/// before the drain keeps them (review 03.12.: the spool was in /tmp, unsynced). Costs one small synced write per pending
+/// before the drain keeps them (the spool was in /tmp, unsynced). Costs one small synced write per pending
 /// capture at exit, only when a capture was still pending.
 pub fn spool_dir(history_root: &Path) -> PathBuf {
     history_root.join(".spool")
@@ -4088,7 +4138,7 @@ mod tests {
 
     /// pocket-core's exit hands a pending capture (the save from before the session) to a spool on the card, beside the
     /// older saves, written whole; pocket-ui's drain finds it there, and still finds one an older version left in /tmp.
-    /// Before, the spool was in /tmp (RAM) and unsynced, so a power cut before the drain lost it (review 03.12., review); the
+    /// Before, the spool was in /tmp (RAM) and unsynced, so a power cut before the drain lost it; the
     /// spool test passed its own folder and never asked where pocket-core puts it.
     #[test]
     fn the_exit_spool_is_on_the_card_beside_the_history_and_drained_from_there() {
@@ -4128,7 +4178,7 @@ mod tests {
 
     /// Quit stays quick: every pending job of an exit is written first and the card is synced once, in `Drop` (after Fast
     /// Switch's hand-over), not once per job before it. A spool on the card that refuses a job (full, read-only) sends it to
-    /// the tmpfs spool instead of dropping it (review 03.12., review on the first fix: the job was lost).
+    /// the tmpfs spool instead of dropping it (review on the first fix: the job was lost).
     #[test]
     fn the_exit_spools_every_job_with_one_sync_and_falls_back_to_tmpfs() {
         let d = TestDir::new("hist-spool-once");
@@ -4184,6 +4234,43 @@ mod tests {
         for name in ["F", "G"] {
             assert_eq!(list_entries(&hist, &roms, &roms.join(format!("gba/{name}.srm"))).len(), 1, "{name} captured once");
         }
+    }
+
+    /// One game with two jobs at the exit (the save from before the session and a later one) and a failed sync of the card's
+    /// spool: both spools hold both jobs, and draining them leaves two versions, not three. Before, `capture` only compared
+    /// with the newest version, so the second drain added the earlier job again (save safety 0.9, small items); the test
+    /// above had one job per game.
+    #[test]
+    fn a_game_with_two_spooled_jobs_and_a_failed_sync_is_captured_once_each() {
+        let d = TestDir::new("hist-spool-twice");
+        let (hist, roms) = (d.join("roms/backup/pocket-ui-history"), d.join("roms"));
+        let sram = roms.join("gba/Zelda.srm");
+        let job = |bytes: &[u8], reason: Reason, now: u64| CaptureJob {
+            history_root: hist.clone(),
+            save_root: roms.clone(),
+            sram_path: sram.clone(),
+            sram_bytes: bytes.to_vec(),
+            rtc_path: None,
+            rtc_bytes: None,
+            reason,
+            now,
+            limits: test_limits(),
+        };
+        let (spool, tmpfs) = (spool_dir(&hist), d.join("tmpfs"));
+        let shared = Arc::new(WorkerShared { state: Mutex::new(WorkerState::default()), changed: Condvar::new() });
+        shared.lock().jobs.extend([job(b"BEFORE", Reason::BeforeOverwrite, 3000), job(b"PLAYED", Reason::Periodic, 3000 + PERIODIC_COOLDOWN_SECS)]);
+        let mut w = HistoryWorker { shared, thread: None, spool_dir: Some(spool.clone()), fallback_spool: tmpfs.clone(), spool_unsynced: Vec::new() };
+        w.flush_to_spool();
+        SPOOL_SYNC_FAILS.set(true);
+        drop(w);
+        SPOOL_SYNC_FAILS.set(false);
+        assert_eq!(drain_spool(&spool) + drain_spool(&tmpfs), 4);
+        let got: Vec<u64> = list_entries(&hist, &roms, &sram).iter().map(|e| e.ts).collect();
+        assert_eq!(got, [3000 + PERIODIC_COOLDOWN_SECS, 3000], "each job once");
+        // A job kept for retry after its entry was written (its file couldn't be removed) is not added again either.
+        write_spool_job(&spool, 99, &job(b"BEFORE", Reason::BeforeOverwrite, 3000)).unwrap();
+        assert_eq!(drain_spool(&spool), 1);
+        assert_eq!(list_entries(&hist, &roms, &sram).len(), 2);
     }
 
     #[cfg(target_os = "linux")]

@@ -6,19 +6,16 @@ achievements, adding games, box art, shelf space and Curator. For Look and how S
 
 ## Playing
 
-Settings → **Playing** controls how games launch, pause, save and run. Android's Handheld view shows Console
-boot screen, Remind me where I was, Screen frames and RetroAchievements here; its player has its own pause menu.
+Settings → **Playing** controls how games launch, pause, save and run. Android's Handheld view shows Remind me where I was,
+Screen frames and RetroAchievements here; its player has its own pause menu. Power-user options (Console boot screen, Over
+the game, Zoom in the pause menu and Performance & fan) live under Settings → System → [Advanced](settings-system.md#advanced).
 
 | Entry | What it holds |
 |---|---|
 | **On start** | What opens when you power on: **Home** (default) or **Last game** (jumps straight back into your last game). Toggle with A or Left/Right. See [On start](#on-start) |
 | **Continue where I quit** | Whether Quit saves your exact moment for next time: **On** (default) or **Off** (in-game saves only). Toggle with A or Left/Right. See [Continue where I quit](#continue-where-i-quit) |
-| **Console boot screen** | Play the original console boot logo on a fresh start (GB, GBC, GBA, PS1, Dreamcast, Saturn, Mega-CD, PC Engine CD; requires your own BIOS files): **Off** (default) or **On**. Toggle with A or Left/Right. See [Console boot screen](#console-boot-screen) |
 | **Remind me where I was** | Returning to a game after 2+ weeks? Shows when you last played, play time and your note while it loads: **Off** (default) or **On**. Toggle with A or Left/Right. See [Remind me where I was](#remind-me-where-i-was) |
 | **Screen frames** | Automatic default frame when you haven't picked one: **Off** (default), **Handhelds** or **Every console**. Cycle with A or Left/Right. See [Screen frames](#screen-frames) |
-| **Over the game** | On-screen stats while playing: **Off** (default), **FPS**, **FPS + sensors**, or **Pixel Path** (when enabled in Curator). See [Over the game](#over-the-game) |
-| **Zoom in the pause menu** | Pin Zoom onto the first page of the pause menu: **Off** (default) or **On** (always available under Options, and auto-shown with Big text). Toggle with A or Left/Right. See [Zoom in the pause menu](#zoom-in-the-pause-menu) |
-| **Performance & fan** | Default CPU speed, game and menu fan curves, Smooth fan and live temperatures (just **Performance**, the CPU speed, on handhelds without a fan). See [Performance and fan](performance.md) |
 | **RetroAchievements** | Sign in to retroachievements.org to unlock achievements in pocket-core games. See [RetroAchievements](#retroachievements) |
 
 ### On start
@@ -55,7 +52,7 @@ using Power off or switching through [Recent games](playing.md#recent-games) sti
 
 ### Console boot screen
 
-Settings → Playing → **Console boot screen** (**Off** by default; toggle with A) plays the real console boot animation
+Settings → System → Advanced → **Console boot screen** (**Off** by default; toggle with A) plays the real console boot animation
 on a fresh start (Game Boy, GBC and GBA Nintendo logos, the PlayStation startup, Dreamcast swirl, Saturn and Mega-CD
 intros, and the PC Engine CD System Card), right after the TV or handheld screen switches on.
 
@@ -94,7 +91,7 @@ In pocket-core, the game holds still on its resumed frame until you press any bu
 
 ### Over the game
 
-Settings → Playing → **Over the game** chooses the live overlay drawn during gameplay: **Off** (default), **FPS**,
+Settings → System → Advanced → **Over the game** chooses the live overlay drawn during gameplay: **Off** (default), **FPS**,
 **FPS + sensors**, or **Pixel Path** (available when Settings → Games → Curator → **Pixel Path in the pause menu** is
 On; enabled by Enthusiast). See [Over the game](pause-menu.md#over-the-game) for what each displays. Cycle with
 Left/Right or A. Per-game or per-console choices under Options → Speed, rumble, fan take priority, and **HOME + Y**
@@ -102,7 +99,7 @@ cycles levels live mid-game. The [Easy](easy.md) layout keeps overlays hidden wi
 
 ### Zoom in the pause menu
 
-Settings → Playing → **Zoom in the pause menu** (**Off** by default; toggle with A or Left/Right) adds **Zoom** right to
+Settings → System → Advanced → **Zoom in the pause menu** (**Off** by default; toggle with A or Left/Right) adds **Zoom** right to
 the first page of pocket-core's [pause menu](pause-menu.md) above Quit. Even when Off, Zoom stays accessible under
 Pause menu → Options and via the optional **HOME + X** [shortcut](options.md#shortcuts), and appears automatically on the
 first page whenever [Big text](big-text.md#big-text) is On. See [Zoom](big-text.md#zoom).
@@ -121,7 +118,7 @@ game launch.
 
 ### Performance and fan
 
-Settings → Playing → **Performance & fan** sets default CPU clocks, game and menu fan speeds, **Smooth fan** and live
+Settings → System → Advanced → **Performance & fan** sets default CPU clocks, game and menu fan speeds, **Smooth fan** and live
 hardware readouts. Full guide: [Performance and fan](performance.md).
 
 ### RetroAchievements
@@ -138,7 +135,8 @@ In the Playing menu, the row shows your username when connected or "Off" when si
 
 ## Games
 
-Settings → **Games** manages your library, box art, emulators, visible consoles, Shelf space and Curator.
+Settings → **Games** manages your library, box art, emulators, visible consoles, Curator, photos of big moments and screenshots.
+Shelf space, From EmulationStation and RomM live under Settings → System → [Advanced](settings-system.md#advanced).
 
 | Entry | What it holds |
 |---|---|
@@ -146,12 +144,11 @@ Settings → **Games** manages your library, box art, emulators, visible console
 | **Box art & downloads** | Box art, Pictures downloads and Starter pack, plus PortMaster games (ROCKNIX/TrimUI) and optional Cheats (TrimUI). *(Previously called Extras.)* See [Box art & downloads](extras.md) |
 | **Game check** | Scans your card and reports missing BIOS files, bad zips, broken disc sheets or duplicates in plain English (press A to hide duplicates). See [Game check](game-check.md) |
 | **Emulators** | Every console with games and the emulator that plays them now: **Default · …** names the default, **No emulator yet** where nothing plays it, otherwise your choice. A opens that console's [Runs on](options.md#runs-on). The row shows how many consoles you changed. See [Emulators](#emulators) |
-| **Systems on the shelf** | Show or hide individual consoles on Home (displays "1 hidden" etc. when any console is unchecked). See [Systems on the shelf](#systems-on-the-shelf) |
-| **Shelf space** | **Off** (default), **10**, **20** or **50**; limits your active shelf to a curated handful while tucking the rest into a crate underneath. Cycle with A or Left/Right. See [Shelf space](#shelf-space) |
+| **Systems on the shelf** | Show or hide individual consoles on Home (displays "1 hidden" etc. when any console is unchecked) and optionally put **Favourites first** on each console's shelf. See [Systems on the shelf](#systems-on-the-shelf) |
 | **Curator** | Individual switches for Lens, smart shelves, Just Play, Echoes, Versions, Pixel Path and Play history. See [Curator](#curator) |
-| **From EmulationStation** | Imports favourites and star ratings from existing `gamelist.xml` files without touching them (shows "No gamelist" if none exist). See [Your gamelists](library-files.md#your-gamelists) |
-| **Android games** | pocket-ui for Android only: pick Android apps to place on an Android shelf beside your consoles (shared with Mobile view) |
-| **RomM** | Connect your self-hosted RomM server via QR code (5.0+) or token code (4.8/4.9) so remote games stand on your shelf and download on first launch. Shows game count or "Not paired", plus Refresh and Unpair. See [Games from your RomM server](romm.md) |
+| **Photos of big moments** | Starts Off. When **On**, pocket-ui quietly snaps a little instant photo whenever your save hits a milestone (a new badge, a beaten boss, every 10 levels) and slides it into the game's case when you quit. **Also in play** (third option) shows a gentle shutter flash and developing photo right in-game (Linux handhelds only; TrimUI Brick and pocket-ui for Android offer Off and On). Turning it Off stops new snaps without deleting existing ones. See [Photos of big moments](library.md#photos-of-big-moments) |
+| **Screenshots** | Browse screenshots taken with HOME + A grouped by day (A views full screen, X deletes). Top row **My shelf as a picture** renders a shareable 1440×1440 square portrait of up to 20 games (favourites, stickered and boxed titles first) with trophy, plant and a small pocket-ui mark. See [Looking at your screenshots](playing.md#looking-at-your-screenshots) |
+| **Ports & apps** | pocket-ui for Android only: game apps (ports, recompilations, store games) stand on their own shelf beside your consoles; choose which apps stand there |
 
 ### Emulators
 
@@ -167,16 +164,19 @@ the same choices.
 
 On pocket-ui for Android the list starts with **Pause menu in emulator apps**: **On** (pocket-ui's pause menu, with Save and
 Load, over ARMSX2, Dolphin and the other emulator apps), **On · no Save/Load** (the menu works, Save and Load need Shizuku or
-root and Android 13 or newer) or **Off**. A opens Settings › System › **Android extras** on that switch; B
+root and Android 13 or newer) or **Off**. A opens Settings › System › Advanced › **Android extras** on that switch; B
 comes back here.
 
 ### Systems on the shelf
 
 Settings → Games → **Systems on the shelf** lists every console that has games on your card, all checked by default.
-When Moonlight is installed, **PC streaming** sits unchecked at the bottom; tick it to put
-[PC streaming](pc-streaming.md) on Home.
+When Moonlight is installed, **PC streaming** sits unchecked below the consoles; tick it to put
+[PC streaming](pc-streaming.md) on Home. At the bottom sits **Favourites first** (off by default): tick it so starred
+games sit at the front of each console's shelf, before the A to Z list.
 
 - Press **A** to hide a system from Home, recent games and the game switcher (SELECT); press A again to bring it back.
+- Press **A** (or Left/Right) on **Favourites first** to put each console's starred games first on its own shelf (in A to Z
+  order, followed by the rest A to Z). Off by default so existing shelves stay unchanged.
 - Nothing is deleted. **Starred games stay in Favourites** even if their console is hidden, and recent history returns
   immediately when you re-enable the console.
 - At least one console must stay checked.
@@ -187,7 +187,7 @@ appear once games are copied over.
 
 ### Shelf space
 
-Settings → Games → **Shelf space** cures choice paralysis: keep just **10**, **20** or **50** games out on your shelf
+Settings → System → Advanced → **Shelf space** cures choice paralysis: keep just **10**, **20** or **50** games out on your shelf
 while the rest sit neatly in the **crate**, as cardboard boxes on the floor underneath, one per console. **Off** (default)
 shows your whole library on the shelf.
 

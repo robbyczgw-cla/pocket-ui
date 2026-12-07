@@ -236,7 +236,7 @@ const DISCS = [
     }
     assert.strictEqual(words.es, words["es-MX"]);
     assert.strictEqual(words["en-US"], words.fr);
-    assert.ok(words.de.includes("Spielstände") && words.es.includes("partidas") && words["en-US"].includes("Saves"), JSON.stringify(words));
+    assert.ok(words.de.includes("Speicherdaten") && words.es.includes("partidas") && words["en-US"].includes("Saves"), JSON.stringify(words));
     assert.notStrictEqual(words.de, words.es);
     const es = page(DISCS, "es");
     assert.strictEqual(es.sandbox.document.documentElement.lang, "es");

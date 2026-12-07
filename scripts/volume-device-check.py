@@ -105,7 +105,28 @@ class H700:
         self.run('pactl','set-sink-volume',self.sink,str(percent)+'%')
 
     def mixer_properties(self):
-        return json.loads(self.run('pw-dump',self.node))[0]['info']['params']['Props'][0]
+        # 0.8.2 (02.12.): pw-dump's argument also matches other objects (pipewire 1.2.6 on the Plus: 'pw-dump 53' gave a Client);
+        # take the Node with exactly this id from the full dump.
+        # pw-dump may append update documents when objects change while it dumps (02.12.: "Extra data"): read all of them,
+        # the last Node with this id that carries its Props wins.
+        out, dec, i, objs = self.run('pw-dump'), json.JSONDecoder(), 0, []
+        while i < len(out):
+            while i < len(out) and out[i].isspace():
+                i += 1
+            if i >= len(out):
+                break
+            doc, i = dec.raw_decode(out, i)
+            objs += doc if isinstance(doc, list) else [doc]
+        props = None
+        for o in objs:
+            if str(o.get('id')) != self.node:
+                continue
+            if o.get('info') is None and 'type' not in o:
+                props = None  # a removal record: the object went away while pw-dump ran
+            elif str(o.get('type', '')).endswith('Node') and ((o.get('info') or {}).get('params') or {}).get('Props'):
+                props = o['info']['params']['Props'][0]
+        assert props is not None, f'pw-dump: no Node {self.node} with Props'
+        return props
 
     def sample(self, percent):
         self.idle()

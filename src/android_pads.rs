@@ -11,7 +11,7 @@
 //!   player 1: a Bluetooth pad picked up next to the handheld just works, nobody has to find a seat.
 //! - Menus take every pad, seated or not.
 //! - `pad::android::Arrangement` says where a pad's A/B/X/Y sit (Odin: by its Controller style setting).
-use crate::pad::android::{arrangement, is_odin_pad, retro_bit_on, Arrangement, Trigger};
+use crate::pad::android::{is_odin_pad, retro_bit_on, Arrangement, GameButtons, Trigger};
 use crate::pad::{Controller, BUILTIN};
 use crate::players::{connected_note, disconnected_note, Mode, Seats};
 
@@ -24,10 +24,13 @@ pub struct Device {
     pub name: String,
     pub vendor: u16,
     pub product: u16,
+    /// The pad has a vibrator of its own (`InputDevice`'s); None from a roster line without the field.
+    pub vibrator: Option<bool>,
 }
 
 impl Device {
-    /// `id\tdescriptor\tname\tvendor\tproduct`, one device a line (what `PlayerActivity.roster` sends).
+    /// `id\tdescriptor\tname\tvendor\tproduct\tvibrator`, one device a line (what `PlayerActivity.roster` sends;
+    /// `vibrator` is 1 or 0 and may be missing).
     pub fn parse(line: &str) -> Option<Device> {
         let mut f = line.split('\t');
         let id = f.next()?.trim().parse().ok()?;
@@ -35,7 +38,12 @@ impl Device {
         let name = f.next()?.to_string();
         let vendor = f.next()?.trim().parse().ok()?;
         let product = f.next()?.trim().parse().ok()?;
-        Some(Device { id, descriptor, name, vendor, product })
+        let vibrator = f.next().and_then(|v| match v.trim() {
+            "1" => Some(true),
+            "0" => Some(false),
+            _ => None,
+        });
+        Some(Device { id, descriptor, name, vendor, product, vibrator })
     }
 
     fn controller(&self, taken: &[Controller]) -> Controller {
@@ -63,6 +71,9 @@ struct Slot {
     sticks: [i16; 4],
 }
 
+/// libretro's B, Y, A and X (`retro_bit_on`): the bits a change of arrangement moves.
+const FACE_BITS: u16 = 1 << 0 | 1 << 1 | 1 << 8 | 1 << 9;
+
 /// The connected gamepads, their seats and the buttons of the players that are not player 1.
 pub struct Pads {
     slots: Vec<Slot>,
@@ -71,11 +82,13 @@ pub struct Pads {
     multi: bool,
     /// The first roster is in (later changes are announced).
     started: bool,
+    /// Settings › Controls › Buttons › Game buttons (`GameButtons`).
+    game_buttons: GameButtons,
 }
 
 impl Default for Pads {
     fn default() -> Self {
-        Pads { slots: Vec::new(), seats: Seats::default(), multi: false, started: false }
+        Pads { slots: Vec::new(), seats: Seats::default(), multi: false, started: false, game_buttons: GameButtons::Auto }
     }
 }
 
@@ -83,6 +96,19 @@ impl Pads {
     /// Whether the core has ports for more than one player.
     pub fn set_multiplayer(&mut self, multi: bool) {
         self.multi = multi;
+    }
+
+    /// Settings › Controls › Buttons › Game buttons: where the pads' A/B/X/Y sit from now on.
+    pub fn set_game_buttons(&mut self, g: GameButtons) {
+        self.game_buttons = g;
+        for s in &mut self.slots {
+            let now = g.arrangement_of(s.device.vendor, s.device.product);
+            if now != s.arrangement {
+                // A face button held across the change would be let go as another one: the four let go now.
+                s.keys &= !FACE_BITS;
+            }
+            s.arrangement = now;
+        }
     }
 
     /// The roster as of now (all connected gamepads, oldest first).
@@ -100,7 +126,7 @@ impl Pads {
         // Keep what a pad that stays is holding; a new pad starts at rest.
         let mut gone: Vec<Controller> = old.iter().map(|s| s.controller.clone()).filter(|c| !controllers.iter().any(|n| n.key == c.key)).collect();
         for (d, c) in devices.iter().zip(&controllers) {
-            let mut slot = Slot { arrangement: arrangement(d.vendor, d.product), device: d.clone(), controller: c.clone(), keys: 0, analog: 0, triggers: [Trigger::default(); 2], sticks: [0; 4] };
+            let mut slot = Slot { arrangement: self.game_buttons.arrangement_of(d.vendor, d.product), device: d.clone(), controller: c.clone(), keys: 0, analog: 0, triggers: [Trigger::default(); 2], sticks: [0; 4] };
             if let Some(before) = old.iter().find(|s| s.controller.key == c.key) {
                 slot.keys = before.keys;
                 slot.analog = before.analog;
@@ -151,9 +177,10 @@ impl Pads {
         }
     }
 
-    /// Where this device has its A/B/X/Y.
+    /// Where this device has its A/B/X/Y. A device the roster doesn't have yet (the first roster comes a moment after
+    /// the game: the handheld's own pad pressed at once) follows Game buttons as a pad of unknown make does.
     pub fn arrangement_of(&self, id: i32) -> Arrangement {
-        self.slot(id).map_or(Arrangement::Xbox, |s| s.arrangement)
+        self.slot(id).map_or(self.game_buttons.arrangement_of(0, 0), |s| s.arrangement)
     }
 
     /// A key of a pad that plays player 2 to 4.
@@ -212,7 +239,15 @@ impl Pads {
             match seated.and_then(|c| self.slots.iter().find(|s| s.controller.key == c.key)) {
                 // The handheld's own pad has no vibrator: its motor is the handheld's (on the Mini V2 the request for the
                 // pad's device found none, 18.11.2026).
-                Some(slot) if crate::pad::android::is_handheld_pad(slot.device.vendor, slot.device.product) => crate::rumble::Target::Motor,
+                // The handheld's own pad rumbles the handheld, as player 1; seated elsewhere (a Bluetooth pad came first) it
+                // is nobody's motor to shake for another player.
+                Some(slot) if crate::pad::android::is_handheld_pad(slot.device.vendor, slot.device.product) => if p == 0 { crate::rumble::Target::Motor } else { crate::rumble::Target::None },
+                // Player 1's pad without a vibrator of its own: on a handheld that is its built-in pad, whatever id it
+                // has (Retroid's and Anbernic's pads beside the Odin's and the Mini V2's, which Android may call external);
+                // its motor is the handheld's. A clip-on pad on a phone gets the phone's.
+                Some(slot) if p == 0 && slot.device.vibrator == Some(false) => crate::rumble::Target::Motor,
+                // Players 2 to 4 on a pad without one: nothing (the handheld in player 1's hands is not theirs to shake).
+                Some(slot) if slot.device.vibrator == Some(false) => crate::rumble::Target::None,
                 Some(slot) => crate::rumble::Target::Node(slot.device.id.to_string()),
                 None if p == 0 => crate::rumble::Target::Motor,
                 None => crate::rumble::Target::None,
@@ -237,7 +272,7 @@ pub enum HiddenTouch {
 /// its own buttons (a palm, a thumb resting on the screen's edge, the DS stylus) used to bring them up and let go of every
 /// held button (an Android analysis 02.12.2026). On the DS's touch screen a press is the stylus's and never counts
 /// towards a double tap. Two fingers down together are no double tap: the controls coming up under a finger that is still
-/// down could press a button it never pressed (review 03.12.2026).
+/// down could press a button it never pressed.
 #[derive(Clone, Debug, Default)]
 pub struct TouchReveal {
     last: Option<(std::time::Instant, f32, f32)>,
@@ -293,11 +328,11 @@ impl TouchReveal {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::pad::android::{button, retro_bit, retro_bit_on};
+    use crate::pad::android::{arrangement, button, retro_bit, retro_bit_on};
     use crate::pad::Button;
 
     fn dev(id: i32, descriptor: &str, name: &str, vendor: u16, product: u16) -> Device {
-        Device { id, descriptor: descriptor.into(), name: name.into(), vendor, product }
+        Device { id, descriptor: descriptor.into(), name: name.into(), vendor, product, vibrator: None }
     }
     /// The Odin's own pad as its input service shows it (`Xbox Wireless Controller`, 2020:0112).
     fn odin(id: i32) -> Device {
@@ -558,6 +593,59 @@ mod tests {
         let d = Device::parse("8\tabc123\tXbox Wireless Controller\t8224\t274").unwrap();
         assert_eq!((d.id, d.vendor, d.product, d.name.as_str()), (8, 0x2020, 0x0112, "Xbox Wireless Controller"));
         assert!(Device::parse("8\tabc").is_none());
+        assert_eq!(d.vibrator, None, "a line without the vibrator field");
+        assert_eq!(Device::parse("8\tabc\tretrogame_joypad\t1\t1\t0").unwrap().vibrator, Some(false));
+        assert_eq!(Device::parse("8\tabc\tDualSense\t1356\t3302\t1").unwrap().vibrator, Some(true));
+    }
+
+    /// Settings › Controls › Buttons › Game buttons: a handheld whose own switch makes its right button send Android's A
+    /// (Retroid's, Anbernic's "Nintendo") played SNES with A and B swapped: every pad but the Odin and Nintendo's was taken
+    /// as Xbox-lettered (an Android analysis 02.12.2026). With Nintendo chosen the right button is the console's A, an Xbox
+    /// or PlayStation pad beside it keeps its places, and a change reaches the pads already connected.
+    #[test]
+    fn game_buttons_put_a_handheld_pad_s_a_where_its_switch_says() {
+        // Android's BUTTON_A on a pad whose maker's id says nothing (an Anbernic's retrogame_joypad, a Retroid's own pad).
+        let anbernic = dev(4, "rg", "retrogame_joypad", 0x0001, 0x0001);
+        let xbox = dev(9, "xb", "Xbox Wireless Controller", 0x045e, 0x0b13);
+        let pressed = |pads: &Pads, id: i32| retro_bit_on(96, pads.arrangement_of(id));
+        let mut pads = Pads::default();
+        pads.roster(vec![anbernic.clone(), xbox.clone()]);
+        assert_eq!(pressed(&pads, 4), Some(0), "Auto: Android's A is the bottom button, the console's B");
+        pads.set_game_buttons(GameButtons::Nintendo);
+        assert_eq!(pressed(&pads, 4), Some(8), "Nintendo: Android's A is the right button, the console's A");
+        assert_eq!(pressed(&pads, 9), Some(0), "an Xbox pad keeps its places");
+        // A roster that changes later keeps the choice.
+        pads.roster(vec![anbernic.clone(), xbox.clone(), dev(12, "ps", "DualSense", 0x054c, 0x0ce6)]);
+        assert_eq!(pressed(&pads, 4), Some(8));
+        assert_eq!(pressed(&pads, 12), Some(0), "a PlayStation pad keeps its places");
+        // Xbox chosen on an Odin in Odin style (its id says Nintendo): the choice wins.
+        let mut odin_style = Pads::default();
+        odin_style.set_game_buttons(GameButtons::Xbox);
+        odin_style.roster(vec![dev(10, "odin2", "Odin Controller", 0x2020, 0x0111)]);
+        assert_eq!(odin_style.arrangement_of(10), Arrangement::Xbox);
+        // A press before the first roster (the handheld's own pad at the game's start) follows the choice too.
+        let mut early = Pads::default();
+        early.set_game_buttons(GameButtons::Nintendo);
+        assert_eq!(retro_bit_on(96, early.arrangement_of(4)), Some(8), "no roster yet: the choice");
+        assert_eq!(Pads::default().arrangement_of(4), Arrangement::Xbox, "Auto, no roster: Xbox as before");
+        // A player 2 holding A while the choice changes: the face buttons are let go, nothing stays held.
+        let mut two = Pads::default();
+        two.set_multiplayer(true);
+        two.roster(vec![dev(1, "own", "retrogame_joypad", 0x0001, 0x0001), dev(2, "p2", "Gamepad", 0x2dc8, 0x3106)]);
+        two.key(2, 96, true);
+        assert_ne!(two.player(1).0, 0, "held");
+        two.set_game_buttons(GameButtons::Nintendo);
+        assert_eq!(two.player(1).0, 0, "let go on the change");
+        two.key(2, 96, false);
+        assert_eq!(two.player(1).0, 0);
+        // settings.json without the key, or with one it doesn't know: Auto.
+        assert_eq!(serde_json::from_str::<crate::settings::Settings>("{}").unwrap().game_buttons, GameButtons::Auto);
+        assert_eq!(serde_json::from_str::<crate::settings::Settings>(r#"{"game_buttons":"sideways"}"#).unwrap().game_buttons, GameButtons::Auto);
+        // The row's values go round both ways; settings.json's spelling.
+        assert_eq!(GameButtons::Auto.step(true), GameButtons::Xbox);
+        assert_eq!(GameButtons::Auto.step(false), GameButtons::Nintendo);
+        assert_eq!(serde_json::to_string(&GameButtons::Nintendo).unwrap(), "\"nintendo\"");
+        assert_eq!(serde_json::from_str::<GameButtons>("\"xbox\"").unwrap(), GameButtons::Xbox);
     }
 
     /// Each player's rumble goes to their own pad, as Linux's `players` seats it: player 1 to the seated pad (the
@@ -576,6 +664,24 @@ mod tests {
         assert_eq!(mini.rumble_targets()[0], Target::Motor, "the Mini V2's pad");
         pads.set_multiplayer(false);
         assert_eq!(pads.rumble_targets()[1], Target::None, "one port: only player 1 rumbles");
+        // Any other handheld's own pad (an Anbernic's, a Retroid's other than the Mini V2): no vibrator of its own, so
+        // player 1's rumble goes to the handheld's motor. It got none before (an Android analysis 02.12.2026).
+        let mut rg = Pads::default();
+        rg.set_multiplayer(true);
+        let own = Device { vibrator: Some(false), ..dev(4, "rg", "retrogame_joypad", 0x0001, 0x0001) };
+        let ds = Device { vibrator: Some(true), ..dev(12, "ps", "DualSense", 0x054c, 0x0ce6) };
+        let plain = Device { vibrator: Some(false), ..dev(14, "bt", "Gamepad", 0x2dc8, 0x3106) };
+        rg.roster(vec![own.clone(), ds.clone(), plain]);
+        assert_eq!(rg.rumble_targets()[..3], [Target::Motor, Target::Node("12".into()), Target::None], "player 2: their pad; player 3's has no vibrator");
+        // A Bluetooth pad seated first, the Odin's own pad second: player 2 doesn't shake the handheld in player 1's hands.
+        let mut bt_first = Pads::default();
+        bt_first.set_multiplayer(true);
+        bt_first.roster(vec![Device { vibrator: Some(true), ..dev(2, "ds", "DualSense", 0x054c, 0x0ce6) }]);
+        bt_first.roster(vec![Device { vibrator: Some(true), ..dev(2, "ds", "DualSense", 0x054c, 0x0ce6) }, odin(8)]);
+        assert_eq!(bt_first.rumble_targets()[..2], [Target::Node("2".into()), Target::None], "{:?}", bt_first.rumble_targets());
+        let mut pad_first = Pads::default();
+        pad_first.roster(vec![ds]);
+        assert_eq!(pad_first.rumble_targets()[0], Target::Node("12".into()), "a pad with a vibrator rumbles itself");
     }
 
     /// A gamepad plays (the touch controls hidden): a single touch does nothing, a double tap brings the controls back, a

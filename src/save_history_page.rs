@@ -18,21 +18,26 @@ pub struct Target {
     pub rtc_path: Option<PathBuf>,
 }
 
+/// The ending of the battery save pocket-core writes for `system` (`.srm`, `.sav` for NDS); None for systems it doesn't
+/// host or whose cores keep their own saves (`no_states`: ScummVM, PICO-8, TIC-80).
+pub fn save_ext_for(system: &str) -> Option<&'static str> {
+    if crate::hostsys::HANDHELD_CORES.iter().any(|(s, _)| *s == system) {
+        return Some("srm");
+    }
+    let host = crate::hostsys::find(system)?;
+    if host.no_states.is_some() {
+        return None;
+    }
+    Some(host.save_ext)
+}
+
 /// Resolve the battery-save target for a game card, matching `pocket-core`'s exact save path
 /// (`POCKET_CORE_SAVE_DIR/<system>` on Brick/dArkOS, beside the ROM on ROCKNIX, using
 /// `hostsys::HostSystem::save_ext` so NDS maps to `.sav` and other systems to `.srm`).
 /// Returns `None` for non-hosted systems (standalone emulators, ports) and systems whose cores
 /// manage their own save storage (`no_states`: ScummVM, PICO-8, TIC-80).
 pub fn target_for_game(system: &str, game_name: &str, rom_path: &std::path::Path) -> Option<Target> {
-    let save_ext = if crate::hostsys::HANDHELD_CORES.iter().any(|(s, _)| *s == system) {
-        "srm"
-    } else {
-        let host = crate::hostsys::find(system)?;
-        if host.no_states.is_some() {
-            return None;
-        }
-        host.save_ext
-    };
+    let save_ext = save_ext_for(system)?;
     let rom_stem = rom_path.file_stem()?.to_str()?.to_string();
     let save_dir = {
         #[cfg(not(target_os = "android"))]

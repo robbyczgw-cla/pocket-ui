@@ -113,13 +113,51 @@ pub const ANDROID_PAGES: &[(&str, &str)] = &[
     ("settings", include_str!("../docs/user/android-settings.md.inc")),
 ];
 
-/// The pages this device's manual has: Android's handheld view has its own (`ANDROID_PAGES`), everything else `PAGES`.
+/// The pages this device's manual has: Android's handheld view has its own (`ANDROID_PAGES`) and the Licences page made from
+/// the APK's list (`android_licences`, opened from Settings › Help & tools › Licences), everything else `PAGES`.
 pub fn pages() -> &'static [(&'static str, &'static str)] {
     #[cfg(not(feature = "brick"))]
     if crate::device::android_profile() {
-        return ANDROID_PAGES;
+        return android_pages();
     }
     PAGES
+}
+
+/// `ANDROID_PAGES` and the Licences page (its text is the build's list, read through the Activity). Made once; made again by
+/// [`refresh_licences`] while the list was never read (a first look before the Activity could answer must not stick).
+#[cfg(not(feature = "brick"))]
+static ANDROID_ALL: std::sync::Mutex<Option<(&'static [(&'static str, &'static str)], bool)>> = std::sync::Mutex::new(None);
+
+#[cfg(not(feature = "brick"))]
+fn android_pages() -> &'static [(&'static str, &'static str)] {
+    let mut all = ANDROID_ALL.lock().unwrap_or_else(|e| e.into_inner());
+    all.get_or_insert_with(build_android_pages).0
+}
+
+/// The pages with the Licences page made from the list now, and whether the list was read.
+#[cfg(not(feature = "brick"))]
+fn build_android_pages() -> (&'static [(&'static str, &'static str)], bool) {
+    let list = crate::android_licences::core_list();
+    let read = !crate::android_licences::parse(&list).is_empty();
+    let licences: &'static str = Box::leak(crate::android_licences::markdown(&list).into_boxed_str());
+    let mut all = ANDROID_PAGES.to_vec();
+    all.push((crate::android_licences::PAGE, licences));
+    (Box::leak(all.into_boxed_slice()), read)
+}
+
+/// Settings › Help & tools › Licences: reads the list again when it couldn't be read before (the same number of pages, so the
+/// manual's per-page state stays valid). Only on opening the page: a few small leaks at most, never one a frame.
+/// True when the page's text was made again (its layout must go, [`Manual::forget_page`]).
+pub fn refresh_licences() -> bool {
+    #[cfg(not(feature = "brick"))]
+    if crate::device::android_profile() {
+        let mut all = ANDROID_ALL.lock().unwrap_or_else(|e| e.into_inner());
+        if all.map_or(true, |(_, read)| !read) {
+            *all = Some(build_android_pages());
+            return true;
+        }
+    }
+    false
 }
 
 /// Pages of `docs/user/` that are not in the manual on the device, because they only make sense on a computer.
@@ -768,6 +806,28 @@ impl Item {
 pub struct Laid {
     pub height: i32,
     pub items: Vec<Item>,
+    /// Each heading's anchor ([`slug`]) and its top, for a place opened at a heading (`Reader::open_at`).
+    pub headings: Vec<(String, i32)>,
+}
+
+/// The anchor GitHub gives a heading, as the guide's own links write it (`troubleshooting.md#questions`): lower case;
+/// letters, digits, '-', '_' and blanks kept, blanks become '-' ("Backup & reset" is `backup--reset`).
+pub fn slug(heading: &str) -> String {
+    heading
+        .chars()
+        .filter(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | ' '))
+        .flat_map(char::to_lowercase)
+        .map(|c| if c == ' ' { '-' } else { c })
+        .collect()
+}
+
+/// Whether `place` (`page` or `page#heading`, `notice::more`) is a page of this build's manual with that heading.
+pub fn has_place(place: &str) -> bool {
+    let (name, anchor) = place.split_once('#').unwrap_or((place, ""));
+    page(name).is_some_and(|md| {
+        anchor.is_empty()
+            || parse(md).iter().any(|b| matches!(b, Block::Heading { spans, .. } if slug(&spans.iter().map(|s| s.text.as_str()).collect::<String>()) == anchor))
+    })
 }
 
 const BODY: u32 = 34;
@@ -1181,6 +1241,7 @@ fn table(header: &[Vec<Span>], rows: &[Vec<Vec<Span>>], y: i32, width: i32, text
 /// Sets the page into `width` pixels.
 pub fn layout(blocks: &[Block], text: &mut Text, width: i32) -> Laid {
     let mut items = Vec::new();
+    let mut headings = Vec::new();
     let mut y = 0;
     for (i, b) in blocks.iter().enumerate() {
         let next = blocks.get(i + 1);
@@ -1199,6 +1260,7 @@ pub fn layout(blocks: &[Block], text: &mut Text, width: i32) -> Laid {
                     strong: bold_color(),
                 };
                 y += if first { 0 } else { before };
+                headings.push((slug(&spans.iter().map(|s| s.text.as_str()).collect::<String>()), y));
                 let lines = flow(tokens(spans, st, text), width, st, text);
                 y = emit(lines, 0, y, px, text, &mut items) + after;
             }
@@ -1317,7 +1379,7 @@ pub fn layout(blocks: &[Block], text: &mut Text, width: i32) -> Laid {
             Block::Picture(_) => {}
         }
     }
-    Laid { height: y, items }
+    Laid { height: y, items, headings }
 }
 
 /// Draws the part of `laid` that lies in the band (top .. top + view_h), its top-left at (x, top); what
@@ -1518,8 +1580,9 @@ fn controls_picture(c: &mut Canvas, text: &mut Text, x: i32, y: i32, w: i32, k: 
 
 /// Reading position: which page, how far down each page, and the speed a held stick or button scrolls at.
 /// What a page was laid out for: the width, the text size, the language and the page factor (`type_scale::panel`, the
-/// RG Rotate's and wide screens' larger pages: a layout made outside it and painted inside ran its words together).
-type LaidFor = (i32, crate::type_scale::TextSize, crate::i18n::Lang, u32);
+/// RG Rotate's and wide screens' larger pages: a layout made outside it and painted inside ran its words together) and the
+/// screen's density (`type_scale::density`: the panel's millimetres, or a TV's design sizes).
+type LaidFor = (i32, crate::type_scale::TextSize, crate::i18n::Lang, u32, u32);
 
 pub struct Reader {
     pub page: usize,
@@ -1542,6 +1605,8 @@ pub struct Reader {
     focus: usize,
     /// Where a link was followed from: (page, scroll), so that B goes back there first.
     came_from: Vec<(usize, i32)>,
+    /// The heading `open_at` asked for, scrolled to once the page is laid out (the next paint).
+    heading: Option<String>,
 }
 
 /// One press of Up or Down: a couple of lines.
@@ -1570,7 +1635,32 @@ impl Reader {
             links: Vec::new(),
             focus: 0,
             came_from: Vec::new(),
+            heading: None,
         }
+    }
+
+    /// Opens `place` (`page` or `page#heading`, `notice::more`): that page, scrolled so the heading is at the top once it
+    /// is laid out. False (and nothing changes) when this build's manual has no such page.
+    /// The page called `name` is laid out again next time (its text changed, `refresh_licences`).
+    pub fn forget_page(&mut self, name: &str) {
+        if let Some(at) = pages().iter().position(|(n, _)| *n == name) {
+            if let Some(l) = self.laid.get_mut(at) {
+                *l = None;
+            }
+        }
+    }
+
+    pub fn open_at(&mut self, place: &str) -> bool {
+        let (name, anchor) = place.split_once('#').unwrap_or((place, ""));
+        let Some(at) = pages().iter().position(|(n, _)| *n == name) else { return false };
+        self.page = at;
+        self.scroll[at] = 0;
+        self.came_from.clear();
+        self.focus = 0;
+        self.vel = 0.0;
+        self.carry = 0.0;
+        self.heading = (!anchor.is_empty()).then(|| anchor.to_string());
+        true
     }
 
     /// Whether a link to another page is in view (A opens the marked one, X marks the next).
@@ -1704,11 +1794,18 @@ impl Reader {
             self.laid.resize_with(pages().len(), || None);
             self.laid_for = void;
         }
-        let key = (w, crate::type_scale::get(), crate::i18n::current(), crate::type_scale::panel_factor().to_bits());
+        // The screen's density too: the panel and a TV of the same size paint type at different sizes (`type_scale::density`).
+        let key = (w, crate::type_scale::get(), crate::i18n::current(), crate::type_scale::panel_factor().to_bits(), crate::type_scale::density().map_or(0, f32::to_bits));
         if self.laid[page].as_ref().map(|(k, _)| *k) != Some(key) {
             self.laid[page] = Some((key, layout(&parse(pages()[page].1), text, w)));
         }
         let height = self.laid[page].as_ref().map_or(0, |(_, l)| l.height);
+        // A place opened at a heading (`open_at`): the heading at the top, a line of air above it.
+        if let Some(anchor) = self.heading.take() {
+            if let Some(&(_, y)) = self.laid[page].as_ref().and_then(|(_, l)| l.headings.iter().find(|(s, _)| *s == anchor)) {
+                self.scroll[page] = (y - 24).max(0);
+            }
+        }
         let max = (height - h).max(0);
         self.scroll[page] = self.scroll[page].clamp(0, max);
         self.links.clear();
@@ -1748,7 +1845,7 @@ impl Reader {
 mod tests {
     use super::*;
 
-    /// Lead, 14.11.: the Android manual's first page said the menus "can be German or Spanish", and Portuguese was left out
+    /// The Android manual's first page said the menus "can be German or Spanish", and Portuguese was left out
     /// although Settings → Language offers it there. Its language line names every language the menus have.
     #[test]
     fn the_android_manual_names_every_language_the_menus_have() {
@@ -1910,7 +2007,7 @@ mod tests {
         crate::scaled_layout::set_step((1240, 1080), (1240, 1080));
     }
 
-    /// Release review 0.1.12: a link of several words is one stop for X, not one per word.
+    /// A link of several words is one stop for X, not one per word.
     #[test]
     fn a_link_of_several_words_is_one_box() {
         let mut text = Text::new();
@@ -2418,6 +2515,20 @@ mod tests {
 mod language_cache_tests {
     use super::*;
 
+    /// The only translated words of the manual are the Mini V2 picture's (`controls_picture`); the test below needs them to
+    /// see English and German differ. The Brick's Controls page has no picture since 24.11.2026 (4ef0d3938: it is drawn from
+    /// the Mini V2's art), so the test has no page there and was red on every `--features brick` run since. (A language's own
+    /// letters, Vietnamese or Japanese, are in the layout cache's key either way.) The Brick keeps its pages free of the Mini
+    /// V2 picture instead.
+    #[cfg(feature = "brick")]
+    #[test]
+    fn the_bricks_manual_shows_no_mini_v2_picture() {
+        for (id, md) in pages() {
+            assert!(!md.contains("(pocket-ui:controls)"), "the Brick's manual page {id:?} draws the Mini V2's controls");
+        }
+    }
+
+    #[cfg(not(feature = "brick"))]
     #[test]
     fn reopening_the_manual_after_a_language_change_matches_a_fresh_reader() {
         let _lang = crate::i18n::for_this_thread(crate::i18n::Lang::En);

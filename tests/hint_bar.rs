@@ -1,4 +1,4 @@
-//! One hint bar on every page (docs/DESIGN.md "Hint bar", polish review 12.11. item 10): the shelf's pages, the game card,
+//! One hint bar on every page (docs/DESIGN.md "Hint bar"): the shelf's pages, the game card,
 //! the console pages, search, Curator, the first start, Settings, the quick settings and the pause menus all show their
 //! keys in the same dark pill at the bottom right, the same height, the same distance from the screen's edges (flat since
 //! 18.11.2026: `kit::HINT_GAP` over the bottom edge, `kit::HINT_H` high at Normal text), in every
@@ -16,7 +16,7 @@ include!("common/root.rs");
 /// The pages that change with the look (the shelf and what hangs off it), and the pages that don't.
 const BY_LOOK: &[&str] = &["home", "home:-2", "shelf:gba:shelf", "shelf:psx:split", "cabinet:dd", "big-shelf", "info:split:snes:chrono", "console:gba",
     "search:results:mario", "curator:home:shelf:shelf", "starter-home"];
-const SAME: &[&str] = &["setup:first", "setup:first-games", "settings", "settings:0:4", "sys:quick", "menu:pocket-core", "big-pause", "buttons:1",
+const SAME: &[&str] = &["setup:first", "setup:first-games", "settings", "settings:advanced:2", "sys:quick", "menu:pocket-core", "big-pause", "buttons:1",
     "about:device=flip2", "gallery:delete", "console:gb:credits:8"];
 /// The panels pocket-ui runs on: the small ones (painted at 1280x960), the Brick's, the Mini V2's and the Pocket 5's.
 const SIZES: &[(u32, u32)] = &[(640, 480), (1024, 768), (1240, 1080), (1920, 1080)];
@@ -215,7 +215,10 @@ fn run(jobs: Vec<Job>, bar_everywhere: bool) {
                     if !rights.iter().any(|r| x1 == r - pad) || y1 != lh - gap || y1 - y0 < least || y1 - y0 >= old {
                         bad.push(format!("the bar is at {x0},{y0}..{x1},{y1}; the one form ends {pad} from the right edge of its page ({rights:?}), {gap} over the bottom edge ({lh}), and is {least} high or a little more with larger letters, under {old}"));
                     }
-                    heights.lock().unwrap().entry(format!("{} {}x{}", job.text, job.size.0, job.size.1)).or_default().insert(y1 - y0);
+                    // Per handheld too: a state that names one (`about:device=flip2`) paints its type at that handheld's millimetres
+                    // (`type_scale::density_for`), a taller bar than no handheld's design.
+                    let device = job.state.split_once(":device=").map_or("", |(_, d)| d);
+                    heights.lock().unwrap().entry(format!("{} {}x{} {device}", job.text, job.size.0, job.size.1)).or_default().insert(y1 - y0);
                     // (A chip elsewhere on the page, like the first start's "L2 Aa" at the top, is not a key of the bar.)
                     for ((hx0, hy0, hx1, hy1), key, label) in seen.hints.iter().filter(|((_, hy0, _, hy1), ..)| *hy1 > y0 && *hy0 < y1) {
                         if label.trim().is_empty() || key.trim().is_empty() {
@@ -347,4 +350,83 @@ fn the_shelf_s_toast_never_cuts_a_hint_key_in_half() {
     }
     assert!(cut_before > 0, "the toast's pill came over no key of the bar on any page: the check would see nothing");
     assert!(failed.is_empty(), "{} page(s) where the toast cuts the hint bar:\n{}", failed.len(), failed.join("\n"));
+}
+
+/// A toast while a notice is up (UX audit 05.12.2026, `notice:bios:toast`): the notice paints its own bar (A where it
+/// leads, SELECT More about this, B Close) and the toast's pill stood straight over it, hiding SELECT and half of B.
+/// The bar the notice paints never gave way (the page's does, `toast_over_hints`), and the pill marks what is under it
+/// as covered, so the text checks stayed silent. Here: no key of the notice's bar under the toast's pill, on every
+/// panel, Normal and Large text, English and German.
+#[test]
+fn a_toast_over_a_notice_never_covers_the_notice_s_keys() {
+    let tmp_guard = tempfile::tempdir().unwrap();
+    let tmp = tmp_guard.path().to_path_buf();
+    let status = Command::new("python3").env("POCKETUI_MOCK_NOW", FIXTURE_NOW)
+        .args(["-I", &format!("{ROOT}/scripts/curator-fake-library.py"), tmp.to_str().unwrap(), "dark"])
+        .stdout(std::process::Stdio::null()).status().expect("python3 for scripts/curator-fake-library.py");
+    assert!(status.success());
+    let socket = tmp.join("wayland-stub");
+    let _stub = (cfg!(target_os = "linux") && std::env::var_os("WAYLAND_DISPLAY").is_none_or(|w| w.is_empty())).then(|| {
+        let child = Command::new("python3").args(["-I", &format!("{ROOT}/scripts/wayland-stub.py"), socket.to_str().unwrap()]).spawn().expect("python3");
+        test_clock::wait_for(|| socket.exists(), std::time::Duration::from_secs(2), "Wayland stub listening");
+        Stub { child }
+    });
+    let bin = PathBuf::from(env!("CARGO_BIN_EXE_pocket-ui"));
+    let mut failed = Vec::new();
+    let mut i = 0;
+    for size in [(640u32, 480u32), (720, 720), (1024, 768), (1240, 1080), (1280, 720)] {
+        for text in ["normal", "large"] {
+            for (lang, said) in [("en", "Added to Favourites"), ("de", "Zu Favoriten hinzugefügt")] {
+                let name = format!("notice:bios:toast / {lang} / {text} / {}x{}", size.0, size.1);
+                // The notice alone, then with the toast: the bar's keys as painted without it (a key under the pill
+                // loses its mark in the toast's frame, `covered_since`), the pill from the toast's frame.
+                let mut seen_pair = Vec::new();
+                for state in ["notice:bios", "notice:bios:toast"] {
+                    i += 1;
+                    let data = tmp.join(format!("data-{i}"));
+                    copy_dir(&tmp.join("data"), &data);
+                    std::fs::write(data.join("settings.json"), serde_json::json!({"theme": "shelf", "onboarded": true, "motion": "off"}).to_string()).unwrap();
+                    let (png, nav, boxes) = (tmp.join(format!("{i}.png")), tmp.join(format!("{i}.nav")), tmp.join(format!("{i}.boxes")));
+                    let mut cmd = Command::new(&bin);
+                    if socket.exists() {
+                        cmd.env("WAYLAND_DISPLAY", &socket);
+                    }
+                    let out = cmd.args(["--snapshot", state, png.to_str().unwrap()])
+                        .env("POCKETUI_MOCK", "1").env("POCKETUI_MOCK_NOW", FIXTURE_NOW).env("POCKETUI_LANG", lang)
+                        .env("POCKETUI_TEXT_SIZE", text).env("POCKETUI_SNAPSHOT_SIZE", format!("{}x{}", size.0, size.1))
+                        .env("POCKETUI_ES_SYSTEMS", tmp.join("es_systems.cfg")).env("POCKETUI_DATA", &data)
+                        .env("POCKETUI_NAV_PROBE", &nav).env("POCKETUI_TEXT_BOXES", &boxes)
+                        .output().expect("run pocket-ui");
+                    let _ = std::fs::remove_dir_all(&data);
+                    if !out.status.success() {
+                        failed.push(format!("{name}: {state} did not render: {}", String::from_utf8_lossy(&out.stderr)));
+                        continue;
+                    }
+                    seen_pair.push(read_record(&nav, &boxes));
+                }
+                let [plain, toasted] = &seen_pair[..] else { continue };
+                let Some(((tx0, ty0, tx1, ty1), _)) = toasted.strings.iter().find(|(_, s)| s.contains(said)) else {
+                    failed.push(format!("{name}: no toast on the page"));
+                    continue;
+                };
+                let seen = plain;
+                if !seen.hints.iter().any(|(_, k, _)| k == "SELECT") || !seen.hints.iter().any(|(_, k, _)| k == "B") {
+                    failed.push(format!("{name}: the notice's bar lacks SELECT or B: {:?}", seen.hints));
+                }
+                let keys = |s: &Seen| s.hints.iter().map(|(_, k, l)| format!("{k} {l}")).collect::<Vec<_>>();
+                if keys(plain) != keys(toasted) {
+                    failed.push(format!("{name}: the toast took keys off the bar: {:?} became {:?}", keys(plain), keys(toasted)));
+                }
+                // The pill: the line's box and 24 px of pill on each side, 52 high (`App::paint_home_inner`).
+                let mid = (ty0 + ty1) / 2;
+                let pill = (tx0 - 24, mid - 26, tx1 + 24, mid + 26);
+                for ((hx0, hy0, hx1, hy1), key, label) in &seen.hints {
+                    if *hx0 < pill.2 && *hx1 > pill.0 && *hy0 < pill.3 && *hy1 > pill.1 {
+                        failed.push(format!("{name}: the notice's hint {key} {label} ({hx0},{hy0}..{hx1},{hy1}) lies under the toast's pill {pill:?}"));
+                    }
+                }
+            }
+        }
+    }
+    assert!(failed.is_empty(), "{} page(s) where the toast covers the notice's keys:\n{}", failed.len(), failed.join("\n"));
 }

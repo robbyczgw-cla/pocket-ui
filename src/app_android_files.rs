@@ -20,7 +20,9 @@ use super::{App, CONFIRM, NU_PAD};
 pub(crate) const TITLE: &str = "Read your games";
 /// What it is for, what pocket-ui does there, and the way without it (three paragraphs, each a line of the tables).
 pub(crate) const WHAT: &str = "The Handheld view reads your games straight from the ROMs folder (for example ROMs/gba, ROMs/snes). For that, Android asks for access to all files. pocket-ui only reads games and pictures there.";
-pub(crate) const SAVES: &str = "Your saves live in the app's own folder; if the Mobile view has a games folder, a copy of them goes into its folder \"pocket-ui saves\" when a game ends.";
+/// The Handheld view itself keeps no copy outside the app (the copy into the Mobile view's folder runs only in that view):
+/// the sheet points at Save backup instead of promising a copy after every game.
+pub(crate) const SAVES: &str = "Your saves live in the app's own folder. Settings › System › Save backup puts them into one file you can keep.";
 pub(crate) const WITHOUT: &str = "Without this access, use the Mobile view: there you pick a folder.";
 pub(crate) const ALLOW: &str = "Allow access";
 pub(crate) const MOBILE: &str = "Mobile view";
@@ -76,7 +78,7 @@ impl App {
     /// The sheet over the page, and its hints (as the Battery page's "Reset the battery reading?").
     pub(crate) fn paint_android_files(&mut self, c: &mut Canvas) {
         // Only the sheet can be touched: the page's targets go, its two ways are the hint pills (a tap is that button's
-        // press, `tap_button`), so a device without a pad gets out too (review P1-1, 26.11.).
+        // press, `tap_button`), so a device without a pad gets out too.
         self.hits.clear();
         c.shade_rect(0, 0, c.w, c.h, pal().void, 225);
         pocket_ui::text::boxes::covered();
@@ -118,14 +120,15 @@ impl App {
 mod tests {
     use super::*;
 
-    /// The words the Java dialog had (13.11.2026 rollout) stay true on the sheet: what the app writes (a copy of the
-    /// saves in "pocket-ui saves" when the Mobile view has a games folder, as `save_copy` does), in every language; and
+    /// The sheet tells the truth about saves, in every language: where they are and the way to a copy (Save backup). It
+    /// promised a copy into the Mobile view's "pocket-ui saves" when a game ends, which only the Mobile view makes.
     /// Android's dialog is gone from the Handheld view, its A asks Android through `askFilesAccess`.
     #[test]
     fn read_your_games_is_our_sheet_and_tells_the_truth_about_saves() {
         for lang in pocket_ui::i18n::Lang::ALL {
             let saves = pocket_ui::i18n::tr_in(lang, SAVES);
-            assert!(saves.contains("pocket-ui saves"), "{lang:?} names the copy's folder: {saves}");
+            assert!(saves.contains(&pocket_ui::i18n::tr_in(lang, "Save backup")), "{lang:?} names Save backup: {saves}");
+            assert!(!saves.contains("pocket-ui saves"), "{lang:?} promises no copy the view never makes: {saves}");
             for lie in ["saves stay in the app's own folder", "Spielstände bleiben im App-Ordner", "quedan en la carpeta de la app"] {
                 assert!(!saves.contains(lie), "{lang:?}: {lie}");
             }

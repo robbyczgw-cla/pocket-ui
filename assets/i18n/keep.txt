@@ -8,6 +8,15 @@
 re:.* · \d$
 # The game card's row of the screenshots, "Screenshots (5)": the German word is the same (src/app_gallery.rs)
 re:^Screenshots \(\d\)$
+# The month in review's place, "September 2026 · 3 / 8": April, August, September and November are the same words in German
+# (the other months and languages differ and are translated, `play_history::MONTHS`)
+re:^April \d · \d / \d$
+re:^August \d · \d / \d$
+re:^September \d · \d / \d$
+re:^November \d · \d / \d$
+# Play sessions counted in French, "16 sessions": the French word is the same (src/year_shelf.rs)
+re:^\d sessions$
+re:^\d session$
 # Screen colour's middle: the German word is the same, the English table line keeps the other languages (Spanish: Neutro)
 re:^‹ Neutral ›$
 re:^/
@@ -76,6 +85,7 @@ Tiếng Việt
 ‹ Tiếng Việt ›
 ‹ Normal ›
 Ports
+Ports & apps
 Vulkan
 OpenGL
 Wikipedia
@@ -302,6 +312,7 @@ Shadow of the Colossus
 Super Mario All-Stars
 Super Mario Kart
 Super Mario World · New Super Mario Bros. · Super Mario 64
+Metroid
 Super Metroid
 Tetris
 The Legend of Zelda - Link's Awakening
@@ -541,7 +552,15 @@ Anbernic RG503
 Powkiddy RGB30
 Powkiddy RGB20SX
 Powkiddy RK2023
+Anbernic RG ARC-D
+Anbernic RG ARC-S
+Powkiddy RGB10 Max 3
+Powkiddy X55
 Game Console R36S
+Generic EE clone
+EE clone
+Powkiddy RGB20S
+Powkiddy RGB10X
 PlayStation Vita
 PS Vita
 Tearaway
@@ -617,9 +636,13 @@ C right
 HOME
 re:^HOME \+ 
 
-# The menu button printed on TrimUI Brick.
+# The menu button printed on TrimUI Brick and the Anbernic H700s.
 MENU
 re:^MENU \+
+
+# The pause key printed on the R36S family (`device::pause_key_for`).
+FN
+re:^FN \+
 
 8BitDo SN30 Pro
 
@@ -664,6 +687,7 @@ re:^8BitDo SN30 Pro · -pad-
 
 Retroid Pocket Classic
 Retroid Pocket Classic Rev Q
+Retroid Pocket Classic 6 Rev Q
 Stardew Valley
 
 # Short names of systems on the shelf's spines (src/system_names.rs): names, never translated
@@ -780,3 +804,5 @@ Gopher64
 xemu
 # The Options page of xemu (its name is lowercase): French "Options" is the same word
 re:^Options   xemu$
+Pokémon Crystal
+Sonic The Hedgehog

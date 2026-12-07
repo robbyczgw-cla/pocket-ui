@@ -58,6 +58,11 @@ pub(crate) struct AchievementsUi {
 }
 
 impl AchievementsUi {
+    /// Signed in to RetroAchievements (as read at the start and after signing in or out).
+    pub(crate) fn signed_in(&self) -> bool {
+        self.signed_in.is_some()
+    }
+
     pub fn load(data_dir: &Path) -> AchievementsUi {
         AchievementsUi {
             page: None,
@@ -108,6 +113,13 @@ impl AchievementsUi {
         self.looking_up.borrow_mut().insert(rom.to_path_buf());
         self.ended.borrow_mut().remove(rom);
         Some(ended)
+    }
+
+    /// Every game's tally read again from its file at its next look: the Mobile view was in front meanwhile and its
+    /// player may have kept new ones (`app_android` on resume; the card kept the old count).
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+    pub fn reread(&self) {
+        self.tallies.borrow_mut().clear();
     }
 
     /// A game ended: its tally is read again from its file (pocket-core keeps it after playing) and asked fresh.
@@ -466,13 +478,7 @@ impl App {
             y += pocket_ui::type_scale::line(44, 8);
         }
         y = y.max(panel_top + panel_h + 40);
-        let action = match (&page.view, page.signed_in()) {
-            (View::SigningIn, _) => None,
-            (_, true) if page.sel == 1 => Some("Change"),
-            (_, true) => Some("Log out"),
-            (_, false) => Some("Sign in"),
-        };
-        let hints: Vec<(&str, &str)> = std::iter::once(("B", "Back")).chain(action.map(|a| ("A", a))).collect();
+        let hints = page.hints();
         let foot_top = pocket_ui::kit::footer(c, &mut self.text, &mut self.hits, &hints, page.describe(), 2, pal().text);
         // A short screen (768 lines) sets the three paragraphs smaller so that they end above the footer; where they
         // still don't fit (a wide face, a small screen) one size smaller, and what is left over is not painted.
@@ -676,5 +682,20 @@ mod tests {
         tally(35, 2).save(dir.path(), "gba", rom);
         ui.forget(rom);
         assert_eq!(ui.tally(dir.path(), "gba", rom).unwrap().unlocked, 35);
+    }
+
+    /// Back from the Mobile view, whose player kept a newer tally: the card reads the file again instead of its first
+    /// look (the handheld view's card kept the old count until it was started again).
+    #[test]
+    fn a_tally_kept_meanwhile_is_read_again_after_reread() {
+        let dir = tempfile::tempdir().unwrap();
+        let rom = Path::new("/roms/gba/Fusion.gba");
+        let ui = signed_in(dir.path());
+        tally(3, 100).save(dir.path(), "gba", rom);
+        assert_eq!(ui.tally(dir.path(), "gba", rom).map(|t| t.unlocked), Some(3));
+        tally(9, 200).save(dir.path(), "gba", rom);
+        assert_eq!(ui.tally(dir.path(), "gba", rom).map(|t| t.unlocked), Some(3), "kept from its first look");
+        ui.reread();
+        assert_eq!(ui.tally(dir.path(), "gba", rom).map(|t| t.unlocked), Some(9), "the newer tally after the Mobile view");
     }
 }

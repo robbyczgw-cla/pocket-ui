@@ -1,18 +1,32 @@
 //! Activity bridge. A global JNI reference survives worker attachment; no borrowed Activity crosses threads.
-use jni::{objects::{GlobalRef, JObject, JString, JValue}, JavaVM};
-use std::{path::PathBuf, sync::{OnceLock, RwLock}};
+use jni::{
+    errors::Error as JniError,
+    objects::{JObject, JString},
+    refs::Global,
+    signature::RuntimeMethodSignature,
+    strings::JNIString,
+    JValue, JavaVM,
+};
+use std::{path::PathBuf, sync::{Arc, OnceLock, RwLock}};
 
-pub struct Bridge { vm: JavaVM, activity: RwLock<GlobalRef> }
+pub struct Bridge { vm: JavaVM, activity: RwLock<Arc<Global<JObject<'static>>>> }
 static BRIDGE: OnceLock<Bridge> = OnceLock::new();
 
 /// # Safety
 /// Both pointers must identify the current live JavaVM and Activity; the Activity reference must remain valid during this call.
 pub unsafe fn initialize(vm: *mut jni::sys::JavaVM, activity: jni::sys::jobject) -> Result<(), String> {
-    let vm = JavaVM::from_raw(vm).map_err(|e| e.to_string())?;
-    let global = {
-        let env = vm.attach_current_thread().map_err(|e| e.to_string())?;
-        env.new_global_ref(JObject::from_raw(activity)).map_err(|e| e.to_string())?
-    };
+    if vm.is_null() { return Err("null JavaVM".into()); }
+    if activity.is_null() { return Err("null Activity".into()); }
+    let vm = JavaVM::from_raw(vm);
+    let global = vm
+        .attach_current_thread(|env| -> jni::errors::Result<_> {
+            // Borrow without taking ownership: callers may pass an unowned global ref
+            // (AndroidApp::activity_as_ptr) or a borrowed native-method JObject alias.
+            let borrowed = env.as_cast_raw::<JObject>(&activity)?;
+            env.new_global_ref(&*borrowed)
+        })
+        .map_err(|e| e.to_string())?;
+    let global = Arc::new(global);
     if let Some(bridge) = BRIDGE.get() {
         *bridge.activity.write().unwrap_or_else(|e| e.into_inner()) = global;
         Ok(())
@@ -25,20 +39,34 @@ pub unsafe fn initialize(vm: *mut jni::sys::JavaVM, activity: jni::sys::jobject)
 pub fn strings(name: &str, args: &[&str]) -> Result<String, String> {
     let bridge = BRIDGE.get().ok_or("Activity not ready")?;
     let activity = bridge.activity.read().unwrap_or_else(|e| e.into_inner()).clone();
-    let mut env = bridge.vm.attach_current_thread().map_err(|e| e.to_string())?;
-    let result = env.with_local_frame(32, |env| -> jni::errors::Result<String> {
-        let objects = args.iter().map(|s| env.new_string(s).map(JObject::from)).collect::<Result<Vec<_>, _>>()?;
-        let values: Vec<_> = objects.iter().map(JValue::Object).collect();
-        let sig = format!("({})Ljava/lang/String;", "Ljava/lang/String;".repeat(args.len()));
-        let object = env.call_method(activity.as_obj(), name, &sig, &values)?.l()?;
-        let result: String = env.get_string(&JString::from(object))?.into();
-        Ok(result)
+    let method = JNIString::new(name);
+    let sig = RuntimeMethodSignature::from_str(format!("({})Ljava/lang/String;", "Ljava/lang/String;".repeat(args.len())))
+        .map_err(|e| e.to_string())?;
+    let result = bridge.vm.attach_current_thread(|env| -> jni::errors::Result<Result<String, String>> {
+        let outcome = env.with_local_frame(32, |env| -> jni::errors::Result<String> {
+            let objects = args.iter().map(|s| env.new_string(s).map(JObject::from)).collect::<Result<Vec<_>, _>>()?;
+            let values: Vec<_> = objects.iter().map(JValue::Object).collect();
+            let object = env.call_method(&**activity, &method, sig.method_signature(), &values)?.l()?;
+            let jstr = env.cast_local::<JString>(object)?;
+            jstr.try_to_string(env)
+        });
+        // Clear any pending Java exception here before attachment teardown tries to inspect/format it
+        // (which could itself throw in getMessage and leak an exception back to Java).
+        if env.exception_check() {
+            env.exception_clear();
+            return Ok(Err(format!("Android {name} failed")));
+        }
+        match outcome {
+            Ok(value) => Ok(Ok(value)),
+            Err(JniError::JavaException | JniError::CaughtJavaException { .. }) => Ok(Err(format!("Android {name} failed"))),
+            Err(e) => Ok(Err(e.to_string())),
+        }
     });
-    if env.exception_check().unwrap_or(false) {
-        let _ = env.exception_clear();
-        return Err(format!("Android {name} failed"));
+    match result {
+        Ok(inner) => inner,
+        Err(JniError::JavaException | JniError::CaughtJavaException { .. }) => Err(format!("Android {name} failed")),
+        Err(e) => Err(e.to_string()),
     }
-    result.map_err(|e| e.to_string())
 }
 /// `CLOCK_MONOTONIC` in milliseconds: the clock of the diagnostics' timelines and of logcat's own monotonic stamps.
 pub fn monotonic_ms() -> f64 {

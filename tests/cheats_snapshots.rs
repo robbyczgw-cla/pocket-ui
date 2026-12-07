@@ -82,7 +82,7 @@ fn extras_optional_data_states_are_readable_in_all_languages_at_640x480_large() 
                     ("es", "installed" | "installed-offline") => "Instalado · 30 MB",
                     ("de", "update") => "Update · 30 MB", ("es", "update") => "Actualizar · 30 MB",
                     // Without a network: the cheats file from the card (`update::cheats::install_from_card`).
-                    ("de", "offline") => "Auf der Karte suchen", ("es", "offline") => "Buscar en la tarjeta",
+                    ("de", "offline") => "Auf der SD-Karte suchen", ("es", "offline") => "Buscar en la tarjeta",
                     ("de", "no-space" | "update-no-space") => "Braucht 62 MB", ("es", "no-space" | "update-no-space") => "Necesita 62 MB",
                     ("de", "error") => "Erneut versuchen", ("es", "error") => "Reintentar",
                     ("de", "remove") => "Entfernen?", ("es", "remove") => "¿Eliminar?",

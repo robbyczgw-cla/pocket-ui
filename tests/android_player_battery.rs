@@ -20,7 +20,7 @@ fn the_battery_guard_acts_in_the_pause_menu_too() {
     assert!(frame.find("self.battery();").unwrap() < frame.find("if self.quit").unwrap());
 }
 
-/// review 26.11.: a save that fails at 2 % is said in the pause menu's own line too (the pill shows only over a running
+/// A save that fails at 2 % is said in the pause menu's own line too (the pill shows only over a running
 /// game), as Save & quit says its failures.
 #[test]
 fn a_failed_save_at_2_percent_is_said_in_the_pause_menu_too() {
@@ -34,7 +34,7 @@ fn a_failed_save_at_2_percent_is_said_in_the_pause_menu_too() {
     assert!(err.contains("Menu::Zoom | Menu::Achievements") && err.contains("self.menu = Menu::Pause"), "{err}");
 }
 
-/// review 26.11.: a game from the Handheld view that can't start goes back without a dialog only when the shelf has the
+/// A game from the Handheld view that can't start goes back without a dialog only when the shelf has the
 /// reason to say (`player-start-error` written); a full or broken app folder keeps the visible dialog.
 #[test]
 fn the_start_error_skips_the_dialog_only_when_the_shelf_can_say_it() {

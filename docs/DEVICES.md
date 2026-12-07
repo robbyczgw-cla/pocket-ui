@@ -2,11 +2,11 @@
 
 ## Which handhelds pocket-ui runs on
 
-pocket-ui runs on ROCKNIX, on the three ROCKNIX images it ships for: **SM8250**, **SM8550** and **H700**, plus an experimental **SM4450** image for the Retroid Pocket Classic Rev Q (not offered yet). Each device
+pocket-ui runs on ROCKNIX, on the three ROCKNIX images it ships for: **SM8250**, **SM8550** and **H700**, plus an experimental **SM4450** image for the Retroid Pocket Classic (Classic, Classic Rev Q and Classic 6 Rev Q; not offered yet). Each device
 below has a ROCKNIX device tree on that image (its path is given under the table) and a pocket-ui profile that knows its
 screen, sticks, fan, Wi-Fi and lid. The installers accept exactly these devices. 🎮 means the project has played on it;
 ✅ means the same chip, the same ROCKNIX image and a pocket-ui profile. ⏸ means parked: a profile from a
-prototype, not offered and not supported (the RG DS Plus on the RK3566 image); "beta" means a profile and a card offered for testing (the R36S on the RK3326 image; the RK3566 one-screen handhelds share one generic card, offered as experimental). 🧪 means experimental on the same card as a played-on
+prototype, not offered and not supported (the RG DS Plus on the RK3566 image); "beta" means a profile and a card offered for testing (the R36S on the RK3326 image, and the BatleXP G350, EE clones, Powkiddy RGB20S and RGB10X on its image b, untested; the RK3566 one-screen handhelds share one generic card, the Powkiddy X55 has its own, offered as experimental). 🧪 means experimental on the same card as a played-on
 sibling: a profile from public sources on a chip the project plays on, the device itself never held (the TrimUI Smart Pro). Reports are welcome (Settings › Help & tools ›
 Report a problem). How far each feature is proven: [STATUS.md](STATUS.md).
 
@@ -85,7 +85,7 @@ The Smart Pro S (TG5050, an Allwinner A523 with a Mali GPU) is not supported: th
 Parked since 2026-11-05: no image and no release offers it, and it is not a supported device. The profile and the
 two-screen code stay in the source for later.
 
-**Plays, by console release:** NES, Master System, PC Engine, Mega Drive, Game Boy, SNES, PlayStation, Nintendo 64, Game Boy Color, Dreamcast, Game Boy Advance, Nintendo DS, PSP. Nintendo 64 and Dreamcast start with ROCKNIX's own emulators here; Nintendo DS starts with DSperate and PSP with PPSSPP (since 0.8.1), both in pocket-ui's own player. Four Cortex-A55, 1 GB of memory, no fan, Nintendo button labels. Not played on yet.
+**Plays, by console release:** NES, Master System, PC Engine, Mega Drive, Game Boy, SNES, PlayStation, Nintendo 64, Game Boy Color, Dreamcast, Game Boy Advance, Nintendo DS, PSP. Nintendo 64 and Dreamcast start with ROCKNIX's own emulators here; PSP with PPSSPP in pocket-ui's own player (since 0.8.1). A DS game starts in ROCKNIX's DraStic and plays on both screens, as from ROCKNIX's own menu: DraStic's window lies over both panels and pocket-ui leaves it so instead of making it fullscreen on the upper one (`hostsys::spans_both_screens`; RetroArch's DS cores likewise). The upper screen keeps the shelf; the lower one shows the console deck, the game's console with its cartridge in front of it, and plays the start there ([DUAL-SCREEN.md](DUAL-SCREEN.md)). Four Cortex-A55, 1 GB of memory, no fan, Nintendo button labels. Not played on yet.
 
 | | Device | Screen | Sticks | Wi-Fi |
 |---|---|---|---|---|
@@ -98,7 +98,9 @@ The first RG DS and the other handhelds of that image not listed below have no p
 
 Profiles since 2026-11-15 (`Model::Rk3566`, one row per model in `device::RK3566_BOARDS`, like the H700's). The generic card is
 built from ROCKNIX's **Generic** RK3566 image (`scripts/make-image-family.sh --family RK3566 --models rk3566`): its U-Boot
-tells these handhelds apart by an ADC value and picks the tree itself. Not started on any of them yet.
+tells these handhelds apart by an ADC value and picks the tree itself. The Powkiddy X55 is the one handheld that U-Boot does
+not detect: it gets its own card (`--models x55`), ROCKNIX's Specific image with its extlinux.conf unchanged, since that file
+already names the X55's tree (`RK3566_DEFAULT_FDT`). Not started on any of them yet.
 
 **Plays:** as the RG DS Plus above (four Cortex-A55; Nintendo 64 and Dreamcast start with ROCKNIX's own emulators,
 `Model::small_chip`; DS and PSP with pocket-ui's own player). No fan, Nintendo button labels, plain letters.
@@ -110,19 +112,30 @@ tells these handhelds apart by an ADC value and picks the tree itself. Not start
 | beta | Anbernic RG503 | 960 × 544 (canvas 1694 × 960, reduced) | 2 | yes | F key |
 | beta | Powkiddy RGB30, RGB20SX | 720 × 720 (laid out on 1440 × 1440, halved) | 2 | yes | right stick click |
 | beta | Powkiddy RK2023 | 640 × 480 | 2 | optional chip | right stick click |
+| beta | Anbernic RG ARC-D, RG ARC-S | 640 × 480 (480 × 640 panel turned) | 0 | yes | F key |
+| beta | Powkiddy RGB10 Max 3 | 1280 × 720 (720 × 1280 panel turned; native, as the Smart Pro) | 2 | yes | right stick click |
+| beta | Powkiddy RGB20 Pro | 1024 × 768 (native, as the Brick) | 2 | yes | right stick click |
+| beta | Powkiddy X55 (its own card) | 1280 × 720 (720 × 1280 panel turned; native) | 2 | yes | right stick click |
 | beta | MiniLoong Pocket 1 (on AURKNIX, below) | 960 × 720 (720 × 960 panel turned by sway; laid out on 1280 × 960, reduced by 3:4) | 1 | yes | F key |
 
-ROCKNIX: the mainline trees `rk3566-anbernic-rg353*.dts`, `rk3566-anbernic-rg503.dts`, `rk3566-powkiddy-rgb30.dts`,
-`-rgb20sx.dts`, `-rk2023.dts` (20261101's `device_trees/`). The RG353M has no tree of its own: U-Boot boots the RG353P's
-and only changes `model` to "Anbernic RG353M", so `device_model::rk3566_board` looks at `model` first. ROCKNIX's quirk
-boots a second RGB30 revision (another Wi-Fi chip) on the RGB20SX's tree, hence that row.
+ROCKNIX: the mainline trees `rk3566-anbernic-rg353*.dts`, `rk3566-anbernic-rg503.dts`, `rk3566-anbernic-rg-arc-d.dts`,
+`-rg-arc-s.dts`, `rk3566-powkiddy-rgb30.dts`, `-rgb20sx.dts`, `-rgb10max3.dts`, `-rk2023.dts`, `-x55.dts` and ROCKNIX's own
+`rk3566-powkiddy-rgb20-pro.dts` (`devices/RK3566/patches/linux/0018-...`; 20261101's `device_trees/`, md5 in
+`RK3566_GENERIC_TREES`). The RG353M has no tree of its own: U-Boot boots the RG353P's and only changes `model` to
+"Anbernic RG353M", so `device_model::rk3566_board` looks at `model` first. ROCKNIX's quirk boots a second RGB30 revision
+(another Wi-Fi chip) on the RGB20SX's tree, hence that row. Two trees say another `model` than the name people use:
+"Powkiddy RGB10MAX3" and "Powkiddy x55" (`device_model::RK3566_TREE_MODELS`; the installers' lists hold those strings).
+Screen sizes of the newer rows come from the panel drivers' modes and the trees' `rotation` (ARC: st7701 480 × 640, 90°;
+RGB10 Max 3: st7703 720 × 1280, 270°; X55: hx8394 720 × 1280, 270°; RGB20 Pro: ROCKNIX's `generic-dsi` 1024 × 768, none).
+Second card slot: every row but the RK2023 (`device_model::rk3566_second_card_slot`).
 
 **Buttons.** On 20261101 the pad is three kernel devices (`gpio-keys-control`, `adc-joystick`, `adc-keys-home`) that
 ROCKNIX's InputPlumber joins into one virtual DualSense plus a keyboard (`/usr/share/inputplumber/devices/01-anbernic-gen1.yaml`,
-`01-powkiddy.yaml`, `01-rgb20sx.yaml`; X/Y are put right there). Its maps send **Guide with every SELECT** ("Guide Button
+`01-powkiddy.yaml`, `01-rgb20sx.yaml`, `01-rg-arc.yaml`, `01-powkiddy_x55.yaml`; X/Y are put right there). Its maps send **Guide with every SELECT** ("Guide Button
 (Select)"): `pad_linux_decode`'s echo filter drops a BTN_MODE that comes within 60 ms of a SELECT press, so SELECT reaches
 the game and is not HOME held. HOME is the F key (InputPlumber's keyboard F1, or BTN_BACK without InputPlumber) on the
-Anbernics; the RGB30, RGB20SX and RK2023 have no menu key, so there the right stick's click is HOME, as in the dArkOS port
+Anbernics (the RG ARC's is `adc-keys-home` too); the RGB30, RGB20SX, RGB20 Pro, RGB10 Max 3, RK2023 and X55 have no menu key in
+their trees, so there the right stick's click is HOME, as in the dArkOS port
 (`device_model::rk3566_home`, `pad::linux::rk3566_home_key`). Battery: ROCKNIX renames the rk817's supply to `battery`
 (`devices/RK3566/patches/linux/0002-...`), the path pocket-ui reads.
 
@@ -131,8 +144,8 @@ AURKNIX, a ROCKNIX fork (`AveyondFly/distribution_rocknix`, branched from ROCKNI
 Specific image (release 20261125; read from that image, nothing run on a device). Its `/etc/os-release` says `OS_NAME="ROCKNIX"`,
 `HW_DEVICE="RK3566"` and its own date, so `install.sh` takes it as a newer ROCKNIX and its compatibility check
 (`--check-os-update`) decides as everywhere; the two-file card hook only checks the tree's model against its list. The tree `rk3566-miniloong.dts` says `model = "MINILOONG Pocket1"` and keeps the Powkiddy X55's `compatible`, so
-the row is found by `model` only (`device_model::RK3566_TREE_MODELS`; the installers' lists hold that string) and the X55 stays
-unknown. The panel is 720 × 960 with `rotation = <270>`: the kernel sets fbcon's rotation and AURKNIX's `111-sway-init` gives
+the row is found by `model` first (`device_model::RK3566_TREE_MODELS`; the installers' lists hold that string); any other tree
+with the X55's `compatible` is the Powkiddy X55's row. The panel is 720 × 960 with `rotation = <270>`: the kernel sets fbcon's rotation and AURKNIX's `111-sway-init` gives
 the output `transform 270`, so pocket-ui sees 960 × 720 as on the dArkOS port. Its differences from ROCKNIX 20261101 that
 pocket-ui notices:
 - **Pad:** `rocknix-joypad` ("retrogame_joypad", 484b:1101), no InputPlumber. F is its own BTN_MODE (HOME), one stick (L3, no
@@ -146,24 +159,37 @@ pocket-ui notices:
 - **Boot:** AURKNIX's U-Boot has its `005-rk817-not-save-power-en` patch, without which the stock LoongOS on the eMMC restarts by
   itself after every shutdown (AURKNIX issue #6); ROCKNIX 20261101's U-Boot lacks it, one more reason for AURKNIX here.
 
-**eMMC.** The RG353M, P and V have Android on a 32 GB eMMC whose loader runs before the card: a ROCKNIX card starts there
-only after Android is wiped (ROCKNIX's RG353 page). The card never writes to the eMMC. The MiniLoong Pocket 1 keeps its
+**eMMC.** The RG353M, P and V and the RG ARC-D have Android on a 32 GB eMMC whose loader runs before the card: a ROCKNIX
+card starts there only after Android is wiped (ROCKNIX's RG353 and RG ARC pages). The X55 has an eMMC that ROCKNIX can be
+installed to; with a system there it may start that instead of the card. The card never writes to the eMMC. The MiniLoong Pocket 1 keeps its
 LoongOS on an 8 GB eMMC and starts the card in TF1 next to it (AURKNIX's way, no wiping); pocket-ui's install writes nothing
 there either (AURKNIX also has a tool that copies its card to the eMMC: not part of this way). The others have none.
 
 **Not checked on a device:** the buttons (above, read from ROCKNIX's files), sleep, sound, the RG503's speed with the
-reduced canvas, the RK2023 without Wi-Fi chip; on the MiniLoong Pocket 1 everything (the turn, F, the stick, sound, shutdown).
+reduced canvas, the RK2023 without Wi-Fi chip, the 1280 × 720 and 1024 × 768 rows' speed painted natively on four
+Cortex-A55, the RG ARC's six face buttons (InputPlumber swaps A/B and sends C and Z as stick clicks, `anbernic_arc.yaml`;
+pocket-ui reading the bare `gpio-keys` would see BTN_C and BTN_Z, which it has no button for), the RG ARC-D's touch screen
+(no profile field; unused); the early start picture on the turned 720 × 1280 panels; on the MiniLoong Pocket 1 everything (the turn, F, the stick, sound, shutdown).
 
-### Rockchip RK3326: ROCKNIX RK3326 image, the R36S (beta card)
+### Rockchip RK3326: ROCKNIX RK3326 images, the R36S and the image b handhelds (beta cards)
 
-Profile since 2026-11-15 (`Model::Rk3326`, one row in `device::RK3326_BOARDS`). The beta card is built from ROCKNIX's RK3326
-image **a** (the one for the genuine R36S; image b is for the EE clones) with the R36S's own tree set in
-`extlinux/extlinux.conf`: ROCKNIX's U-Boot script picks a tree by an ADC value and has no R36S branch, so without that line
-an R36S would very likely start on the R33S tree (no sticks).
+Profile since 2026-11-15 (`Model::Rk3326`, one row per model in `device::RK3326_BOARDS`). The R36S's beta card is built from
+ROCKNIX's RK3326 image **a** (the one for the genuine R36S) with the R36S's own tree set in `extlinux/extlinux.conf`: ROCKNIX's
+U-Boot script picks a tree by an ADC value and has no R36S branch, so without that line an R36S would very likely start on the
+R33S tree (no sticks). Since 2026-12-05 four more cards take image **b**'s U-Boot and boot script (the image ROCKNIX makes for
+them) with the model's tree set the same way (docs/SD-IMAGE-RK3326.md, "Image b cards"). Nobody has started those yet: their
+first start says pocket-ui hasn't been tested on them (`Model::beta` is the R36S's alone).
 
 | | Device | Screen | Sticks | Wi-Fi | HOME |
 |---|---|---|---|---|---|
 | beta | R36S (ROCKNIX tree `rk3326-gameconsole-r36s.dtb`, model "Game Console R36S") | 640 × 480 | 2 | none promised | FN key |
+| beta, untested | BatleXP G350 (`rk3326-batlexp-g350.dtb`, "BatleXP G350") | 640 × 480 | 2 | none promised | F key |
+| beta, untested | EE clones such as the K36 (`rk3326-gameconsole-eeclone.dtb`, "Generic EE clone") | from the stock tree; 640 × 480 counted, 720 × 720 laid out by sway's size | 2 | none promised | FN key |
+| beta, untested | Powkiddy RGB20S (`rk3326-powkiddy-rgb20s.dtb`, "Powkiddy RGB20S") | 640 × 480 | 2 | none promised | FN key |
+| beta, untested | Powkiddy RGB10X (`rk3326-powkiddy-rgb10x.dtb`, "Powkiddy RGB10X") | 640 × 480 | 1 | none promised | "-" key |
+
+Not covered: the Anbernic RG351V and RG351M, whose ROCKNIX 20261101 trees have no pad node (only the volume keys); the RG351M's
+480 × 320 screen also has no layout check yet.
 
 **Plays:** four Cortex-A35 (slower per clock than the H700's A53, not measured), 1 GB, no fan, no touch, Nintendo button
 labels. It gets the H700's rules for slow chips (`Model::h700_class`): games keep the full clock in Auto and Battery, GBA
@@ -171,7 +197,8 @@ plays on the bundled gpSP, the native audio keeps the H700's longer ring and qua
 game runs smoothly" (`system_notes`).
 
 **Buttons** (ROCKNIX's `rk3326-gameconsole-r36s.dts`, pad `r36s_Gamepad`, no InputPlumber on this image): the usual codes,
-X and Y where they belong, L2/R2 as keys, both sticks, FN is BTN_MODE and so HOME without a rule of its own. Power is the
+X and Y where they belong, L2/R2 as keys, both sticks, FN is BTN_MODE and so HOME without a rule of its own. The image b trees
+use the same pad driver (`rocknix-singleadc-joypad`) and codes; on the RGB10X BTN_MODE is the "-" key and "+" is R3. Power is the
 rk817's key, volume `gpio-keys-vol`; battery the rk817's supply renamed `battery` (ROCKNIX's RK3326 patch).
 
 **Wi-Fi.** For USB adapters, see [USB Wi-Fi on ROCKNIX](#usb-wi-fi-on-rocknix). Without an adapter, the R36S
@@ -179,10 +206,12 @@ can still take an update file and games from the second card (TF2). Copy box art
 the games. Pages that need a network explain what is available offline.
 
 **Panels.** R36S units since 2024 have other panels that need `overlays/mipi-panel.dtbo` on the card's first partition; the
-screen size stays 640 × 480, so the profile is the same (docs/SD-IMAGE-RK3326.md).
+screen size stays 640 × 480, so the profile is the same (docs/SD-IMAGE-RK3326.md). On EE clones ROCKNIX itself writes that
+file from the stock card's tree at the first start (with the pad and sound set-up) and starts again once.
 
 **Not checked on a device:** everything above (read from ROCKNIX's files), sleep, sound (ROCKNIX swaps the speaker and
-headphone paths on this board), speed.
+headphone paths on this board), speed; on the image b handhelds anything at all, also whether their clock keeps time
+(counted as not, like the R36S's: the same RK817 PMIC, `clock_check::persistent_clock`).
 
 ### Unisoc T820: pocket-ui OS for RG556 (pre-alpha, at your own risk)
 
@@ -221,7 +250,8 @@ deep suspend, and measured T820 performance tiers (`render_scale::Class::T820`).
 ### Unisoc T618: Anbernic RG Rotate (pre-alpha, at your own risk)
 
 Profile `Model::RgRotate` (`POCKETUI_DEVICE=rgrotate`, model "Anbernic RG Rotate"): a 720 × 720 touch screen on a swivel
-(the swivel turns the picture, it is no lid: [SLEEP.md](SLEEP.md#lid-the-flip-2), touch above), no sticks, no fan. The
+(the swivel turns the picture; closing it over the buttons sleeps by default, Settings › System › Sleep & power › Swivel
+closed: [SLEEP.md](SLEEP.md#lid-the-flip-2), touch above), no sticks, no fan. The
 planned base is beebono's ROCKNIX-T618 (`HW_DEVICE="T618"`). Everything below is from that image and public sources
 (notes of 01.12.2026), until measured on the device:
 - **Chip class** `render_scale::Class::T618` (2× Cortex-A75 + 6× Cortex-A55, Mali-G52 MC2 on Panfrost): no Resolution or
@@ -431,7 +461,8 @@ whether the corners land right is for a device to show ([SLEEP.md](SLEEP.md#lid-
   folder of ROCKNIX's SM8250 image (20261101 or newer; our cards leave it off). That overwrites `abl_a` and `abl_b`, needs a
   computer for the cards and the backup, then Boot mode: Linux, Boot source: SD card
   ([INSTALL-DUAL-BOOT.md](INSTALL-DUAL-BOOT.md#installing-openabl-once)).
-  12 GB devices with the Visionox screen stay black with them and are not supported yet; a card of their own will follow.
+  12 GB devices with the Visionox screen stay black with them; they take the `-rp5-visionox` and `-flip2-visionox` cards
+  (ROCKNIX's Visionox trees from the same pinned KERNEL, [SD-IMAGE.md](SD-IMAGE.md); also never started on a real device).
 
 ## A first day in the virtual device (2026-10-26)
 
@@ -546,7 +577,7 @@ Built from ROCKNIX's sources before the device arrived; RG-DS-PLUS-FIRST-BOOT.md
 checklist. `Model::RgDsPlus`: `anbernic,rg-ds-plus` / `Anbernic RG DS Plus`, 1024×768 (the upper panel; `panel_size` is
 landscape, the Goodix's `touchscreen-size`), lid, one stick, touch, two card slots, no fan, 1 GB, Nintendo labels and
 plain letters. `Model::small_chip` puts it with the H700 handhelds where the chip matters: N64 and Dreamcast stay
-on ROCKNIX (`hostsys::H700_STAYS_ON_ROCKNIX`; DS plays on DSperate, PSP in pocket-core since 0.8.1), the game check's stray folders, `ram_mb`. The installer takes
+on ROCKNIX (`hostsys::H700_STAYS_ON_ROCKNIX`; PSP in pocket-core since 0.8.1), and DS goes to ROCKNIX's DraStic over both screens (`Model::two_screens`, `hostsys::TWO_SCREENS_STAY_ON_ROCKNIX`), the game check's stray folders, `ram_mb`. The installer takes
 `HW_DEVICE=RK3566` with this model and the one-screen ones below (`MODELS_RK3566`); the first RG DS and every other RK3566 handheld are refused.
 Not checked yet: ROCKNIX's contract on the RK3566 image (`scripts/rocknix-contract.sh --host` on the device), the
 buttons (F is `BTN_MODE`, the HOME key), sleep on the RK3568, the charge current (ROCKNIX PR #3539).
@@ -763,13 +794,16 @@ This is **host evidence only**: the vdev uses SM8250 userland with a synthetic D
 The InputPlumber keyboard was a uinput stand-in, not the SM8550 daemon. Kernel touch transformations, real
 suspend, Mini LED backlight, real GPU/Zink, LEDs, vibration, fan, battery and device installation remain untested.
 
-## Experimental SM4450: Retroid Pocket Classic Rev Q
+## Experimental SM4450: Retroid Pocket Classic
 
-`POCKETUI_DEVICE=rp-classic` selects the Classic for previews. ROCKNIX 20261101's
-`sm4450-retroid-pocket-classic-revq.dts` identifies it as `Retroid Pocket Classic Rev Q`,
-compatible `retroid,pocket-classic`, `qcom,sm4450`. The model-only fallback also recognizes
-`Retroid Pocket Classic`; the image and installer accept Rev Q only. Other revisions and the
-six-button variant are unsupported by this image.
+`POCKETUI_DEVICE=rp-classic` selects the Classic for previews. ROCKNIX 20261101 has three Classic trees, all with
+compatible `retroid,pocket-classic`, `qcom,sm4450`: `sm4450-retroid-pocket-classic-revq.dts` (`Retroid Pocket Classic
+Rev Q`, `qcom,board-id` 0x1000b), `sm4450-retroid-pocket-classic-6-revq.dts` (`Retroid Pocket Classic 6 Rev Q`, the same
+tree but for `model`) and `sm4450-retroid-pocket-classic.dts` (`Retroid Pocket Classic`, board-id 0x22: the first
+board, another panel ("g1392", also 1080 × 1240) and other panel supplies). pocket-ui knows all three by `compatible`
+and by `model` alone. The card carries all three trees, as ROCKNIX's image does: OpenABL starts the one its "Device
+model" setting names (pins.sh `SM4450_TREES`). The six-button Classic without Rev Q has a tree only from ROCKNIX
+20261202 on and is not covered.
 
 The OLED is 1080 × 1240, DT rotation 90°, presented as **1240 × 1080**. FocalTech FT5452
 reports 1080 × 1240 touch coordinates; the existing compositor/touch rotation handles them.
@@ -784,6 +818,6 @@ so pocket-ui keeps its normal suspend path; wake, touch after wake, audio and co
 real hardware verification. This is experimental, with no hardware or game performance claim.
 
 The base is **20261101**: its Classic-specific touch-resume and digital-trigger fixes justify
-using a newer base than the SM8250/SM8550 images. The four-button Rev Q alone is supported;
-the six-button variant stays outside this beta. Sleep/wake is still unproven on real hardware.
+using a newer base than the SM8250/SM8550 images. The six-button Classic without Rev Q waits for a newer base.
+Sleep/wake is still unproven on real hardware.
 See [SD images](SD-IMAGE.md#sm4450-classic-beta).

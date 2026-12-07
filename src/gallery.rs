@@ -66,6 +66,19 @@ pub struct Shot {
     pub n: u32,
 }
 
+/// The folder of the year's posters inside the screenshots' (`app_year`, `year_shelf::poster`).
+pub const YEAR_FOLDER: &str = "year";
+
+/// The name before the time of a year's poster of `kind` ("story", "square"): "pocket-ui year story 2026-12-20
+/// 18-05-09.png", named as screenshots are, so the gallery, the web companion and `screenshot::list` find them.
+pub fn year_poster_name(kind: &str) -> Option<&'static str> {
+    match kind {
+        "story" => Some("pocket-ui year story"),
+        "square" => Some("pocket-ui year square"),
+        _ => None,
+    }
+}
+
 impl Shot {
     /// A picture of the player's own shelf (`share_shelf`), not a screenshot of a game.
     pub fn is_shelf_picture(&self) -> bool {
@@ -78,6 +91,10 @@ impl Shot {
     pub fn title(&self) -> String {
         if self.is_shelf_picture() {
             return "My shelf".into();
+        }
+        // The posters of "Your year on pocket-ui" (`year_shelf`, in the screenshots' `year` folder): no game either.
+        if self.system == YEAR_FOLDER {
+            return "Your year poster".into();
         }
         let name = crate::library::shelf_name(&self.game);
         if name.is_empty() {
@@ -467,7 +484,7 @@ impl Gallery {
         }
         let mut h = match self.view {
             View::List => vec![("A", "Open"), ("B", "Back"), ("X", "Delete")],
-            View::Full => vec![("B", "Back"), ("LEFT RIGHT", "Browse"), ("X", "Delete")],
+            View::Full => vec![("B", "Back"), ("< >", "Browse"), ("X", "Delete")],
         };
         if self.shelf {
             h.push(("Y", "Shelf picture"));

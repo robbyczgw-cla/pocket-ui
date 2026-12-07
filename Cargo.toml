@@ -1,6 +1,6 @@
 [package]
 name = "pocket-ui"
-version = "0.8.3"
+version = "0.9.0"
 edition = "2021"
 authors = ["Robby Czesany"]
 license = "GPL-2.0-or-later"
@@ -74,10 +74,14 @@ qrcode = { version = "0.14.1", default-features = false }
 brick = []
 # Android's handheld view (android/handheld/Cargo.toml): the Linux module set on Android. Never on in this manifest.
 handheld = []
+# Android's player library (android/player/Cargo.toml): embed only the pause/shutter/CRT WAVs the player uses, not the shelf's.
+player-sounds = []
 
 [build-dependencies]
 # Builds src/log_shim.c (see build.rs); already in the tree through other crates.
 cc = "1"
+# Packs the translation tables (build_i18n.rs); the library's own miniz_oxide, so nothing new in the tree.
+miniz_oxide = "0.8"
 
 [dev-dependencies]
 # Scratch folders of the tests (`testutil::TestDir`, and `tempfile::tempdir()` in tests/): removed on drop, also when the
@@ -142,5 +146,5 @@ inherits = "quick"
 overflow-checks = true
 
 [target.'cfg(target_os = "android")'.dependencies]
-jni = "0.21"
+jni = "0.22"
 ndk = { version = "0.9", features = ["audio", "api-level-26"] }

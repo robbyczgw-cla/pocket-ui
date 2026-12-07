@@ -33,8 +33,8 @@ black bars or screen frame), and handheld games open focused on the bottom of th
 - **B** closes Zoom and takes you back to the pause menu, or straight back into the game if you opened it with HOME + X.
 
 **Where to find it.** Always available under Pause menu → Options → **Zoom** (right below Speed, rumble, fan). It also
-shows up on the first page of the pause menu right above Quit when Big text is on or when Settings → Playing →
-[**Zoom in the pause menu**](settings-playing.md#zoom-in-the-pause-menu) is **On** (default **Off**). Want instant
+shows up on the first page of the pause menu right above Quit when Big text is on or when Settings → System → Advanced →
+[**Zoom in the pause menu**](settings-system.md#advanced) is **On** (default **Off**). Want instant
 mid-game zoom? Turn on Options → [Shortcuts](options.md#shortcuts) → **Zoom** to map **HOME + X**. It freezes the game
 and zooms immediately without opening the menu (**Off** by default, disabled in Kids Mode and Easy).
 

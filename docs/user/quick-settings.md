@@ -10,6 +10,7 @@ these two). Rows, top to bottom:
 |---|---|
 | **Brightness** | Adjust with Left/Right. Going below 5% drops into **Extra dim 1**, **2** and **3** for late-night play ([Extra dim](#extra-dim)). On the RG556's Linux card (pre-alpha, at your own risk) it appears when the system has a backlight driver |
 | **Volume** | Adjust with Left/Right. Muted audio reads "5%, muted". The label beside it shows your active output: Speaker, Headphones, Bluetooth (with device name), USB audio or HDMI ([Where the sound goes](#where-the-sound-goes)) |
+| **Night light** | Left/Right or A: **Off**, **On** or **Scheduled** (shows your hours, e.g. `21:00–07:00`). Adjust schedule hours and warmth strength under Settings → Screen & sound → [Night light](night-light.md) |
 | **Wi-Fi** | Press A to toggle Wi-Fi based on the radio's real live state (matching Settings → Connections → Wi-Fi). If Wi-Fi was enabled in your settings but blocked at boot, pocket-ui turns it back on once automatically; Wi-Fi you turned off stays off. If toggling fails, it warns "Couldn't turn Wi-Fi on. Try again." Turning Wi-Fi off ends any active remote session |
 | **Bluetooth** | Press A to switch Bluetooth on or off (takes a few seconds). To pair pads or headphones, see [Bluetooth](bluetooth.md) |
 | **Performance** | Left/Right (or A to step): Battery, Auto, Max; sets default game CPU speed |
@@ -50,7 +51,7 @@ Speaker?** The OS didn't switch audio routes (ROCKNIX's 20241120 Retroid release
 as a kernel issue, which may still happen depending on your build). Try unplugging and re-plugging the jack, or putting
 your Pocket to sleep and waking it. If it says Headphones with no sound, check the shared Volume slider above.
 
-**Performance and Fan** mirror Settings → Playing → [Performance & fan](performance.md) and save immediately:
+**Performance and Fan** mirror Settings → System → Advanced → [Performance & fan](performance.md) and save immediately:
 
 - **Performance** controls **Games: performance** (default for all games without an override): Battery runs around half
   speed for longer runtime, Auto lets the OS decide (full speed for PS2, GameCube and 3DS), and Max locks top clocks.
@@ -68,11 +69,11 @@ your Pocket to sleep and waking it. If it says Headphones with no sound, check t
 
 > **Status:** deep sleep wake-up was timed on a Mini V2: screen and game come back in well under a second. Standby drain
 > measures ~5%/hour on a Mini V2 (over 5.5 hours) and ~2.6%/hour on an RG35XX SP. **Power off**, **Restart**, **Restart
-> pocket-ui**, **Switch off after sleeping** and Power set to **Screen off** haven't been hardware-verified yet, so save
-> in-game before stashing your handheld until this notice is cleared.
+> pocket-ui**, **Switch off after sleeping** and Power set to **Screen off** haven't been checked on a handheld yet,
+> so save in-game before you put your handheld away.
 
 Sleep works in two stages, both configurable under Settings → System → **Sleep & power**
-([below](#sleep--power-settings); dev details in [SLEEP.md](../SLEEP.md)):
+([below](#sleep--power-settings); details in [SLEEP.md](../SLEEP.md)):
 
 - **Light sleep (screen off):** kicks in after 2 minutes idle by default: the screen turns dark and your game pauses. Any
   button (except volume keys) wakes it right back up. On the R36S, RetroArch gets two minutes to load before the idle
@@ -82,9 +83,13 @@ Sleep works in two stages, both configurable under Settings → System → **Sle
   sound following a beat later. Menus ignore presses for ~0.5 s after wake to prevent pocket triggers, while running
   games accept input instantly.
 - **Power off** (power menu) saves and cleanly closes your running game first, then automatically reopens it next time
-  you power on. If the game hasn't closed after about 25 seconds (longer while it is still writing its save), the handheld
-  stays on and the game keeps running, with the note "The game didn't quit. Save it, then switch off again." Restart and
-  Restart pocket-ui do the same. An empty battery or **Switch off after sleeping** still switches off.
+  you power on. It switches off only once the game's save is confirmed on the SD card. If the save couldn't be written
+  (a full or read-only card) or the game hasn't closed after about 25 seconds (longer while it is still writing its save),
+  the handheld stays on, the game stays paused and the pause menu asks "Couldn't save. Switch off?":
+  **Keep playing** goes back to the game with nothing lost, **Switch off anyway** switches off without that save (so does
+  choosing Switch off again from the power menu). If the
+  game closed without a confirmed save, the shelf says so and the next power off goes on. Restart and Restart pocket-ui
+  do the same. An empty battery or **Switch off after sleeping** still switches off.
 - **Switch off after sleeping:** off by default so your Pocket stays in standby like other handhelds. Because deep sleep
   still sips a few percent per hour, a full battery can drain after a day or two in a bag. Turn on a timer (1 h, 3 h or
   8 h) under Settings → System → **Sleep & power** and your Pocket will save your game and shut down cleanly in the dark
@@ -143,5 +148,10 @@ with Large text, the list scrolls cleanly above the description and hint bar.
   D-pad stops responding.
 - **Retroid Pocket Flip 2** (experimental): closing the lid triggers your Short press action (Sleep or Screen off);
   opening it wakes the screen.
+- **Anbernic RG Rotate** (pre-alpha, at your own risk): an extra row, **Swivel closed** (**Sleep**, Rotate picture), sits above the
+  Power button rows. Sleep: about a second after you swivel the screen closed over the buttons, it goes dark and your
+  game pauses (pocket-ui saves your spot in the background); swivel it open and the screen comes back with the game
+  where it was. While closed, only Power or opening wakes it. It waits while a game starts or quits, an update or
+  install runs, or the first-start setup is open. Rotate picture: the swivel only turns the picture, as before.
 - Older sleep settings migrated from Settings → System → Battery carry over (an old 3-minute setting displays as 3 min
   under Screen off after until changed).

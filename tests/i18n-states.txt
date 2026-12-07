@@ -45,6 +45,7 @@ setup:first-look:d
 setup:first-look:dddr
 setup:first-handheld
 setup:first-handheld:d
+setup:first-buttons
 setup:first-done
 setup:look
 setup:look:L
@@ -129,10 +130,6 @@ settings-tabs:7
 settings:0:0
 settings:0:1
 settings:0:2
-settings:0:3
-settings:0:4
-settings:0:5
-settings:0:6
 settings:1:0
 settings:1:1
 settings:1:2
@@ -151,16 +148,11 @@ settings:3:0
 settings:3:1
 settings:3:2
 settings:3:3
-settings:3:4
 settings:4:0
 settings:4:1
 settings:4:2
 settings:4:3
 settings:4:4
-settings:4:5
-settings:4:6
-settings:4:7
-settings:4:8
 settings:5:0
 settings:5:1
 settings:5:2
@@ -168,6 +160,7 @@ settings:5:3
 settings:5:4
 settings:5:5
 settings:5:6
+settings:5:7
 settings:6:0
 settings:6:1
 settings:6:2
@@ -184,6 +177,24 @@ settings:7:3
 settings:7:4
 settings:7:5
 settings:7:6
+settings:shortcuts
+settings:advanced
+settings:advanced:0
+settings:advanced:1
+settings:advanced:2
+settings:advanced:3
+settings:advanced:4
+settings:advanced:5
+settings:advanced:6
+settings:advanced:7
+settings:advanced:8
+settings:advanced:9
+settings:advanced:10
+settings:advanced:11
+settings:advanced:12
+settings:advanced:13
+settings:advanced:14
+settings:advanced:15
 buttons:0
 buttons:1
 buttons:0:r
@@ -208,6 +219,7 @@ updates:off
 updates:card
 updates:card-refused
 updates:card-none
+updates:card-none-offline
 updates:card-older
 updates:no-wifi
 settings:6:dot
@@ -223,6 +235,8 @@ report:saved-card
 report:full
 report:readonly
 tools
+tools:99
+tools:all
 tools:1:confirm
 tools:busy
 tools:done
@@ -353,7 +367,11 @@ cozy:5
 cozy:6
 cozy:7
 cozy:8
+cozy:17
 cozy:0:case_sounds,cabinet_tv
+# Trophies: its row, and switched on with no cup yet (the line says where they come from).
+cozy:13
+cozy:13::a
 perf
 perf:3
 perf:0:waiting
@@ -415,7 +433,9 @@ tour:easy_to_read
 tour-new:lens,echoes
 tour-new:retro_look
 tour-new:screenscraper,shelf_by_series
+tour-new:trophies
 tour-new:shelf_by_series
+tour-new:computer_media
 
 # Settings → System → Sleep & power
 sleep
@@ -427,6 +447,7 @@ sleep:0:old
 
 # Quick settings, power, time
 sys:quick
+sys:quick:2
 sys:quick:4
 sys:quick:5
 sys:quick:6
@@ -481,10 +502,9 @@ runs-on:1
 shortcut-list
 shortcut-list:9
 this-game:gba
-this-game:gba::3:frame=shell
-this-game:gba::7
-this-game:gba::9
-this-game:gba::18
+this-game:gba:picture:2:frame=shell
+this-game:gba:speed
+this-game:gba:controls
 this-game:psx
 this-game:xbox:emu=hakux
 this-game:xbox
@@ -535,6 +555,10 @@ menu:pocket-core:5:save=full
 menu:pocket-core:0:save=unwritable
 quit-unsaved:0
 quit-unsaved:1:unwritable
+power-unsaved:0
+power-unsaved:1:full
+power-unsaved:1:hung:restart
+power-unsaved:1:frozen
 game-save-warning
 game-save-warning:unwritable
 game-quick
@@ -624,6 +648,11 @@ notice:empty
 notice:bios
 notice:bios-segacd
 notice:switched-off
+notice:clock
+notice:clock-first
+notice:battery-empty
+notice:card-read-only
+notice:card-back
 ps2-options
 gc-options
 wii-options
@@ -807,6 +836,12 @@ curator:review:year:6
 curator:review:year:7
 curator:review:year:8
 curator:review:year:9
+curator:review:year:0:0.5
+curator:review:year:2:0.6
+curator:review:short:0
+curator:review:short:1
+curator:review:short:2
+curator:review:zero
 curator:review:month:0
 curator:review:month:1
 curator:review:month:2
@@ -844,9 +879,10 @@ gamelist:none
 gamelist:all
 gamelist:done
 gamelist:1:done
-# Settings > Games > Android games (Android's handheld view): no apps, the list with a suggestion and a marked game
+# Settings > Games > Ports & apps (Android's handheld view): no apps, the list with a game by itself and one put there, nothing on the shelf
 android-games
 android-games:demo
+android-games:none
 android-games:demo:1
 android-games:demo:2
 # Settings > Games > Emulators: every console and what plays it (app_emulators)
@@ -879,6 +915,9 @@ sleep:device=nova
 sleep:1:device=nova
 sleep:2:device=nova
 sleep:3:device=rp6
+# The RG Rotate's Swivel closed row (row 2): Sleep and Rotate picture.
+sleep:2:device=rgrotate
+sleep:2:turn:device=rgrotate
 about:device=nova
 about:device=rp6
 setup:first:device=nova
@@ -973,6 +1012,9 @@ notice:fallback
 notice:kept
 
 notice:save-failed
+notice:power-stayed-on
+notice:power-did-not-restart
+notice:exit-unconfirmed
 notice:undo-failed
 load-blocked
 load-blocked:a
@@ -1011,6 +1053,11 @@ romm:unpair
 romm:signedout
 romm:nolist
 romm:empty
+romm:saves
+romm:savesoff
+romm:saveswait
+romm:savesread
+romm:justpaired
 pockets:what
 pockets:faults
 pockets:syncing

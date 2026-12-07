@@ -1,7 +1,7 @@
 //! The Mobile view (android/src/lib.rs) draws through the same window path as the Handheld view (`native_surface`):
 //! a canvas kept between frames, one vector pass into the window. Until 0.8.2 it went through softbuffer (a zeroed
 //! whole-frame Vec and a byte-wise colour swap per frame) and ran its 1:1 page through the scaler's two-pass filter: about
-//! 18-24 ms of CPU per frame in the Air emulator at 720x1600, ~30 pictures a second while scrolling, against 4.5-7 ms in
+//! 18-24 ms of CPU per frame in the Android emulator at 720x1600, ~30 pictures a second while scrolling, against 4.5-7 ms in
 //! the Handheld view, and a Galaxy A06 user found its menus choppy (Discord 02.12.2026).
 
 const MOBILE: &str = include_str!("../android/src/lib.rs");
@@ -52,7 +52,7 @@ fn a_touch_press_uploads_only_the_rows_of_the_controls_it_changed() {
 }
 
 /// At 1:1 the page lives in the canvas itself: the start's and the way back's scenes take that, never the scaled copy
-/// left over from another page (review 02.12.2026: an empty or stale backdrop made the start panic or show the wrong page).
+/// left over from another page (an empty or stale backdrop made the start panic or show the wrong page).
 #[test]
 fn the_start_and_the_way_back_take_the_page_as_shown() {
     let code = code(MOBILE);

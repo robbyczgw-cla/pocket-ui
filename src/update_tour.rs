@@ -1,0 +1,751 @@
+//! The update tour (0.9.0): what is new since the version last seen, once after an update, over the shelf, in at most
+//! three pages instead of one card per feature ("one consistent tour, short, skippable, nothing
+//! switches on silently").
+//!
+//! It reads only the feature registry (`features::FEATURES`, docs/dev/tour.md): a feature with a switch or several values
+//! is a *choice*, one without is a line on "Also new". The pages:
+//!
+//! 1. **The showpiece**: the first choice (the one named in `SHOWPIECE` when it is new, else the newest), its preview large,
+//!    its values as pills, a line for the value chosen.
+//! 2. **More choices**: the next two choices as rows, each with a small preview.
+//! 3. **Also new**: up to `MAX_ALSO` lines, title and what it does; choices that didn't fit come here as lines too.
+//!
+//! A page without anything is left out, so the tour is never an empty page. Every choice starts on what is set, A only
+//! goes on, Left/Right change the choice in focus (at once, as a Settings row does), B and START close the tour. The App
+//! takes the switches as each Settings page saves them (`App::adopt_switches`).
+
+use std::collections::HashMap;
+
+use crate::features::{self, Feature, Hits, Out, Switches, FEATURES};
+use crate::gfx::Canvas;
+use crate::image::Image;
+use crate::pad::Button;
+use crate::palette::*;
+use crate::text::{Face, Text};
+use crate::touch::Area;
+
+/// The feature shown large on the first page when it is among the new ones (the 0.9 winter room).
+pub const SHOWPIECE: &[&str] = &["seasons"];
+
+/// Choices of the registry the tour names as a line only: ScreenScraper is switched on with what it sends in view, on its
+/// own page (Settings › Games › Box art & downloads, the first start's Your games).
+pub const LINE_ONLY: &[&str] = &["screenscraper"];
+
+/// Choices whose preview is the player's own Home with the value chosen, painted by the App (`App::tour_live_preview`),
+/// not a picture of the registry: Seasons shows exactly what the shelf will show, in the look, style and library in use
+/// (on the Mini V2: "the Seasons preview doesn't go along correctly": it showed the decorated sample
+/// cabinet for Off, Lights only and On alike). Without the App's picture (a look Seasons doesn't decorate) the registry's.
+pub const LIVE: &[&str] = &["seasons"];
+
+/// At most this many choices (one large, two as rows).
+pub const MAX_CHOICES: usize = 3;
+/// At most this many lines on "Also new".
+pub const MAX_ALSO: usize = 6;
+
+/// What each value of a choice does, one short line under its pills, by feature id (the values' order).
+pub const VALUE_LINES: &[(&str, &[&str])] = &[
+    ("seasons", &["Your room stays as it is.", "Only the warm lights, no decorations.", "Lights, a wreath and candles for the season."]),
+    ("text_size", &["The size the menus were made for.", "Bigger menus and game info, easier to read."]),
+];
+
+/// One page of the tour.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Page {
+    /// A choice with its preview large.
+    Big(usize),
+    /// One or two choices as rows.
+    Pair(Vec<usize>),
+    /// Lines, no choice.
+    Also(Vec<usize>),
+}
+
+/// Whether a feature is a choice in the tour (a switch or several values, not `LINE_ONLY`).
+pub fn is_choice(f: &Feature) -> bool {
+    (f.switch.is_some() || f.values.is_some()) && !LINE_ONLY.contains(&f.id)
+}
+
+/// The pages for the features due (`features::due_all`, newest first): never an empty page, at most three.
+pub fn pages(due: &[usize]) -> Vec<Page> {
+    // Each feature once, registry indices only.
+    let mut due_once: Vec<usize> = Vec::new();
+    for &i in due {
+        if i < FEATURES.len() && !due_once.contains(&i) {
+            due_once.push(i);
+        }
+    }
+    let due = &due_once[..];
+    let mut choices: Vec<usize> = due.iter().copied().filter(|i| is_choice(&FEATURES[*i])).collect();
+    if let Some(p) = choices.iter().position(|i| SHOWPIECE.contains(&FEATURES[*i].id)) {
+        let s = choices.remove(p);
+        choices.insert(0, s);
+    }
+    let spill: Vec<usize> = choices.split_off(choices.len().min(MAX_CHOICES));
+    let mut also: Vec<usize> = due.iter().copied().filter(|i| !is_choice(&FEATURES[*i])).collect();
+    also.extend(spill);
+    also.truncate(MAX_ALSO);
+    let mut out = Vec::new();
+    if let Some(first) = choices.first() {
+        out.push(Page::Big(*first));
+    }
+    if choices.len() > 1 {
+        out.push(Page::Pair(choices[1..].to_vec()));
+    }
+    if !also.is_empty() {
+        out.push(Page::Also(also));
+    }
+    out
+}
+
+/// The names of a choice's values, the start value first: a switch is Off, On.
+pub fn names(f: &Feature) -> Vec<&'static str> {
+    match (f.values, f.switch) {
+        (Some(v), _) => v.names.to_vec(),
+        (None, Some(_)) => vec!["Off", "On"],
+        _ => Vec::new(),
+    }
+}
+
+/// The value a choice stands at (a switch: 1 when on).
+pub fn value(f: &Feature, s: &Switches) -> usize {
+    match (f.values, f.switch) {
+        (Some(v), _) => (v.get)(s).min(v.names.len().saturating_sub(1)),
+        (None, Some(w)) => usize::from((w.get)(s)),
+        _ => 0,
+    }
+}
+
+pub fn set_value(f: &Feature, s: &mut Switches, i: usize) {
+    // A value the choice doesn't have is ignored (never Off by accident).
+    if i >= names(f).len() {
+        return;
+    }
+    match (f.values, f.switch) {
+        (Some(v), _) => (v.set)(s, i),
+        (None, Some(w)) => (w.set)(s, i == 1),
+        _ => {}
+    }
+}
+
+/// The line under a choice's pills for the value chosen (`VALUE_LINES`), if it has one.
+pub fn value_line(f: &Feature, i: usize) -> Option<&'static str> {
+    VALUE_LINES.iter().find(|(id, _)| *id == f.id).and_then(|(_, l)| l.get(i).copied())
+}
+
+pub struct UpdateTour {
+    pub version: String,
+    pages: Vec<Page>,
+    at: usize,
+    /// The row in focus on a page of two choices.
+    row: usize,
+    pub switches: Switches,
+    changed: bool,
+    /// The previews painted so far: (feature, value shown, light, width, height); a registry picture's value is
+    /// `usize::MAX` (it shows the feature on whatever is chosen).
+    previews: HashMap<(usize, usize, bool, i32, i32), Image>,
+    /// The App's pictures of a `LIVE` choice at the screen's size, by (feature, value, light): `None` where the App has
+    /// none (the registry's picture is shown).
+    live: HashMap<(usize, usize, bool), Option<Image>>,
+    /// What the App's pictures were painted from (`live_for`): the library, the screen, the look and its type.
+    live_stamp: u64,
+}
+
+impl UpdateTour {
+    /// The tour of `due` (registry indices, newest first); None when there is nothing to show.
+    pub fn new(version: &str, due: &[usize], switches: Switches) -> Option<UpdateTour> {
+        let pages = pages(due);
+        (!pages.is_empty()).then(|| UpdateTour { version: version.to_string(), pages, at: 0, row: 0, switches, changed: false, previews: HashMap::new(), live: HashMap::new(), live_stamp: 0 })
+    }
+
+    pub fn pages(&self) -> &[Page] {
+        &self.pages
+    }
+
+    pub fn at(&self) -> usize {
+        self.at
+    }
+
+    /// The choice in focus: the large one, or the row in focus.
+    fn focus(&self) -> Option<usize> {
+        match self.pages.get(self.at)? {
+            Page::Big(i) => Some(*i),
+            Page::Pair(l) => l.get(self.row).copied(),
+            Page::Also(_) => None,
+        }
+    }
+
+    /// The switches after a change, once.
+    pub fn take_switches(&mut self) -> Option<Switches> {
+        std::mem::take(&mut self.changed).then(|| self.switches.clone())
+    }
+
+    /// What the screen shows, for the App's redraw check.
+    pub fn mark(&self) -> (usize, usize, usize) {
+        let values = self.focus().map(|i| value(&FEATURES[i], &self.switches)).unwrap_or(0);
+        (self.at, self.row << 8 | values, 0)
+    }
+
+    /// One step of the value in focus, `right` up; the ends stay (no wrap: Off is never one press from On).
+    fn step(&mut self, right: bool) {
+        let Some(i) = self.focus() else { return };
+        let f = &FEATURES[i];
+        let (now, n) = (value(f, &self.switches), names(f).len());
+        let to = if right { (now + 1).min(n.saturating_sub(1)) } else { now.saturating_sub(1) };
+        if to != now {
+            set_value(f, &mut self.switches, to);
+            self.changed = true;
+            // Another choice (Text size, Trophies) changes the Home the App's pictures show: made again when next shown.
+            if !LIVE.contains(&f.id) {
+                self.live.clear();
+                self.previews.retain(|k, _| k.1 == usize::MAX);
+            }
+        }
+    }
+
+    pub fn press(&mut self, b: Button) -> Out {
+        let rows = match self.pages.get(self.at) {
+            Some(Page::Pair(l)) => l.len(),
+            _ => 0,
+        };
+        match b {
+            Button::Left => self.step(false),
+            Button::Right => self.step(true),
+            Button::Up if rows > 0 => self.row = self.row.saturating_sub(1),
+            Button::Down if rows > 0 => self.row = (self.row + 1).min(rows - 1),
+            // On: nothing changes with A (clicking through never switches anything).
+            Button::East => {
+                if self.at + 1 >= self.pages.len() {
+                    return Out::Done;
+                }
+                self.at += 1;
+                self.row = 0;
+            }
+            // B: back a page; on the first it skips the tour, as START does on every page.
+            Button::South if self.at > 0 => {
+                self.at -= 1;
+                self.row = 0;
+            }
+            Button::South | Button::Start => return Out::Done,
+            _ => {}
+        }
+        Out::Stay
+    }
+
+    /// The `LIVE` choices on the page now whose picture for the value chosen the App has not given yet (`give_live`):
+    /// (feature, value). Asked before every frame, so the picture changes in the frame the choice does.
+    pub fn wants_live(&self) -> Vec<(usize, usize)> {
+        let light = pal().is_light();
+        let on_page: Vec<usize> = match self.pages.get(self.at) {
+            Some(Page::Big(i)) => vec![*i],
+            Some(Page::Pair(l)) => l.clone(),
+            _ => Vec::new(),
+        };
+        on_page
+            .into_iter()
+            .filter(|&i| LIVE.contains(&FEATURES[i].id))
+            .map(|i| (i, value(&FEATURES[i], &self.switches)))
+            .filter(|&(i, v)| !self.live.contains_key(&(i, v, light)))
+            .collect()
+    }
+
+    /// What Home is painted from now (the library, the screen size, the look, its type): the App's pictures of another
+    /// one are dropped and made again (a library read in the background while the tour is open).
+    pub fn live_for(&mut self, stamp: u64) {
+        if stamp != self.live_stamp {
+            self.live_stamp = stamp;
+            self.live.clear();
+            self.previews.retain(|k, _| k.1 == usize::MAX);
+        }
+    }
+
+    /// The App's picture of choice `i` with value `v` (the whole screen), or None to show the registry's.
+    pub fn give_live(&mut self, i: usize, v: usize, img: Option<Image>) {
+        self.live.insert((i, v, pal().is_light()), img);
+    }
+
+    /// Whether choice `i`'s picture shows the value chosen (the App's), not the feature on (the registry's).
+    fn shows_live(&self, i: usize) -> bool {
+        self.live.get(&(i, value(&FEATURES[i], &self.switches), pal().is_light())).is_some_and(|img| img.is_some())
+    }
+
+    /// A feature's preview scaled into `w` x `h`, kept: the App's picture of the value chosen for a `LIVE` choice (the
+    /// screen's shape kept, the rest of the box the page's colour), else the registry's painted at the screen's design size
+    /// (1240 x 1080). `small`: the registry's picture beside a row, whose words a preview may paint larger to stay readable
+    /// (`feature_previews::shown_at`).
+    fn preview(&mut self, i: usize, text: &mut Text, w: i32, h: i32, small: bool) -> &Image {
+        let light = pal().is_light();
+        let v = value(&FEATURES[i], &self.switches);
+        if let Some(Some(full)) = self.live.get(&(i, v, light)) {
+            let full = &*full;
+            return self.previews.entry((i, v, light, w, h)).or_insert_with(|| fitted(full, w, h, pal().void));
+        }
+        let paint = |text: &mut Text| features::render_preview_full(&FEATURES[i], text, light);
+        self.previews.entry((i, usize::MAX, light, w, h)).or_insert_with(|| {
+            crate::type_scale::unscaled(|| (if small { crate::feature_previews::shown_at(w, || paint(text)) } else { paint(text) }).resized(w, h))
+        })
+    }
+
+    pub fn paint(&mut self, c: &mut Canvas, text: &mut Text) -> Hits {
+        c.clear(pal().void);
+        let mut hits = Hits::default();
+        let Some(page) = self.pages.get(self.at).cloned() else { return hits };
+        text.draw(c, Face::Body, 28, MARGIN, 72, pal().dust, &format!("New in pocket-ui {}", self.version));
+        if self.pages.len() > 1 {
+            text.draw_right(c, Face::Body, 28, c.w - MARGIN, 72, pal().dust, &format!("{} of {}", self.at + 1, self.pages.len()));
+        }
+        let last = self.at + 1 >= self.pages.len();
+        let a = if last { "Done" } else { "Next" };
+        // B skips on the first page and goes back a page after it; START skips from anywhere (named where B is Back).
+        // On a pair page `< > Change` comes before `Up/Down Choose`, so narrow/Large screens keep the toggle key in the
+        // core four hints instead of dropping it behind `Up/Down`.
+        let mut keys: Vec<(&str, &str)> = match &page {
+            Page::Big(_) => vec![("< >", "Change"), ("A", a)],
+            Page::Pair(l) if l.len() > 1 => vec![("< >", "Change"), ("Up/Down", "Choose"), ("A", a)],
+            Page::Pair(_) => vec![("< >", "Change"), ("A", a)],
+            Page::Also(_) => vec![("A", a)],
+        };
+        if self.at == 0 {
+            keys.push(("B", "Skip"));
+        } else {
+            keys.push(("B", "Back"));
+            if !last {
+                keys.push(("START", "Skip"));
+            }
+        }
+        let limit = crate::kit::hint_bar_top(c.h) - 16;
+        match page {
+            Page::Big(i) => self.paint_big(c, text, i, limit, &mut hits),
+            Page::Pair(l) => self.paint_pair(c, text, &l, limit, &mut hits),
+            Page::Also(l) => paint_also(c, text, &l, limit),
+        }
+        hits.buttons.extend(crate::setup::hints(c, text, &keys));
+        hits
+    }
+
+    /// The showpiece: title, line, the preview as large as the page allows, the pills and the value's line under it.
+    fn paint_big(&mut self, c: &mut Canvas, text: &mut Text, i: usize, limit: i32, hits: &mut Hits) {
+        let f = &FEATURES[i];
+        let w = c.w - 2 * MARGIN;
+        let title = text.fit(Face::Title, 67, f.title, w);
+        text.draw(c, Face::Title, 67, MARGIN, 160, pal().chalk, &title);
+        let step = crate::type_scale::line(28, 12);
+        let lines = text.wrap_prose_at_most(Face::Body, 28, features::line_in(f, crate::device::android_profile()), w, 2);
+        let mut y = 160 + 18 + crate::type_scale::px(28) as i32;
+        for l in &lines {
+            text.draw(c, Face::Body, 28, MARGIN, y, pal().dust, l);
+            y += step;
+        }
+        let top = y - crate::type_scale::px(28) as i32 + 20;
+        // Under the picture: the pills, the value's line (it can wrap), the way to the setting.
+        let now = value(f, &self.switches);
+        let note_px = 26;
+        let note_step = crate::type_scale::line(note_px, 10);
+        let note = value_line(f, now).map(|l| text.wrap_prose_at_most(Face::Body, note_px, l, w, 2)).unwrap_or_default();
+        let place = format!("Change it later in {}.", f.place_here());
+        let place_lines = text.wrap_prose_at_most(Face::Body, 22, &place, w, 2);
+        let pill_h = crate::type_scale::row(48, 26);
+        let under = 20 + pill_h + 14 + note.len() as i32 * note_step + 8 + place_lines.len() as i32 * crate::type_scale::line(22, 8);
+        // The picture keeps the screen's shape (the preview is a whole screen), as large as the room leaves.
+        // Too little room for a picture that says anything (Large text on 720 lines): none, the words and pills stay.
+        let room_h = limit - under - top;
+        let (pw, ph) = if room_h < 120 { (0, 0) } else if w * 540 > room_h * 620 { (room_h * 620 / 540, room_h) } else { (w, w * 540 / 620) };
+        // Text size's two sizes need no screen's shape: as wide as the page allows, as tall as the type in it.
+        let (pw, ph) = if f.id == "text_size" && ph > 0 { (w.min(pw * 3 / 2), ph.min(w * 2 / 5).max(120)) } else { (pw, ph) };
+        // A tall screen has room to spare: the picture and its pills stand together, a third of it above them.
+        let spare = (limit - under - top - ph).max(0);
+        let py = top + spare / 3;
+        let px = MARGIN + (w - pw) / 2;
+        if ph > 0 && f.id == "text_size" {
+            // The two sizes themselves, the one chosen bright (a scaled screen shows type too small to judge).
+            paint_sizes(c, text, (px, py, pw, ph), now);
+        } else if ph > 0 {
+            let img = self.preview(i, text, pw, ph, false).clone();
+            c.blit_scaled(&img, px, py, pw, ph);
+        }
+        let last = names(f).len().saturating_sub(1);
+        // (Text size's picture shows both sizes side by side: no badge there.)
+        if now != last && ph > 0 && f.id != "text_size" && !self.shows_live(i) {
+            // The picture shows the feature on; while it is off the page says so, so nobody thinks it is on already.
+            let badge = format!("Preview: {}", names(f)[last]);
+            let bw = text.width(Face::Body, 22, &badge) + 28;
+            let bh = crate::type_scale::row(36, 22);
+            crate::retro::pill(c, px + 14, py + 14, bw, bh, bh / 2, pal().void);
+            text.draw(c, Face::Body, 22, px + 28, py + 14 + bh / 2 + crate::type_scale::mid(22), pal().soft, &badge);
+        }
+        let mut y = if ph > 0 { py + ph + 20 } else { top + 10 };
+        let (areas, _) = pills(c, text, MARGIN, y, &names(f), now, pill_h);
+        push_pill_buttons(hits, &areas, now);
+        crate::nav_probe::row(c, (MARGIN, y, w, pill_h));
+        y += pill_h + 14 + crate::type_scale::px(note_px) as i32;
+        for l in &note {
+            text.draw(c, Face::Body, note_px, MARGIN, y, pal().soft, l);
+            y += note_step;
+        }
+        y += 8 + crate::type_scale::px(22) as i32 - crate::type_scale::px(note_px) as i32;
+        for l in &place_lines {
+            text.draw(c, Face::Body, 22, MARGIN, y, pal().quiet, l);
+            y += crate::type_scale::line(22, 8);
+        }
+    }
+
+    /// Two choices as rows: title, line, pills on the left, a small preview on the right.
+    fn paint_pair(&mut self, c: &mut Canvas, text: &mut Text, list: &[usize], limit: i32, hits: &mut Hits) {
+        let w = c.w - 2 * MARGIN;
+        let heading = if list.len() > 1 { "Two more choices" } else { "One more choice" };
+        let title_y = if c.h <= 768 { 144 } else { 160 };
+        let title = text.fit(Face::Title, 67, heading, w);
+        text.draw(c, Face::Title, 67, MARGIN, title_y, pal().chalk, &title);
+        let top = title_y + if c.h <= 768 { 32 } else { 40 };
+        let rh = (limit - top) / list.len().max(1) as i32;
+        // The preview beside each row: a third of the width, the screen's shape, no taller than the row leaves.
+        let pw = (w * 34 / 100).min((rh - 24) * 620 / 540).max(80);
+        let ph = pw * 540 / 620;
+        let pill_h = crate::type_scale::row(44, 24);
+        for (k, &i) in list.iter().enumerate() {
+            let f = &FEATURES[i];
+            let y0 = top + k as i32 * rh;
+            let now = value(f, &self.switches);
+            // The preview, or for Text size the two sizes themselves, the one chosen bright: half again as wide as a screen's
+            // shape, so Large's game line fits whole (RG556 QA 06.12.2026: it was left out); the row's text beside it narrower.
+            let bw = if f.id == "text_size" { (pw * 3 / 2).min(w / 2) } else { pw };
+            let tw = w - bw - 32;
+            let (bx, by) = (c.w - MARGIN - bw, y0);
+            if f.id == "text_size" {
+                paint_sizes(c, text, (bx, by, bw, ph), now);
+            } else {
+                let img = self.preview(i, text, pw, ph, true).clone();
+                c.blit_scaled(&img, bx, by, pw, ph);
+            }
+            let tfit = text.fit(Face::Title, 37, f.title, tw);
+            let mut y = y0 + crate::type_scale::px(37) as i32;
+            text.draw(c, Face::Title, 37, MARGIN, y, pal().chalk, &tfit);
+            y += 10;
+            // As many lines as leave the pills inside the row (three at most); step down the type size before cutting with "…".
+            let line = features::line_in(f, crate::device::android_profile());
+            let avail_h = y0 + rh - 16 - pill_h - 18 - y;
+            let mut chosen = None;
+            for px in [24u32, 22, 20, 18] {
+                let step = crate::type_scale::line(px, 8);
+                let fit = (avail_h / step).clamp(0, 3) as usize;
+                let wrapped = text.wrap_prose(Face::Body, px, line, tw);
+                if wrapped.len() <= fit {
+                    chosen = Some((px, step, wrapped));
+                    break;
+                }
+            }
+            let (desc_px, desc_step, desc_lines) = chosen.unwrap_or_else(|| {
+                let step = crate::type_scale::line(18, 8);
+                let fit = (avail_h / step).clamp(0, 3) as usize;
+                (18, step, text.wrap_prose_at_most(Face::Body, 18, line, tw, fit))
+            });
+            for l in desc_lines {
+                y += desc_step;
+                text.draw(c, Face::Body, desc_px, MARGIN, y, pal().soft, &l);
+            }
+            y += 18;
+            let (areas, _) = pills(c, text, MARGIN, y, &names(f), now, pill_h);
+            if k == self.row {
+                push_pill_buttons(hits, &areas, now);
+                // The focus: a bar beside the whole row (title to pills), as the first start's rows have.
+                let (ft, fb) = (y0, y + pill_h);
+                crate::retro::pill(c, MARGIN - 28, ft + 6, 8, fb - ft - 12, 4, pal().chalk);
+                crate::nav_probe::focus(c, (MARGIN - 28, ft, w + 28, fb - ft));
+            }
+            crate::nav_probe::row(c, (MARGIN, y0, w, y + pill_h - y0));
+            hits.choices.push((Area::new(MARGIN, y0, w, y + pill_h - y0), k));
+        }
+        hits.sel = self.row;
+    }
+
+}
+
+/// "Also new": a dot, the title, what it does; as many lines as fit whole, the rest left out (never cut).
+fn paint_also(c: &mut Canvas, text: &mut Text, list: &[usize], limit: i32) {
+    let w = c.w - 2 * MARGIN;
+    let title = text.fit(Face::Title, 67, "Also new", w);
+    text.draw(c, Face::Title, 67, MARGIN, 160, pal().chalk, &title);
+    let footer = "Change any of it in Settings.";
+    let footer_h = crate::type_scale::line(22, 8) + 12;
+    let indent = 34;
+    // The lines that fit whole, measured first: on a tall page the block stands a little above the middle of the room under
+    // the title, not at its top (a page of two lines on the square was a strip).
+    // The height the loop below paints for an entry of `n` lines with `gap` under it.
+    let item_h = |n: usize, gap: i32| crate::type_scale::px(28) as i32 + 6 + n as i32 * crate::type_scale::line(24, 6) + gap + crate::type_scale::line(24, 6) - crate::type_scale::px(24) as i32;
+    // An entry's line whole in `most` lines, or not at all (its title says what is new; never a line cut with "…").
+    let lines_of = |text: &mut Text, f: &Feature, most: usize| {
+        let all = text.wrap_prose(Face::Body, 24, features::line_in(f, crate::device::android_profile()), w - indent);
+        if all.len() <= most { all } else { Vec::new() }
+    };
+    let top = 160 + 30;
+    // Every entry before any detail: two lines each, else one, else the titles alone (a short screen in Large text had room
+    // for three of five entries); only where even the titles don't all fit are the last ones left out.
+    let fits = |text: &mut Text, most: usize, gap: i32| {
+        let mut block = 0;
+        let mut shown = 0;
+        for &i in list {
+            let h = item_h(lines_of(text, &FEATURES[i], most).len(), gap);
+            if top + block + h > limit - footer_h {
+                break;
+            }
+            block += h;
+            shown += 1;
+        }
+        (shown, block)
+    };
+    let tiers = [(2usize, 16), (1, 8), (0, 6)];
+    let (mut most, mut gap, mut shown, mut block) = (0, 6, 0, 0);
+    for (m, g) in tiers {
+        let (n, b) = fits(text, m, g);
+        (most, gap, shown, block) = (m, g, n, b);
+        if n == list.len() {
+            break;
+        }
+    }
+    // Never a page of only its title: the first entry's title, however short the screen.
+    if shown == 0 && !list.is_empty() {
+        (shown, most, gap) = (1, 0, 6);
+        block = item_h(0, 6);
+    }
+    // A tall page with few entries: they stand a little apart (up to two lines more each), then the block sinks.
+    let spread = ((limit - footer_h - top - block) / (shown as i32 + 1)).clamp(0, crate::type_scale::line(24, 6) * 2);
+    let block = block + spread * shown as i32;
+    let mut y = top + ((limit - footer_h - top - block) * 2 / 5).max(0);
+    for &i in &list[..shown] {
+        let f = &FEATURES[i];
+        let name = text.fit(Face::Body, 28, f.title, w - indent);
+        let lines = lines_of(text, f, most);
+        y += crate::type_scale::px(28) as i32;
+        let dot = (crate::type_scale::px(28) as i32 / 3).max(8);
+        crate::retro::pill(c, MARGIN, y - crate::type_scale::px(28) as i32 / 2 - dot / 2 + 2, dot, dot, dot / 2, pal().amber);
+        text.draw(c, Face::Body, 28, MARGIN + indent, y, pal().chalk, &name);
+        y += 6;
+        for l in &lines {
+            y += crate::type_scale::line(24, 6);
+            text.draw(c, Face::Body, 24, MARGIN + indent, y, pal().soft, l);
+        }
+        y += gap + crate::type_scale::line(24, 6) - crate::type_scale::px(24) as i32 + spread;
+    }
+    text.draw(c, Face::Body, 22, MARGIN, y + crate::type_scale::px(22) as i32 + 4, pal().quiet, footer);
+}
+
+/// The game names Text size's picture can show, longest first.
+const SIZE_GAMES: [&str; 3] = ["Super Metroid", "Metroid", "Tetris"];
+
+/// Text size's own picture in a box: Normal and Large side by side as the menus show them ("Aa", a line, a game's name),
+/// drawn at their real sizes (not scaled), the one chosen bright.
+fn paint_sizes(c: &mut Canvas, text: &mut Text, (x, y, w, h): (i32, i32, i32, i32), now: usize) {
+    crate::retro::pill(c, x, y, w, h, 16, pal().keycap);
+    // The sizes: Large is the design's next step up, as `type_scale` grows Body 28 and Title 67.
+    let large = crate::type_scale::grown_in(crate::settings::TextSize::Large, 28);
+    let big = h > 300;
+    let col_w = w / 2 - 40;
+    // "Continue" over the game line where Large has room for both, in both columns alike; in a short box "Aa" gives way
+    // before the game line does.
+    let both = big && y + 40 + 24 + 100 + 30 + large as i32 * 5 / 2 < y + h - 16;
+    let with_aa = big || y + 16 + 24 + 60 + 14 + (large as i32) < y + h - 16;
+    for (k, (name, aa, body)) in [("Normal", if big { 67 } else { 40 }, 28u32), ("Large", if big { 100 } else { 60 }, large)].into_iter().enumerate() {
+        let cx = x + w * k as i32 / 2 + 28;
+        let col = if k == now { pal().chalk } else { pal().off };
+        crate::type_scale::unscaled(|| {
+            // A game's name in both columns, the longest that fits Large's whole (never "Super Me…").
+            let game = SIZE_GAMES.into_iter().find(|g| text.width(Face::Body, large, g) <= col_w).unwrap_or(SIZE_GAMES[2]);
+            let top = y + if big { 40 } else { 16 } + 24;
+            text.draw(c, Face::Body, 24, cx, top, pal().dust, name);
+            let mut by = top + 12 + body as i32;
+            if with_aa {
+                text.draw(c, Face::Title, aa, cx, top + aa as i32 + 16, col, "Aa");
+                by = top + aa as i32 + if big { 30 } else { 14 } + body as i32;
+            }
+            // The game line always (RG556 QA 06.12.2026: Large's was left out).
+            let lines = if both { vec!["Continue", game] } else { vec![game] };
+            for line in lines {
+                if by < y + h - 16 && text.width(Face::Body, body, line) <= col_w {
+                    text.draw(c, Face::Body, body, cx, by, col, line);
+                }
+                by += body as i32 * 3 / 2;
+            }
+        });
+    }
+}
+
+/// The pills of a choice from (x, top): the values on one keycap strip, the chosen one lit. Returns each pill's area and the
+/// strip's right end.
+fn pills(c: &mut Canvas, text: &mut Text, x: i32, top: i32, names: &[&str], on: usize, h: i32) -> (Vec<Area>, i32) {
+    let px = 24;
+    let pad = 40;
+    let widths: Vec<i32> = names.iter().map(|n| text.width(Face::Body, px, n) + pad).collect();
+    let total: i32 = widths.iter().sum::<i32>() + 8;
+    crate::retro::pill(c, x, top, total, h, h / 2, pal().keycap);
+    let base = top + h / 2 + crate::type_scale::mid(px);
+    let mut cx = x + 4;
+    let mut areas = Vec::new();
+    for (k, (n, w)) in names.iter().zip(&widths).enumerate() {
+        if k == on {
+            crate::retro::pill(c, cx, top + 4, *w, h - 8, (h - 8) / 2, pal().label);
+        }
+        text.draw(c, Face::Body, px, cx + pad / 2, base, if k == on { pal().ink } else { pal().chalk }, n);
+        areas.push(Area::new(cx, top, *w, h));
+        cx += w;
+    }
+    (areas, x + total)
+}
+
+/// A finger on a pill left of the chosen one is Left, right of it Right (one step, as the pad).
+fn push_pill_buttons(hits: &mut Hits, areas: &[Area], on: usize) {
+    for (k, a) in areas.iter().enumerate() {
+        if k < on {
+            hits.buttons.push((*a, Button::Left));
+        } else if k > on {
+            hits.buttons.push((*a, Button::Right));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::settings::TextSize;
+
+    fn ids(list: &[usize]) -> Vec<&'static str> {
+        list.iter().map(|i| FEATURES[*i].id).collect()
+    }
+
+    fn idx(id: &str) -> usize {
+        FEATURES.iter().position(|f| f.id == id).unwrap_or_else(|| panic!("{id} in the registry"))
+    }
+
+    /// 0.9: "Also new" names Your year first; the old computers' floppy line comes after the earlier 0.9 lines, and stays on
+    /// the page even when armGBA is also in the build (Brick, Smart Pro, Android: six lines).
+    #[test]
+    fn your_year_leads_also_new_and_the_floppy_line_follows() {
+        let due = features::due_all(Some("0.8.3"), "0.9.0");
+        let also = pages(&due).into_iter().find_map(|p| if let Page::Also(l) = p { Some(l) } else { None }).unwrap();
+        let at = |id: &str| also.iter().position(|i| FEATURES[*i].id == id);
+        assert_eq!(at("your_year"), Some(0), "{:?}", also.iter().map(|i| FEATURES[*i].id).collect::<Vec<_>>());
+        assert!(at("computer_media").is_some_and(|f| f >= 3), "{:?}", also.iter().map(|i| FEATURES[*i].id).collect::<Vec<_>>());
+
+        let with_armgba = [idx("seasons"), idx("trophies"), idx("text_size"), idx("your_year"), idx("tv_era"), idx("search_cue"), idx("lamp_soft"), idx("armgba"), idx("computer_media")];
+        let also_all = pages(&with_armgba).into_iter().find_map(|p| if let Page::Also(l) = p { Some(l) } else { None }).unwrap();
+        assert!(also_all.contains(&idx("armgba")) && also_all.contains(&idx("computer_media")), "{:?}", ids(&also_all));
+    }
+
+    /// Page 2 keeps `< > Change` in its hint bar whenever five hints don't all fit (e.g. Brick German Large).
+    #[test]
+    fn pair_page_keeps_change_hint_when_hints_are_tight() {
+        let _lang = crate::i18n::for_this_thread(crate::i18n::Lang::De);
+        let mut text = crate::text::Text::new();
+        let keys = [("< >", "Change"), ("Up/Down", "Choose"), ("A", "Next"), ("B", "Back"), ("START", "Skip")];
+        for w in [768, 900, 1024] {
+            let shown = crate::kit::shown_hints(&mut text, (w, 768), &keys);
+            assert!(shown.iter().any(|(k, _)| *k == "< >"), "w={w} DE must keep < > Change: {shown:?}");
+        }
+    }
+
+    #[test]
+    fn the_pages_are_never_empty_and_at_most_three() {
+        assert!(pages(&[]).is_empty(), "nothing new: no tour at all");
+        assert!(UpdateTour::new("0.9.0", &[], Switches::default()).is_none());
+        // Lines only: one page.
+        let lines = [idx("search"), idx("runs_on")];
+        assert_eq!(pages(&lines), vec![Page::Also(lines.to_vec())]);
+        // Many choices: one large, two as rows, the rest as lines; never more than MAX_ALSO lines.
+        let all: Vec<usize> = (0..FEATURES.len()).filter(|i| FEATURES[*i].todo.is_none()).collect();
+        let p = pages(&all);
+        assert!(p.len() <= 3, "{p:?}");
+        for page in &p {
+            match page {
+                Page::Big(_) => {}
+                Page::Pair(l) => assert!((1..=2).contains(&l.len())),
+                Page::Also(l) => assert!((1..=MAX_ALSO).contains(&l.len())),
+            }
+        }
+        // ScreenScraper is never a choice here (what it sends is said on its own page).
+        let ss = idx("screenscraper");
+        assert!(!p.iter().any(|pg| matches!(pg, Page::Big(i) if *i == ss) || matches!(pg, Page::Pair(l) if l.contains(&ss))));
+    }
+
+    #[test]
+    fn a_through_every_page_changes_nothing_and_b_closes() {
+        let due = [idx("text_size"), idx("frames"), idx("echoes"), idx("search"), idx("runs_on")];
+        for start in [TextSize::Normal, TextSize::Large] {
+            let s = Switches { text_size: start, ..Switches::default() };
+            let mut t = UpdateTour::new("0.9.0", &due, s.clone()).expect("pages");
+            assert_eq!(t.pages().len(), 3, "{:?}", t.pages());
+            let mut outs = Vec::new();
+            for _ in 0..3 {
+                outs.push(t.press(Button::East));
+            }
+            assert_eq!(outs, vec![Out::Stay, Out::Stay, Out::Done]);
+            assert!(t.take_switches().is_none(), "A alone switched something");
+            assert_eq!(t.switches, s);
+        }
+        let mut t = UpdateTour::new("0.9.0", &due, Switches::default()).unwrap();
+        assert_eq!(t.press(Button::South), Out::Done, "B on the first page skips the tour");
+        let mut t = UpdateTour::new("0.9.0", &due, Switches::default()).unwrap();
+        t.press(Button::East);
+        assert_eq!((t.press(Button::South), t.at()), (Out::Stay, 0), "B after it: back a page");
+        let mut t = UpdateTour::new("0.9.0", &due, Switches::default()).unwrap();
+        assert_eq!(t.press(Button::Start), Out::Done);
+    }
+
+    #[test]
+    fn left_and_right_change_the_choice_in_focus_and_stop_at_the_ends() {
+        let due = [idx("text_size"), idx("frames"), idx("echoes")];
+        let mut t = UpdateTour::new("0.9.0", &due, Switches::default()).unwrap();
+        assert_eq!(t.pages()[0], Page::Big(idx("text_size")), "{:?}", t.pages());
+        t.press(Button::Left);
+        assert!(t.take_switches().is_none(), "already at the first value");
+        t.press(Button::Right);
+        assert_eq!(t.take_switches().map(|s| s.text_size), Some(TextSize::Large));
+        t.press(Button::Right);
+        assert!(t.take_switches().is_none(), "no wrap past the last value");
+        // The second page: Down moves the focus, Right switches only that row's choice.
+        t.press(Button::East);
+        let before = t.switches.clone();
+        t.press(Button::Down);
+        t.press(Button::Right);
+        let after = t.take_switches().expect("changed");
+        let (f0, f1) = (&FEATURES[idx("frames")], &FEATURES[idx("echoes")]);
+        let page = t.pages()[1].clone();
+        let Page::Pair(l) = page else { panic!("{page:?}") };
+        let (first, second) = (&FEATURES[l[0]], &FEATURES[l[1]]);
+        assert_eq!(value(first, &after), value(first, &before), "the row out of focus stays");
+        assert_ne!(value(second, &after), value(second, &before));
+        let _ = (f0, f1);
+    }
+
+    #[test]
+    fn the_showpiece_comes_first_when_it_is_new() {
+        // Without a seasons entry yet, the newest choice leads; with one, it would (SHOWPIECE).
+        let due = [idx("frames"), idx("text_size")];
+        assert_eq!(pages(&due)[0], Page::Big(idx("frames")));
+        if let Some(s) = FEATURES.iter().position(|f| SHOWPIECE.contains(&f.id) && f.todo.is_none()) {
+            assert_eq!(pages(&[idx("frames"), s])[0], Page::Big(s));
+        }
+        assert_eq!(ids(&[idx("frames")]), vec!["frames"]);
+    }
+
+    #[test]
+    fn every_value_line_belongs_to_a_value() {
+        for (id, lines) in VALUE_LINES {
+            if let Some(f) = FEATURES.iter().find(|f| f.id == *id) {
+                assert_eq!(names(f).len(), lines.len(), "{id}: one line per value");
+            }
+        }
+    }
+}
+
+/// `img` scaled to fit `w` x `h` with its shape kept, centred, the rest `bg`.
+fn fitted(img: &Image, w: i32, h: i32, bg: u32) -> Image {
+    let (iw, ih) = (img.w.max(1) as i64, img.h.max(1) as i64);
+    let (fw, fh) = if iw * h as i64 > ih * w as i64 { (w, (ih * w as i64 / iw) as i32) } else { ((iw * h as i64 / ih) as i32, h) };
+    let small = img.resized(fw.max(1), fh.max(1));
+    let (w, h) = (w.max(1) as u32, h.max(1) as u32);
+    let mut px = vec![bg; (w * h) as usize];
+    let (ox, oy) = ((w - small.w) / 2, (h - small.h) / 2);
+    for y in 0..small.h {
+        let row = &small.px[(y * small.w) as usize..((y + 1) * small.w) as usize];
+        let at = ((oy + y) * w + ox) as usize;
+        px[at..at + small.w as usize].copy_from_slice(row);
+    }
+    Image { w, h, px }
+}

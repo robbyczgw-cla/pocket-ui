@@ -29,7 +29,7 @@ untouched ([Button layout](#button-layout)).
 | SELECT + START, held for 1 second | Opens recovery dialog: **Cancel**, **Restart pocket-ui**, **Report a problem** or **Open EmulationStation** (ROCKNIX's menu, with warning; see [Safe mode](safe-mode.md#opening-rocknixs-own-menu)). Escape on a keyboard does the same. In Android's Handheld view it asks **Restart pocket-ui?** with **Cancel**, **Restart pocket-ui** and **Report a problem**. |
 
 In the **Cabinet** layout, Left/Right move along a shelf and Up/Down switch shelves (landing on the nearest case).
-Both L1/R1 and L2/R2 jump by starting letter. Pressing Up from the top shelf opens [search](playing.md#finding-a-game).
+Both L1/R1 and L2/R2 jump by starting letter. Pressing Up from the top shelf opens [search](playing.md#finding-a-game); the shelf count there says so, with **Search** after its arrow up (for example **Search 1 / 6**).
 B stays quiet since every shelf is already on screen (except returning from a Curator or Lens list). To choose a console's
 emulator there: X on a game, then **X More** › **Console page** and START, or Settings › Games › [Emulators](settings-playing.md#emulators).
 
@@ -83,7 +83,7 @@ another pick.
 | D-pad Left / Right | Previous / next week, month or year | Previous / next card |
 | L1 / R1 | Switch Week / Month / Year | Previous / next year (or month) |
 | A | Open selected game card (B returns) | Open the featured game's card |
-| Y | Open review for this month or year | - |
+| Y | Open review for this month or year | On the last card: save the two posters |
 | B | Go back | Go back |
 
 On touchscreens: tap a game to highlight and tap again to open its card; tap left/right on the chart or review card to

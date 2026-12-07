@@ -10,7 +10,7 @@ quick copy, and what stays behind. Anything not yet verified on real hardware is
 | **In-game saves** (`.srm`, `.sav`) | Work right away when sitting next to the game with the same filename and running on the same core. |
 | **Memory cards** (PS2, GameCube, Wii, 3DS) | Work as-is on ROCKNIX; from Android, copy them into the matching folders below. |
 | **Save states** | Tied to a specific emulator. They don't move between RetroArch, pocket-ui's own player or Android; use in-game saves before switching. |
-| **Favourites and ratings** (`gamelist.xml`) | Importable any time via Settings → Games → **From EmulationStation** (never imported without asking). |
+| **Favourites and ratings** (`gamelist.xml`) | Importable any time via Settings → System → Advanced → **From EmulationStation** (never imported without asking). |
 | **Names, descriptions, box art** (`gamelist.xml`) | Read automatically and never changed, except that deleting a game from the card removes its entry. |
 | **Recent games** | On a fresh card, your previous `gamelist.xml` timestamps populate Recent games so **Continue** starts with your last game. Your pocket-ui history always takes priority. |
 | **Settings, play time, achievements** | Don't transfer; first-start setup helps you get dialled in quickly. |
@@ -33,7 +33,7 @@ quick copy, and what stays behind. Anything not yet verified on real hardware is
 
 pocket-ui replaces ROCKNIX's menu and nothing else. The package for a card that already runs ROCKNIX puts pocket-ui on
 it and keeps games, saves and settings; see the [install guide](../INSTALL-DUAL-BOOT.md#install-on-a-rocknix-card-you-already-use).
-It was tried against a made-up system and in the virtual device, not yet on a real card. Your `roms` folder stays where it
+It has run on an AYN Odin 2 Mini, not yet on a Mini V2, so tell us how it goes. Your `roms` folder stays where it
 is, so everything in the table is already in place.
 
 | What | Where | File |
@@ -124,7 +124,7 @@ card the files are already there.
 
 - pocket-ui reads them and **never changes them** (deleting a game from the card removes that game's entry). Cryptic file names show their real names, the game card shows the
   description, developer and genre, and a game without box art shows the picture the gamelist names.
-- Settings → Games → **From EmulationStation** counts your favourites and ratings. **A** adds the favourites to
+- Settings → System → Advanced → **From EmulationStation** counts your favourites and ratings. **A** adds the favourites to
   Favourites, or uses the ratings as My rating (0.1 to 1.0 becomes one to five stars). It only adds: what is in
   Favourites stays, and a rating you gave here is kept.
 - Play counts and hidden flags in a gamelist are not read. "Last played" dates only fill Recent games on a fresh card.
@@ -176,6 +176,16 @@ On an R36S, R36XX or similar 640×480 handheld, you can run pocket-ui in two way
 
 Want the full pocket-ui? Use [the card](https://pocketui.xyz/install.html#r36s). Want to keep your dArkOS setup and just try it? Use [the beta from Ports](https://pocketui.xyz/install.html#darkos).
 
+## Bringing a games card from another system
+
+If you are switching on a dual-card handheld and keeping your previous system's second card (TF2), back up the card on
+your computer before you start. pocket-ui reads common console folder names in place under `roms`, but systems that keep
+their saves or BIOS outside the game folders need a quick copy: copy each in-game save (`.srm` or `.sav`, plus any
+`.rtc` clock file) right next to its game with the same filename (`Pokemon Emerald.gba` and `Pokemon Emerald.srm`; for
+Nintendo DS, `<game>.sav` or a DraStic `<game>.dsv`), and copy your BIOS files into `roms/bios` (Dreamcast files go in
+`roms/bios/dc`). Leave your originals backed up until you have loaded each game once and checked your progress. Save
+states from a previous system do not carry over: save inside each game before switching.
+
 ## Coming from Android
 
 Use a backup on your computer to copy your games and saves over. Access to internal storage depends on the
@@ -186,7 +196,7 @@ Use a backup on your computer to copy your games and saves over. Access to inter
 | Way | Good for | Not for |
 |---|---|---|
 | **File sharing** (Settings → Games → Add games, X) | Everything under `roms`: games, `.srm`, `.sav`, `.rtc` next to a game, PS2 memory cards in `roms/ps2`, `bios`, `savestates`, `ports`, `PortMaster` | needs the handheld on Wi-Fi |
-| **Remote access (SSH)** (Settings → Connections) | Everything, also outside `roms` | needs a computer that can log in over the network |
+| **Remote access (SSH)** (Settings → System → Advanced) | Everything, also outside `roms` | needs a computer that can log in over the network |
 | **SD card in a computer** | Everything, but STORAGE uses Linux's ext4, which Windows and macOS cannot write | Windows and macOS without extra software |
 | **Sync** (Syncthing) | Keeping saves in step with a computer or another handheld, after the first copy ([Sync](sync.md)) | a first copy out of Android's storage: copy to your computer first |
 | **Web companion** | Games, BIOS and PortMaster files, and a game's saves from its page | needs the handheld on Wi-Fi |

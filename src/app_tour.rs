@@ -10,14 +10,19 @@ use pocket_ui::gfx::Canvas;
 use pocket_ui::leds::{self, Job};
 use pocket_ui::pad::Button;
 use pocket_ui::update;
+use pocket_ui::update_tour::UpdateTour;
 
 use super::{App, SettingsPage};
 
 /// Settings → Tour and "New in this version".
 #[derive(Default)]
 pub(crate) struct TourUi {
-    /// The cards on screen.
+    /// The cards on screen (Settings → Tour).
     pub cards: Option<Cards>,
+    /// The update tour on screen (`pocket_ui::update_tour`): what is new since the version last seen.
+    pub update: Option<UpdateTour>,
+    /// The update tour opened in this run: other once-only notes wait for the next start (Your year's).
+    pub shown_this_run: bool,
     /// Cards put off with Later (settings.json `tour_later`).
     pub later: Vec<String>,
     /// The version whose new cards were shown (settings.json `seen_version`).
@@ -37,7 +42,7 @@ impl TourUi {
     }
 
     pub fn is_open(&self) -> bool {
-        self.cards.is_some()
+        self.cards.is_some() || self.update.is_some()
     }
 }
 
@@ -59,6 +64,8 @@ impl App {
             screenscraper: self.screenscraper.row.on,
             screenscraper_show: self.screenscraper.row.show,
             shelf_order: self.series.order,
+            trophies: pocket_ui::cozy_extras::on(pocket_ui::cozy_extras::Extra::Trophies),
+            seasons: self.seasons.index(),
         }
     }
 
@@ -66,6 +73,10 @@ impl App {
     /// saved in its own file, as its Settings page does it.
     pub(crate) fn adopt_switches(&mut self, s: &Switches) {
         let mut settings = false;
+        // Trophies is a Cozy extra: switched and saved as its row on the page does it (`switch_extra`).
+        if s.trophies != pocket_ui::cozy_extras::on(pocket_ui::cozy_extras::Extra::Trophies) {
+            self.switch_extra(pocket_ui::cozy_extras::Extra::Trophies);
+        }
         if s.motion != pocket_ui::motion::level() {
             pocket_ui::motion::set_level(s.motion);
             settings = true;
@@ -137,6 +148,11 @@ impl App {
             settings = true;
             self.rebuild();
         }
+        // As Settings › Look › Seasons does it (`set_seasons`): at once, kept, the room made again.
+        let seasons = pocket_ui::seasons::Mode::from_index(s.seasons);
+        if seasons != self.seasons {
+            self.set_seasons(seasons);
+        }
         if settings {
             self.save_settings();
         }
@@ -170,20 +186,16 @@ impl App {
         if !features::unseen(self.tour.seen_version.as_deref(), current) {
             return;
         }
-        let due = features::due(self.tour.seen_version.as_deref(), current);
-        println!("new in {current}: {} cards (last seen {:?})", due.len(), self.tour.seen_version);
-        // Noted before they show: never more than once, also if the Pocket goes off with the cards open.
+        let due: Vec<usize> = features::due_all(self.tour.seen_version.as_deref(), current).into_iter().filter(|&i| self.tour_offers(i)).collect();
+        println!("new in {current}: {} features (last seen {:?})", due.len(), self.tour.seen_version);
+        // Noted before it shows: never more than once, also if the Pocket goes off with the tour open.
         self.tour.seen_version = Some(current.to_string());
         self.save_settings();
-        if !due.is_empty() {
-            self.tour.cards = Some(Cards::new(
-                Mode::New { version: current.to_string() },
-                due,
-                self.switches(),
-                self.tour.later.clone(),
-            ));
+        if let Some(tour) = UpdateTour::new(current, &due, self.switches()) {
+            self.tour.update = Some(tour);
+            self.tour.shown_this_run = true;
             // The shelf's touch targets go with it: a tap on its START hint that lands before the cards' first frame must
-            // not become the Real box pictures card's START (review 27.11.2026).
+            // not become the Real box pictures card's START.
             self.hits.clear();
             // And a finger already down drops its gesture: its lift is not a tap on the cards.
             self.touch_rec.reset();
@@ -192,6 +204,16 @@ impl App {
     }
 
     pub(crate) fn tour_input(&mut self, b: Button) {
+        if let Some(tour) = self.tour.update.as_mut() {
+            let out = tour.press(b);
+            if let Some(s) = tour.take_switches() {
+                self.adopt_switches(&s);
+            }
+            if matches!(out, Out::Done | Out::Back) {
+                self.tour.update = None;
+            }
+            return;
+        }
         let Some(cards) = self.tour.cards.as_mut() else { return };
         let out = cards.press(b);
         let switches = cards.take_switches();
@@ -209,8 +231,26 @@ impl App {
     }
 
     pub(crate) fn paint_tour(&mut self, c: &mut Canvas) {
-        let Some(cards) = self.tour.cards.as_mut() else { return };
-        let hits = cards.paint(c, &mut self.text);
+        // A choice whose picture is the player's own Home with the value chosen (`update_tour::LIVE`, Seasons): made in the
+        // frame the choice changes, so the picture never shows the value before (`tour_live_preview`).
+        let stamp = self.tour_live_stamp();
+        if let Some(tour) = self.tour.update.as_mut() {
+            tour.live_for(stamp);
+        }
+        let wants = self.tour.update.as_ref().map(|t| t.wants_live()).unwrap_or_default();
+        for (i, v) in wants {
+            let img = self.tour_live_preview(i, v);
+            if let Some(tour) = self.tour.update.as_mut() {
+                tour.give_live(i, v, img);
+            }
+        }
+        let hits = if let Some(tour) = self.tour.update.as_mut() {
+            tour.paint(c, &mut self.text)
+        } else if let Some(cards) = self.tour.cards.as_mut() {
+            cards.paint(c, &mut self.text)
+        } else {
+            return;
+        };
         self.hits.clear();
         let rows = hits.choices.len();
         for (area, i) in hits.choices {
@@ -224,15 +264,70 @@ impl App {
         }
     }
 
+    /// Whether the update tour offers registry feature `i` in the look in use: Seasons only in the Cabinet, where On
+    /// shows the wreath, the candles and the garland; in the Shelf look On and Lights only both show the string of lights
+    /// (a choice that changes nothing on its picture read as a broken preview), and Split and Easy show
+    /// no decorations. Settings › Look › Seasons stays in every look.
+    fn tour_offers(&self, i: usize) -> bool {
+        features::FEATURES.get(i).is_some_and(|f| f.id != "seasons" || self.theme == super::Theme::Cabinet)
+    }
+
+    /// What the tour's pictures of Home are painted from (`UpdateTour::live_for`): the library's shelves and games, the
+    /// screen, the look, the style, the type size, the language and the season. A few numbers a frame while the tour is
+    /// open (a library read again with exactly the same counts keeps the pictures: rare, and only until the tour closes).
+    fn tour_live_stamp(&self) -> u64 {
+        let games: usize = self.systems.iter().map(|s| s.games.len()).sum();
+        let (w, h) = self.screen_size();
+        let parts = [
+            self.items.len() as u64,
+            self.systems.len() as u64,
+            games as u64,
+            self.recents.list.len() as u64,
+            w as u64,
+            h as u64,
+            self.theme as u64,
+            pocket_ui::font_style::get() as u64,
+            pocket_ui::type_scale::get() as u64,
+            pocket_ui::i18n::current() as u64,
+            // the season (a tour left open over midnight into another one)
+            pocket_ui::seasons::now().map_or(0, |s| s as u64 + 1),
+        ];
+        parts.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, x| (h ^ x).wrapping_mul(0x0100_0000_01b3))
+    }
+
     /// What the cards show, for the redraw, haptics and sounds checks.
     pub(crate) fn tour_mark(&self) -> Option<(usize, usize, usize)> {
-        self.tour.cards.as_ref().map(|c| c.mark())
+        self.tour.update.as_ref().map(|t| t.mark()).or_else(|| self.tour.cards.as_ref().map(|c| c.mark()))
     }
 
     /// `--snapshot tour[:<basic id>[:<keys>]]`: Settings → Tour at that card (the first without one), then the keys
-    /// (d down, u up, a, b, r R1, l L1); `--snapshot tour-new:<id>[,<id>...]`: "New in this version" with those cards.
+    /// (d down, u up, a, b, r R1, l L1); `--snapshot tour-new:<id>[,<id>...][:<keys>]`: the update tour of those features
+    /// (keys d u l r a b s, on the tour only: nothing is saved); `tour-card:<id>[,<id>...]`: the single cards of before 0.9.
     pub(crate) fn tour_snapshot(&mut self, state: &str) -> bool {
         if let Some(rest) = state.strip_prefix("tour-new:") {
+            let (ids, keys) = rest.split_once(':').unwrap_or((rest, ""));
+            let list: Vec<usize> = ids.split(',').filter_map(features::by_id).collect();
+            self.tour.update = UpdateTour::new(update::app_version(), &list, self.switches());
+            if let Some(tour) = self.tour.update.as_mut() {
+                for k in keys.chars() {
+                    let b = match k {
+                        'd' => Button::Down,
+                        'u' => Button::Up,
+                        'l' => Button::Left,
+                        'r' => Button::Right,
+                        'a' => Button::East,
+                        'b' => Button::South,
+                        's' => Button::Start,
+                        _ => continue,
+                    };
+                    if matches!(tour.press(b), Out::Done | Out::Back) {
+                        break;
+                    }
+                }
+            }
+            return true;
+        }
+        if let Some(rest) = state.strip_prefix("tour-card:") {
             // `tour-new:<ids>[:<keys>]`, the keys as below (s START).
             let (ids, keys) = rest.split_once(':').unwrap_or((rest, ""));
             let list = ids.split(',').filter_map(features::by_id).collect();
@@ -244,7 +339,7 @@ impl App {
                 self.switches(),
                 self.tour.later.clone(),
             ));
-            // On the cards only: a snapshot keeps settings and downloads as they are (review 27.11.2026).
+            // On the cards only: a snapshot keeps settings and downloads as they are.
             if let Some(cards) = self.tour.cards.as_mut() {
                 for k in keys.chars() {
                     let b = match k {

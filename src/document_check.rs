@@ -156,6 +156,7 @@ fn app_name(profile: &str) -> Option<&'static str> {
         "psx" => "DuckStation",
         "3ds" => "Azahar",
         "xbox" => "hakuX",
+        "wiiu" => "Cemu",
         _ => return None,
     })
 }
@@ -172,6 +173,7 @@ pub fn app_missing(profile: &str) -> Option<&'static str> {
         "psx" => "PlayStation games play in DuckStation, which isn't installed. Get it from Google Play, then start the game again.",
         "3ds" => "3DS games play in Azahar, which isn't installed. Get it from azahar-emu.org or Google Play, then start the game again.",
         "xbox" => "Xbox games play in hakuX, which isn't installed. Get it from github.com/rfandango/hakuX (Releases), choose your Xbox games folder in it once, then start the game again.",
+        "wiiu" => "Wii U games play in Cemu's Android build, which isn't installed. Get it from github.com/SSimco/Cemu (Releases), open it once, then start the game again.",
         _ => return None,
     })
 }

@@ -1,9 +1,10 @@
-# Pinned inputs of the RK3326 image family (Game Console R36S), sourced by scripts/image/pins.sh when this file exists.
-# The R36S card is a beta (0.6.0): first started on a real R36S on 20.11.2026.
+# Pinned inputs of the RK3326 image family (Game Console R36S; BatleXP G350, EE clones, Powkiddy RGB20S and RGB10X), sourced by
+# scripts/image/pins.sh when this file exists. The R36S card is a beta (0.6.0): first started on a real R36S on 20.11.2026. The
+# other cards are betas nobody has started on hardware yet.
 
 # ---------------------------------------------------------------------------------------------------------------
-# RK3326 family (Rockchip; for now only the genuine Game Console R36S, 640x480, 1 GB, no eMMC, no Wi-Fi chip):
-# scripts/make-image-family.sh --family RK3326, docs/SD-IMAGE-RK3326.md. A beta card.
+# RK3326 family (Rockchip; the genuine Game Console R36S, 640x480, 1 GB, no eMMC, no Wi-Fi chip, and the handhelds of ROCKNIX's
+# image "b" below): scripts/make-image-family.sh --family RK3326, docs/SD-IMAGE-RK3326.md. Beta cards.
 # ROCKNIX 20261101, image "a" (the legacy Hardkernel-style U-Boot; ROCKNIX's config.xml puts the genuine R36S there, "b" is for
 # the EE clones). MBR (devices/RK3326/options PARTITION_TABLE="msdos") with the H700's offsets and size. U-Boot runs boot.scr,
 # which picks a tree by an ADC value and has no R36S branch (a genuine R36S would get the R33S tree: no sticks), then reads
@@ -26,13 +27,46 @@ RK3326_LOADER_MD5=a1f3a0bc412cff733cd49c378635fd69
 RK3326_BOOTSCR_MD5=e1bc1c92e3221fe96e243a78f107c41c
 RK3326_EXTLINUX_MD5=21f4da2c9ba6926ed8ccbe48563ea15d
 RK3326_FDT_COMMENT="  # FDT /your-custom-devicetree.dtb"
+# ROCKNIX's image "b" of the same release (config.xml lists the Powkiddy RGB10X and RGB20S, the EE clones and the BatleXP G350
+# there; rocknix.org's EE-clone page says "Flash B image"). Read 2026-12-05 against the published .sha256: the same size and
+# partition table as image a, and the same FAT but for boot.scr (KERNEL, SYSTEM, every tree, extlinux.conf and its .<dev>
+# variants, overlays/ and stock/ byte for byte a's). The first 16 MiB differ in the MBR's disk signature and the U-Boot at 8 MiB:
+# mainline U-Boot 2025.10 (ROCKNIX's package u-boot, b_uboot.bin) instead of the legacy 2017.09; the idbloader at sector 64 is the
+# same. Like a's, it sits on the card only (ROCKNIX's mkimage, dd seek=64); nothing writes eMMC or SPI flash. boot.scr is
+# ROCKNIX's b_boot.ini (ADC: RGB10X, XU-Mini M, EE clone; PX30S: GKD Pixel2; else the ODROID-GO Advance's tree).
+# A "b" model (fifth field) is the a card with those two parts of image b, as a DDR3 model on the H700; extlinux.conf gets the
+# model's FDT line as on the R36S card (what ROCKNIX's own extlinux.conf.g350 and .rgb20s say; for the EE clone and the RGB10X it
+# names the tree b's boot.scr picks by ADC, so a stray ADC value can't start the ODROID-GO Advance's tree).
+RK3326_B_IMG=ROCKNIX-RK3326.aarch64-20261101-b.img
+RK3326_B_URL=https://github.com/ROCKNIX/distribution/releases/download/20261101/ROCKNIX-RK3326.aarch64-20261101-b.img.gz
+RK3326_B_GZ_SHA256=b0f2a35db7750a03773c128a1c178b88fc050bf85d2a2416f5be5fc2bb1a66a8
+RK3326_B_IMG_SHA256=f7e8103c28c480d30e1e15c8545d20a26c953bfaa7a93dff5ef7e463fd170cf9
+RK3326_B_LOADER_MD5=3c264ebb6c394cc2aa92a015f040b918
+RK3326_B_BOOTSCR_MD5=42c91476e698964aaefb77c8ab9462f4
 # Models: as H700_MODELS (the tree is in the FAT root, as ROCKNIX's FDTDIR /). A fifth field "devtest" is the same card plus the
-# USB network preset, SSH on and the build machine's public key (make-image-family.sh --authorized-keys): agents reach the handheld
-# over a USB-C cable. Never handed out.
+# USB network preset, SSH on and the build machine's public key (make-image-family.sh --authorized-keys): test runs reach the handheld
+# over a USB-C cable. Never handed out. A fifth field "b" is a card on image b's U-Boot and boot.scr (above).
+# Not here: the Anbernic RG351V and RG351M (image a). Their 20261101 trees have no pad node at all (only the volume keys), and
+# the RG351M's screen is 480x320, which pocket-ui has no layout check for (docs/SD-IMAGE-RK3326.md "Other RK3326 handhelds").
+# eeclone: built and checked, but NOT offered on the install page: its tree leaves the internal eMMC
+# (/mmc@ff390000) enabled, and ROCKNIX's first-start step "Generic EE clone/002-generate_dtbo" mounts whatever partition is
+# labelled EMUELEC (read-write) to fetch the stock tree; an EE clone whose stock system sits on eMMC could be that partition.
+# Offer it only after a decision on that (a read-only import, or the tree with eMMC off) and a hardware report.
 RK3326_MODELS="
 r36s rk3326-gameconsole-r36s 484c724f212ea80762bf25697376eee6 Game_Console_R36S
 r36s-devtest rk3326-gameconsole-r36s 484c724f212ea80762bf25697376eee6 Game_Console_R36S devtest
+g350 rk3326-batlexp-g350 653eb1d66268017e5da115ef364201c6 BatleXP_G350 b
+eeclone rk3326-gameconsole-eeclone 2fcd00c295116fc03f221f36353f1c3a Generic_EE_clone b
+rgb20s rk3326-powkiddy-rgb20s 7b43c3f877611ec5fb7d491507e2100b Powkiddy_RGB20S b
+rgb10x rk3326-powkiddy-rgb10x f400a1f7830701f66c9501e040857feb Powkiddy_RGB10X b
 "
+# rk3326_r36s_card MODEL: the card starts the R36S's tree, so it carries r36s-panels/ and the screen hook
+# (deploy/image/r36s-stock-panel.sh). Never on the other cards: the stolen/rnix overlays are made for the R36S's panels, and on an EE
+# clone ROCKNIX's own quirk (002-generate_dtbo) makes overlays/mipi-panel.dtbo from the stock tree with the pad, sticks and
+# headphones too; a screen-only overlay written first would stop it.
+rk3326_r36s_card() {
+  echo "$RK3326_MODELS" | awk -v m="${1:-}" '$1 == m && $2 == "rk3326-gameconsole-r36s" { f = 1 } END { exit !f }'
+}
 # SYSTEM on an RK3326 card: as for the H700 (the same SKick tables, loose and in Amiberry's boot-data.zip, and the DOOM shareware data;
 # read from the unpacked 20261101 SYSTEM, 2026-11-15). DraStic stays as there. No ABL.
 RK3326_SYSTEM_REMOVE="
@@ -52,7 +86,7 @@ RK3326_POCKET_SYSTEM_MD5=0a40490df6dd083b64056f7b37a1c86e
 RK3326_GAMES_DRIVE_MODELS=""
 RK3326_FW_SHARED="LICENCE.rtlwifi_firmware.txt wireless-regdb-LICENSE"
 
-# The screens of 2024 and later R36S need overlays/mipi-panel.dtbo (ROCKNIX's R35S/R36S page). The card carries the prebuilt ones
+# The screens of 2024 and later R36S need overlays/mipi-panel.dtbo (ROCKNIX's R35S/R36S page). The R36S cards carry the prebuilt ones
 # ROCKNIX's page points to (github.com/stolen/rnix, release "panel_overlays", 2024-07-04, by a ROCKNIX developer; the repository is a
 # fork of ROCKNIX's and states no licence of its own for these files) in r36s-panels/ on the FAT partition, none in overlays/.
 # "<name> <sha256>": r36s-panels/<name>.dtbo on the card, downloaded from RK3326_PANELS_URL/mipi-panel.dtbo.<name>. The release has two

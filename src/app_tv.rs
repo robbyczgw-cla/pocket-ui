@@ -70,15 +70,22 @@ impl App {
         let label_w = sheet.entries.iter().map(|e| self.text.width(Face::Body, font, &e.label)).max().unwrap_or(0);
         let head_w = self.text.width(Face::Title, 50, TITLE);
         let w = (key_w + 24 + label_w + 2 * pocket_ui::kit::BTN_PAD).max(head_w).max(type_scale::wide(560, 30)).min(c.w - 2 * pocket_ui::kit::PAD - 96);
-        let h = title_h + 32 + row * sheet.entries.len() as i32;
         let top = pocket_ui::kit::header_bottom(c.h);
         let bottom = pocket_ui::kit::hint_bar_top(c.h) - 24;
+        // As many rows as the room between the header and the bar holds, the window round the selected one: a bar's
+        // pairs of shoulders made more rows (in 0.9 testing), and on a 720-line TV with Large text the last ones ran under the
+        // bar.
+        let room_rows = ((bottom - top - 96 - title_h - 32) / row).max(1) as usize;
+        let n = sheet.entries.len();
+        let shown = n.min(room_rows);
+        let first = sheet.sel.saturating_sub(shown - 1).min(n - shown);
+        let h = title_h + 32 + row * shown as i32;
         let (x, y) = ((c.w - w) / 2, (top + (bottom - top - h) / 2).max(top + 48));
         pocket_ui::kit::sheet(c, x - 48, y - 48, w + 96, h + 96);
         let head = self.text.fit(Face::Title, 50, TITLE, w);
         self.text.draw(c, Face::Title, 50, x, y + title_h, pal().chalk, &head);
         let mut ry = y + title_h + 32;
-        for (i, e) in sheet.entries.iter().enumerate() {
+        for (i, e) in sheet.entries.iter().enumerate().skip(first).take(shown) {
             let selected = i == sheet.sel;
             if selected {
                 pocket_ui::kit::selection(c, x, ry, w, row);

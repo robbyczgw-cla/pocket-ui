@@ -196,8 +196,7 @@ fn check_hint_bar(card: &Card, screen: Option<&str>, lang: &str, (retro, font): 
         pocket_ui::scaled_layout::logical_size((w, h)).1 as i32
     });
     let text_size = match size {
-        "large" => pocket_ui::type_scale::TextSize::Large,
-        "medium" => pocket_ui::type_scale::TextSize::Medium,
+        "large" | "medium" => pocket_ui::type_scale::TextSize::Large,
         _ => pocket_ui::type_scale::TextSize::Normal,
     };
     pocket_ui::type_scale::set(text_size);

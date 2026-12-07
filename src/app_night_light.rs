@@ -94,10 +94,47 @@ impl App {
         night_light::set_instant(pocket_ui::motion::level() == pocket_ui::motion::Motion::Off);
     }
 
+    /// Saves `self.night` through the shared ordered `fsutil` card writer (so Quick settings and the full Night light
+    /// page never race, normal shutdown settles the write, and failures surface immediately on the UI thread).
+    fn save_night_prefs(&mut self) {
+        let proxy = std::sync::Mutex::new(self.proxy.clone());
+        if let Err(e) = self.night.save_soon(&self.data_dir, move |res| {
+            if let Err(e) = res {
+                eprintln!("night light: save failed: {e}");
+                let _ = proxy.lock().unwrap().send_event(UserEvent::NightSaveFailed);
+            }
+        }) {
+            eprintln!("night light: could not queue save: {e}");
+            self.night_light_save_failed();
+        }
+        self.sys.set_night_prefs(self.night);
+        night_light::set_prefs(self.night);
+    }
+
+    /// Reports a failed `night-light.json` write immediately on the UI thread (sound + localized toast).
+    pub(crate) fn night_light_save_failed(&mut self) {
+        self.play_sound(pocket_ui::ui_sound::Sound::Error);
+        self.toast = Some((pocket_ui::i18n::tr("Couldn't save Night light.").to_string(), std::time::Instant::now()));
+        self.toast_over_page = true;
+        self.request_redraw();
+    }
+
+    /// Drains any pending Quick settings Night light change into `self.night` and the ordered card-writer queue.
+    pub(crate) fn sync_quick_night_light(&mut self) {
+        if let Some(new) = self.sys.take_night_change() {
+            if new != self.night {
+                self.night = new;
+                self.save_night_prefs();
+            }
+        }
+        self.sys.set_night_prefs(self.night);
+    }
+
     /// Waking from sleep: the clock moved on while nothing ran, so the thread looks at it again (its timer fires on
-    /// resume as well, this covers a light sleep, where the screen was off and the process went on). A comparison
-    /// per pass through `about_to_wait`.
+    /// resume as well, this covers a light sleep, where the screen was off and the process went on). Also syncs changes
+    /// made on Quick settings' Night light row through the ordered card writer without blocking the UI thread.
     pub(crate) fn night_light_tick(&mut self) {
+        self.sync_quick_night_light();
         let asleep = self.sleep.state() != pocket_ui::sleep::State::Awake;
         if std::mem::replace(&mut self.night_asleep, asleep) && !asleep {
             night_light::poke();
@@ -105,11 +142,13 @@ impl App {
     }
 
     pub(crate) fn open_night_light(&mut self) -> Option<SettingsPage> {
+        self.sync_quick_night_light();
         Some(SettingsPage::NightLight(0))
     }
 
-    /// A key on the page. The choice is saved at once and handed to the thread, which fades to it.
+    /// A key on the page. The choice is saved on the ordered card writer and handed to the thread, which fades to it.
     pub(crate) fn night_light_input(&mut self, sel: usize, b: Button) -> Option<SettingsPage> {
+        self.sync_quick_night_light();
         let list = rows(&self.night);
         let sel = sel.min(list.len() - 1);
         let step = match b {
@@ -131,10 +170,7 @@ impl App {
             Row::Strength => self.night.step_strength(step),
         }
         if self.night != before {
-            if !self.night.save(&self.data_dir) {
-                pocket_ui::ui_sound::refuse();
-            }
-            night_light::set_prefs(self.night);
+            self.save_night_prefs();
         }
         // The rows change with the mode: the cursor stays on one that is still there.
         let sel = sel.min(rows(&self.night).len() - 1);

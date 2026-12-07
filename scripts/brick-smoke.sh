@@ -44,7 +44,7 @@ if [ -n "$DEVROM" ]; then ROMNAME=pocketsmoke.${DEVROM##*.}; else ROMNAME=pocket
 say() { echo "$*" | tee -a "$LOG"; }
 
 if [ -z "$LOCALROOT" ]; then
-  # Lock first: another agent's session must not overlap (the lock is the one scripts/brick-run.sh uses).
+  # Lock first: another session must not overlap (the lock is the one scripts/brick-run.sh uses).
   exec 9>/tmp/brick-device.lock
   flock -w 600 9 || { echo "the Brick is locked by another session"; exit 3; }
   # One owner-ok run takes the screen: the caller has made sure nobody plays. Remind of the sound: the test game runs for seconds.

@@ -383,7 +383,7 @@ mod tests {
         assert!(says(&paint(&mut Page::new(data(None, Vec::new())), 1024, 768), "No games yet"), "an empty list says so");
     }
 
-    /// A review 26.11.2026: X on a shelf of thousands measured and painted every game at every scroll. Only the rows in view
+    /// X on a shelf of thousands measured and painted every game at every scroll. Only the rows in view
     /// cost: a card of 20,000 games paints about as fast as one of 20.
     #[test]
     fn a_card_of_thousands_of_games_paints_only_what_is_in_view() {

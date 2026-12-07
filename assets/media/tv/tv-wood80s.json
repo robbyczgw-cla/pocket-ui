@@ -1,0 +1,13 @@
+{
+ "screen": [
+  7,
+  7,
+  53,
+  42
+ ],
+ "size": [
+  80,
+  69
+ ],
+ "notes": "screen = bounding rect of the #FF00FF pixels (the curved glass, rounded corners). 1980s walnut wood-grain CRT on short legs, beige control panel right with two dials and a grille; no logo."
+}

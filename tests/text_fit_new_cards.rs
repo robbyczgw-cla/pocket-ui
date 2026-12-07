@@ -64,7 +64,7 @@ fn squeezed(s: &str) -> String {
 fn the_0_8_cards_keep_title_line_place_and_note_whole_in_every_language() {
     let scene = Scene::new();
     // The first start's Real box pictures page is the same painter (Your games › its row › A; the fixture's fourth row).
-    let cards: [(&str, &str); 3] = [("tour-new:screenscraper,shelf_by_series", "screenscraper"), ("tour-new:shelf_by_series", "shelf_by_series"),
+    let cards: [(&str, &str); 3] = [("tour-card:screenscraper,shelf_by_series", "screenscraper"), ("tour-card:shelf_by_series", "shelf_by_series"),
         ("setup:first-games:ddda", "screenscraper")];
     let mut bad = Vec::new();
     for lang in ["en", "de", "es", "pt", "fr", "it", "ko", "zh", "ja", "vi"] {
@@ -99,6 +99,34 @@ fn the_0_8_cards_keep_title_line_place_and_note_whole_in_every_language() {
                                 bad.push(format!("{at}: missing whole {expected:?}"));
                             }
                         }
+                    }
+                }
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
+
+/// 0.9: the update tour's "Also new" line for the old computers' floppy disks and tapes keeps its title and its sentence
+/// whole in every language and both type styles at Large, on a 640x480 screen, the Smart Pro's 1280x720 and 1920x1080: a
+/// line that doesn't fit is left out of the page, so a missing one is a line the player never sees.
+#[test]
+fn the_0_9_floppy_line_stays_whole_on_also_new_in_every_language() {
+    let scene = Scene::new();
+    let f = pocket_ui::features::FEATURES.iter().find(|f| f.id == "computer_media").unwrap();
+    let mut bad = Vec::new();
+    for lang in ["en", "de", "es", "pt", "fr", "it", "ko", "zh", "ja", "vi"] {
+        let l = Lang::from_locale(lang);
+        for resolution in ["640x480", "1280x720", "1920x1080"] {
+            for font in ["barlow", "retro"] {
+                let (shown, boxes) = scene.shot("tour-new:computer_media", resolution, lang, font, "large");
+                let at = format!("{lang}/{resolution}/{font}/large");
+                bad.extend(boxes.lines().filter(|s| s.starts_with(['O', 'E', 'T', 'V'])).map(|s| format!("{at}: {s}")));
+                let all = squeezed(&shown);
+                for source in [f.title, f.line] {
+                    let expected = i18n::tr_in(l, source);
+                    if !all.contains(&squeezed(&expected)) {
+                        bad.push(format!("{at}: missing whole {expected:?}"));
                     }
                 }
             }

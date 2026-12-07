@@ -1,0 +1,25 @@
+{
+ "res": 2,
+ "front_label": [
+  19,
+  5,
+  156,
+  148
+ ],
+ "spine_label": [
+  5,
+  8,
+  26,
+  142
+ ],
+ "band": null,
+ "tint": false,
+ "source_front": "https://commons.wikimedia.org/wiki/File:CD_Jewel_Case_(Front).jpg",
+ "source_spine": "https://commons.wikimedia.org/wiki/File:CD_Jewel_Case_(Front).jpg",
+ "licence": "CC0",
+ "author": "DiscoA340",
+ "pixellab": "image-to-pixelart v2 at the final size, 3 variants of the spine; kept spine-3 (init_image_strength 250 + fixer)",
+ "logos_removed": "the Compact Disc logo moulded into the tray and the maker's mark at the top right lie under the insert (painted label grey); no lettering on the hinge",
+ "note": "PAL PlayStation: the thicker European jewel case (room for the many-language manuals); front as the standard case, the spine (hinge) about 1.4x as thick, an estimate from photos (no measured figure found)",
+ "front": "ps1-front.png (unchanged: the PAL front is the standard jewel case front)"
+}

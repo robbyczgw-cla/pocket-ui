@@ -1,5 +1,5 @@
 //! The start's word when a game plays with something else than what was chosen, or than pocket-ui would normally pick,
-//! because that isn't here (Alex, 25.11.2026, for 0.8: no system swaps its emulator silently). Xbox went to a crashing
+//! because that isn't here (for 0.8: no system swaps its emulator silently). Xbox went to a crashing
 //! xemu from 0.2.1 to 0.7.2 because hakuX was never in the packages, and nobody was told.
 //!
 //! Said for: a saved game or console choice the resolver passes over (`emu_choice::dropped_choice`), Saturn without its

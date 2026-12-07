@@ -86,7 +86,7 @@ const TRAITS: [Traits; 10] = [
     Traits { code: "pt", name: "Português (Brasil)", accept_language: "Accept-Language: pt-BR,pt;q=0.9,en;q=0.7", qwertz: false, decimal: ',', complete: true, cjk_fonts: false },
     Traits { code: "fr", name: "Français", accept_language: "Accept-Language: fr-FR,fr;q=0.9,en;q=0.7", qwertz: false, decimal: ',', complete: true, cjk_fonts: false },
     Traits { code: "it", name: "Italiano", accept_language: "Accept-Language: it,en;q=0.8", qwertz: false, decimal: ',', complete: true, cjk_fonts: false },
-    Traits { code: "ko", name: "한국어", accept_language: "Accept-Language: ko-KR,ko;q=0.9,en;q=0.7", qwertz: false, decimal: '.', complete: true, cjk_fonts: false },
+    Traits { code: "ko", name: "한국어", accept_language: "Accept-Language: ko-KR,ko;q=0.9,en;q=0.7", qwertz: false, decimal: '.', complete: true, cjk_fonts: true },
     Traits { code: "zh", name: "简体中文", accept_language: "Accept-Language: zh-CN,zh;q=0.9,en;q=0.7", qwertz: false, decimal: '.', complete: true, cjk_fonts: true },
     Traits { code: "vi", name: "Tiếng Việt", accept_language: "Accept-Language: vi-VN,vi;q=0.9,en;q=0.7", qwertz: false, decimal: ',', complete: true, cjk_fonts: false },
     Traits { code: "ja", name: "日本語", accept_language: "Accept-Language: ja-JP,ja;q=0.9,en;q=0.7", qwertz: false, decimal: '.', complete: true, cjk_fonts: true },
@@ -135,8 +135,12 @@ impl Lang {
     /// Whether this handheld has the letters to paint it: Chinese needs the font files pocket-ui ships
     /// (`text_fallback::cjk_available`; a card or an app without them gets English, never lines of nothing).
     pub fn paintable(self) -> bool {
-        // Japanese needs its own pair besides the Chinese one.
-        self.paintable_with(|| if self == Lang::Ja { crate::text_fallback::cjk_ja_available() } else { crate::text_fallback::cjk_available() })
+        // Korean and Japanese each need their own shipped font pair besides the Chinese one.
+        self.paintable_with(|| match self {
+            Lang::Ja => crate::text_fallback::cjk_ja_available(),
+            Lang::Ko => crate::text_fallback::korean_available(),
+            _ => crate::text_fallback::cjk_available(),
+        })
     }
 
     /// `paintable` with the question "are the Chinese font files there" given (asked only for a language that needs them).
@@ -175,11 +179,23 @@ impl Lang {
     }
 
     /// Its table of translations; English has none. Read on first use (`set` starts that on a thread).
+    /// Only the active language is inflated from the deduplicated zlib pack (`build_i18n.rs`).
     pub fn table(self) -> Option<&'static Table> {
-        let (slot, src, file) = self.source()?;
+        let (slot, packed, file) = self.packed()?;
         Some(slot.get_or_init(|| {
-            let (src, file) = override_table(std::env::var("POCKETUI_I18N_TABLE").ok(), self).unwrap_or((src, file));
-            let (mut table, errors) = Table::parse(src);
+            let (mut table, errors, file) = match override_table(std::env::var("POCKETUI_I18N_TABLE").ok(), self) {
+                Some((src, file)) => {
+                    let (t, errors) = Table::parse(src);
+                    (t, errors, file)
+                }
+                None => {
+                    let keys = KEYS.get_or_init(|| unpack(KEYS_PACKED, "keys"));
+                    let vals = unpack(packed, file);
+                    let (t, errors) = Table::parse_packed(keys, vals)
+                        .unwrap_or_else(|e| panic!("i18n: {file} packed table invalid: {e:?}"));
+                    (t, errors, file)
+                }
+            };
             for e in &errors {
                 eprintln!("i18n: {file} {e}");
             }
@@ -188,7 +204,25 @@ impl Lang {
         }))
     }
 
-    /// Its table: where it is kept once read, its lines as compiled in, its file's name; English has none.
+    /// Its packed table: where the parsed table is kept once read, its zlib-compressed values aligned to `KEYS_PACKED`,
+    /// and its source file's name; English has none.
+    fn packed(self) -> Option<(&'static OnceLock<Table>, &'static [u8], &'static str)> {
+        Some(match self {
+            Lang::En => return None,
+            Lang::De => (&GERMAN, DE_PACKED, "de.tsv"),
+            Lang::Es => (&SPANISH, ES_PACKED, "es.tsv"),
+            Lang::Pt => (&PORTUGUESE, PT_PACKED, "pt.tsv"),
+            Lang::Fr => (&FRENCH, FR_PACKED, "fr.tsv"),
+            Lang::It => (&ITALIAN, IT_PACKED, "it.tsv"),
+            Lang::Ko => (&KOREAN, KO_PACKED, "ko.tsv"),
+            Lang::Zh => (&CHINESE, ZH_PACKED, "zh.tsv"),
+            Lang::Vi => (&VIETNAMESE, VI_PACKED, "vi.tsv"),
+            Lang::Ja => (&JAPANESE, JA_PACKED, "ja.tsv"),
+        })
+    }
+
+    /// Its raw table as compiled in for unit tests (`the_shipped_tables_parse_cleanly` and packed roundtrip checks).
+    #[cfg(test)]
     fn source(self) -> Option<(&'static OnceLock<Table>, &'static str, &'static str)> {
         Some(match self {
             Lang::En => return None,
@@ -300,6 +334,13 @@ thread_local! {
 /// `POCKETUI_LANG` (`de`, `es`, `pt`, `fr`, `it`, `ko`, `zh`, `vi`, `ja` or `en`) overrides it, for snapshots and tests. On a thread with a language of its own
 /// (`for_this_thread`) only that thread's language changes.
 pub fn set(lang: Lang) {
+    let lang = set_language_only(lang);
+    load_soon(lang);
+}
+
+/// Like [`set`], without starting a background unpack of the full UI table: used by `pocket-splash`, which only
+/// paints its own two boot notes (`splash_note`) so LTO strips the full 9-language tables from `pocket-splash`.
+pub fn set_language_only(lang: Lang) -> Lang {
     let lang = std::env::var("POCKETUI_LANG").ok().map_or(lang, |l| Lang::from_locale(&l));
     // Chinese chosen on a card whose font files went missing: English, not lines of nothing (`Lang::paintable`).
     let lang = if lang.paintable() { lang } else { Lang::En };
@@ -308,7 +349,102 @@ pub fn set(lang: Lang) {
     } else {
         LANG.store(lang as u8, Ordering::Relaxed);
     }
-    load_soon(lang);
+    lang
+}
+
+mod splash_notes {
+    include!(concat!(env!("OUT_DIR"), "/i18n-splash.rs"));
+}
+
+/// The boot screen's lines (`splash::Note`, `start_stage`), in `build_i18n.rs`'s `SPLASH_LINES` order: `pocket-splash`
+/// paints them from that small generated table, never the full packed ones.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+pub enum SplashLine {
+    FirstStart = 0,
+    StillStarting = 1,
+    CardCheck = 2,
+    Library = 3,
+    /// "About {n} s left"
+    SecondsLeft = 4,
+    /// "About {n} min left"
+    MinutesLeft = 5,
+    AlmostDone = 6,
+}
+
+impl SplashLine {
+    pub const ALL: [SplashLine; 7] = [
+        SplashLine::FirstStart,
+        SplashLine::StillStarting,
+        SplashLine::CardCheck,
+        SplashLine::Library,
+        SplashLine::SecondsLeft,
+        SplashLine::MinutesLeft,
+        SplashLine::AlmostDone,
+    ];
+
+    /// Its English text (the source of every translation).
+    pub fn english(self) -> &'static str {
+        splash_notes::SPLASH[self as usize][0]
+    }
+}
+
+type SplashOverride = (Lang, Vec<Option<String>>);
+
+static SPLASH_OVERRIDE: OnceLock<Option<SplashOverride>> = OnceLock::new();
+
+/// Parses `POCKETUI_I18N_TABLE` (`<code>:<path>`) for the boot screen's lines once per process without touching the full
+/// packed tables. Matches `override_table`: a readable file replaces that language's shipped lines (omitted lines fall
+/// back to English); an unreadable file falls back to the shipped lines.
+fn load_splash_override(env_override: Option<&str>) -> Option<SplashOverride> {
+    let (code, path) = env_override?.split_once(':')?;
+    let lang = Lang::ALL.into_iter().find(|l| l.traits().code == code)?;
+    let src = std::fs::read_to_string(path).ok()?;
+    let mut lines: Vec<Option<String>> = vec![None; SplashLine::ALL.len()];
+    for line in src.lines() {
+        if line.trim().is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let Some((en, tr)) = line.split_once('\t') else { continue };
+        let (en, tr) = (en.trim(), tr.trim_start_matches('\t').trim());
+        if tr.is_empty() {
+            continue;
+        }
+        if let Some(l) = SplashLine::ALL.iter().find(|l| l.english() == en) {
+            lines[*l as usize] = Some(if tr.contains('\\') { tr.replace("\\n", "\n").replace("\\t", "\t") } else { tr.to_string() });
+        }
+    }
+    Some((lang, lines))
+}
+
+fn splash_line_from(override_lines: Option<&SplashOverride>, lang: Lang, line: SplashLine) -> Cow<'static, str> {
+    if let Some((ov_lang, lines)) = override_lines {
+        if *ov_lang == lang {
+            return match &lines[line as usize] {
+                Some(tr) => Cow::Owned(tr.clone()),
+                None => Cow::Borrowed(line.english()),
+            };
+        }
+    }
+    Cow::Borrowed(splash_notes::SPLASH[line as usize][lang as usize])
+}
+
+/// One of the boot screen's lines in `lang`, built directly from `assets/i18n/*.tsv` (`build_i18n.rs`) so `pocket-splash`
+/// does not link the full 9-language tables. Still honors `POCKETUI_I18N_TABLE` (`<code>:<path>`) for translator previews
+/// in `pocket-splash --snapshot`, cached once per process. A line with `{n}` keeps it: the caller puts the number in.
+pub fn splash_line(lang: Lang, line: SplashLine) -> Cow<'static, str> {
+    let ov = SPLASH_OVERRIDE.get_or_init(|| load_splash_override(std::env::var("POCKETUI_I18N_TABLE").ok().as_deref()));
+    splash_line_from(ov.as_ref(), lang, line)
+}
+
+/// The boot screen's two first notes (`splash::FIRST_START`, `splash::STILL_STARTING`) in `lang` (`splash_line`).
+pub fn splash_note(lang: Lang, first_start: bool) -> Cow<'static, str> {
+    splash_line(lang, if first_start { SplashLine::FirstStart } else { SplashLine::StillStarting })
+}
+
+#[cfg(test)]
+fn splash_note_with_override(env_override: Option<&str>, lang: Lang, first_start: bool) -> Cow<'static, str> {
+    let ov = load_splash_override(env_override);
+    splash_line_from(ov.as_ref(), lang, if first_start { SplashLine::FirstStart } else { SplashLine::StillStarting })
 }
 
 /// The table is read (1.3 ms on the build computer, `examples/i18n_cost.rs`) on a thread of its own, so the first frame
@@ -343,42 +479,89 @@ impl Drop for ThreadLang {
     }
 }
 
-/// The tables, compiled in.
-#[cfg(not(feature = "brick"))]
+/// Deduplicated English keys and per-language translations packed at build time (`build_i18n.rs`, zlib level 10).
+/// Only the shared key list and the active language are inflated at runtime (lazy per language).
+const KEYS_PACKED: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/i18n-keys.zlib"));
+const DE_PACKED: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/i18n-de.zlib"));
+const ES_PACKED: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/i18n-es.zlib"));
+const PT_PACKED: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/i18n-pt.zlib"));
+const FR_PACKED: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/i18n-fr.zlib"));
+const IT_PACKED: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/i18n-it.zlib"));
+const KO_PACKED: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/i18n-ko.zlib"));
+const ZH_PACKED: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/i18n-zh.zlib"));
+const VI_PACKED: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/i18n-vi.zlib"));
+const JA_PACKED: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/i18n-ja.zlib"));
+
+static KEYS: OnceLock<&'static str> = OnceLock::new();
+
+/// Upper bound on an unpacked key or value list (currently ~0.26–0.40 MiB): a corrupt payload stops here instead of eating RAM.
+const TABLE_LIMIT: usize = 8 << 20;
+/// Upper bound on key/pattern counts parsed from a packed table (shipped tables have ~2,500 keys total).
+const MAX_PACKED_ENTRIES: usize = 65_536;
+
+/// Typed errors for packed-table inflate and parse so corrupt embedded payloads fail cleanly without formatting raw
+/// output bytes or introducing untranslated UI strings.
+#[derive(Debug, PartialEq, Eq)]
+enum PackError {
+    Inflate(miniz_oxide::inflate::TINFLStatus),
+    NotUtf8,
+    BadHeader,
+    TooManyEntries,
+    Truncated,
+    DuplicateExact,
+    BadPatternRow,
+}
+
+/// Inflates one zlib-compressed key or value blob with a hard output limit.
+fn try_unpack(packed: &[u8]) -> Result<String, PackError> {
+    let bytes = miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(packed, TABLE_LIMIT)
+        .map_err(|e| PackError::Inflate(e.status))?;
+    String::from_utf8(bytes).map_err(|_| PackError::NotUtf8)
+}
+
+/// Unpacks one zlib-compressed key or value blob into static text. Kept for the life of the program because `Table`
+/// borrows slices directly from it; only the languages actually used are ever unpacked.
+fn unpack(packed: &[u8], file: &str) -> &'static str {
+    let text = try_unpack(packed).unwrap_or_else(|e| panic!("i18n: {file} does not unpack: {e:?}"));
+    Box::leak(text.into_boxed_str())
+}
+
+/// The raw TSV files, compiled only into test builds to verify the packed tables match them line for line.
+#[cfg(all(test, not(feature = "brick")))]
 const DE: &str = include_str!("../assets/i18n/de.tsv");
-#[cfg(feature = "brick")]
+#[cfg(all(test, feature = "brick"))]
 const DE: &str = concat!(include_str!("../assets/i18n/de.tsv"), include_str!("../assets/i18n/brick-de.tsv"));
-#[cfg(not(feature = "brick"))]
+#[cfg(all(test, not(feature = "brick")))]
 const ES: &str = include_str!("../assets/i18n/es.tsv");
-#[cfg(feature = "brick")]
+#[cfg(all(test, feature = "brick"))]
 const ES: &str = concat!(include_str!("../assets/i18n/es.tsv"), include_str!("../assets/i18n/brick-es.tsv"));
-#[cfg(not(feature = "brick"))]
+#[cfg(all(test, not(feature = "brick")))]
 const PT: &str = include_str!("../assets/i18n/pt.tsv");
-#[cfg(feature = "brick")]
+#[cfg(all(test, feature = "brick"))]
 const PT: &str = concat!(include_str!("../assets/i18n/pt.tsv"), include_str!("../assets/i18n/brick-pt.tsv"));
-#[cfg(not(feature = "brick"))]
+#[cfg(all(test, not(feature = "brick")))]
 const FR: &str = include_str!("../assets/i18n/fr.tsv");
-#[cfg(feature = "brick")]
+#[cfg(all(test, feature = "brick"))]
 const FR: &str = concat!(include_str!("../assets/i18n/fr.tsv"), include_str!("../assets/i18n/brick-fr.tsv"));
-#[cfg(not(feature = "brick"))]
+#[cfg(all(test, not(feature = "brick")))]
 const IT: &str = include_str!("../assets/i18n/it.tsv");
-#[cfg(feature = "brick")]
+#[cfg(all(test, feature = "brick"))]
 const IT: &str = concat!(include_str!("../assets/i18n/it.tsv"), include_str!("../assets/i18n/brick-it.tsv"));
-#[cfg(not(feature = "brick"))]
+#[cfg(all(test, not(feature = "brick")))]
 const KO: &str = include_str!("../assets/i18n/ko.tsv");
-#[cfg(feature = "brick")]
+#[cfg(all(test, feature = "brick"))]
 const KO: &str = concat!(include_str!("../assets/i18n/ko.tsv"), include_str!("../assets/i18n/brick-ko.tsv"));
-#[cfg(not(feature = "brick"))]
+#[cfg(all(test, not(feature = "brick")))]
 const ZH: &str = include_str!("../assets/i18n/zh.tsv");
-#[cfg(feature = "brick")]
+#[cfg(all(test, feature = "brick"))]
 const ZH: &str = concat!(include_str!("../assets/i18n/zh.tsv"), include_str!("../assets/i18n/brick-zh.tsv"));
-#[cfg(not(feature = "brick"))]
+#[cfg(all(test, not(feature = "brick")))]
 const VI: &str = include_str!("../assets/i18n/vi.tsv");
-#[cfg(feature = "brick")]
+#[cfg(all(test, feature = "brick"))]
 const VI: &str = concat!(include_str!("../assets/i18n/vi.tsv"), include_str!("../assets/i18n/brick-vi.tsv"));
-#[cfg(not(feature = "brick"))]
+#[cfg(all(test, not(feature = "brick")))]
 const JA: &str = include_str!("../assets/i18n/ja.tsv");
-#[cfg(feature = "brick")]
+#[cfg(all(test, feature = "brick"))]
 const JA: &str = concat!(include_str!("../assets/i18n/ja.tsv"), include_str!("../assets/i18n/brick-ja.tsv"));
 
 /// FNV-1a: the keys are short, and SipHash's protection against crafted keys buys nothing here.
@@ -486,6 +669,74 @@ fn unescape(s: &'static str) -> &'static str {
     }
 }
 
+fn parse_entry(
+    line_no: usize,
+    en: &'static str,
+    de: &'static str,
+    raw_line: Option<&str>,
+    exact: &mut FastMap<&'static str, &'static str>,
+    patterns: &mut Vec<Pattern>,
+    errors: &mut Vec<String>,
+) {
+    let show = || raw_line.map_or_else(|| format!("{en}\t{de}"), str::to_string);
+    let (en, de) = (unescape(en), unescape(de));
+    // `!` in front: a pattern used only when every {t} is a piece the table knows ("!{t} and {t2}" would
+    // otherwise make "Rock und Roll Racing" of a game's name, "!in {t}" "im Menüs" of German text).
+    let (en, careful) = match en.strip_prefix('!') {
+        Some(rest) => (rest, true),
+        None => (en, false),
+    };
+    if en.is_empty() || de.is_empty() {
+        errors.push(format!("line {line_no}: an empty side: {:?}", show()));
+        return;
+    }
+    if !en.contains('{') {
+        if exact.insert(en, de).is_some() {
+            errors.push(format!("line {line_no}: {en:?} is in the table twice"));
+        }
+        return;
+    }
+    match (segments(en), segments(de)) {
+        (Ok(segs), Ok(out)) => {
+            let names = |v: &[Seg]| {
+                let mut n: Vec<&str> = v.iter().filter_map(|s| if let Seg::Hole(_, n) = s { Some(*n) } else { None }).collect();
+                n.sort();
+                n
+            };
+            // A number ends by itself; text before another placeholder has no end.
+            let adjacent = segs.windows(2).any(|w| matches!(w, [Seg::Hole(Hole::Keep | Hole::Tr, _), Seg::Hole(..)]));
+            let mut unique = names(&segs);
+            unique.dedup();
+            if names(&segs) != names(&out) || unique.len() != names(&segs).len() {
+                errors.push(format!("line {line_no}: the placeholders differ or repeat: {:?}", show()));
+            } else if adjacent {
+                errors.push(format!("line {line_no}: two placeholders side by side can't be told apart: {en:?}"));
+            } else if !segs.iter().any(|s| matches!(s, Seg::Lit(l) if l.chars().any(char::is_alphabetic)))
+                && segs.iter().any(|s| matches!(s, Seg::Hole(Hole::Num | Hole::Keep, _)))
+                && !segs.iter().any(|s| matches!(s, Seg::Hole(Hole::Tr, _)))
+            {
+                // Without words only one that translates a part: "‹ {t} ›", "{t} · {t}", "{t}, {n}:{m}".
+                errors.push(format!("line {line_no}: a pattern needs words of its own, or only {{t}}: {en:?}"));
+            } else {
+                let anchor = segs.iter().filter_map(|s| if let Seg::Lit(l) = s { Some(*l) } else { None }).max_by_key(|l| l.len()).unwrap_or("");
+                let wordy = segs.iter().any(|s| matches!(s, Seg::Lit(l) if l.chars().any(char::is_alphabetic)));
+                let has_tr = segs.iter().any(|s| matches!(s, Seg::Hole(Hole::Tr, _)));
+                let loose = has_tr && !careful && (wordy || segs.iter().any(|s| matches!(s, Seg::Lit(l) if l.contains(PARTS.trim()))));
+                let min_len = segs.iter().map(|s| if let Seg::Lit(l) = s { l.len() } else { 1 }).sum();
+                let glued_tail = matches!(segs.as_slice(), [.., Seg::Lit(l), Seg::Hole(Hole::Keep, _)] if l.chars().last().is_some_and(char::is_alphabetic));
+                patterns.push(Pattern { segs, out, anchor, wordy, has_tr, loose, careful, glued_tail, min_len });
+            }
+        }
+        (Err(e), _) | (_, Err(e)) => errors.push(format!("line {line_no}: {e}")),
+    }
+}
+
+fn finish_table(exact: FastMap<&'static str, &'static str>, mut patterns: Vec<Pattern>, errors: Vec<String>) -> (Table, Vec<String>) {
+    // The most specific pattern first: "{n} games you own" before "{n} games".
+    patterns.sort_by_key(|p| std::cmp::Reverse(p.segs.iter().map(|s| if let Seg::Lit(l) = s { l.len() } else { 0 }).sum::<usize>()));
+    (Table { exact, patterns, decimal: ',' }, errors)
+}
+
 impl Table {
     /// Reads a table; the errors are its lines that don't parse (tested for the shipped table).
     pub fn parse(src: &'static str) -> (Table, Vec<String>) {
@@ -500,60 +751,74 @@ impl Table {
                 errors.push(format!("line {}: no tab: {line:?}", i + 1));
                 continue;
             };
-            let (en, de) = (unescape(en.trim()), unescape(de.trim_start_matches('\t').trim()));
-            // `!` in front: a pattern used only when every {t} is a piece the table knows ("!{t} and {t2}" would
-            // otherwise make "Rock und Roll Racing" of a game's name, "!in {t}" "im Menüs" of German text).
-            let (en, careful) = match en.strip_prefix('!') {
-                Some(rest) => (rest, true),
-                None => (en, false),
-            };
+            parse_entry(i + 1, en.trim(), de.trim_start_matches('\t').trim(), Some(line), &mut exact, &mut patterns, &mut errors);
+        }
+        finish_table(exact, patterns, errors)
+    }
+
+    /// Reads a table from the packed key and language streams written by `build_i18n.rs`:
+    /// `keys` starts with `<exact_count>` followed by exact keys then pattern keys; `vals` has `<exact_count>` dense
+    /// exact lines followed by `<pattern_index>\t<translation>` rows in the language's original TSV order.
+    /// Streams exact rows without pre-collecting either blob and caps counts to bound parser allocations.
+    fn parse_packed(keys: &'static str, vals: &'static str) -> Result<(Table, Vec<String>), PackError> {
+        let mut key_iter = keys.split('\n');
+        let exact_count: usize = key_iter
+            .next()
+            .ok_or(PackError::BadHeader)?
+            .parse()
+            .map_err(|_| PackError::BadHeader)?;
+        if exact_count > MAX_PACKED_ENTRIES {
+            return Err(PackError::TooManyEntries);
+        }
+
+        let mut val_iter = vals.split('\n');
+        let mut exact = FastMap::default();
+        let mut patterns = Vec::new();
+        let mut errors = Vec::new();
+        for i in 0..exact_count {
+            let en = key_iter.next().ok_or(PackError::Truncated)?;
+            let de = val_iter.next().ok_or(PackError::Truncated)?;
             if en.is_empty() || de.is_empty() {
-                errors.push(format!("line {}: an empty side: {line:?}", i + 1));
                 continue;
             }
-            if !en.contains('{') {
-                if exact.insert(en, de).is_some() {
-                    errors.push(format!("line {}: {en:?} is in the table twice", i + 1));
-                }
-                continue;
+            if en.contains('{') {
+                return Err(PackError::BadPatternRow);
             }
-            match (segments(en), segments(de)) {
-                (Ok(segs), Ok(out)) => {
-                    let names = |v: &[Seg]| {
-                        let mut n: Vec<&str> = v.iter().filter_map(|s| if let Seg::Hole(_, n) = s { Some(*n) } else { None }).collect();
-                        n.sort();
-                        n
-                    };
-                    // A number ends by itself; text before another placeholder has no end.
-                    let adjacent = segs.windows(2).any(|w| matches!(w, [Seg::Hole(Hole::Keep | Hole::Tr, _), Seg::Hole(..)]));
-                    let mut unique = names(&segs);
-                    unique.dedup();
-                    if names(&segs) != names(&out) || unique.len() != names(&segs).len() {
-                        errors.push(format!("line {}: the placeholders differ or repeat: {line:?}", i + 1));
-                    } else if adjacent {
-                        errors.push(format!("line {}: two placeholders side by side can't be told apart: {en:?}", i + 1));
-                    } else if !segs.iter().any(|s| matches!(s, Seg::Lit(l) if l.chars().any(char::is_alphabetic)))
-                        && segs.iter().any(|s| matches!(s, Seg::Hole(Hole::Num | Hole::Keep, _)))
-                        && !segs.iter().any(|s| matches!(s, Seg::Hole(Hole::Tr, _)))
-                    {
-                        // Without words only one that translates a part: "‹ {t} ›", "{t} · {t}", "{t}, {n}:{m}".
-                        errors.push(format!("line {}: a pattern needs words of its own, or only {{t}}: {en:?}", i + 1));
-                    } else {
-                        let anchor = segs.iter().filter_map(|s| if let Seg::Lit(l) = s { Some(*l) } else { None }).max_by_key(|l| l.len()).unwrap_or("");
-                        let wordy = segs.iter().any(|s| matches!(s, Seg::Lit(l) if l.chars().any(char::is_alphabetic)));
-                        let has_tr = segs.iter().any(|s| matches!(s, Seg::Hole(Hole::Tr, _)));
-                        let loose = has_tr && !careful && (wordy || segs.iter().any(|s| matches!(s, Seg::Lit(l) if l.contains(PARTS.trim()))));
-                        let min_len = segs.iter().map(|s| if let Seg::Lit(l) = s { l.len() } else { 1 }).sum();
-                        let glued_tail = matches!(segs.as_slice(), [.., Seg::Lit(l), Seg::Hole(Hole::Keep, _)] if l.chars().last().is_some_and(char::is_alphabetic));
-                        patterns.push(Pattern { segs, out, anchor, wordy, has_tr, loose, careful, glued_tail, min_len });
-                    }
-                }
-                (Err(e), _) | (_, Err(e)) => errors.push(format!("line {}: {e}", i + 1)),
+            let before = exact.len();
+            parse_entry(i + 1, en, de, None, &mut exact, &mut patterns, &mut errors);
+            if exact.len() == before {
+                return Err(PackError::DuplicateExact);
             }
         }
-        // The most specific pattern first: "{n} games you own" before "{n} games".
-        patterns.sort_by_key(|p| std::cmp::Reverse(p.segs.iter().map(|s| if let Seg::Lit(l) = s { l.len() } else { 0 }).sum::<usize>()));
-        (Table { exact, patterns, decimal: ',' }, errors)
+
+        let mut pat_keys: Vec<&'static str> = Vec::new();
+        for k in key_iter {
+            if pat_keys.len() >= MAX_PACKED_ENTRIES {
+                return Err(PackError::TooManyEntries);
+            }
+            pat_keys.push(k);
+        }
+
+        for (i, row) in val_iter.enumerate() {
+            if i >= MAX_PACKED_ENTRIES {
+                return Err(PackError::TooManyEntries);
+            }
+            let (idx_s, de) = row.split_once('\t').ok_or(PackError::BadPatternRow)?;
+            if de.is_empty() {
+                return Err(PackError::BadPatternRow);
+            }
+            let idx: usize = idx_s.parse().map_err(|_| PackError::BadPatternRow)?;
+            let &en = pat_keys.get(idx).ok_or(PackError::BadPatternRow)?;
+            if en.is_empty() || !en.contains('{') {
+                return Err(PackError::BadPatternRow);
+            }
+            let before_errs = errors.len();
+            parse_entry(exact_count + i + 1, en, de, None, &mut exact, &mut patterns, &mut errors);
+            if errors.len() > before_errs {
+                return Err(PackError::BadPatternRow);
+            }
+        }
+        Ok(finish_table(exact, patterns, errors))
     }
 
     pub fn exact(&self, s: &str) -> Option<&'static str> {
@@ -871,9 +1136,22 @@ where
     }
 }
 
+/// Put before a name's "Pocket" (`keep_name`): no device's word replaces it (`brick_words`). A zero-width space, painted as
+/// nothing; it goes with the line wherever the line goes (pocket-core's note, the Brick's bridge), so every painter keeps it.
+pub const NAME_MARK: char = '\u{200b}';
+
+/// `name` (a game's, another device's) as a line puts it in: its "Pocket" stays "Pocket" on the Brick ("Other Pocket",
+/// "Pocket Monsters"), where the handheld's own "Pocket" becomes "Brick" (Brick device test 04.12.2026: a RomM start note
+/// said "Other Brick").
+pub fn keep_name(name: &str) -> Cow<'_, str> {
+    if name.contains("Pocket") { Cow::Owned(name.replace("Pocket", "\u{200b}Pocket")) } else { Cow::Borrowed(name) }
+}
+
 /// `s` was learned as a name.
 pub fn is_name(s: &str) -> bool {
-    NAMES_SEEN.load(Ordering::Relaxed) != 0 && names().read().is_ok_and(|n| n.contains(s))
+    // Also with a name's mark in it (`keep_name`): "Dr. Pocket" stays one value in a RomM line.
+    NAMES_SEEN.load(Ordering::Relaxed) != 0
+        && names().read().is_ok_and(|n| n.contains(s) || s.contains(NAME_MARK) && n.contains(s.replace(NAME_MARK, "").as_str()))
 }
 
 /// The German table.
@@ -925,7 +1203,7 @@ pub fn tr_system_in(lang: Lang, system: &str) -> String {
 /// Pocket Sync's lines (Settings › Connections › Pocket Sync, its row there, the pairing view): "Pocket" there is any
 /// handheld with pocket-ui (docs/user/sync.md, "Which Pockets"), so they keep the word on the TrimUI handhelds, where
 /// `brick_words` makes "the Pocket" the device itself. A Brick said "Keep saves the same on your other Bricks" and "Pair a
-/// Brick" though it pairs an RG35XX Plus or a phone as well (review polish 21.11.2026). Nothing else on these lines changes
+/// Brick" though it pairs an RG35XX Plus or a phone as well. Nothing else on these lines changes
 /// on a TrimUI (no HOME, no fan).
 pub fn sync_line(s: &str) -> bool {
     SYNC_LINES.contains(&s) || (s.starts_with("Valid for ") && s.ends_with(" more, for one Pocket."))
@@ -1001,7 +1279,7 @@ pub fn fanless_text(s: &str) -> String {
 /// Names that drop the fan where there is none to set (`device::no_fan`: the H700, Rockchip and R36S handhelds, the RG DS,
 /// the Brick, Android): Settings › Playing › Performance (`perf_fan_page::title`) and the pause menu's Options › Speed &
 /// rumble, in every language as the tables have them, so every note and Tour card that names them says the name on
-/// screen (review 19.11. #2: "Performance & fan" opened three dead "No fan" rows on the H700 handhelds).
+/// screen ("Performance & fan" opened three dead "No fan" rows on the H700 handhelds).
 pub const FANLESS_NAMES: [(&str, &str); 12] = [
     ("Performance & fan", "Performance"),
     ("Leistung & Lüfter", "Leistung"),
@@ -1017,6 +1295,18 @@ pub const FANLESS_NAMES: [(&str, &str); 12] = [
     ("Velocità, vibrazione, ventola", "Velocità e vibrazione"),
 ];
 
+/// Names with "Pocket" in them that the Brick keeps in every language, by the word before it ("Retroid Pocket", "Neo Geo
+/// Pocket", "Game Boy Pocket", "MiniLoong Pocket 1") and the words after it ("Pocket Sync", a feature's name on every handheld;
+/// "Pocket Monsters", the games; "Pocket Mini", "Pocket CD Demo", ...). Brick check 07.12.2026: the Pokémon story said
+/// "Brick Monsters".
+#[cfg(feature = "brick")]
+pub const BRICK_KEEPS_BEFORE: &[&str] = &["Retroid ", "Geo ", "Boy ", "GB ", "MiniLoong ", "MINILOONG "];
+#[cfg(feature = "brick")]
+pub const BRICK_KEEPS_AFTER: &[&str] = &[
+    " Sync", " Monsters", " Mini", " Classic", " Flip", " Nova", " Two", " CD", " Demo", " Fighter", " Color", " Colour",
+    " Gamepad", " Controller",
+];
+
 /// The Brick's own name where a line calls the handheld "the Pocket" (the Mini V2's word, in every language: "this Pocket",
 /// "dem Pocket", "el Pocket", "o Pocket", "le Pocket"): Settings, Tailscale, Sync, the power menu and Test buttons said "Pocket" on a Brick. Other things
 /// called Pocket keep it: "Retroid Pocket 5", "Neo Geo Pocket", "Game Boy Pocket", "GB Pocket", PocketCore, Pocket5.
@@ -1027,16 +1317,22 @@ pub fn brick_words(s: &str) -> String {
     while let Some(at) = rest.find("Pocket") {
         let (before, after) = (&rest[..at], &rest[at + "Pocket".len()..]);
         out.push_str(before);
-        let named = ["Retroid ", "Geo ", "Boy ", "GB "].iter().any(|p| out.ends_with(p));
-        let word_starts = !out.ends_with(|c: char| c.is_alphanumeric() || c == '-');
+        let named = BRICK_KEEPS_BEFORE.iter().any(|p| out.ends_with(p))
+            || BRICK_KEEPS_AFTER.iter().any(|n| after.starts_with(n))
+            // A model's number ("Pocket 5", a paired "Pocket 2").
+            || after.strip_prefix(' ').is_some_and(|a| a.starts_with(|c: char| c.is_ascii_digit()))
+            // A name's own "Pocket" (`keep_name`).
+            || out.ends_with(NAME_MARK);
+        // A word of its own by the Latin letters around it: Korean, Japanese and Chinese join their particles and words
+        // straight on ("Pocket에", "Pocketを", "这台Pocket"), which are no part of the name (Brick check 07.12.2026: ~150
+        // Korean lines and the welcome said "Pocket" on a Brick).
+        let word_starts = !out.ends_with(|c: char| c.is_ascii_alphanumeric() || c == '-');
         let next = after.chars().next();
         let word_ends = match next {
-            Some('s') => !after[1..].starts_with(|c: char| c.is_alphanumeric()),
-            Some(c) => !(c.is_alphanumeric() || c == '-' || c == '_'),
+            Some('s') => !after[1..].starts_with(|c: char| c.is_ascii_alphanumeric()),
+            Some(c) => !(c.is_ascii_alphanumeric() || c == '-' || c == '_'),
             None => true,
         };
-        // "Pocket Sync" is a feature's name, the same on every handheld (Settings → Connections → Pocket Sync).
-        let named = named || after.starts_with(" Sync");
         out.push_str(if !named && word_starts && word_ends { crate::brick_profile::board().unwrap_or(crate::brick_profile::Board::Brick).word() } else { "Pocket" });
         rest = after;
     }
@@ -1326,8 +1622,96 @@ mod tests {
         }
     }
 
+    /// Every deduplicated, zlib-packed language unpacks to the exact same entries (exact lines and patterns) as its
+    /// raw `assets/i18n/*.tsv` (+ `brick-*.tsv` with `--features brick`), and stays well under a quarter of the raw size.
+    #[test]
+    fn the_packed_tables_match_the_shipped_files() {
+        let mut raw_bytes = 0usize;
+        let mut packed_bytes = KEYS_PACKED.len();
+        for lang in Lang::ALL.into_iter().filter(|l| *l != Lang::En) {
+            let (_, src, file) = lang.source().unwrap();
+            let (_, packed, _) = lang.packed().unwrap();
+            raw_bytes += src.len();
+            packed_bytes += packed.len();
+
+            let (plain, errors) = Table::parse(src);
+            assert!(errors.is_empty(), "{file}: {errors:?}");
+            let got = lang.table().expect("a table");
+            assert_eq!(got.len(), plain.len(), "{file}: (exact, patterns) count differs");
+            assert_eq!(got.exact, plain.exact, "{file}: exact map differs from raw TSV");
+            let pat_sig = |t: &Table| -> Vec<(String, String, bool)> {
+                let show = |v: &[Seg]| v.iter().map(|s| match s { Seg::Lit(l) => l.to_string(), Seg::Hole(_, n) => format!("{{{n}}}") }).collect::<String>();
+                t.patterns.iter().map(|p| (show(&p.segs), show(&p.out), p.careful)).collect()
+            };
+            // Exact pattern order (not sorted!): ties in literal length must break identically to raw TSV parsing.
+            assert_eq!(pat_sig(got), pat_sig(&plain), "{file}: pattern order or content differs from raw TSV");
+        }
+        // Regression check: Spanish tie-order between "More from {s}, {s}" and "{s} million" matches raw TSV.
+        let (es_raw, _) = Table::parse(ES);
+        let es_packed = Lang::Es.table().expect("es table");
+        assert_eq!(
+            es_packed.translate("More from X, 2 million"),
+            es_raw.translate("More from X, 2 million"),
+            "Spanish pattern tie-order regression"
+        );
+        assert!(
+            packed_bytes * 4 < raw_bytes,
+            "packed i18n ({packed_bytes} B) should be <25% of raw ({raw_bytes} B)"
+        );
+    }
+
+    /// Corrupt, truncated, oversize, non-UTF-8, or structurally invalid packed blobs are rejected cleanly.
+    #[test]
+    fn a_bad_packed_table_is_refused() {
+        let packed = miniz_oxide::deflate::compress_to_vec_zlib(b"Hello\nWorld", 10);
+        let err = try_unpack(&packed[..packed.len() - 3]).unwrap_err();
+        assert!(matches!(err, PackError::Inflate(_)), "unexpected error: {err:?}");
+        let big = miniz_oxide::deflate::compress_to_vec_zlib(&vec![b'a'; TABLE_LIMIT + 1], 1);
+        assert!(matches!(try_unpack(&big), Err(PackError::Inflate(_))));
+        let bad_utf8 = miniz_oxide::deflate::compress_to_vec_zlib(&[0xff, 0xfe], 1);
+        assert_eq!(try_unpack(&bad_utf8), Err(PackError::NotUtf8));
+        assert!(matches!(Table::parse_packed("not-a-num\nHello", "Hallo"), Err(PackError::BadHeader)));
+        assert!(matches!(Table::parse_packed("999999\nHello", "Hallo"), Err(PackError::TooManyEntries)));
+        assert!(matches!(Table::parse_packed("2\nHello\nWorld", "Hallo"), Err(PackError::Truncated)));
+        assert!(matches!(Table::parse_packed("2\nHello\nHello", "Hallo\nHallo2"), Err(PackError::DuplicateExact)));
+        assert!(matches!(Table::parse_packed("1\nHello\n{n} games", "Hallo\n9\t{n} Spiele"), Err(PackError::BadPatternRow)));
+        assert!(matches!(Table::parse_packed("1\nHello\n{n} games", "Hallo\nnotab"), Err(PackError::BadPatternRow)));
+        assert!(matches!(Table::parse_packed("1\nHello\n{n} games", "Hallo\n\n\n"), Err(PackError::BadPatternRow)));
+        assert!(matches!(Table::parse_packed("1\nHello\n{bad} games", "Hallo\n0\t{bad} Spiele"), Err(PackError::BadPatternRow)));
+    }
+
+    /// `splash_note` (generated by `build_i18n.rs` so `pocket-splash` omits the full tables) matches every language's
+    /// shipped table for both boot notes and still honors `POCKETUI_I18N_TABLE` overrides (including English fallback
+    /// for keys omitted from a readable override, matching the main UI).
+    #[test]
+    fn splash_notes_match_the_shipped_tables() {
+        for lang in Lang::ALL {
+            for (first_start, english) in [(true, crate::splash::FIRST_START), (false, crate::splash::STILL_STARTING)] {
+                let want = lang.table().and_then(|t| t.translate(english)).map_or_else(|| english.to_string(), Cow::into_owned);
+                assert_eq!(&*splash_note(lang, first_start), want, "{lang:?}: {english}");
+            }
+            // Every line of the boot screen's small table is the language's own line (with `{n}` as written there).
+            for line in SplashLine::ALL {
+                let en = line.english();
+                let want = lang.source().and_then(|(_, src, _)| lines_of(src).into_iter().find(|(e, _)| *e == en)).map_or(en, |(_, t)| t.trim());
+                assert_eq!(&*splash_line(lang, line), want, "{lang:?}: {en}");
+            }
+        }
+        // The generated table's English side is the enum's order (build_i18n.rs `SPLASH_LINES`).
+        assert_eq!(SplashLine::FirstStart.english(), crate::splash::FIRST_START);
+        assert_eq!(SplashLine::StillStarting.english(), crate::splash::STILL_STARTING);
+        assert_eq!(SplashLine::SecondsLeft.english(), "About {n} s left");
+        let dir = crate::testutil::TestDir::new("splash-note-override");
+        let path = dir.join("de.tsv");
+        std::fs::write(&path, format!("{}\tEigener Hinweis…\n", crate::splash::FIRST_START)).unwrap();
+        let env = format!("de:{}", path.display());
+        assert_eq!(&*splash_note_with_override(Some(&env), Lang::De, true), "Eigener Hinweis…");
+        assert_eq!(&*splash_note_with_override(Some(&env), Lang::De, false), crate::splash::STILL_STARTING);
+        assert_eq!(&*splash_note_with_override(Some(&env), Lang::Fr, true), &*splash_note(Lang::Fr, true));
+    }
+
     /// No line shows wrong: each line keeps its English side's placeholders and says something (`Table::parse` checks the
-    /// placeholders too), and German has every line any table has (the owner tests in German; `tests/i18n_snapshots.rs`
+    /// placeholders too), and German has every line any table has (German is the test language; `tests/i18n_snapshots.rs`
     /// holds it to every string of `src/`). A missing Spanish or Portuguese line shows English: a warning in the nightly
     /// run, filled before a release (`every_language_has_every_line`).
     #[test]
@@ -1742,7 +2126,7 @@ mod tests {
         assert_eq!(files, order.into_iter().filter(|f| Lang::ALL.into_iter().any(|l| l.complete() && l.source().is_some_and(|s| s.2 == *f))).collect::<Vec<_>>());
     }
 
-    /// Lead 22.11.2026: a language still being translated (`complete: false`, Korean until it was) is not offered: not
+    /// A language still being translated (`complete: false`, Korean until it was) is not offered: not
     /// on the row (the welcome's pills and Settings walk `row`, `next`, `previous`), and its system or phone starts in
     /// English. A developer reaches it with `POCKETUI_LANG_PREVIEW=1` or `POCKETUI_I18N_TABLE=<code>:<file>`.
     #[test]
@@ -1772,10 +2156,10 @@ mod tests {
     /// setting shows English, never lines of nothing. Every other language needs no file.
     #[test]
     fn chinese_needs_its_font_files_and_falls_back_to_english_without_them() {
-        assert!(Lang::Zh.paintable() && Lang::Ja.paintable(), "assets/fonts has them on the build computer");
-        assert!(!Lang::Zh.paintable_with(|| false) && !Lang::Ja.paintable_with(|| false));
-        for lang in Lang::ALL.into_iter().filter(|l| !matches!(l, Lang::Zh | Lang::Ja)) {
-            assert!(lang.paintable_with(|| panic!("{lang:?} asked for the Chinese fonts")), "{lang:?}");
+        assert!(Lang::Zh.paintable() && Lang::Ja.paintable() && Lang::Ko.paintable(), "assets/fonts has them on the build computer");
+        assert!(!Lang::Zh.paintable_with(|| false) && !Lang::Ja.paintable_with(|| false) && !Lang::Ko.paintable_with(|| false));
+        for lang in Lang::ALL.into_iter().filter(|l| !matches!(l, Lang::Zh | Lang::Ja | Lang::Ko)) {
+            assert!(lang.paintable_with(|| panic!("{lang:?} asked for the shipped CJK/Korean fonts")), "{lang:?}");
         }
         let _zh = for_this_thread(Lang::En);
         set(Lang::Zh);
@@ -1832,6 +2216,41 @@ mod tests {
         assert_eq!(Lang::from_system(Some(""), || Some("de_DE".into())), Lang::De);
         assert_eq!(Lang::from_system(Some("de_AT.UTF-8"), || None), Lang::De);
         assert_eq!(Lang::default(), Lang::En);
+    }
+
+    /// Every feature breadcrumb under Look in Settings translates using the real Settings category name (`Look\u{200b}`:
+    /// German Aussehen, Spanish Aspecto, Japanese 外観, Vietnamese Giao diện), never the standalone View word (`Look`).
+    #[test]
+    fn feature_look_places_use_the_settings_category_in_every_language() {
+        for lang in Lang::ALL.into_iter().filter(|l| *l != Lang::En) {
+            let table = lang.table().expect("table");
+            let look_cat = table.translate("Look\u{200b}").expect("Look category");
+            let settings = table.translate("Settings").expect("Settings");
+            let want_prefix = format!("{settings} › {look_cat} › ");
+            for f in crate::features::FEATURES {
+                let mut parts = f.place.split(" › ");
+                if parts.next() != Some("Settings") || parts.next() != Some("Look") || parts.next().is_none() {
+                    continue;
+                }
+                let place = table.translate(f.place).unwrap_or_else(|| panic!("{lang:?}: missing translation for {:?}", f.place));
+                assert!(
+                    place.starts_with(&want_prefix),
+                    "{lang:?}: {:?} translated as {:?}, expected prefix {:?}",
+                    f.place,
+                    place,
+                    want_prefix
+                );
+                let sentence = format!("Change it later in {}.", f.place);
+                let shown = table.translate(&sentence).unwrap_or_else(|| panic!("{lang:?}: missing sentence for {:?}", f.place));
+                assert!(
+                    shown.contains(&want_prefix),
+                    "{lang:?}: {:?} translated as {:?}, expected {:?}",
+                    sentence,
+                    shown,
+                    want_prefix
+                );
+            }
+        }
     }
 }
 
@@ -1933,7 +2352,44 @@ mod brick_tests {
         }
     }
 
-    /// review polish 21.11.2026: Pocket Sync on a Brick said "Keep saves the same on your other Bricks" and "Pair a Brick",
+    /// Brick device test 04.12.2026 (RomM save sync): the start note names the device a save came from as RomM has it,
+    /// but the Brick's word swap made "Other Pocket" into "Other Brick". Names a line puts in (that device, a game) keep
+    /// "Pocket" in every language, also when the finished line is painted again (pocket-core's note, the Brick's bridge);
+    /// the Brick itself in the same lines is still the Brick.
+    #[test]
+    fn names_with_pocket_keep_it_in_the_bricks_lines() {
+        use crate::romm_page::{saves_line, When};
+        use crate::romm_saves::Outcome;
+        let plain = |s: &str| s.replace(NAME_MARK, "");
+        let from = Some("Other Pocket".to_string());
+        for (o, game) in [(Outcome::Fetched { from: from.clone() }, "Pocket Monsters Gold"), (Outcome::Fetched { from }, "Golden Sun"), (Outcome::KeptOurs, "Pocket Fighter")] {
+            let line = saves_line(&o, game, When::Start, false, false, true).unwrap();
+            for lang in [Lang::En, Lang::De, Lang::Es, Lang::Pt, Lang::Fr, Lang::It] {
+                let translated = lang.table().and_then(|t| t.translate(&line)).map_or_else(|| line.clone(), Cow::into_owned);
+                let shown = brick_line(&line, &translated);
+                assert!(plain(&shown).contains(game) && !shown.contains("Brick"), "{lang:?}: {shown}");
+                assert!(!matches!(o, Outcome::Fetched { .. }) || plain(&shown).contains("(Other Pocket)"), "{lang:?}: {shown}");
+                // Painted once more where the note goes (pocket-core, the bridge): the same.
+                assert_eq!(brick_text(&shown), shown, "{lang:?}");
+                // (Italian has no RomM lines yet: filled before a release, `scripts/bookkeeping.sh`.)
+                if !matches!(lang, Lang::En | Lang::It) {
+                    assert_ne!(plain(&shown), plain(&line), "{lang:?}: translated, the names put in");
+                }
+            }
+        }
+        // A learned name with ". " in it is one value with its mark too: the line still translates.
+        learn_names(["Dr. Pocket"]);
+        let line = saves_line(&Outcome::KeptOurs, "Dr. Pocket", When::Start, false, false, true).unwrap();
+        let de = Lang::De.table().and_then(|t| t.translate(&line)).map(Cow::into_owned).unwrap_or_default();
+        assert!(de.starts_with(&*keep_name("Dr. Pocket")) && de.contains("deiner bleibt"), "{de}");
+        // The handheld itself, also beside such a name, and without the mark.
+        assert_eq!(brick_words("Couldn't get RomM's newer save · playing this Pocket's save"), "Couldn't get RomM's newer save · playing this Brick's save");
+        let named = format!("{} on this Pocket", keep_name("Pocket Monsters Gold"));
+        assert_eq!(plain(&brick_words(&named)), "Pocket Monsters Gold on this Brick");
+        assert_eq!(keep_name("Golden Sun"), "Golden Sun");
+    }
+
+    /// Pocket Sync on a Brick said "Keep saves the same on your other Bricks" and "Pair a Brick",
     /// though a Brick pairs an RG35XX Plus, a Mini V2 or a phone as well. There "Pocket" is any handheld with pocket-ui,
     /// in every language; the rest of the Brick's lines still call it the Brick.
     #[test]
@@ -1956,13 +2412,77 @@ mod brick_tests {
         assert_eq!(brick_line("Access this Pocket from other devices.", "Access this Pocket from other devices."), "Access this Brick from other devices.");
     }
 
+    /// Brick check 07.12.2026: in Korean the welcome and ~150 lines said "Pocket" (also some Chinese and Japanese ones),
+    /// because their particles join the word ("Pocket에"). No ko/zh/ja line keeps more "Pocket"s on the Brick than its
+    /// English line does there (names such as Retroid Pocket and Pocket Sync stay in both).
+    #[cfg(feature = "brick")]
+    #[test]
+    fn korean_chinese_and_japanese_lines_call_the_brick_the_brick() {
+        assert_eq!(brick_words("이 Pocket에 저장"), "이 Brick에 저장");
+        assert_eq!(brick_words("Pocketを再起動"), "Brickを再起動");
+        assert_eq!(brick_words("在这台Pocket上"), "在这台Brick上");
+        assert_eq!(brick_words("Retroid Pocket에서"), "Retroid Pocket에서");
+        assert_eq!(brick_words("PocketCore, Pocket5"), "PocketCore, Pocket5");
+        let mut bad = Vec::new();
+        for (lang, table) in [("ko", KO), ("zh", ZH), ("ja", JA)] {
+            // Later lines (the Brick's own table) win, as when the table is read.
+            let lines: std::collections::HashMap<&str, &str> = table.lines().filter_map(|l| l.split_once('\t')).collect();
+            // Pocket Sync's lines keep "Pocket" for any handheld (`sync_line`).
+            for (en, tr) in lines.into_iter().filter(|(en, _)| !sync_line(en)) {
+                let count = |s: &str| s.matches("Pocket").count();
+                if count(&brick_line(en, tr)) > count(&brick_line(en, en)) {
+                    bad.push(format!("{lang}: {en:?} -> {:?}", brick_line(en, tr)));
+                }
+            }
+        }
+        assert!(bad.is_empty(), "{} lines still say Pocket on the Brick:\n{}", bad.len(), bad.join("\n"));
+    }
+
+    /// Brick check 07.12.2026: the Pokémon series story said "Brick Monsters". The Brick's word swap runs over every line of
+    /// every language table, the names kept in English and the sources (stories, consoles, devices); no name with "Pocket"
+    /// in it loses it.
+    #[cfg(feature = "brick")]
+    #[test]
+    fn names_with_pocket_in_them_stay_on_the_brick() {
+        const NAMES: &[&str] = &[
+            "Pocket Monsters", "Neo Geo Pocket", "Game Boy Pocket", "GB Pocket", "Pocket Sync", "PocketStation", "Retroid Pocket",
+            "MiniLoong Pocket", "MINILOONG Pocket", "Pocket CD Demo", "Pocket Demo", "Pocket Fighter", "PocketCore", "Pocket5",
+            "Pocket6", "Pocket Mini", "Pocket Classic", "Pocket 5", "Pocket 6", "Pocket 2", "Pocket Two", "ポケットモンスター",
+        ];
+        assert_eq!(brick_words("Pocket Monsters Red and Green came out in 1996 on this Pocket."), "Pocket Monsters Red and Green came out in 1996 on this Brick.");
+        assert_eq!(brick_words("the Pocket 5's screen, the Neo Geo Pocket Color"), "the Pocket 5's screen, the Neo Geo Pocket Color");
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut files: Vec<std::path::PathBuf> = Vec::new();
+        for dir in ["assets/i18n", "src"] {
+            for e in std::fs::read_dir(root.join(dir)).unwrap().flatten() {
+                let p = e.path();
+                if matches!(p.extension().and_then(|x| x.to_str()), Some("tsv" | "txt" | "rs")) {
+                    files.push(p);
+                }
+            }
+        }
+        let mut bad = Vec::new();
+        let mut seen = 0;
+        for f in &files {
+            for line in std::fs::read_to_string(f).unwrap_or_default().lines().filter(|l| l.contains("Pocket") || l.contains("ポケット")) {
+                let shown = brick_words(line);
+                seen += 1;
+                for name in NAMES.iter().filter(|n| shown.matches(**n).count() < line.matches(**n).count()) {
+                    bad.push(format!("{}: {name:?} in {line:?}", f.file_name().unwrap().to_string_lossy()));
+                }
+            }
+        }
+        assert!(seen > 1000, "read the tables and sources ({seen} lines)");
+        assert!(bad.is_empty(), "{} names changed on the Brick:\n{}", bad.len(), bad.join("\n"));
+    }
+
     /// The pause menu's Performance note on a real Brick (2026-11-07) still sent players to "Performance & fan",
     /// a page the Brick calls "Performance".
     #[cfg(feature = "brick")]
     #[test]
     fn the_brick_names_its_performance_page_without_the_fan_in_every_language() {
         for (lang, page) in [(Lang::En, "Performance"), (Lang::De, "Leistung"), (Lang::Es, "Rendimiento"), (Lang::Pt, "Desempenho"), (Lang::Fr, "Performances"), (Lang::It, "Prestazioni")] {
-            let line = "What games use unless you save one here: Quick settings, or Settings › Playing › Performance & fan.";
+            let line = "What games use unless you save one here: Quick settings, or Settings › System › Advanced › Performance & fan.";
             let translated = lang.table().and_then(|t| t.translate(line)).map_or_else(|| line.to_string(), Cow::into_owned);
             let note = brick_text(&translated);
             assert!(note.ends_with(&format!("{page}.")), "{lang:?}: {note}");

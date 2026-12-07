@@ -3,7 +3,7 @@
 # llvmpipe, PipeWire (null sink) and a uinput pad. Same interface as dev.sh, no device needed.
 #   vdev.sh up [--device D] | down   start / remove the container (fast after the first image build); D: miniv2
 #                                    (default), rp5, flip2, mini1: that device's screen, touch panel and device tree
-#   vdev.sh lid close|open           the Flip 2's lid (a container started with --device flip2)
+#   vdev.sh lid close|open           the lid (a container started with --device flip2, rg35xx-sp or rgdsplus)
 #   vdev.sh deploy [--no-build]      zigbuild, copy into the container, (re)start pocket-ui
 #   vdev.sh send [--at GLOB] [--launch] up down a   drive the UI through its command FIFO, reading where it is first
 #                                    (scripts/ui-status.sh, as dev.sh: --at waits for the page, `a` where it starts a game
@@ -129,12 +129,12 @@ cmd_up() {
   device=${VDEV_DEVICE:-miniv2}
   while [ $# -gt 0 ]; do
     case $1 in
-      --device) device=${2:-}; shift 2 || die "--device needs a name: miniv2, rp5, flip2, mini1, rp6, nova, odin2mini, odin2, odin2portal, rg28xx, rg35xx-sp" ;;
+      --device) device=${2:-}; shift 2 || die "--device needs a name: miniv2, rp5, flip2, mini1, rp6, nova, odin2mini, odin2, odin2portal, rg28xx, rg35xx-sp, rgdsplus" ;;
       --device=*) device=${1#--device=}; shift ;;
       *) die "unknown option for up: $1" ;;
     esac
   done
-  case $device in miniv2 | rp5 | flip2 | mini1 | rp6 | nova | odin2mini | odin2 | odin2portal | rg28xx | rg35xx-sp) ;; *) die "unknown device '$device': miniv2, rp5, flip2, mini1, rp6, nova, odin2mini, odin2, odin2portal, rg28xx or rg35xx-sp" ;; esac
+  case $device in miniv2 | rp5 | flip2 | mini1 | rp6 | nova | odin2mini | odin2 | odin2portal | rg28xx | rg35xx-sp | rgdsplus) ;; *) die "unknown device '$device': miniv2, rp5, flip2, mini1, rp6, nova, odin2mini, odin2, odin2portal, rg28xx, rg35xx-sp or rgdsplus" ;; esac
   ensure_image
   if running; then
     have=$(docker inspect -f '{{index .Config.Labels "pocket-vdev.device"}}' "$C" 2>/dev/null)
@@ -174,13 +174,17 @@ cmd_deploy() {
   ensure_image
   running || cmd_up
   # stop the running one first (the launcher script, or it would restart it), like dev.sh stops the unit
-  dx sh -c "$KILL; mkdir -p /storage/pocket-ui/releases/dev; true"
+  dx sh -c "$KILL; mkdir -p /storage/pocket-ui/releases/dev/fonts; true"
   docker cp "$BIN/pocket-ui" "$C:/storage/pocket-ui/releases/dev/pocket-ui"
   docker cp "$BIN/pocket-core" "$C:/storage/pocket-ui/releases/dev/pocket-core"
   docker cp "$ROOT/deploy/portmaster-setup.sh" "$C:/storage/pocket-ui/releases/dev/portmaster-setup.sh"
   docker cp "$ROOT/deploy/run-pocket-ui.sh" "$C:/storage/pocket-ui/run-pocket-ui.sh"
+  fonts_stage=$(mktemp -d)
+  sh "$ROOT/scripts/shipped-fonts.sh" "$fonts_stage" >/dev/null
+  docker cp "$fonts_stage/fonts/." "$C:/storage/pocket-ui/releases/dev/fonts/"
+  rm -rf "$fonts_stage"
   # same layout as dev.sh deploy: releases/dev is current, the binaries are links into it
-  dx sh -c 'cd /storage/pocket-ui && chmod +x run-pocket-ui.sh releases/dev/*; rm -f update-pending;
+  dx sh -c 'cd /storage/pocket-ui && chmod +x run-pocket-ui.sh releases/dev/pocket-ui releases/dev/pocket-core releases/dev/portmaster-setup.sh; rm -f update-pending;
     for f in pocket-ui pocket-core portmaster-setup.sh; do [ -L $f ] || rm -f $f; ln -sfn current/$f $f; done;
     if [ "$(readlink current)" != releases/dev ]; then [ -L current ] && ln -sfn "$(readlink current)" previous; ln -sfn releases/dev current; fi'
   docker exec -d "$C" /storage/pocket-ui/run-pocket-ui.sh
@@ -226,6 +230,11 @@ cmd_shot() {
   out=$ROOT/screenshots/${1:-shot}.png
   dx grim - >"$out"
   echo "$out"
+  # Two screens (--device rgdsplus): each output on its own as well, NAME-top.png and NAME-bottom.png.
+  if dx sh -c '. /run/vdev/env; swaymsg -t get_outputs' 2>/dev/null | grep -q '"HEADLESS-2"'; then
+    dx grim -o HEADLESS-1 - >"${out%.png}-top.png" && echo "${out%.png}-top.png"
+    dx grim -o HEADLESS-2 - >"${out%.png}-bottom.png" && echo "${out%.png}-bottom.png"
+  fi
 }
 
 cmd_log() {
@@ -314,7 +323,7 @@ case "${1:-}" in
   run-core) shift; cmd_run_core "$@" ;;
   image) shift; cmd_image "$@" ;;
   *)
-    echo "usage: vdev.sh up [--device miniv2|rp5|flip2|mini1|rp6|nova|odin2mini|odin2|odin2portal|rg28xx|rg35xx-sp]|down|deploy|send [--at GLOB] [--launch] CMD...|expect GLOB [S]|status|pad ...|lid close|open|shot NAME|log|sh|run-core CORE ROM|stop|ls|image" >&2
+    echo "usage: vdev.sh up [--device miniv2|rp5|flip2|mini1|rp6|nova|odin2mini|odin2|odin2portal|rg28xx|rg35xx-sp|rgdsplus]|down|deploy|send [--at GLOB] [--launch] CMD...|expect GLOB [S]|status|pad ...|lid close|open|shot NAME|log|sh|run-core CORE ROM|stop|ls|image" >&2
     echo "       VDEV_NAME=<name> picks the instance (default: dev), see the header of this file" >&2
     exit 2
     ;;

@@ -8,7 +8,8 @@
 //! (400 ms),
 //! and out (250 ms) when sway starts or the program is told to stop. Two states say something in words, never a blank:
 //! the first start after setting up a card ("Getting ready for the first start…") and a start that takes longer than
-//! a minute ("Still starting…").
+//! a minute ("Still starting…"). A start that takes longer than 10 s for a reason pocket-ui knows says what it is doing
+//! instead (`start_stage`: the card check after an unexpected power-off, with a thin bar and the time left).
 //!
 //! Under the bar a quiet line names the handheld ("for Anbernic RG35XX Plus", `device_label`), in Dust, when the device
 //! is known; without one the picture is as before. The ROCKNIX cards show the same picture earlier, from the initramfs
@@ -24,11 +25,14 @@ use std::time::Duration;
 
 use crate::gfx::{mix, Canvas};
 use crate::settings::Motion;
+use crate::start_stage::{Left, Stage, Status, SAY_AFTER};
 use crate::text::{Face, Text};
 
 pub const VOID: u32 = 0x000000;
 pub const CHALK: u32 = 0xD9D6CE;
 pub const DUST: u32 = 0x8A877F;
+/// A stage bar's empty part: a shade over black, so the filled part (Dust) reads at a glance.
+pub const STAGE_TRACK: u32 = 0x3A3833;
 /// The colour bar's colours in turn: NES, GB, GBC, GBA, SNES, N64 (docs/DESIGN.md, system stripes).
 pub const STRIPES: [u32; 6] = [0xC8102E, 0x8A9A3B, 0x2E8C9A, 0x5B4AA6, 0x7A6CB0, 0x2E7D32];
 
@@ -45,11 +49,13 @@ pub const LATE: Duration = Duration::from_secs(60);
 pub const STILL_AFTER: Duration = Duration::from_millis(120 * 1600);
 /// At most 30 frames a second.
 pub const FRAME: Duration = Duration::from_millis(33);
+/// A stage's bar and time left are drawn again this often (and the stage file read).
+pub const STAGE_STEP: Duration = Duration::from_secs(1);
 
 /// The picture's sizes at one screen height (`Metrics::for_height`): the cartridge takes whole pixels (two at 480 lines,
 /// three from 720, four from 960), and the wordmark, the bar, the gaps and both lines grow with the height from the 480-line
 /// design (the RG35XX Plus, the reference) by `h / 480` (at most 2), so the picture takes the same share of every screen
-/// (a review, 02.12.2026: before, only the cartridge grew and the Brick's picture was 38 % of its height, the Plus's 49 %).
+/// (before, only the cartridge grew and the Brick's picture was 38 % of its height, the Plus's 49 %).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Metrics {
     pub wordmark_px: u32,
@@ -106,15 +112,49 @@ pub enum Note {
     None,
     FirstStart,
     Late,
+    /// What a long start is doing (`start_stage`), from `start_stage::SAY_AFTER` on.
+    Stage(Stage),
 }
 
 impl Note {
+    /// Its English text.
     pub fn text(self) -> &'static str {
         match self {
             Note::None => "",
             Note::FirstStart => FIRST_START,
             Note::Late => STILL_STARTING,
+            Note::Stage(s) => s.line().english(),
         }
+    }
+
+    /// In the current language (the boot screen's own small table, `i18n::splash_line`).
+    pub fn shown_text(self) -> std::borrow::Cow<'static, str> {
+        let lang = crate::i18n::current();
+        match self {
+            Note::None => std::borrow::Cow::Borrowed(""),
+            Note::FirstStart => crate::i18n::splash_note(lang, true),
+            Note::Late => crate::i18n::splash_note(lang, false),
+            Note::Stage(s) => crate::i18n::splash_line(lang, s.line()),
+        }
+    }
+}
+
+/// A stage the program was told of (`Watch::stage`), as the timeline keeps it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct StageSeen {
+    pub status: Status,
+    /// How long it had run when it was read, and when (the timeline's time).
+    pub elapsed: Duration,
+    pub read_at: Duration,
+    /// When this stage was first seen (its line fades in from then, or from `SAY_AFTER`).
+    pub first_at: Duration,
+}
+
+impl StageSeen {
+    /// How long it has run at `t`, in whole seconds: the bar and the time left move once a second, so the picture is drawn
+    /// once a second for them, not at every look the loop takes.
+    fn elapsed_at(&self, t: Duration) -> Duration {
+        Duration::from_secs((self.elapsed + t.saturating_sub(self.read_at)).as_secs())
     }
 }
 
@@ -128,6 +168,10 @@ pub struct Look {
     pub note: Note,
     /// How strongly the note shows.
     pub note_a: u8,
+    /// A stage's thin bar under its line (0..=`start_stage::BAR_WAITS_AT`), None: no bar.
+    pub bar: Option<u8>,
+    /// A stage's time left, under the bar.
+    pub left: Left,
 }
 
 /// `p` (0..1) eased in and out (half a sine wave): fades start and end softly.
@@ -154,11 +198,35 @@ pub struct Timeline {
     /// The early picture is on the screen already (`EARLY_MARKER`): no fade in, the first frame is the full picture
     /// (and the first start's note), exactly what the early picture shows.
     pub after_early: bool,
+    /// What the start is doing, as last read (`set_stage`).
+    pub stage: Option<StageSeen>,
+    /// A stage's line comes this long after the start (`start_stage::SAY_AFTER`; at once in pocket-ui's own wait).
+    pub say_after: Duration,
 }
 
 impl Timeline {
     pub fn new(motion: Motion, first_start: bool) -> Self {
-        Self { motion, first_start, stop_at: None, after_early: false }
+        Self { motion, first_start, stop_at: None, after_early: false, stage: None, say_after: SAY_AFTER }
+    }
+
+    /// A stage's line from the first frame on (pocket-ui's own wait, `app_start_wait`: the start has been long already).
+    pub fn saying_at_once(mut self) -> Self {
+        self.say_after = Duration::ZERO;
+        self
+    }
+
+    /// What the start is doing at `t`, read just now (None: nothing it knows of). The same stage keeps when its line
+    /// first came; another one starts its own.
+    pub fn set_stage(&mut self, now: Option<(Status, Duration)>, t: Duration) {
+        self.stage = now.map(|(status, elapsed)| {
+            let first_at = self.stage.filter(|s| s.status.stage == status.stage).map_or(t, |s| s.first_at);
+            StageSeen { status, elapsed, read_at: t, first_at }
+        });
+    }
+
+    /// The stage whose line shows at `t` (from `SAY_AFTER` on).
+    fn stage_at(&self, t: Duration) -> Option<StageSeen> {
+        self.stage.filter(|_| t >= self.say_after)
     }
 
     /// Takes over from the early picture: starts at full strength.
@@ -194,13 +262,17 @@ impl Timeline {
     pub fn look(&self, t: Duration) -> Look {
         let up = if self.starts_full() { 255 } else { strength(ratio(t, FADE_IN)) };
         let left = self.remaining(t) as u32;
-        let (note, since) = if t >= LATE {
+        let stage = self.stage_at(t);
+        let (note, since) = if let Some(s) = stage {
+            (Note::Stage(s.status.stage), s.first_at.max(self.say_after))
+        } else if t >= LATE {
             (Note::Late, LATE)
         } else if self.first_start {
             (Note::FirstStart, Duration::ZERO)
         } else {
             (Note::None, Duration::ZERO)
         };
+        let progress = stage.map(|s| s.status.progress(s.elapsed_at(t)));
         let note_up = if self.still() || note == Note::None || (self.after_early && note == Note::FirstStart) {
             255
         } else {
@@ -211,6 +283,8 @@ impl Timeline {
             stripe: self.stripe(t),
             note,
             note_a: if note == Note::None { 0 } else { (note_up as u32 * left / 255) as u8 },
+            bar: progress.and_then(|p| p.fill),
+            left: progress.map_or(Left::Unknown, |p| p.left),
         }
     }
 
@@ -245,10 +319,20 @@ impl Timeline {
         }
         let frame = t + FRAME;
         let fading = |from: Duration, d: Duration| !self.still() && t >= from && t < from + d;
-        if (!self.after_early && fading(Duration::ZERO, FADE_IN)) || self.stop_at.is_some_and(|s| t >= s) || fading(LATE, FADE_IN) {
+        let stage_from = self.stage.map(|s| s.first_at.max(self.say_after));
+        if (!self.after_early && fading(Duration::ZERO, FADE_IN))
+            || self.stop_at.is_some_and(|s| t >= s)
+            || fading(LATE, FADE_IN)
+            || stage_from.is_some_and(|f| fading(f, FADE_IN))
+        {
             return Some(frame);
         }
         let mut next: Option<Duration> = (t < LATE).then_some(LATE);
+        // A stage: its line comes at `SAY_AFTER`; then its bar and time left move, looked at once a second.
+        if let Some(f) = stage_from {
+            let at = if t < f { f } else { t + STAGE_STEP };
+            next = Some(next.map_or(at, |n| n.min(at)));
+        }
         if !self.still() && t < STILL_AFTER {
             let seg = HOLD + CROSS;
             let k = (t.as_millis() / seg.as_millis()) as u32;
@@ -321,11 +405,20 @@ impl Scene {
         Self::with_metrics(w, h, subtitle, Metrics::for_height(h))
     }
 
+    /// The picture drawn with `text` (pocket-ui's own window: the embedded Barlow with the system's CJK font behind it,
+    /// `Text::builtin_with_cjk`, so a Chinese, Japanese or Korean line shows).
+    pub fn with_text(w: u32, h: u32, subtitle: Option<&str>, text: Text) -> Self {
+        Self::with_metrics_text(w, h, subtitle, Metrics::for_height(h), text)
+    }
+
     fn with_metrics(w: u32, h: u32, subtitle: Option<&str>, m: Metrics) -> Self {
-        let mut text = Text::builtin();
-        let wordmark_w = text.width(Face::Title, m.wordmark_px, WORDMARK);
+        Self::with_metrics_text(w, h, subtitle, m, Text::builtin())
+    }
+
+    fn with_metrics_text(w: u32, h: u32, subtitle: Option<&str>, m: Metrics, mut text: Text) -> Self {
+        let wordmark_w = text.width_drawable(Face::Title, m.wordmark_px, WORDMARK);
         let subtitle = subtitle.map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
-        let sub_w = subtitle.as_deref().map_or(0, |s| text.width(Face::Body, m.sub_px, s));
+        let sub_w = subtitle.as_deref().map_or(0, |s| text.width_drawable(Face::Body, m.sub_px, s));
         Self { w: w as i32, h: h as i32, text, m, wordmark_w, subtitle, sub_w }
     }
 
@@ -374,11 +467,63 @@ impl Scene {
         Some(Rect { x: (self.w - self.sub_w) / 2, y: base - caps, w: self.sub_w, h: caps + self.m.sub_px as i32 / 3 })
     }
 
-    /// The note's band near the bottom, the whole width (the note itself is centred in it).
+    /// The note's band near the bottom, the whole width (the note itself is centred in it), down far enough for a stage's
+    /// bar and time left under its line.
     pub fn note_rect(&self) -> Rect {
         let base = self.h - self.m.note_from_bottom;
+        let top = self.stage_base(true);
         let px = self.m.note_px as i32;
-        Rect { x: 0, y: base - px - 8, w: self.w, h: px + 8 + px / 2 }
+        let (_, _, _, left_px) = self.stage_block();
+        let bottom = (top + self.stage_drop() + left_px as i32 / 3).max(base + px / 2);
+        Rect { x: 0, y: top - px - 8, w: self.w, h: bottom - (top - px - 8) }
+    }
+
+    /// The line's baseline: the note's, or with a bar and time left under it (`block`) raised just enough that the time
+    /// left keeps 5.5 % of the height clear of the bottom edge (rounded corners, bezels).
+    fn stage_base(&self, block: bool) -> i32 {
+        let base = self.h - self.m.note_from_bottom;
+        if !block {
+            return base;
+        }
+        let (_, _, _, left_px) = self.stage_block();
+        let floor = self.h - (self.h as f32 * 0.055).round() as i32;
+        base - (base + self.stage_drop() + left_px as i32 / 4 - floor).max(0)
+    }
+
+    /// A stage's block under its line, from the note's sizes: the gap to the bar, the bar's thickness, the gap from the bar
+    /// to the time left's baseline, and the time left's size. Compact enough for the tenth of the height under the line.
+    fn stage_block(&self) -> (i32, i32, i32, u32) {
+        let px = self.m.note_px as i32;
+        let left_px = (self.m.note_px * 4 / 5).max(10);
+        ((px * 3 / 4).max(7), (self.m.bar_h * 2 / 3).max(3), (px * 3 / 10).max(4) + left_px as i32 * 3 / 4, left_px)
+    }
+
+    /// How far under the line's baseline the time left's baseline sits (the line keeps its place; its bar and time left
+    /// take the margin under it).
+    fn stage_drop(&self) -> i32 {
+        let (g1, bar, g2, _) = self.stage_block();
+        g1 + bar + g2
+    }
+
+    /// The thin bar of a stage, as wide as the wordmark (and its colour bar), under the line at `note_base`.
+    pub fn stage_bar_rect(&self, note_base: i32) -> Rect {
+        let (g1, bar, _, _) = self.stage_block();
+        let w = self.wordmark_w.min(self.w - 2 * (self.m.note_px as i32).max(16));
+        Rect { x: (self.w - w) / 2, y: note_base + g1, w, h: bar }
+    }
+
+    /// One centred line at `base`, made smaller where it would not fit the width (a portrait frame buffer shown unturned:
+    /// 544 wide; a long German line). Returns the size it took.
+    fn centred_line(&mut self, c: &mut Canvas, t: &str, px: u32, base: i32, colour: u32) -> u32 {
+        let room = self.w - 2 * (self.m.note_px as i32).max(16);
+        let mut px = px;
+        let mut nw = self.text.width_drawable(Face::Body, px, t);
+        while nw > room && px > 12 {
+            px -= 1;
+            nw = self.text.width_drawable(Face::Body, px, t);
+        }
+        self.text.draw_drawable(c, Face::Body, px, (self.w - nw) / 2, base, colour, t);
+        px
     }
 
     /// The whole frame.
@@ -390,24 +535,30 @@ impl Scene {
             let r = self.picture_rect();
             paint_mark(c, (self.w - mw) / 2, r.y, mark_scale(self.h), a);
             let x = (self.w - self.wordmark_w) / 2;
-            self.text.draw(c, Face::Title, self.m.wordmark_px, x, self.baseline(), mix(VOID, CHALK, a), WORDMARK);
+            self.text.draw_drawable(c, Face::Title, self.m.wordmark_px, x, self.baseline(), mix(VOID, CHALK, a), WORDMARK);
             self.paint_bar(c, look);
             if let (Some(sub), Some(sr)) = (self.subtitle.clone(), self.subtitle_rect()) {
                 let base = self.bar_rect().y + self.m.bar_h + self.sub_h();
-                self.text.draw(c, Face::Body, self.m.sub_px, sr.x, base, mix(VOID, DUST, a), &sub);
+                self.text.draw_drawable(c, Face::Body, self.m.sub_px, sr.x, base, mix(VOID, DUST, a), &sub);
             }
         }
         if look.note_a > 0 {
-            let t = look.note.text();
-            // Smaller where the line would not fit the width (a portrait frame buffer shown unturned: 544 wide).
-            let room = self.w - 2 * (self.m.note_px as i32).max(16);
-            let mut px = self.m.note_px;
-            let mut nw = self.text.width(Face::Body, px, t);
-            while nw > room && px > 12 {
-                px -= 1;
-                nw = self.text.width(Face::Body, px, t);
+            let a = look.note_a as u32;
+            let t = look.note.shown_text();
+            let left = look.left.text();
+            let base = self.stage_base(look.bar.is_some() || left.is_some());
+            let line_px = self.centred_line(c, &t, self.m.note_px, base, mix(VOID, DUST, a));
+            // A stage with an estimate: its bar and the time left under the line.
+            if let Some(fill) = look.bar {
+                let r = self.stage_bar_rect(base);
+                c.rect(r.x, r.y, r.w, r.h, mix(VOID, STAGE_TRACK, a));
+                c.rect(r.x, r.y, r.w * fill as i32 / 255, r.h, mix(VOID, DUST, a));
             }
-            self.text.draw(c, Face::Body, px, (self.w - nw) / 2, self.h - self.m.note_from_bottom, mix(VOID, DUST, look.note_a as u32), t);
+            if let Some(left) = left {
+                // Never larger than four fifths of the line above it (which a narrow screen makes smaller).
+                let (_, _, _, px) = self.stage_block();
+                self.centred_line(c, &left, px.min((line_px * 4 / 5).max(8)), base + self.stage_drop(), mix(VOID, DUST, a));
+            }
         }
     }
 
@@ -422,7 +573,7 @@ impl Scene {
         let changed = match prev {
             None => Rect { x: 0, y: 0, w: self.w, h: self.h },
             Some(p) if p == look => return None,
-            Some(p) if (p.shown, p.note, p.note_a) == (look.shown, look.note, look.note_a) => {
+            Some(p) if (p.shown, p.note, p.note_a, p.bar, p.left) == (look.shown, look.note, look.note_a, look.bar, look.left) => {
                 self.paint_bar(c, look);
                 return Some(self.bar_rect().clip(self.w, self.h));
             }
@@ -469,11 +620,12 @@ pub fn android_icon() -> (u32, Vec<u32>) {
 pub const ANDROID_ICON_FROM: (u32, u32) = (1240, 1080);
 
 /// The device line under the bar: "for " and the name people know the handheld by (`Model::name`), with the one
-/// name that is not the one players use shortened (ROCKNIX's "Game Console R36S" is the R36S). Stays English in every
-/// language, as the name does on the About page.
+/// names that are not the ones players use shortened (ROCKNIX's "Game Console R36S" is the R36S, its "Generic EE clone" an EE
+/// clone). Stays English in every language, as the name does on the About page.
 pub fn device_label(model: crate::device::Model) -> String {
     let name = match model.name() {
         "Game Console R36S" => "R36S",
+        "Generic EE clone" => "EE clone",
         n => n,
     };
     format!("for {name}")
@@ -798,6 +950,10 @@ pub trait Watch {
     fn told_to_stop(&mut self) -> bool;
     /// sway (or its start scripts) runs: it takes the screen in a moment.
     fn sway_starting(&mut self) -> bool;
+    /// What the start is doing now and how long it has run (`start_stage`), asked once a second; None: nothing known.
+    fn stage(&mut self) -> Option<(Status, Duration)> {
+        None
+    }
 }
 
 /// How often sway and the screen are looked at; also the longest sleep, so a stop is seen within it.
@@ -834,9 +990,14 @@ pub fn run(scene: &mut Scene, screen: &mut dyn Screen, fmt: &Format, turn: Turn,
     let mut prev: Option<Look> = None;
     let mut why = Ended::Stopped;
     let mut next_check = Duration::ZERO;
+    let mut next_stage = Duration::ZERO;
     let mut report = Report { ended: Ended::Stopped, frames: 0, bytes: 0 };
     loop {
         let t = clock.now();
+        if t >= next_stage && timeline.stop_at.is_none() {
+            timeline.set_stage(watch.stage(), t);
+            next_stage = t + STAGE_STEP;
+        }
         if t >= next_check {
             if screen.taken() {
                 report.ended = Ended::Taken;
@@ -1136,7 +1297,7 @@ mod tests {
         assert!(!lit.is_empty(), "the first start says so");
         assert!(lit.iter().all(|&(x, y)| x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h), "inside the note's line");
         assert!(lit.iter().all(|&(x, y)| red(buf[(y * s.w + x) as usize]) <= red(DUST)), "Dust, never brighter");
-        // Centred under the centred picture, its baseline a tenth of the height above the bottom (review 02.12.2026).
+        // Centred under the centred picture, its baseline a tenth of the height above the bottom.
         let (x0, x1) = (lit.iter().map(|p| p.0).min().unwrap(), lit.iter().map(|p| p.0).max().unwrap());
         assert!(((x0 + x1) / 2 - s.w / 2).abs() <= 3, "centred: {x0}..{x1} on {}", s.w);
         assert_eq!(s.m.note_from_bottom, (s.h as f32 * 0.1).round() as i32);
@@ -1172,7 +1333,7 @@ mod tests {
 
     /// The picture takes about the share of the screen's height it takes on the RG35XX Plus (640x480, the reference) on
     /// every handheld: before 02.12.2026 only the cartridge grew with the height, and the Brick's picture was 38 % of its
-    /// height against the Plus's 49 % (a review). The tolerance per height: the cartridge keeps whole pixels (3x from
+    /// height against the Plus's 49 %. The tolerance per height: the cartridge keeps whole pixels (3x from
     /// 720, 4x from 960) and the type grows at most 2x, so the tallest screens stay a little under the Plus.
     #[test]
     fn the_picture_takes_the_pluss_share_of_every_screen() {
@@ -1686,6 +1847,8 @@ mod tests {
         assert_eq!(first_frame(1240, 1080, None, false), first_frame(1240, 1080, Some("  "), false));
         assert!(Scene::new(640, 480).subtitle_rect().is_none());
         assert_eq!(device_label(crate::device::Model::Rk3326(&RK3326_BOARDS[0])), "for R36S");
+        assert_eq!(device_label_for_key("eeclone").as_deref(), Some("for EE clone"));
+        assert_eq!(device_label_for_key("g350").as_deref(), Some("for BatleXP G350"));
         assert_eq!(device_label_for_key("miniv2").as_deref(), Some("for Retroid Pocket Mini V2"));
         assert_eq!(device_label_for_key("no-such-handheld"), None);
     }
@@ -1864,5 +2027,116 @@ mod tests {
         for b in crate::brick_profile::Board::ALL {
             assert!(["TrimUI Brick", "TrimUI Brick Pro", "TrimUI Smart Pro"].contains(&b.name()), "{}", b.name());
         }
+    }
+
+    fn card_check(since: u64, est: u64) -> Status {
+        Status { stage: Stage::CardCheck, since, estimate: Some(Duration::from_secs(est)) }
+    }
+
+    /// A long start says what it does once the picture has been up 10 s (`start_stage`): the card check's line with its
+    /// bar and the time left; a quicker one never shows it; the stage's end takes the line away; on a first start the
+    /// stage takes the first start's line, and it stays past the minute instead of "Still starting…".
+    #[test]
+    fn a_long_start_says_what_it_does_after_ten_seconds() {
+        use crate::start_stage::BAR_WAITS_AT;
+        let mut t = Timeline::new(Motion::Full, false);
+        t.set_stage(Some((card_check(3, 60), ms(2000))), ms(2000));
+        let early = t.look(ms(9_000));
+        assert_eq!((early.note, early.bar, early.left), (Note::None, None, Left::Unknown), "nothing before 10 s");
+        let l = t.look(SAY_AFTER + FADE_IN);
+        assert_eq!((l.note, l.note_a), (Note::Stage(Stage::CardCheck), 255));
+        assert_eq!(l.left, Left::Seconds(50), "10 s (whole seconds) of 60");
+        assert!(l.bar.is_some_and(|b| b > 0 && b < BAR_WAITS_AT), "{:?}", l.bar);
+        assert!(t.look(SAY_AFTER).note_a < 255, "its line fades in like the others");
+        // Read again: the same line (no new fade in), the bar further on.
+        t.set_stage(Some((card_check(3, 60), ms(30_000))), ms(30_000));
+        let later = t.look(ms(30_000));
+        assert_eq!(later.note_a, 255);
+        assert!(later.bar > l.bar);
+        // Past its estimate: almost done, the bar short of its end.
+        let past = t.look(ms(90_000));
+        assert_eq!((past.left, past.bar), (Left::AlmostDone, Some(BAR_WAITS_AT)));
+        // Done: no line before the minute, no bar.
+        t.set_stage(None, ms(31_000));
+        let done = t.look(ms(31_000));
+        assert_eq!((done.note, done.bar, done.left), (Note::None, None, Left::Unknown));
+        let mut f = Timeline::new(Motion::Full, true);
+        f.set_stage(Some((card_check(0, 200), ms(0))), ms(0));
+        assert_eq!(f.look(ms(5000)).note, Note::FirstStart);
+        assert_eq!(f.look(SAY_AFTER + FADE_IN).note, Note::Stage(Stage::CardCheck));
+        assert_eq!(f.look(LATE + ms(5000)).note, Note::Stage(Stage::CardCheck));
+        // A stage without an estimate: its line alone.
+        let mut g = Timeline::new(Motion::Off, false);
+        g.set_stage(Some((Status { stage: Stage::Library, since: 0, estimate: None }, ms(0))), ms(0));
+        let lib = g.look(ms(12_000));
+        assert_eq!((lib.note, lib.note_a, lib.bar, lib.left), (Note::Stage(Stage::Library), 255, None, Left::Unknown));
+        // While a stage shows, the picture is drawn again once a second (the bar, the time left), not every frame.
+        let mut quiet = Timeline::new(Motion::Off, false);
+        quiet.set_stage(Some((card_check(0, 60), ms(0))), ms(0));
+        assert_eq!(quiet.next_change(ms(2000)), Some(SAY_AFTER), "nothing to draw before its line comes");
+        assert_eq!(quiet.next_change(ms(20_000)), Some(ms(20_000) + STAGE_STEP));
+    }
+
+    /// The stage's line, bar and time left sit in the note's band on every screen and in every language: inside the screen
+    /// with a margin, clear of the picture and the device line, the bar's filled part in Dust over its darker track.
+    #[test]
+    fn a_stages_line_bar_and_time_left_fit_every_screen_and_language() {
+        for (w, h) in [(640, 480), (720, 480), (960, 544), (720, 720), (1024, 768), (1280, 720), (1240, 1080), (1920, 1080), (544, 960)] {
+            for lang in crate::i18n::Lang::ALL {
+                let _l = crate::i18n::for_this_thread(lang);
+                let mut s = Scene::with_subtitle(w, h, Some("for Anbernic RG35XX Plus"));
+                let mut t = Timeline::new(Motion::Off, false);
+                t.set_stage(Some((card_check(0, 60), ms(0))), ms(0));
+                let look = t.look(ms(20_000));
+                let buf = picture(&mut s, &look);
+                let band = s.note_rect();
+                let pic = s.picture_rect().union(s.subtitle_rect().unwrap());
+                assert!(band.y >= pic.y + pic.h + 2, "{w}x{h}: the stage's band {band:?} runs into the picture {pic:?}");
+                assert!(band.y + band.h <= h as i32, "{w}x{h}: below the screen");
+                let lit: Vec<(i32, i32)> = (0..h as i32)
+                    .flat_map(|y| (0..w as i32).map(move |x| (x, y)))
+                    .filter(|&(x, y)| buf[(y * w as i32 + x) as usize] != VOID && !(pic.y..pic.y + pic.h).contains(&y))
+                    .collect();
+                assert!(lit.iter().all(|&(x, y)| y >= band.y && y < band.y + band.h), "{w}x{h} {lang:?}: outside the band");
+                let (x0, x1) = (lit.iter().map(|p| p.0).min().unwrap(), lit.iter().map(|p| p.0).max().unwrap());
+                assert!(x0 >= 8 && x1 < w as i32 - 8, "{w}x{h} {lang:?}: {x0}..{x1} runs off the screen");
+                // The bar: Dust from its left end, the track after the fill, never brighter than Dust.
+                let bar = s.stage_bar_rect(s.stage_base(true));
+                let (_, _, _, lp) = s.stage_block();
+                assert!(s.stage_base(true) + s.stage_drop() + lp as i32 / 4 <= h as i32 - (h as f32 * 0.055).round() as i32, "{w}x{h}: the time left keeps clear of the bottom edge");
+                let row = bar.y + bar.h / 2;
+                assert_eq!(buf[(row * w as i32 + bar.x) as usize], DUST, "{w}x{h}: the bar's filled part");
+                assert_eq!(buf[(row * w as i32 + bar.x + bar.w - 1) as usize], STAGE_TRACK, "{w}x{h}: the bar's track");
+                assert!(lit.iter().all(|&(x, y)| red(buf[(y * w as i32 + x) as usize]) <= red(DUST)), "Dust, never brighter");
+            }
+        }
+    }
+
+    /// With a stage the boot screen still costs little: about one frame more a second than without.
+    #[test]
+    fn a_stage_redraws_about_once_a_second() {
+        struct StageWatch(std::rc::Rc<std::cell::Cell<Duration>>, bool);
+        impl Watch for StageWatch {
+            fn told_to_stop(&mut self) -> bool {
+                self.0.get() >= ms(40_000)
+            }
+            fn sway_starting(&mut self) -> bool {
+                false
+            }
+            fn stage(&mut self) -> Option<(Status, Duration)> {
+                self.1.then(|| (card_check(0, 60), self.0.get()))
+            }
+        }
+        let frames = |stage: bool| {
+            let now = std::rc::Rc::new(std::cell::Cell::new(Duration::ZERO));
+            let fmt = Format::xrgb(108, 124);
+            let mut screen = FakeScreen { frame: vec![0; fmt.frame_len()], writes: 0, taken_at: None, now: now.clone(), fail: false };
+            let mut clock = FakeClock { now: now.clone(), sleeps: Vec::new() };
+            let mut scene = Scene::new(124, 108);
+            run(&mut scene, &mut screen, &fmt, Turn::Cw, Timeline::new(Motion::Full, false), &mut clock, &mut StageWatch(now, stage)).frames
+        };
+        let (with, without) = (frames(true), frames(false));
+        assert!(with > without, "the stage was drawn: {with} vs {without}");
+        assert!(with <= without + 30 + 13, "{with} frames with a stage, {without} without, over 40 s");
     }
 }

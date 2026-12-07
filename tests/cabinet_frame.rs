@@ -74,12 +74,11 @@ fn the_top_board_and_the_tvs_place_are_the_same_on_every_shelf_and_handhelds_sho
     let _compositor = compositor(&root);
     // The looks' sizes: the H700's 640 x 480 (laid out at twice its size), the Brick, the Mini V2, the Smart Pro, a TV.
     for size in ["640x480", "1024x768", "1240x1080", "1280x720", "1920x1080"] {
-        let mut first: Option<(String, String, String)> = None;
+        let mut first: Option<(String, String)> = None;
         // The systems stand in the library's order (by name); each shelf's own system says which preview it gets.
         for k in 0..systems.len() {
             let f = outcome(&root, &"d".repeat(k), size);
-            // The window on the wall (Cozy extras → Window) is taken off for 0.6 (`Extra::built`): none on any shelf.
-            let frame = (f["board"].clone(), f["place"].clone(), f["window"].clone());
+            let frame = (f["board"].clone(), f["place"].clone());
             assert_ne!(frame.1, "none", "{size}, shelf {k}: the TV (or handheld) is there");
             // Dense 1080-line screens: the TV half a template pixel over the next whole one (chosen 01.12.2026: 4.5 on the
             // RG556 and the Pocket 5; the Mini V2's 3.5, a step back so the console beside it leaves the case its room).
@@ -95,20 +94,8 @@ fn the_top_board_and_the_tvs_place_are_the_same_on_every_shelf_and_handhelds_sho
             assert!(cleared <= page, "{size}, shelf {k}: the frame cleared {cleared} pixels, the page has {page}: cleared twice");
             match &first {
                 None => first = Some(frame),
-                Some(first) => assert_eq!(&frame, first, "{size}, shelf {k}: the top board, the TV's place or the window moved"),
+                Some(first) => assert_eq!(&frame, first, "{size}, shelf {k}: the top board or the TV's place moved"),
             }
-            // Left of the TV and of the console's place, whole, over the top board.
-            let rect = |v: &str| -> Option<Vec<i32>> { (v != "none").then(|| v.split(',').map(|n| n.parse().unwrap()).collect()) };
-            if let Some(w) = rect(&f["window"]) {
-                for other in ["place", "console_place"] {
-                    if let Some(o) = rect(&f[other]) {
-                        assert!(w[0] + w[2] <= o[0], "{size}, shelf {k}: the window {w:?} reaches into the {other} {o:?}");
-                    }
-                }
-                let board: i32 = f["board"].parse().unwrap();
-                assert!(w[0] >= 0 && w[1] >= 0 && w[1] + w[3] <= board, "{size}, shelf {k}: the window {w:?} over the board at {board}");
-            }
-            assert_eq!(f["window"], "none", "{size}, shelf {k}: the window is taken off for 0.6");
         }
     }
     // Which preview: a handheld for the handheld systems, the TV for the others (the Mini V2's size).
@@ -149,11 +136,11 @@ fn library(root: &Path, systems: &[(&str, &str, &str)], games: usize) {
     fs::write(root.join("data-open/recents.json"), format!("[{}]", recents.join(","))).unwrap();
 }
 
-/// The RG Rotate's and the RG CubeXX's 720x720 square (laid out at 1440x1440; the owner on the Rotate, 01.12.2026:
+/// The RG Rotate's and the RG CubeXX's 720x720 square (laid out at 1440x1440; on the Rotate:
 /// the TV could be larger: a TV of 180x158 of the panel beside the Mega Drive box with half the showcase empty).
 /// Where no console fits beside it (a SNES box in the library, the widest case), its TV stands 7 template pixels, 497 of
 /// the 1440 lines (it had 316, a quarter of the width), and a handheld game's handheld in its place 6, a box of 486x426
-/// (the owner's pick of 01.12.2026: the TV seven, the handhelds six); where the console fits beside the old TV, it stays, and the TV at least as big as before (316). The same place on every
+/// (the TV seven, the handhelds six); where the console fits beside the old TV, it stays, and the TV at least as big as before (316). The same place on every
 /// shelf, never up in the title block (a library of short boxes), and the case out of a full shelf, its rightmost game
 /// selected, keeps 64 px clear of the TV (28 elsewhere; open, its game out beside it, 60: the game's reach is an estimate)
 /// and 28 of the console (open 24).
@@ -165,7 +152,7 @@ fn on_the_720_square_the_tv_is_bigger_and_the_rightmost_case_keeps_clear_of_it()
     let wide = [("gba", "Game Boy Advance", "gba"), ("megadrive", "Mega Drive", "md"), ("psx", "PlayStation", "bin"), ("snes", "Super Nintendo", "sfc")];
     // Without the SNES box the Mega Drive's console stands beside the TV.
     let narrow = [("megadrive", "Mega Drive", "md"), ("psx", "PlayStation", "bin")];
-    // Short boxes only: the showcase is taller than the room under the title block (review 01.12.2026), the TV stays under it.
+    // Short boxes only: the showcase is taller than the room under the title block, the TV stays under it.
     let short = [("n64", "Nintendo 64", "z64"), ("snes", "Super Nintendo", "sfc")];
     for (lib, console, least) in [(&wide[..], Some(false), 497), (&narrow[..], Some(true), 316), (&short[..], None, 316)] {
         let tmp = tempfile::tempdir().unwrap();

@@ -1,0 +1,6 @@
+• Wii-U-Spiele in Cemu, mehr SD-Karten und Ordnernamen erkannt
+• Flüssig auf 90-, 120- und 144-Hz-Bildschirmen
+• Spieltasten (Auto, Xbox, Nintendo) & Rumble auf mehr Handhelds
+• armGBA ist der GBA-Standard, schnellerer eingebauter Player
+• Jahreszeiten im Zimmer & Dein Jahr mit pocket-ui
+• RomM-5.0+-Speicherabgleich, Lizenzen unter Hilfe & Werkzeuge

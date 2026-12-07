@@ -495,8 +495,8 @@ pub fn paint_title_card(c: &mut Canvas, text: &mut Text, d: &CardData, console: 
     c.rect(x, y, w, h, pal().spine);
     c.rect(x, y, w, 12, d.stripe);
     let pad = 18;
-    let lines = text.wrap_at_most(Face::Title, 37, &d.title, w - 2 * pad, 2);
-    let step = type_scale::line(37, 6);
+    let (px, lines) = title_card_lines(text, &d.title, w - 2 * pad);
+    let step = type_scale::line(px, 6);
     let mut cy = y + h / 2;
     if let Some(s) = console {
         let s = s.fitted(w * 3 / 5, h / 3);
@@ -504,8 +504,112 @@ pub fn paint_title_card(c: &mut Canvas, text: &mut Text, d: &CardData, console: 
         cy = y + h / 2 + 24;
     }
     for (i, l) in lines.iter().enumerate() {
-        let lw = text.width(Face::Title, 37, l);
-        text.draw(c, Face::Title, 37, x + (w - lw) / 2, cy + type_scale::grow(37) + 24 + i as i32 * step, pal().chalk, l);
+        let lw = text.width(Face::Title, px, l);
+        text.draw(c, Face::Title, px, x + (w - lw) / 2, cy + type_scale::grow(px) + 24 + i as i32 * step, pal().chalk, l);
     }
     });
+}
+
+/// The title card's name in at most two lines `room` wide, and the size it is painted at: the largest of 37 px down to
+/// 24 at which the painted lines hold the whole name in whole words; else the name's main part (before " - ") the same
+/// way; else the largest size down to 18 at which the lines hold whole words, the second ending with "…"; a single word
+/// wider than the card even at 18 px is still broken. At one size a
+/// narrow card tore a word: the Smart Pro's 148 px cover in Large text read "Advan" over "ce …", and "Castlevania" over
+/// "- …" (proportions audit 05.12.2026). Words are the wrapper's own units (`text::line_units`), so Chinese and
+/// Japanese names break where the wrapper breaks them.
+fn title_card_lines(text: &mut Text, title: &str, room: i32) -> (u32, Vec<String>) {
+    const SIZES: [u32; 7] = [37, 33, 30, 27, 24, 21, 18];
+    const READABLE: usize = 5; // 37 to 24
+    let main = title.split_once(" - ").map(|(m, _)| m.trim()).filter(|m| !m.is_empty());
+    let try_at = |text: &mut Text, name: &str, sizes: &[u32], cut_ok: bool| {
+        sizes.iter().find_map(|&px| {
+            let lines = text.wrap_at_most(Face::Title, px, name, room, 2);
+            let (whole, cut) = title_card_whole(name, &lines);
+            (whole && (cut_ok || !cut)).then_some((px, lines))
+        })
+    };
+    try_at(text, title, &SIZES[..READABLE], false)
+        .or_else(|| main.and_then(|m| try_at(text, m, &SIZES[..READABLE], false)))
+        .or_else(|| try_at(text, title, &SIZES, true))
+        .or_else(|| main.and_then(|m| try_at(text, m, &SIZES, true)))
+        .unwrap_or_else(|| (SIZES[SIZES.len() - 1], text.wrap_at_most(Face::Title, SIZES[SIZES.len() - 1], title, room, 2)))
+}
+
+/// Whether `lines` show `name` in whole words (all of it, or its first words in order ending with "…"; words as
+/// `text::line_units` has them; no line after the first starting with the dash of " - "), and whether they end cut short.
+fn title_card_whole(name: &str, lines: &[String]) -> (bool, bool) {
+    let want: Vec<&str> = crate::text::line_units(name).into_iter().map(|(_, u)| u).collect();
+    let mut got: Vec<&str> = lines.iter().flat_map(|l| crate::text::line_units(l).into_iter().map(|(_, u)| u)).collect();
+    if lines.iter().skip(1).any(|l| l.trim_start().starts_with('-')) {
+        return (false, false);
+    }
+    // The whole name as it is, a "…" of its own included ("Wait …").
+    if got == want {
+        return (true, false);
+    }
+    let cut = got.last().is_some_and(|u| u.ends_with('…'));
+    if got.last() == Some(&"…") {
+        got.pop();
+    }
+    (cut && !got.is_empty() && got.len() < want.len() && got.iter().zip(&want).all(|(g, w)| g == w), cut)
+}
+
+#[cfg(test)]
+mod title_card_tests {
+    use super::*;
+    use crate::type_scale::{self, TextSize};
+
+    /// The text size of this thread back as it was, also when an assertion fails.
+    struct Size(TextSize);
+    impl Drop for Size {
+        fn drop(&mut self) {
+            type_scale::set(self.0);
+        }
+    }
+
+    /// A game without box art shows its name on a printed card. On the Smart Pro in Large text the card is 148 px wide and
+    /// "Advance Wars" read "Advan" over "ce …" (proportions audit 05.12.2026): the name was painted at 37 px whatever the
+    /// card's width. On every card width the pages make (112 px of room and up), in every text size, the card shows whole
+    /// words only, in the name's order, the whole name unless it ends with "…", nothing wider than the card, and at 24 px
+    /// or more for names whose words fit there.
+    #[test]
+    fn the_title_card_never_tears_a_word_of_the_name() {
+        let _back = Size(type_scale::get());
+        let mut text = Text::builtin();
+        text.set_translate(false);
+        let names = ["Advance Wars", "Castlevania - Aria of Sorrow", "Metroid Prime", "Bomberman Hero", "Kirby", "Shenmue II",
+            "Castlevania - Symphony of the Night", "The Legend of Zelda - Ocarina of Time", "ファイナルファンタジーVI"];
+        for size in TextSize::ALL {
+            type_scale::set(size);
+            for room in (112..=360).step_by(8) {
+                for name in names {
+                    let (px, lines) = title_card_lines(&mut text, name, room);
+                    let (whole, _) = title_card_whole(name, &lines);
+                    let main = name.split(" - ").next().unwrap();
+                    assert!(whole || title_card_whole(main, &lines).0, "{name:?} in {room} px, {size:?}: a word torn or left out: {lines:?}");
+                    assert!(lines.iter().all(|l| text.width(Face::Title, px, l) <= room), "{name:?} in {room} px, {size:?}: {lines:?} wider than the card");
+                    assert!(!lines.iter().any(|l| l.trim_start().starts_with("- ") || l.trim() == "- …"), "{name:?} in {room} px, {size:?}: a line starts with the dash: {lines:?}");
+                    if !name.contains('ァ') && name.split(' ').all(|w| text.width(Face::Title, 24, w) <= room) && px < 24 {
+                        panic!("{name:?} in {room} px, {size:?}: {px} px although every word fits at 24");
+                    }
+                    // Where the plain wrap at 37 px holds the whole name in at most two lines of whole words, the card
+                    // shows exactly that (no smaller size, no shortened name).
+                    let plain = text.wrap(Face::Title, 37, name, room);
+                    let words: Vec<&str> = name.split(' ').collect();
+                    let plain_words: Vec<&str> = plain.iter().flat_map(|l| l.split(' ')).collect();
+                    if !name.contains('ァ') && plain.len() <= 2 && plain_words == words && !plain.iter().skip(1).any(|l| l.starts_with('-')) {
+                        assert_eq!((px, &lines), (37, &plain), "{name:?} in {room} px, {size:?}: fits whole at 37 px");
+                    }
+                }
+            }
+        }
+        // The card of the audit at the old fixed size: the fault this test catches.
+        type_scale::set(TextSize::Large);
+        let old = text.wrap_at_most(Face::Title, 37, "Advance Wars", 148 - 36, 2);
+        assert!(!title_card_whole("Advance Wars", &old).0, "37 px tore \"Advance\" on 112 px: {old:?}");
+        let (_, new) = title_card_lines(&mut text, "Advance Wars", 148 - 36);
+        assert_eq!(new.join(" "), "Advance Wars");
+        // A "…" of the name's own is no cut.
+        assert_eq!(title_card_whole("Wait …", &["Wait …".to_string()]), (true, false));
+    }
 }

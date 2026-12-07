@@ -1190,7 +1190,7 @@ fn a_picture_choice_made_in_the_pause_menu_holds_when_the_game_comes_back() {
     wait_for("the game back, over the whole screen", || px(&bridge, 2, 2) == RED_ON_FB[..3] && px(&bridge, 61, 45) == RED_ON_FB[..3]);
 }
 
-/// Over the game on the Brick (the owner, update 5: the FPS line never showed): pocket-core's overlay texts go to the bridge
+/// Over the game on the Brick (update 5: the FPS line never showed): pocket-core's overlay texts go to the bridge
 /// (`pocket_overlay`), which draws them over the game it draws with the renderer, and takes them away again.
 #[test]
 fn over_the_game_is_drawn_by_the_bridge_over_the_picture() {

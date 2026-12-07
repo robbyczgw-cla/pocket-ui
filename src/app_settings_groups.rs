@@ -31,7 +31,7 @@ use pocket_ui::settings_values::{self as values, page};
 use pocket_ui::setup::Only;
 use pocket_ui::update;
 
-use super::{App, Opens, SettingsPage, SettingsRow, UserEvent, CANCEL, CONFIRM, NU_BTN_PAD, NU_PAD, NU_PILL, NU_SMALL, SETTINGS, SETTINGS_GROUPS};
+use super::{App, Opens, SettingsPage, SettingsRow, UserEvent, ADVANCED_ROWS, CANCEL, CONFIRM, NU_BTN_PAD, NU_PAD, NU_PILL, NU_SMALL, SETTINGS, SETTINGS_GROUPS};
 
 /// The most lines the selected row's line takes (`kit::footer_text`: the two lowest beside the hints, the rest across the
 /// page over them); every row's and category's line fits whole in fewer at Large text in every language
@@ -49,12 +49,11 @@ fn needs_facts(opens: Opens) -> bool {
     matches!(opens, Opens::Setup(Only::Wifi | Only::Remote) | Opens::Time | Opens::PcStreaming)
 }
 
-/// The categories the first page lists: every entry of `SETTINGS_GROUPS` (no page only gathers more settings since the
-/// tree of 2026-11-13; For tinkerers' Sync and PC streaming are rows of Connections).
+/// The categories the first page lists: every entry of `SETTINGS_GROUPS`.
 pub(crate) const SHOWN: usize = SETTINGS_GROUPS.len();
 
-/// How many rows the categories hold together: the length of `SETTINGS`.
-pub(crate) const fn count() -> usize {
+/// How many top-level rows the eight categories hold together (before `ADVANCED_ROWS`).
+pub(crate) const fn top_count() -> usize {
     let (mut g, mut n) = (0, 0);
     while g < SETTINGS_GROUPS.len() {
         n += SETTINGS_GROUPS[g].1.len();
@@ -63,7 +62,12 @@ pub(crate) const fn count() -> usize {
     n
 }
 
-/// The rows of every category, one category after the other: `SETTINGS`.
+/// How many rows `SETTINGS` holds together: the eight categories plus `ADVANCED_ROWS`.
+pub(crate) const fn count() -> usize {
+    top_count() + ADVANCED_ROWS.len()
+}
+
+/// Every row of Settings, category after category, followed by `ADVANCED_ROWS`: `SETTINGS`.
 pub(crate) const fn flat<const N: usize>() -> [SettingsRow; N] {
     let mut out = [SETTINGS_GROUPS[0].1[0]; N];
     let (mut g, mut k) = (0, 0);
@@ -77,6 +81,12 @@ pub(crate) const fn flat<const N: usize>() -> [SettingsRow; N] {
         }
         g += 1;
     }
+    let mut r = 0;
+    while r < ADVANCED_ROWS.len() {
+        out[k] = ADVANCED_ROWS[r];
+        k += 1;
+        r += 1;
+    }
     out
 }
 
@@ -84,6 +94,16 @@ pub(crate) const fn flat<const N: usize>() -> [SettingsRow; N] {
 pub(crate) fn span(g: usize) -> Range<usize> {
     let start: usize = SETTINGS_GROUPS[..g].iter().map(|c| c.1.len()).sum();
     start..start + SETTINGS_GROUPS[g].1.len()
+}
+
+/// Whether row `row` of `SETTINGS` lives in `System › Advanced` rather than a top-level category.
+pub(crate) fn is_advanced(row: usize) -> bool {
+    row >= top_count()
+}
+
+/// Where `ADVANCED_ROWS` sit in `SETTINGS`, shown or not.
+pub(crate) fn advanced_span() -> Range<usize> {
+    top_count()..SETTINGS.len()
 }
 
 /// Whether Settings has a row for `opens`. The LEDs row (the lights around the
@@ -108,6 +128,14 @@ fn shown_on(opens: Opens, sticks: bool, nextui_owned: bool) -> bool {
     }
     // A TV: no Home app, no Run in background (`tv_mode::TV_HIDES`).
     if pocket_ui::tv_mode::on() && device_key(opens).is_some_and(|k| pocket_ui::tv_mode::TV_HIDES.contains(&k)) {
+        return false;
+    }
+    // Lower screen: only on a handheld with two screens (`second_screen::offered`, the RG DS Plus).
+    if matches!(opens, Opens::SecondScreen) && !pocket_ui::second_screen::offered() {
+        return false;
+    }
+    // Last restart: only while there is a code of the last 30 days (`restart_code::shown`, memory only).
+    if matches!(opens, Opens::LastRestart) && pocket_ui::restart_code::shown(pocket_ui::recents::now_secs()).is_none() {
         return false;
     }
     // Cartridge mode needs a second card to put the game on (`device::has_second_card_slot`).
@@ -209,6 +237,8 @@ fn device_key(opens: Opens) -> Option<&'static str> {
         Opens::BootScreen => "boot_screen",
         // Only with a second card slot (`shown_on`); not on Android, not in the dArkOS port (`pocket_ui::cartridge`).
         Opens::Cartridge => "cartridge",
+        // Two screens only (`shown_on`); Android owns both panels there.
+        Opens::SecondScreen => "lower_screen",
         Opens::OverGame => "over_game",
         Opens::RememberQuit => "quit_without_saving",
         Opens::Screenshots => "screenshots",
@@ -216,6 +246,7 @@ fn device_key(opens: Opens) -> Option<&'static str> {
         Opens::AndroidGames => "android_games",
         Opens::AndroidExtras => "android_extras",
         Opens::SaveBackup => "android_saves",
+        Opens::Licences => "android_licences",
         _ => return None,
     })
 }
@@ -226,9 +257,19 @@ pub(crate) fn rows(g: usize) -> Vec<usize> {
     span(g).filter(|i| shown(SETTINGS[*i].1)).collect()
 }
 
+/// The rows of `System › Advanced` that are shown on this device, as indexes into `SETTINGS`, in their order.
+pub(crate) fn advanced_rows() -> Vec<usize> {
+    advanced_span().filter(|i| shown(SETTINGS[*i].1)).collect()
+}
+
 #[cfg(test)]
 fn rows_in(g: usize, sticks: bool, nextui_owned: bool, android: bool) -> Vec<usize> {
     span(g).filter(|i| shown_in(SETTINGS[*i].1, sticks, nextui_owned, android)).collect()
+}
+
+#[cfg(test)]
+fn advanced_rows_in(sticks: bool, nextui_owned: bool, android: bool) -> Vec<usize> {
+    advanced_span().filter(|i| shown_in(SETTINGS[*i].1, sticks, nextui_owned, android)).collect()
 }
 
 /// The name of row `i` of `SETTINGS` as this device paints it: its own, except the Brick's lights row, which carries its page's title
@@ -268,14 +309,26 @@ pub(crate) fn row_line_in(i: usize, android: bool) -> &'static str {
             Opens::Setup(Only::Extras) => return "Box art and starter pack.",
             // Android's Storage page has Hidden games only (`storage_page::ANDROID_ROWS`): no sizes, no clean-ups.
             Opens::Storage => return "Games you hid from your shelf, and how to bring them back.",
-            // Android's quick settings have no Rumble row (Alex 29.11.2026: Quick settings stay small).
+            // Android's quick settings have no Rumble row (Quick settings stay small).
             Opens::GameRumble => return "Off: no game rumbles, even if its own Rumble is on.",
             // Android's player has no HOME + A: its Screenshot is in the pause menu's Options (device test 29.11.2026).
             Opens::Screenshots => return "Screenshots from the pause menu (Options › Screenshot), newest first.",
+            // Android's Advanced list has no Linux network services or hardware tools; Android TV also hides Run in background.
+            Opens::Advanced if pocket_ui::tv_mode::on() => return ADVANCED_ANDROID_TV_LINE,
+            Opens::Advanced => return ADVANCED_ANDROID_LINE,
             _ => {}
         }
     }
-    // No fan of ours (`device::no_fan`): the row is Performance, its line names only the processor (review 19.11. #2).
+    // NextUI owns network services and overlays itself, so its Advanced list holds screen colour, controllers, boot screens, shelf space and RomM.
+    #[cfg(feature = "brick")]
+    if matches!(SETTINGS[i].1, Opens::Advanced) && pocket_ui::device::brick() && !pocket_ui::brick_profile::standalone() {
+        return ADVANCED_NEXTUI_LINE;
+    }
+    // Retro steps through its own two colour sets: the line says where the era rooms are (07.12.2026: looked for under Retro).
+    if matches!(SETTINGS[i].1, Opens::Colours) && pocket_ui::retro::on() {
+        return RETRO_COLOURS_LINE;
+    }
+    // No fan of ours (`device::no_fan`): the row is Performance, its line names only the processor .
     if matches!(SETTINGS[i].1, Opens::PerfFan) && pocket_ui::device::no_fan() {
         return "Processor speed, in games and in menus.";
     }
@@ -326,19 +379,20 @@ pub(crate) fn shown_groups() -> Vec<usize> {
     (0..SHOWN).filter(|g| !rows(*g).is_empty()).collect()
 }
 
-/// The category START opens on: the first with a row on this device (Connections), and Look in Android's handheld view,
-/// whose Connections has only what Android leaves to pocket-ui (Pocket Sync from 0.6.0), 19.11.2026.
+/// The category START opens on: Look on every platform (already Android's start since 19.11.2026;
+/// everyday look and feel first instead of Connections).
 pub(crate) fn first_group() -> usize {
-    start_group(&shown_groups(), pocket_ui::device::android_profile())
+    start_group(&shown_groups())
 }
 
 /// [`first_group`] among the categories `shown`.
-fn start_group(shown: &[usize], android: bool) -> usize {
-    let look = shown.iter().copied().find(|g| SETTINGS_GROUPS[*g].0.trim_end_matches('\u{200b}') == "Look");
-    match (android, look) {
-        (true, Some(look)) => look,
-        _ => shown.first().copied().unwrap_or(0),
-    }
+fn start_group(shown: &[usize]) -> usize {
+    shown
+        .iter()
+        .copied()
+        .find(|g| SETTINGS_GROUPS[*g].0.trim_end_matches('\u{200b}') == "Look")
+        .or_else(|| shown.first().copied())
+        .unwrap_or(0)
 }
 
 /// What START opens: the first category's first row.
@@ -356,7 +410,22 @@ fn group_after(shown: &[usize], g: usize, steps: i32) -> usize {
 #[cfg(test)]
 fn first_group_in(android: bool) -> usize {
     let shown: Vec<usize> = (0..SHOWN).filter(|g| !rows_in(*g, true, false, android).is_empty()).collect();
-    start_group(&shown, android)
+    start_group(&shown)
+}
+
+/// Up and Down inside `System › Advanced` (wrapping at the ends).
+pub(crate) fn advanced_input(row: usize, b: Button) -> Option<SettingsPage> {
+    let r = advanced_rows();
+    if r.is_empty() {
+        return Some(SettingsPage::Advanced(row));
+    }
+    let (at, len) = (r.iter().position(|i| *i == row).unwrap_or(0), r.len());
+    let at = match b {
+        Button::Up => (at + len - 1) % len,
+        Button::Down => (at + 1) % len,
+        _ => at,
+    };
+    Some(SettingsPage::Advanced(r[at]))
 }
 
 /// The category row `row` of `SETTINGS` is in.
@@ -424,6 +493,10 @@ impl Switches {
     }
 }
 
+/// The Colours row's line while the Retro style is on: its two sets, and that the era rooms (`palette::Colours::Eighties` and
+/// on) come with Barlow.
+pub(crate) const RETRO_COLOURS_LINE: &str = "Retro's own colours: Cocoa and Pea. The 80s, 90s and 2000s rooms come with the Barlow style.";
+
 /// The Colours row's value: Retro's palette while it is on (`retro`), else the colours'.
 fn colours_label() -> &'static str {
     if pocket_ui::retro::on() {
@@ -455,8 +528,8 @@ pub(crate) fn changes_in_place(opens: Opens) -> bool {
         opens,
         Opens::Appearance | Opens::Colours | Opens::Font | Opens::TextSize | Opens::Motion | Opens::Animations
             | Opens::Brightness | Opens::Volume | Opens::ScreenColour | Opens::Sounds | Opens::Extra(_)
-            | Opens::Haptics | Opens::GameRumble | Opens::OnStart | Opens::Cartridge | Opens::RememberQuit | Opens::BootScreen | Opens::MomentPhotos | Opens::RemindWhere
-            | Opens::Frames | Opens::OverGame | Opens::ZoomInPause | Opens::LivedIn | Opens::ShelfSpace | Opens::Language
+            | Opens::Haptics | Opens::GameRumble | Opens::OnStart | Opens::Cartridge | Opens::SecondScreen | Opens::MonoAudio | Opens::RememberQuit | Opens::BootScreen | Opens::MomentPhotos | Opens::RemindWhere
+            | Opens::Frames | Opens::OverGame | Opens::ZoomInPause | Opens::Seasons | Opens::ShelfSpace | Opens::Language
     )
 }
 
@@ -490,6 +563,32 @@ fn typed_value(opens: Opens, wifi: &Option<values::Wifi>) -> bool {
 /// Controller setup's line where Settings has no Bluetooth row to pair in.
 const CONTROLLERS_LINE_UNPAIRED: &str = "A separate layout for each controller, in menus and games.";
 
+/// System → Advanced's footer line on Android handhelds (no Linux network services or hardware tools).
+const ADVANCED_ANDROID_LINE: &str = "Boot screens, shelf space, RomM, Android extras and background running.";
+/// System → Advanced's footer line on Android TV (also hides Run in background).
+const ADVANCED_ANDROID_TV_LINE: &str = "Boot screens, shelf space, RomM and Android extras.";
+/// System → Advanced's footer line on NextUI (NextUI owns network services and overlays itself).
+#[cfg(any(feature = "brick", test))]
+const ADVANCED_NEXTUI_LINE: &str = "Screen colour, controllers, boot screens, shelf space and RomM.";
+
+/// Settings → Screen & sound → Lower screen's value (two screens only).
+fn second_screen_value(on: bool) -> &'static str {
+    if on {
+        "Game info"
+    } else {
+        "Off"
+    }
+}
+
+/// Motion's display key: `"Full\u{200b}"` keeps Motion separate from the battery's `"Full"` (so Korean and Chinese
+/// translate Motion as 전체/完整 instead of battery-full 완충/已充满).
+fn motion_label(m: pocket_ui::motion::Motion) -> &'static str {
+    match m {
+        pocket_ui::motion::Motion::Full => "Full\u{200b}",
+        other => other.name(),
+    }
+}
+
 /// The line under Remind me where I was while it is Off.
 const REMIND_OFF_LINE: &str = "No reminder after a long break.";
 
@@ -504,6 +603,8 @@ const BOOT_ON_LINE: &str = "Plays classic console boot logos on GB, GBA, PS1, Dr
 const CARTRIDGE_ON_LINE: &str = "For the shelf, hold any button while it starts, or pick Shelf in the game's HOME menu.";
 
 /// The line under Continue where I quit while it is Off.
+/// Settings › Controls › Buttons on Android (`settings_row_desc`): its page has no Button layout.
+pub(crate) const BUTTONS_ANDROID_LINE: &str = "How the buttons look in the hints, and where A sits in games.";
 const REMEMBER_OFF_LINE: &str = "Quit won't auto-save: next launch starts fresh, keeping older states under Load.";
 
 impl App {
@@ -530,9 +631,12 @@ impl App {
             Opens::OnStart if i == sel => format!("‹ {} ›", self.on_start.label()),
             Opens::OnStart => self.on_start.label().to_string(),
             Opens::RememberQuit => values::on_off(self.remember_quit).to_string(),
+            Opens::SecondScreen => second_screen_value(self.second_screen_on).to_string(),
+            Opens::MonoAudio => values::on_off(self.mono_audio).to_string(),
             Opens::RemindWhere => values::on_off(self.remind_where).to_string(),
             Opens::ZoomInPause => values::on_off(self.zoom_in_pause).to_string(),
-            Opens::LivedIn => values::on_off(self.lived_in).to_string(),
+            Opens::Seasons if i == sel => format!("‹ {} ›", self.seasons.label()),
+            Opens::Seasons => self.seasons.label().to_string(),
             Opens::ShelfSpace if i == sel => format!("‹ {} ›", self.shelf_space_value()),
             Opens::ShelfSpace => self.shelf_space_value(),
             Opens::BootScreen => values::on_off(self.boot_screen).to_string(),
@@ -574,7 +678,7 @@ impl App {
             Opens::Gamelist => self.gamelist_list_value(),
             // How many screenshots there are: memory only (`app_gallery`).
             Opens::Screenshots => self.gallery_list_value(),
-            // How many Android games are on the shelf: memory only (`app_android_games`).
+            // How many apps stand on Ports & apps: memory only (`app_android_games`).
             Opens::AndroidGames => self.android_games_list_value(),
             // How many consoles play with another emulator than their default: the cache only (`app_emulators`).
             Opens::Emulators => self.emulators_list_value(),
@@ -600,12 +704,23 @@ impl App {
             Opens::Font => pocket_ui::font_style::row_label().to_string(),
             Opens::Appearance if i == sel => format!("‹ {} ›", self.appearance.name()),
             Opens::Appearance => self.appearance.name().to_string(),
-            Opens::Motion if i == sel => format!("‹ {} ›", pocket_ui::motion::level().name()),
-            Opens::Motion => pocket_ui::motion::level().name().to_string(),
+            Opens::Motion if i == sel => format!("‹ {} ›", motion_label(pocket_ui::motion::level())),
+            Opens::Motion => motion_label(pocket_ui::motion::level()).to_string(),
             Opens::Setup(Only::Games) => page(&values::games(self.systems.iter().map(|s| s.games.len()).sum())),
             Opens::GameCheck => page(&self.game_check_value()),
-            // Hidden systems that have games: the row says so, since Home shows nothing of them.
-            Opens::ShelfSystems => page(&values::hidden_systems(self.systems.iter().filter(|s| !s.games.is_empty() && self.hidden.contains(&s.name)).count())),
+            // The code itself (`restart_code`, memory only); the row is there only with one.
+            Opens::LastRestart => pocket_ui::restart_code::shown(pocket_ui::recents::now_secs()).map(|r| r.code()).unwrap_or_default(),
+            // Hidden systems that have games: the row says so, since Home shows nothing of them; otherwise note Favourites first when on.
+            Opens::ShelfSystems => {
+                let hidden = self.systems.iter().filter(|s| !s.games.is_empty() && self.hidden.contains(&s.name)).count();
+                if hidden > 0 {
+                    page(&values::hidden_systems(hidden))
+                } else if self.favourites_first {
+                    page("Favourites first")
+                } else {
+                    page("")
+                }
+            }
             Opens::Setup(Only::Wifi) => page(&facts.wifi.map(|w| w.label()).unwrap_or_default()),
             Opens::Setup(Only::Remote) => page(facts.ssh.map(values::on_off).unwrap_or_default()),
             Opens::Time => page(&facts.zone.as_deref().map(values::zone).unwrap_or_default()),
@@ -658,6 +773,9 @@ impl App {
             Opens::Cartridge if self.cartridge => CARTRIDGE_ON_LINE,
             Opens::MomentPhotos if self.moment_photos && self.moment_photos_value() == PHOTOS_IN_PLAY => PHOTOS_IN_PLAY_LINE,
             Opens::MomentPhotos if self.moment_photos => PHOTOS_ON_LINE,
+            // Android has no Button layout (Android's A confirms): its page has the symbols and Game buttons (RG Rotate
+            // on Android, 05.12.2026, said "Which button confirms").
+            Opens::Buttons if pocket_ui::device::android_profile() => BUTTONS_ANDROID_LINE,
             _ => row_line(i),
         }
     }
@@ -778,7 +896,8 @@ impl App {
                 x += 16;
                 for (i, &k) in shown.iter().enumerate() {
                     let on = i as i32 == at;
-                    let ink = if on && tabs { pal().ink } else if on { pal().chalk } else { pal().dust };
+                    // On the quiet chip (the focus in the rows) the symbol is the chip's letters' colour, `pill`.
+                    let ink = if on && tabs { pal().ink } else if on && !one_line { pal().pill } else if on { pal().chalk } else { pal().dust };
                     let y = mid - SYM / 2;
                     if on && (tabs || !one_line) {
                         // The paper round the symbol, and its name beside it on one line: where the focus is, or (the slim
@@ -1071,8 +1190,12 @@ mod tests {
                 lines.push(tr(note));
             }
             lines.push(tr(REMEMBER_OFF_LINE));
+            lines.push(tr(crate::app_cozy_extras::LIVED_IN_LINE));
+            lines.push(tr(ADVANCED_ANDROID_LINE));
+            lines.push(tr(ADVANCED_ANDROID_TV_LINE));
+            lines.push(tr(ADVANCED_NEXTUI_LINE));
         }
-        for size in [TextSize::Normal, TextSize::Medium, TextSize::Large] {
+        for size in TextSize::ALL {
             type_scale::set(size);
             for w in [1280, 1240, 1536] {
                 let hints_at = w - NU_PAD - pocket_ui::kit::pill_width(&mut text, (w, 960), &[("B", "Back"), ("< >", "Change"), ("A", "Neutral")]);
@@ -1125,27 +1248,29 @@ mod tests {
 
     #[test]
     fn the_flat_list_is_the_categories_one_after_another() {
-        let names: Vec<&str> = SETTINGS_GROUPS.iter().flat_map(|c| c.1.iter().map(|r| r.0)).collect();
+        let mut names: Vec<&str> = SETTINGS_GROUPS.iter().flat_map(|c| c.1.iter().map(|r| r.0)).collect();
+        names.extend(ADVANCED_ROWS.iter().map(|r| r.0));
         assert_eq!(SETTINGS.iter().map(|r| r.0).collect::<Vec<_>>(), names);
         for g in 0..SETTINGS_GROUPS.len() {
             for row in span(g) {
                 assert_eq!(group_of(row), g);
+                assert!(!is_advanced(row));
             }
         }
-        // Short lists: the point of the categories. Seven categories, nine rows at most
-        // (2026-10-30, nine since Screen colour): a list is never longer than one page, also with Large text.
+        for row in advanced_span() {
+            assert!(is_advanced(row));
+        }
+        // Short lists: the point of the categories. Eight categories, nine rows at most:
+        // a list is never longer than one page on 1080p, also with Large text.
         assert!(SHOWN <= 8, "at most eight categories (Settings v2)");
-        // A category counts its rows as each platform shows them (`device::hides_in`): a Linux handheld (every row any of them
-        // has), dArkOS (with Back to EmulationStation) and Android (its own rows, without the ones only Linux has). Until 19.11.
-        // only View and Back to EmulationStation were told apart, and Games counted Android games beside From EmulationStation
-        // (Screenshots too until 29.11.2026), which no platform shows together.
         for (platform, android, darkos) in [("Linux", false, false), ("dArkOS", false, true), ("Android", true, false)] {
-            // The port leaves out Cartridge mode (`darkos::LEAVES_OUT`, applied by `hides_in` only in the port's Brick-feature build).
-            let shown = |k: &str| (!pocket_ui::device::hides_in(k, true, false, android) || (darkos && k == "darkos_es")) && !(darkos && k == "cartridge");
+            // The port leaves out Cartridge mode and Time (`darkos::LEAVES_OUT`, applied by `hides_in` only in the port's Brick-feature build).
+            let shown = |k: &str| (!pocket_ui::device::hides_in(k, true, false, android) || (darkos && k == "darkos_es")) && !(darkos && matches!(k, "cartridge" | "time"));
             let seen = |c: &(&str, &[SettingsRow])| c.1.iter().filter(|r| device_key(r.1).is_none_or(shown)).count();
             for c in SETTINGS_GROUPS.iter() {
                 assert!(seen(c) <= 9, "{} holds {} rows on {platform}: at most 9", c.0, seen(c));
             }
+            assert!(!advanced_rows_in(true, false, android).is_empty(), "System › Advanced has rows on {platform}");
         }
         // And no category is a list of one or two rows where every row is there (Android hides whole parts of some).
         assert!(SETTINGS_GROUPS.iter().all(|c| c.1.len() >= 3), "every category holds at least 3 rows");
@@ -1155,72 +1280,106 @@ mod tests {
         assert!(SETTINGS.iter().all(|r| seen.insert(r.0)), "no row twice: settings_row finds rows by name");
     }
 
-    /// The tree of 2026-11-13 (Alex: "For tinkerers" hid Tailscale and SSH): every network service is a row of
-    /// Connections, the first category, and B on any of them closes Settings; no row opens a list of rows.
+    /// 0.9 Settings fold: everyday Connections keeps Wi-Fi, Bluetooth and Pocket Sync; power-user network services,
+    /// overlays and hardware tools sit inside `System › Advanced` (nothing removed, every row reachable and `settings_back`
+    /// returns to Advanced for them).
     #[test]
-    fn every_network_service_is_a_row_of_connections_and_b_closes_settings() {
+    fn advanced_fold_holds_tinkerer_rows_and_connections_stays_calm() {
         let connections = category("Connections");
-        assert_eq!(connections, 0, "Connections is the first category: START lands on it");
-        assert_eq!(SETTINGS_GROUPS[connections].1.iter().map(|r| r.0).collect::<Vec<_>>(),
-            ["Wi-Fi", "Bluetooth", "Tailscale", "Remote access (SSH)", "Sync", app_pocket_sync::SETTINGS_NAME, app_web::SETTINGS_NAME, app_moonlight::SETTINGS_NAME]);
-        for name in ["Tailscale", "Remote access (SSH)", "Sync", app_moonlight::SETTINGS_NAME] {
-            let at = settings_row(name);
-            assert_eq!(SETTINGS[at].0, name, "{name} is a row of Settings");
-            assert_eq!(group_of(at), connections, "{name} is in Connections");
-            assert_eq!(groups_input(SettingsPage::List(at), CANCEL), None, "{name}: B closes Settings");
-            assert!(!rows_in(connections, true, false, true).contains(&at), "Android hides {name}");
-        }
-        for name in ["Tailscale", "Remote access (SSH)", "Sync"] {
-            assert!(!rows_in(connections, false, true, false).contains(&settings_row(name)), "host-owned networking hides {name}");
-        }
+        assert_eq!(connections, 0);
+        assert_eq!(
+            SETTINGS_GROUPS[connections].1.iter().map(|r| r.0).collect::<Vec<_>>(),
+            ["Wi-Fi", "Bluetooth", app_pocket_sync::SETTINGS_NAME]
+        );
         let android: Vec<&str> = rows_in(connections, true, false, true).iter().map(|r| SETTINGS[*r].0).collect();
         assert_eq!(android, ["Pocket Sync"], "Android's handheld view: Pocket Sync alone (0.6.0)");
-        assert!(!SETTINGS.iter().any(|r| r.0 == "For tinkerers"), "no page of rows behind a row");
+        for name in ["Tailscale", "Remote access (SSH)", "Sync", app_web::SETTINGS_NAME, app_moonlight::SETTINGS_NAME, "Tools", "Over the game", "Shelf space"] {
+            let at = settings_row(name);
+            assert_eq!(SETTINGS[at].0, name, "{name} is a row of Settings");
+            assert!(is_advanced(at), "{name} lives in System › Advanced");
+            assert_eq!(super::super::settings_back(name), SettingsPage::Advanced(at), "{name}: B returns to Advanced");
+        }
+        for name in ["Tailscale", "Remote access (SSH)", "Sync", app_moonlight::SETTINGS_NAME] {
+            assert!(!advanced_rows_in(true, false, true).contains(&settings_row(name)), "Android hides {name}");
+        }
+        for name in ["Tailscale", "Remote access (SSH)", "Sync"] {
+            assert!(!advanced_rows_in(false, true, false).contains(&settings_row(name)), "host-owned networking hides {name}");
+        }
+        // Up/Down inside Advanced wrap cleanly through the visible advanced rows.
+        let adv = advanced_rows();
+        assert!(adv.len() >= 10, "Linux Advanced holds the tinkerer rows: {}", adv.len());
+        assert_eq!(advanced_input(adv[0], Button::Up), Some(SettingsPage::Advanced(*adv.last().unwrap())));
+        assert_eq!(advanced_input(*adv.last().unwrap(), Button::Down), Some(SettingsPage::Advanced(adv[0])));
+        assert_eq!(advanced_input(adv[0], Button::Down), Some(SettingsPage::Advanced(adv[1])));
     }
 
-    /// START lands on Connections, the first category; Android's handheld view lands on Look (A there opens Look's list:
-    /// with a fixed first category, A did nothing while Look was painted selected), also since its Connections has Pocket
-    /// Sync (0.6.0).
+    /// 0.9: START opens on Look on every platform (Linux, Brick, dArkOS and Android), not on Connections.
     #[test]
-    fn start_opens_the_first_category_this_device_has() {
-        assert_eq!(first_group_in(false), category("Connections"));
-        // Android's handheld view keeps opening on Look when its Connections has a row (Pocket Sync, 0.6.0).
+    fn start_opens_look_on_every_platform() {
+        assert_eq!(first_group_in(false), category("Look"));
+        assert_eq!(first_group_in(true), category("Look"));
         let all: Vec<usize> = (0..SHOWN).collect();
-        assert_eq!(start_group(&all, true), category("Look"), "Android with Connections shown: Look");
-        assert_eq!(start_group(&all, false), category("Connections"));
+        assert_eq!(start_group(&all), category("Look"));
         let android = first_group_in(true);
-        assert_eq!(android, category("Look"));
         assert!(!rows_in(android, true, false, true).is_empty());
-        assert_eq!(first_group(), category("Connections"), "the test machine is a Linux handheld");
+        assert_eq!(first_group(), category("Look"), "Linux opens Settings on Look too");
     }
 
-    /// Settings v2 (2026-11-16, SETTINGS-IA-REVIEW and -FABLE): every row in its category, in its order. Controls & sound
-    /// mixed buttons, menu clicks and a reading aid under a loudspeaker, and Volume and Brightness were nowhere in Settings.
+    /// System → Advanced's footer copy matches the rows visible on each platform profile (Android TV hides Run in background;
+    /// NextUI owns network services and overlays itself).
     #[test]
-    fn every_row_is_in_its_category_of_settings_v2() {
+    fn advanced_description_matches_visible_rows_per_profile() {
+        let adv = SETTINGS.iter().position(|r| matches!(r.1, Opens::Advanced)).expect("Advanced row");
+        assert_eq!(row_line_in(adv, false), "Network services, overlays, hardware tools and extra options.");
+        {
+            let _tv = pocket_ui::tv_mode::for_this_thread(false);
+            assert_eq!(row_line_in(adv, true), ADVANCED_ANDROID_LINE);
+        }
+        {
+            let _tv = pocket_ui::tv_mode::for_this_thread(true);
+            assert_eq!(row_line_in(adv, true), ADVANCED_ANDROID_TV_LINE);
+        }
+    }
+
+    /// Settings 0.9: every row in its category (and in System › Advanced), in order; category spills fixed
+    /// (Photos of big moments and Screenshots live in Games; Shelf space in System › Advanced); stale Style/CozyFull texts fixed.
+    #[test]
+    fn every_row_is_in_its_category_of_settings_09() {
         let tree: Vec<(&str, Vec<&str>)> = SETTINGS_GROUPS.iter().map(|c| (c.0.trim_end_matches('\u{200b}'), c.1.iter().map(|r| r.0).collect())).collect();
         let want: [(&str, &[&str]); 8] = [
-            ("Connections", &["Wi-Fi", "Bluetooth", "Tailscale", "Remote access (SSH)", "Sync", "Pocket Sync", "Web companion", "PC streaming"]),
-            ("Look", &["Layout", "Appearance", "Colours", "Style", "Text size", "Motion", "Game start animation", "Cozy extras", "Lived-in shelf"]),
-            ("Screen & sound", &["Brightness", "Volume", "Screen colour", "Night light", "Menu sounds", "Case sounds", "Photos of big moments", "Screenshots"]),
-            ("Controls", &["Buttons", "Controller setup", "Test buttons", "Haptics", "Game rumble", "LEDs"]),
-            // Zoom in the pause menu since 0.5.1 (too prominent in Look, under Text size; a hand walk).
-            ("Playing", &["On start", "Continue where I quit", "Console boot screen", "Remind me where I was", "Screen frames", "Over the game", "Zoom in the pause menu", "Performance & fan", "RetroAchievements"]),
-            ("Games", &["Add games", "Box art & downloads", "Game check", "Emulators", "Systems on the shelf", "Shelf space", "Curator", "From EmulationStation", "Android games", "RomM"]),
-            ("System", &["Back to EmulationStation", "Updates", "Language", "View", "Home app", "Android extras", "Sleep & power", "Cartridge mode", "Battery", "Time", "Storage", "Save backup", "Backup & reset", "Run in background", "Kids mode"]),
-            ("Help & tools", &["Manual", "Tour", "How you like to play", "First-start setup", "Tools", "Report a problem", "About"]),
+            ("Connections", &["Wi-Fi", "Bluetooth", "Pocket Sync"]),
+            ("Look", &["Layout", "Appearance", "Colours", "Style", "Text size", "Motion", "Game start animation", "Cozy extras", "Seasons"]),
+            ("Screen & sound", &["Brightness", "Volume", "Night light", "Lower screen", "Menu sounds", "Case sounds", "Mono audio"]),
+            ("Controls", &["Buttons", "Haptics", "Game rumble", "LEDs"]),
+            ("Playing", &["On start", "Continue where I quit", "Remind me where I was", "Screen frames", "RetroAchievements"]),
+            ("Games", &["Add games", "Box art & downloads", "Game check", "Emulators", "Systems on the shelf", "Curator", "Photos of big moments", "Screenshots", "Ports & apps"]),
+            ("System", &["Back to EmulationStation", "Updates", "Language", "View", "Home app", "Sleep & power", "Battery", "Time", "Storage", "Save backup", "Backup & reset", "Kids mode", "Advanced"]),
+            ("Help & tools", &["Shortcuts", "Manual", "Tour", "How you like to play", "First-start setup", "Report a problem", "Last restart", "Licences", "About"]),
         ];
         let want: Vec<(&str, Vec<&str>)> = want.iter().map(|(c, r)| (*c, r.to_vec())).collect();
         assert_eq!(tree, want);
-        // The switches keep their pages and values: only the place and the name moved.
+        let adv: Vec<&str> = ADVANCED_ROWS.iter().map(|r| r.0).collect();
+        assert_eq!(adv, [
+            "Tailscale", "Remote access (SSH)", "Sync", "Web companion", "PC streaming",
+            "Screen colour", "Controller setup", "Test buttons", "Console boot screen",
+            "Over the game", "Zoom in the pause menu", "Performance & fan", "Shelf space",
+            "From EmulationStation", "RomM", "Cartridge mode", "Tools", "Android extras",
+            "Run in background",
+        ]);
+        // The switches keep their pages and values: only the place moved.
         assert!(matches!(SETTINGS[settings_row("Game start animation")].1, Opens::Animations));
         assert!(matches!(SETTINGS[settings_row("Menu sounds")].1, Opens::Sounds));
         assert!(matches!(SETTINGS[settings_row("Controller setup")].1, Opens::Controllers));
-        // Android: Controls keeps Buttons and Game rumble (the player's, 29.11.2026; Controller setup's layouts reach no Android menu
-        // or player, hidden 0.8.3), Screen & sound the levels and the sounds.
+        // Stale copy regressions (0.9): Style no longer mentions retired Pixel font; Needs::CozyFull names Game start animation (Look).
+        let style_desc = SETTINGS[settings_row("Style")].2;
+        assert!(!style_desc.contains("Pixel"), "Style line no longer names retired Pixel font: {style_desc}");
+        let cozy_note = Needs::CozyFull.note();
+        assert!(cozy_note.contains("Game start animation") && !cozy_note.contains("Animations on Cozy (Playing)"), "{cozy_note}");
+        // Android: Controls keeps Buttons and Game rumble, Screen & sound is display & audio only, Games holds photos & screenshots.
         let android = |g: usize| rows_in(g, true, false, true).iter().map(|i| SETTINGS[*i].0).collect::<Vec<_>>();
         assert_eq!(android(category("Controls")), ["Buttons", "Game rumble"]);
-        assert_eq!(android(category("Screen & sound")), ["Brightness", "Volume", "Menu sounds", "Case sounds", "Photos of big moments", "Screenshots"]);
+        assert_eq!(android(category("Screen & sound")), ["Brightness", "Volume", "Menu sounds", "Case sounds", "Mono audio"]);
+        assert_eq!(android(category("Games")), ["Add games", "Box art & downloads", "Game check", "Emulators", "Systems on the shelf", "Curator", "Photos of big moments", "Screenshots", "Ports & apps"]);
         // Controller setup's line names where pairing is, only where that row is.
         let ctl = settings_row("Controller setup");
         assert!(row_line_in(ctl, false).contains("Connections › Bluetooth"), "{}", row_line_in(ctl, false));
@@ -1268,8 +1427,8 @@ mod tests {
     const ANDROID_ROWS: &[(&str, &str)] = &[
         ("Layout", "the shelf"),
         ("Systems on the shelf", "the shelf"),
-        ("Cozy extras", "the shelf; the player is handed extras"),
-        ("Lived-in shelf", "the shelf (`app_cabinet::shelf_row`)"),
+        ("Cozy extras", "the shelf (including Lived-in shelf); the player is handed extras"),
+        ("Seasons", "the Shelf and the Cabinet, which the handheld view paints too (`app_seasons`)"),
         ("Shelf space", "Home, the systems' rows and the crate (`app_crate`)"),
         ("Appearance", "every page"),
         ("Colours", "every page; handed to the player"),
@@ -1281,6 +1440,7 @@ mod tests {
         ("Volume", "the media volume (`android_controls`), as the quick settings' row"),
         ("Menu sounds", "the UI sounds (AAudio)"),
         ("Case sounds", "the shelf"),
+        ("Mono audio", "pocket-core and the app's own sounds (`audio::set_mono`, `android_handheld::launch_settings`)"),
         ("Remind me where I was", "the shelf's Where was I"),
         ("Console boot screen", "the player: its switch from this view's settings, the BIOS from its private folder (`boot_screen`)"),
         ("Buttons", "the hints; the prompts are handed to the player"),
@@ -1294,7 +1454,7 @@ mod tests {
         ("Photos of big moments", "the player's camera (`album::Camera` in android/src/player.rs) and the case's album; no Also in play there"),
         ("Emulators", "each console's Runs on: the player or the emulator app a game starts with (`app_runs_on_android`, launcher.json, the Mobile view's Plays with)"),
         ("Screenshots", "the player's Screenshot (Options) in the app's folder, which this view's gallery reads (`POCKETUI_SCREENSHOTS`, `screenshot_name`)"),
-        ("Android games", "the Android shelf (app_android_games, launcher.json's marks)"),
+        ("Ports & apps", "the Ports & apps shelf (app_android_games, launcher.json's choices)"),
         ("RomM", "the shelf's RomM games and their downloads (`app_romm`, `romm_net::AndroidNet`)"),
         ("Language", "every page; handed to the player"),
         ("View", "Android's own row"),
@@ -1306,11 +1466,15 @@ mod tests {
         ("First-start setup", "the setup"),
         ("How you like to play", "the setup"),
         ("Tour", "the cards"),
+        ("Shortcuts", "one-page core shortcuts cheat sheet"),
         ("Manual", "the manual"),
         ("About", "the page"),
         ("Report a problem", "Android's share sheet or clipboard (`app_report::android_report`, as the Mobile view)"),
+        ("Licences", "a page of the manual made from the APK's core list (`android_licences`, `manual::android_pages`)"),
+        ("Last restart", "a crash of the handheld view's own process leaves its code (`crash::install` in `main`, `restart_code`); A says it in words"),
         ("Storage", "Hidden games (`storage_page::ANDROID_ROWS`): what Hide from the shelf put away comes back here"),
         ("Save backup", "the player's saves and states into one ZIP and back (`app_save_backup`, SaveBackup.java, as the Mobile view)"),
+        ("Advanced", "System › Advanced: Console boot screen, Shelf space, RomM, Android extras and Run in background"),
     ];
 
     /// The class behind "First-start setup names Wi-Fi" and "Screen frame offers Glow": every row of Settings that Android's handheld
@@ -1322,6 +1486,7 @@ mod tests {
         for g in 0..SETTINGS_GROUPS.len() {
             shown.extend(rows_in(g, true, false, true).iter().map(|i| SETTINGS[*i].0));
         }
+        shown.extend(advanced_rows_in(true, false, true).iter().map(|i| SETTINGS[*i].0));
         for row in &shown {
             assert!(ANDROID_ROWS.iter().any(|(n, _)| n == row), "Android shows the row {row:?}, and nothing says who reads it there: hide it (device::ANDROID_HIDES) or name its reader in ANDROID_ROWS");
         }
@@ -1339,7 +1504,8 @@ mod tests {
         assert!(shown.contains(&"Screenshots"), "Screenshots on Android: {shown:?}");
         let line = (0..SETTINGS.len()).find(|i| matches!(SETTINGS[*i].1, Opens::Screenshots)).map(|i| row_line_in(i, true)).unwrap();
         assert!(!line.contains("HOME + A") && line.contains("Options"), "Android's Screenshots row names its own way: {line}");
-        let linux: Vec<&str> = (0..SETTINGS_GROUPS.len()).flat_map(|g| rows_in(g, true, false, false)).map(|i| SETTINGS[i].0).collect();
+        let mut linux: Vec<&str> = (0..SETTINGS_GROUPS.len()).flat_map(|g| rows_in(g, true, false, false)).map(|i| SETTINGS[i].0).collect();
+        linux.extend(advanced_rows_in(true, false, false).iter().map(|i| SETTINGS[*i].0));
         for kept in ["Zoom in the pause menu", "Over the game", "Continue where I quit", "Screenshots"] {
             assert!(linux.contains(&kept), "{kept} stays on Linux");
         }
@@ -1380,9 +1546,14 @@ mod tests {
                 pocket_ui::emu_choice_page::closed_line(&[("org.ppsspp.ppsspp".into(), "PPSSPP".into())]),
             ]),
             ("RetroAchievements", true, own(pocket_ui::achievements_page::about_in(true).into_iter().chain([pocket_ui::achievements_page::password_note_in(true)]).collect())),
+            ("Shortcuts", true, own(crate::app_shortcuts::android_lines())),
+            ("Your 4 buttons", true, own(pocket_ui::setup::buttons_android_lines())),
             ("Manual", false, own(pocket_ui::manual::ANDROID_PAGES.iter().map(|(_, md)| *md).collect())),
             ("First start: the welcome", true, vec![pocket_ui::setup::welcome_title(true).to_string()]),
             ("Android extras", true, own(pocket_ui::android_extras::every_line())),
+            // RG556 QA 06.12.2026: the console page's heading and its Credits' lead-ins said "On this Pocket".
+            ("Console page and its Credits", true, own(std::iter::once(pocket_ui::console_page::here_heading(true)).chain(pocket_ui::credits_page::lead_ins(true)).collect())),
+            ("Runs on where only an app plays", true, ["wiiu", "gamecube", "ps2", "3ds", "xbox"].iter().filter_map(|s| pocket_ui::consoles::app_missing(s)).collect()),
             ("Tour: Big text's picture", true, pocket_ui::feature_previews::easy_to_read_rows().into_iter().map(|(name, _)| name.to_string()).collect()),
             // "Read your games", a sheet of ours since 26.11.2026 (before: Java's dialog with its own languages).
             ("Read your games", true, {
@@ -1419,6 +1590,28 @@ mod tests {
         assert!(pocket_ui::achievements_page::about_in(false)[0].contains("pocket-core"));
         assert!(pocket_ui::manual::PAGES[0].1.contains("ROCKNIX"));
         assert_eq!(pocket_ui::setup::welcome_title(false), "Welcome to your Pocket");
+        assert_eq!(pocket_ui::console_page::here_heading(false), "On this Pocket");
+    }
+
+    /// 07.12.2026: under the Retro style the Colours row steps through Cocoa and Pea only, and the 80s, 90s and 2000s rooms
+    /// were nowhere to be found. Its line there says where they are; under Barlow the row keeps its line.
+    #[test]
+    fn retro_s_colours_line_says_where_the_era_rooms_are() {
+        use pocket_ui::font_style::{for_this_thread, FontStyle, RetroLetters};
+        let colours = (0..SETTINGS.len()).find(|i| matches!(SETTINGS[*i].1, Opens::Colours)).unwrap();
+        let barlow = {
+            let _s = for_this_thread(FontStyle::Barlow, RetroLetters::Departure);
+            row_line_in(colours, false)
+        };
+        let _s = for_this_thread(FontStyle::Retro, RetroLetters::Departure);
+        let retro = row_line_in(colours, false);
+        assert_eq!(retro, RETRO_COLOURS_LINE);
+        assert!(["80s", "90s", "2000s", "Barlow", "Cocoa", "Pea"].iter().all(|w| retro.contains(w)), "{retro}");
+        assert!(!barlow.contains("Barlow"), "{barlow}");
+        for lang in pocket_ui::i18n::Lang::ALL.into_iter().filter(|l| *l != pocket_ui::i18n::Lang::En) {
+            let shown = pocket_ui::i18n::tr_in(lang, retro);
+            assert!(shown != retro && shown.contains("Barlow"), "{lang:?}: {shown}");
+        }
     }
 
     /// The emulator app the line names is one the phone has; without one the line says so, and never names an app.
@@ -1442,19 +1635,17 @@ mod tests {
     #[test]
     fn android_s_row_lines_name_nothing_it_does_not_have() {
         let banned = ["Wi-Fi", "WLAN", "PortMaster", "network", "Netzwerk", "file sharing", "Dateifreigabe", "SD card", "SD-Karte", "EmulationStation", "fan", "Lüfter"];
-        for g in 0..SETTINGS_GROUPS.len() {
-            for i in rows_in(g, true, false, true) {
-                let line = row_line_in(i, true);
-                for lang in pocket_ui::i18n::Lang::ALL {
-                    let text = pocket_ui::i18n::tr_in(lang, line);
-                    for word in banned {
-                        assert!(!text.contains(word), "{lang:?} {}: {text:?} names {word}, which Android does not have", SETTINGS[i].0);
-                    }
+        for i in (0..SETTINGS_GROUPS.len()).flat_map(|g| rows_in(g, true, false, true)).chain(advanced_rows_in(true, false, true)) {
+            let line = row_line_in(i, true);
+            for lang in pocket_ui::i18n::Lang::ALL {
+                let text = pocket_ui::i18n::tr_in(lang, line);
+                for word in banned {
+                    assert!(!text.contains(word), "{lang:?} {}: {text:?} names {word}, which Android does not have", SETTINGS[i].0);
                 }
             }
         }
         // Android's Storage page has Hidden games only (`storage_page::ANDROID_ROWS`): its line says that, no space or clean-ups
-        // (review 03.12.2026: "What takes up space on this device, and what can go." promised a page Android does not have).
+        // ("What takes up space on this device, and what can go." promised a page Android does not have).
         let storage = SETTINGS.iter().position(|s| matches!(s.1, Opens::Storage)).unwrap();
         assert_eq!(pocket_ui::storage_page::ANDROID_ROWS, [pocket_ui::storage_page::Row::Hidden]);
         let line = row_line_in(storage, true);
@@ -1535,18 +1726,23 @@ mod tests {
             assert_eq!(group_after(&shown, shown[0], -1), *shown.last().unwrap(), "L1 on the first: the last");
         }
         assert_eq!(first_group_in(true), category("Look"), "Android starts on Look");
-        // On this machine, through the input itself: R1 from the start, all the way round, B out.
+        assert_eq!(first_group_in(false), category("Look"), "Linux starts on Look");
+        // On this machine, through the input itself: R1 from the start (Look), all the way round, B out.
         let start = SettingsPage::List(first_row());
         assert_eq!(group_of(first_row()), first_group());
+        let shown = shown_groups();
+        let pos = shown.iter().position(|g| *g == first_group()).unwrap();
+        let mut rotated = shown.clone();
+        rotated.rotate_left(pos);
         let mut page = start;
         let mut visited = Vec::new();
-        for _ in 0..shown_groups().len() {
+        for _ in 0..shown.len() {
             let SettingsPage::List(row) = page else { panic!("{page:?}") };
             assert_eq!(rows(group_of(row)).first(), Some(&row), "a category opens on its first row");
             visited.push(group_of(row));
             page = groups_input(page, Button::R1).unwrap();
         }
-        assert_eq!(visited, shown_groups());
+        assert_eq!(visited, rotated);
         assert_eq!(page, start, "round again to the start");
         assert_eq!(groups_input(groups_input(start, Button::L1).unwrap(), Button::R1), Some(start));
         assert_eq!(groups_input(SettingsPage::List(first_row() + 1), CANCEL), None, "B in a list: out of Settings");
@@ -1566,6 +1762,9 @@ mod tests {
         assert_eq!(groups_input(bar, CONFIRM), Some(start), "A: into the rows, on the first");
         assert_eq!(groups_input(bar, CANCEL), None, "B on the categories: out of Settings");
         let shown = shown_groups();
+        let pos = shown.iter().position(|g| *g == first_group()).unwrap();
+        let mut rotated = shown.clone();
+        rotated.rotate_left(pos);
         let mut page = bar;
         let mut visited = Vec::new();
         for _ in 0..shown.len() {
@@ -1574,7 +1773,7 @@ mod tests {
             visited.push(group_of(row));
             page = groups_input(page, Button::Right).unwrap();
         }
-        assert_eq!(visited, shown, "Right visits every category once, in order");
+        assert_eq!(visited, rotated, "Right visits every category once, in order");
         assert_eq!(page, bar, "and comes round to the first");
         assert_eq!(groups_input(groups_input(bar, Button::Left).unwrap(), Button::Right), Some(bar), "Left is Right's way back");
         assert_eq!(groups_input(bar, Button::R1), groups_input(bar, Button::Right), "R1 there is Right");
@@ -1662,7 +1861,7 @@ mod brick_standalone_tests {
     use super::*;
 
 
-    /// Alex's standalone boot (2026-11-03): no covers appeared. The pictures row (Settings > Games > Box art & downloads) is the one place the
+    /// A standalone boot (2026-11-03): no covers appeared. The pictures row (Settings > Games > Box art & downloads) is the one place the
     /// automatic fetch is switched off, so on the card without NextUI it stays reachable and the fetch is on until chosen off.
     #[test]
     fn the_standalone_card_keeps_the_pictures_row_and_fetches_by_default() {

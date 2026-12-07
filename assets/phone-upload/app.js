@@ -25,7 +25,7 @@
     added: "Hinzugefügt: ",
     exists: "Ist schon auf dem Pocket und bleibt, wie sie ist. Zum Ersetzen erst dort löschen:",
     none: "Kein System nimmt diese Art Datei.",
-    save: "Spielstände werden so nicht übertragen.",
+    save: "Speicherdaten werden so nicht übertragen.",
     unreadable: "Dieses Handy konnte die Datei nicht lesen. Von dieser Datei wurde nichts behalten.",
     lost: "Die Verbindung zum Pocket ist abgebrochen. Von dieser Datei wurde nichts behalten.",
     summary: function (n, of, skipped) {
@@ -293,7 +293,7 @@
   // code (or in English) the Pocket's own English sentence is shown.
   var R = de ? {
     bad_name: "Dieser Dateiname kann nicht verwendet werden.",
-    saves: "Spielstände werden so nicht übertragen.",
+    saves: "Speicherdaten werden so nicht übertragen.",
     bios: "Das ist eine BIOS-Datei. BIOS-Dateien kommen mit der SD-Karte oder dem Web-Begleiter nach roms/bios.",
     marker: "Ein Name mit so einem Teil mittendrin kann so nicht gesendet werden. Benenne die Datei zuerst um.",
     folder_marker: "Ein Ordner mit so einem Teil im Namen kann nicht verwendet werden. Benenne ihn zuerst um.",

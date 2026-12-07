@@ -619,6 +619,15 @@ impl BoxView {
 
     /// A box turned to a real back, as its paint leaves it (tests of the keys without painting).
     #[cfg(test)]
+    /// A back with more than fits, for tests of what its bar names.
+    #[cfg(test)]
+    pub fn scrolling_back() -> BoxView {
+        let mut v = BoxView::new();
+        v.back = true;
+        v.max_scroll = 200;
+        v
+    }
+
     pub fn on_real_back() -> BoxView {
         BoxView { back: true, real_back_shown: true, ..BoxView::default() }
     }
@@ -747,7 +756,7 @@ impl BoxView {
         };
         // The edge between them: the box's right side faces you all through a half turn (its normal's z is -sin). While the
         // front turns away, that side is the case's own, at the case's right edge, not at the far end of the game out beside
-        // it (ritual review 14.11., finding 7: the side stood apart, beyond the cartridge), and the game stands in front of
+        // it (the side stood apart, beyond the cartridge), and the game stands in front of
         // it. Elsewhere it is at the face's edge: the back is the whole box, and a front coming round shows its case's
         // left side there. Half way (cos = 0) both are the same line.
         let front_away = !showing_back && cos >= 0.0;
@@ -756,7 +765,7 @@ impl BoxView {
         let (e0, e1) = (project(rot(side_x, -half_d)), project(rot(side_x, half_d)));
         // A touch smaller while it turns, and never taller at its nearer edge than the room it stands in (`turn_height`):
         // the perspective grew it past the room into the title line and the hint bar (the Brick's wider back, its shorter
-        // focal length; the Plus's Game Boy and PSP boxes too: Brick review 20.11.).
+        // focal length; the Plus's Game Boy and PSP boxes too).
         let near = a.1.max(b.1).max(e0.1).max(e1.1);
         let tall = turn_height(rh, sin, near);
         crate::shares::mark("box-room", rx, ry, rw, rh);
@@ -1023,7 +1032,7 @@ impl BoxView {
         self.view_h = view_h;
         self.body = (top, px, pw);
         self.link_at = vec![(-1, 0); d.links.len()];
-        // The real back across the back's width (review 26.11.2026: whole in the view it was small in a large
+        // The real back across the back's width (whole in the view it was small in a large
         // empty back), at most `REAL_BACK_VIEWS` views tall: its top at rest, the rest one scroll down (L1/R1, R2 zooms).
         let real = inp.back.filter(|b| b.w > 0 && b.h > 0).map(|b| {
             let (rw, rh) = b.fit(pw - 2 * pad - 10, ((view_h - 2 * pad) as f32 * REAL_BACK_VIEWS) as i32);
@@ -1161,7 +1170,7 @@ fn paint_back_body(c: &mut Canvas, text: &mut Text, d: &CardData, pictures: &[Ca
     ty += type_scale::grow(28) + 22;
     // ScreenScraper's descriptions run long (up to 4000 characters): on a wide back they stop where the pictures do (six
     // lines at least; three under them on a narrow back), the whole text is on the page (SELECT), and the facts follow across the back, so they are in view
-    // and nothing stands empty beside them when it scrolls (review 26.11.2026). Other descriptions keep the back as it was.
+    // and nothing stands empty beside them when it scrolls. Other descriptions keep the back as it was.
     let compact = matches!(d.summary, Summary::ScreenScraper(_)) && !d.plain;
     match about {
         Some(about) => {
@@ -1401,7 +1410,7 @@ mod tests {
         assert!((turn_height(776, 1.0, 1.05) - 776.0 * 0.92).abs() < 0.01);
     }
 
-    /// review 26.11.2026: a long ScreenScraper description pushed the facts out of view, and on the Mini V2's wide back the
+    /// A long ScreenScraper description pushed the facts out of view, and on the Mini V2's wide back the
     /// picture column stood empty beside them when scrolled. The description stops by the pictures (ending in "…"): on
     /// the Mini V2 the facts are in view unscrolled, on the Brick (whose back shows less) after two presses of Down; a
     /// description from elsewhere keeps the back as it was (the facts stay below its end).

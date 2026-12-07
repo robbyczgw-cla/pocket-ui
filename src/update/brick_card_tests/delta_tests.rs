@@ -106,7 +106,7 @@ fn an_update_moves_unchanged_folders_and_big_files_and_unpacks_only_what_changed
     assert_eq!(before.len(), tree(&p.join("app.previous")).len() + 11, "eleven files travelled between the two folders");
 }
 
-/// 15.11., Alex's Brick update 0.4.1-test042.2 → 0.4.2-test050.1: a 499 KB download, then 25 s of "unpacking" and 10 s of
+/// 15.11., a Brick's update 0.4.1-test042.2 → 0.4.2-test050.1: a 499 KB download, then 25 s of "unpacking" and 10 s of
 /// "moving-assets" on its slow card with nothing moving on the page. Both steps now count their work for the bar.
 #[test]
 fn an_update_reports_real_progress_while_it_unpacks_and_while_it_moves_parts() {

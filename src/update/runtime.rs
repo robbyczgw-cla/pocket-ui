@@ -126,7 +126,7 @@ struct Progress {
 /// Parts per ten thousand of the bar.
 const WHOLE: u64 = 10_000;
 
-/// Every file of one install's download counted as one bar (Alex, 20.11., the Brick's update to 0.6.0: "Connecting to update
+/// Every file of one install's download counted as one bar (the Brick's update to 0.6.0: "Connecting to update
 /// server" for every small part and a bar from 0 again, "schaut buggy aus"). The bar only moves forward: when more files become
 /// known (the Brick learns its changed parts from inside the app archive), the rest of the bar is shared out anew from where it is.
 #[derive(Default)]
@@ -337,6 +337,7 @@ impl Cancel {
     pub(crate) fn file_done(&self) { self.lock().meter.file_done(); }
 
     /// More files may follow that this download doesn't know yet (the Brick's parts are named inside its app archive).
+    #[cfg(any(feature = "brick", test))]
     pub(crate) fn more_files_may_follow(&self) { let mut p = self.lock(); p.meter.open = true; p.meter.advance(); }
 
     /// Every file is known now: `bytes` more are still to come after the ones done.
@@ -433,7 +434,7 @@ mod tests {
         }
     }
 
-    /// Alex, 20.11. (the Brick's update to 0.6.0): "Connecting to update server" flashed for every small part and the bar
+    /// (the Brick's update to 0.6.0): "Connecting to update server" flashed for every small part and the bar
     /// started again for each. Many small parts as the worker reports them: one sentence, a bar that only rises, no "Connecting".
     #[test]
     fn many_small_parts_give_one_rising_bar_and_one_sentence() {

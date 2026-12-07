@@ -115,6 +115,12 @@ pub enum Sound {
     TvStatic,
     /// An old TV switching off (`eject::tv_off`).
     TvOff,
+    /// A 3.5-inch floppy disk slid into an old computer's drive, seating with a clack (a DOS PC's, an Amiga's).
+    FloppyIn,
+    /// A 5.25-inch floppy disk slid into its drive and the drive's latch closed (a Commodore 64's 1541, an Apple II's).
+    Floppy525In,
+    /// A cassette tape put into a computer's deck, its door clicking shut (the ZX Spectrum +2's).
+    TapeIn,
     /// A console's or handheld's power switch slid on.
     SwitchOn,
     /// The same switch slid off.
@@ -136,7 +142,7 @@ pub fn is_ritual_sound(sound: Sound) -> bool {
         Sound::HandheldCartIn | Sound::CartOut | Sound::HandheldCartOut | Sound::CardOut | Sound::LidOpen | Sound::UmdOpen | Sound::UmdShut
             | Sound::NesSlide | Sound::NesPress | Sound::NesDoorShut | Sound::TrayOpen | Sound::TrayShut
             | Sound::JewelOpen | Sound::JewelShut | Sound::DvdOpen | Sound::DvdShut
-            | Sound::TvStatic | Sound::TvOff | Sound::SwitchOn | Sound::SwitchOff
+            | Sound::TvStatic | Sound::TvOff | Sound::SwitchOn | Sound::SwitchOff | Sound::FloppyIn | Sound::Floppy525In | Sound::TapeIn
     )
 }
 
@@ -173,6 +179,9 @@ pub fn going_in(game: Game, form: FormFactor) -> Sound {
         G::Gb | G::Gbc | G::Gba | G::GameGear | G::NeoGeoPocket | G::WonderSwan | G::Lynx => Sound::HandheldCartIn,
         G::Disc | G::MiniDisc | G::Umd => Sound::DiscIn,
         G::Card | G::Card3ds | G::Memory => Sound::CardIn,
+        G::Floppy35 => Sound::FloppyIn,
+        G::Floppy525 => Sound::Floppy525In,
+        G::Tape => Sound::TapeIn,
     }
 }
 
@@ -215,6 +224,11 @@ pub fn hit_at(sound: Sound) -> Duration {
         Sound::TvOff => 163,
         Sound::SwitchOn => 35,
         Sound::SwitchOff => 27,
+        // The disk seats with a clack after its slide; the 5.25-inch drive's latch closes after the disk is in; the
+        // tape seats in the deck.
+        Sound::FloppyIn => 360,
+        Sound::Floppy525In => 561,
+        Sound::TapeIn => 103,
         _ => 0,
     })
 }
@@ -390,52 +404,98 @@ pub fn rate() -> u32 {
 #[cfg(test)]
 const RATE: u32 = WAV_RATE;
 
+/// The sounds the standalone player process can play (pause menu, save slot, screenshot shutter, CRT power-on).
+#[cfg(any(feature = "player-sounds", test))]
+const PLAYER_SOUNDS: [Sound; 9] = [
+    Sound::Nav,
+    Sound::Confirm,
+    Sound::Back,
+    Sound::Menu,
+    Sound::Error,
+    Sound::Shutter,
+    Sound::CardIn,
+    Sound::CrtOn,
+    Sound::TvStatic,
+];
+
+/// The subset of WAVs embedded in the Android player library (`player-sounds` feature on Android non-handheld).
+#[cfg(any(test, all(target_os = "android", not(feature = "handheld"), feature = "player-sounds")))]
+#[inline(always)]
+fn player_wav(sound: Sound) -> Option<&'static [u8]> {
+    match sound {
+        Sound::Nav => Some(include_bytes!("../assets/ui-sounds/nav.wav")),
+        Sound::Confirm => Some(include_bytes!("../assets/ui-sounds/confirm.wav")),
+        Sound::Back => Some(include_bytes!("../assets/ui-sounds/back.wav")),
+        Sound::Menu => Some(include_bytes!("../assets/ui-sounds/menu.wav")),
+        Sound::Error => Some(include_bytes!("../assets/ui-sounds/error.wav")),
+        Sound::Shutter => Some(include_bytes!("../assets/ui-sounds/shutter.wav")),
+        Sound::CardIn => Some(include_bytes!("../assets/ui-sounds/card-in.wav")),
+        Sound::CrtOn => Some(include_bytes!("../assets/ui-sounds/crt-on.wav")),
+        Sound::TvStatic => Some(include_bytes!("../assets/ui-sounds/tv-static.wav")),
+        _ => None,
+    }
+}
+
 /// The sample files, mono 16-bit 48 kHz WAV (`assets/ui-sounds/`, made with ElevenLabs sound effects or recorded from real
 /// hardware, `SOURCES.md` there and NOTICE.md).
 /// The menu ones are trimmed, faded in and out, and normalised to a peak of -1.5 dBFS (the nav tick -3 dBFS); the media
 /// sounds are levelled to the same loudness (`prep_media_sounds.py`: -24.5 to -29 LUFS at their loudest, true peak at
-/// most -1.5 dBTP). So the
-/// loudness of the whole set is decided by [`Config::gain`] alone.
+/// most -1.5 dBTP). So the loudness of the whole set is decided by [`Config::gain`] alone.
+///
+/// Inlined so callers that only pass constant variants (such as `pocket-core`: Shutter, CrtOn, TvStatic) constant-fold
+/// the match and drop the unused shelf/ritual WAVs from their binary; `player-sounds` restricts the embedded set to
+/// [`PLAYER_SOUNDS`] for the Android player library as well.
+#[inline(always)]
 fn wav(sound: Sound) -> &'static [u8] {
-    match sound {
-        Sound::Nav => include_bytes!("../assets/ui-sounds/nav.wav"),
-        Sound::Confirm => include_bytes!("../assets/ui-sounds/confirm.wav"),
-        Sound::Back => include_bytes!("../assets/ui-sounds/back.wav"),
-        Sound::Menu => include_bytes!("../assets/ui-sounds/menu.wav"),
-        Sound::Switcher => include_bytes!("../assets/ui-sounds/switcher.wav"),
-        Sound::Error => include_bytes!("../assets/ui-sounds/error.wav"),
-        Sound::Volume => include_bytes!("../assets/ui-sounds/volume.wav"),
-        Sound::Shutter => include_bytes!("../assets/ui-sounds/shutter.wav"),
-        Sound::Insert => include_bytes!("../assets/ui-sounds/seat.wav"),
-        Sound::CaseOpen => include_bytes!("../assets/ui-sounds/case-open.wav"),
-        Sound::BoxOpen => include_bytes!("../assets/ui-sounds/box-open.wav"),
-        Sound::CartIn => include_bytes!("../assets/ui-sounds/cart-in.wav"),
-        Sound::DiscIn => include_bytes!("../assets/ui-sounds/disc-in.wav"),
-        Sound::DiscDrop => include_bytes!("../assets/ui-sounds/disc-drop.wav"),
-        Sound::DiscShut => include_bytes!("../assets/ui-sounds/disc-shut.wav"),
-        Sound::CardIn => include_bytes!("../assets/ui-sounds/card-in.wav"),
-        Sound::CrtOn => include_bytes!("../assets/ui-sounds/crt-on.wav"),
-        Sound::WrapTear => include_bytes!("../assets/ui-sounds/wrap-tear.wav"),
-        Sound::HandheldCartIn => include_bytes!("../assets/ui-sounds/hh-cart-in.wav"),
-        Sound::CartOut => include_bytes!("../assets/ui-sounds/cart-out.wav"),
-        Sound::HandheldCartOut => include_bytes!("../assets/ui-sounds/hh-cart-out.wav"),
-        Sound::CardOut => include_bytes!("../assets/ui-sounds/card-out.wav"),
-        Sound::LidOpen => include_bytes!("../assets/ui-sounds/lid-open.wav"),
-        Sound::UmdOpen => include_bytes!("../assets/ui-sounds/umd-open.wav"),
-        Sound::UmdShut => include_bytes!("../assets/ui-sounds/umd-shut.wav"),
-        Sound::NesSlide => include_bytes!("../assets/ui-sounds/nes-slide.wav"),
-        Sound::NesPress => include_bytes!("../assets/ui-sounds/nes-press.wav"),
-        Sound::NesDoorShut => include_bytes!("../assets/ui-sounds/nes-door-shut.wav"),
-        Sound::JewelOpen => include_bytes!("../assets/ui-sounds/jewel-open.wav"),
-        Sound::JewelShut => include_bytes!("../assets/ui-sounds/jewel-shut.wav"),
-        Sound::DvdOpen => include_bytes!("../assets/ui-sounds/dvd-open.wav"),
-        Sound::DvdShut => include_bytes!("../assets/ui-sounds/dvd-shut.wav"),
-        Sound::TrayOpen => include_bytes!("../assets/ui-sounds/tray-open.wav"),
-        Sound::TrayShut => include_bytes!("../assets/ui-sounds/tray-shut.wav"),
-        Sound::TvStatic => include_bytes!("../assets/ui-sounds/tv-static.wav"),
-        Sound::TvOff => include_bytes!("../assets/ui-sounds/tv-off.wav"),
-        Sound::SwitchOn => include_bytes!("../assets/ui-sounds/switch-on.wav"),
-        Sound::SwitchOff => include_bytes!("../assets/ui-sounds/switch-off.wav"),
+    #[cfg(all(target_os = "android", not(feature = "handheld"), feature = "player-sounds"))]
+    {
+        player_wav(sound).unwrap_or(&[])
+    }
+    #[cfg(not(all(target_os = "android", not(feature = "handheld"), feature = "player-sounds")))]
+    {
+        match sound {
+            Sound::Nav => include_bytes!("../assets/ui-sounds/nav.wav"),
+            Sound::Confirm => include_bytes!("../assets/ui-sounds/confirm.wav"),
+            Sound::Back => include_bytes!("../assets/ui-sounds/back.wav"),
+            Sound::Menu => include_bytes!("../assets/ui-sounds/menu.wav"),
+            Sound::Switcher => include_bytes!("../assets/ui-sounds/switcher.wav"),
+            Sound::Error => include_bytes!("../assets/ui-sounds/error.wav"),
+            Sound::Volume => include_bytes!("../assets/ui-sounds/volume.wav"),
+            Sound::Shutter => include_bytes!("../assets/ui-sounds/shutter.wav"),
+            Sound::Insert => include_bytes!("../assets/ui-sounds/seat.wav"),
+            Sound::CaseOpen => include_bytes!("../assets/ui-sounds/case-open.wav"),
+            Sound::BoxOpen => include_bytes!("../assets/ui-sounds/box-open.wav"),
+            Sound::CartIn => include_bytes!("../assets/ui-sounds/cart-in.wav"),
+            Sound::DiscIn => include_bytes!("../assets/ui-sounds/disc-in.wav"),
+            Sound::DiscDrop => include_bytes!("../assets/ui-sounds/disc-drop.wav"),
+            Sound::DiscShut => include_bytes!("../assets/ui-sounds/disc-shut.wav"),
+            Sound::CardIn => include_bytes!("../assets/ui-sounds/card-in.wav"),
+            Sound::CrtOn => include_bytes!("../assets/ui-sounds/crt-on.wav"),
+            Sound::WrapTear => include_bytes!("../assets/ui-sounds/wrap-tear.wav"),
+            Sound::HandheldCartIn => include_bytes!("../assets/ui-sounds/hh-cart-in.wav"),
+            Sound::CartOut => include_bytes!("../assets/ui-sounds/cart-out.wav"),
+            Sound::HandheldCartOut => include_bytes!("../assets/ui-sounds/hh-cart-out.wav"),
+            Sound::CardOut => include_bytes!("../assets/ui-sounds/card-out.wav"),
+            Sound::LidOpen => include_bytes!("../assets/ui-sounds/lid-open.wav"),
+            Sound::UmdOpen => include_bytes!("../assets/ui-sounds/umd-open.wav"),
+            Sound::UmdShut => include_bytes!("../assets/ui-sounds/umd-shut.wav"),
+            Sound::NesSlide => include_bytes!("../assets/ui-sounds/nes-slide.wav"),
+            Sound::NesPress => include_bytes!("../assets/ui-sounds/nes-press.wav"),
+            Sound::NesDoorShut => include_bytes!("../assets/ui-sounds/nes-door-shut.wav"),
+            Sound::JewelOpen => include_bytes!("../assets/ui-sounds/jewel-open.wav"),
+            Sound::JewelShut => include_bytes!("../assets/ui-sounds/jewel-shut.wav"),
+            Sound::DvdOpen => include_bytes!("../assets/ui-sounds/dvd-open.wav"),
+            Sound::DvdShut => include_bytes!("../assets/ui-sounds/dvd-shut.wav"),
+            Sound::TrayOpen => include_bytes!("../assets/ui-sounds/tray-open.wav"),
+            Sound::TrayShut => include_bytes!("../assets/ui-sounds/tray-shut.wav"),
+            Sound::TvStatic => include_bytes!("../assets/ui-sounds/tv-static.wav"),
+            Sound::TvOff => include_bytes!("../assets/ui-sounds/tv-off.wav"),
+            Sound::SwitchOn => include_bytes!("../assets/ui-sounds/switch-on.wav"),
+            Sound::SwitchOff => include_bytes!("../assets/ui-sounds/switch-off.wav"),
+            Sound::FloppyIn => include_bytes!("../assets/ui-sounds/floppy-in.wav"),
+            Sound::Floppy525In => include_bytes!("../assets/ui-sounds/floppy525-in.wav"),
+            Sound::TapeIn => include_bytes!("../assets/ui-sounds/tape-in.wav"),
+        }
     }
 }
 
@@ -446,8 +506,15 @@ pub fn synth(sound: Sound) -> Vec<i16> {
 
 /// [`synth`] at another sample rate, through the sinc resampler (`resample::convert_mono`): the output's on dArkOS, and the
 /// core's when pocket-core mixes the shutter or the CRT sound into the game's own sound.
+#[inline(always)]
 pub fn synth_at(sound: Sound, rate: u32) -> Vec<i16> {
-    let bytes = wav(sound);
+    decode_wav(wav(sound), rate)
+}
+
+fn decode_wav(bytes: &[u8], rate: u32) -> Vec<i16> {
+    if bytes.len() < 12 {
+        return Vec::new();
+    }
     // The `data` chunk of a plain PCM file: after the 12-byte RIFF header, chunks of id + length.
     let mut at = 12;
     while at + 8 <= bytes.len() && &bytes[at..at + 4] != b"data" {
@@ -463,7 +530,7 @@ pub fn synth_at(sound: Sound, rate: u32) -> Vec<i16> {
 
 // ---- playing ----------------------------------------------------------------------------------------------
 
-const ALL: [Sound; 38] = [
+const ALL: [Sound; 41] = [
     Sound::Nav,
     Sound::Confirm,
     Sound::Back,
@@ -502,6 +569,9 @@ const ALL: [Sound; 38] = [
     Sound::TvOff,
     Sound::SwitchOn,
     Sound::SwitchOff,
+    Sound::FloppyIn,
+    Sound::Floppy525In,
+    Sound::TapeIn,
 ];
 /// The sounds the Retro style swaps for blips while `retro::on()`: the menu's own, in this order in the bank after [`ALL`].
 const RETRO_SOUNDS: [Sound; 5] = [Sound::Nav, Sound::Confirm, Sound::Back, Sound::Menu, Sound::Error];
@@ -784,9 +854,11 @@ fn quantum_worker_flags<S: crate::audio_route::System>(
             if let Some(cmd) = cmd {
                 match cmd {
                     Q::Shelf(frames) => {
-                        if shelf != Some(frames) {
-                            shelf = Some(frames);
-                            change(Some(frames), &mut || lower(&sys, frames, &mut forced, false));
+                        if shelf != Some(frames) && route.shelf_requested.load(Ordering::SeqCst) {
+                            change(Some(frames), &mut || lower(&sys, frames, &mut forced, true));
+                            if route.shelf_requested.load(Ordering::SeqCst) {
+                                shelf = Some(frames);
+                            }
                         }
                     }
                     Q::Leave(restore) => {
@@ -813,10 +885,10 @@ fn quantum_worker_flags<S: crate::audio_route::System>(
                     }
                     Q::Seen(q) => {
                         let off = shelf.is_some_and(|f| f != q) && !raising.load(Ordering::Relaxed);
-                        if off && last_reassert.is_none_or(|t| t.elapsed() > REASSERT_EVERY) {
+                        if off && route.shelf_requested.load(Ordering::SeqCst) && last_reassert.is_none_or(|t| t.elapsed() > REASSERT_EVERY) {
                             last_reassert = Some(Instant::now());
                             if let Some(f) = shelf {
-                                change(Some(f), &mut || lower(&sys, f, &mut forced, false));
+                                change(Some(f), &mut || lower(&sys, f, &mut forced, true));
                             }
                         }
                     }
@@ -1112,6 +1184,9 @@ fn mix(chunk: &mut [i16], voices: &mut Vec<Voice>, bank: &[Vec<i16>]) {
         frame[0] = s;
         frame[1] = s;
     }
+    if crate::audio::mono() {
+        crate::audio::downmix_mono(chunk);
+    }
     let frames = chunk.len() / 2;
     for v in voices.iter_mut() {
         v.pos += frames;
@@ -1171,7 +1246,7 @@ fn mixer(rx: Receiver<Msg>) {
     let configured_quantum = configured_shelf_quantum(fixed_quantum(), env_quantum);
     let quantum = quantum_worker();
     watch_quantum(quantum.clone());
-    mixer_with(rx, crate::audio::Sink::open, check_audible, quantum, configured_quantum, MUTE_FRESH);
+    mixer_with(rx, crate::audio::Sink::open, check_audible, quantum, configured_quantum, MUTE_FRESH, || SHELF_REQUESTED.load(Ordering::SeqCst));
 }
 
 /// One line in logcat on Android (nothing elsewhere): why the mixer opened or closed the output.
@@ -1189,6 +1264,7 @@ fn mixer_with<O: MixerOutput>(
     quantum: SyncSender<Q>,
     configured_quantum: Option<u32>,
     mute_fresh: Duration,
+    start_on_shelf: impl Fn() -> bool,
 ) {
     // The sample files, then the Retro style's blips (synthesised here, once, on this thread).
     let bank: Vec<Vec<i16>> = ALL.iter().map(|s| synth(*s)).chain(RETRO_SOUNDS.iter().map(|s| blip(*s).unwrap_or_default())).collect();
@@ -1209,10 +1285,9 @@ fn mixer_with<O: MixerOutput>(
     // Sounds held back while the quantum changes (`CHANGING`), and since when.
     let mut waiting: Vec<Voice> = Vec::new();
     let mut waiting_since: Option<Instant> = None;
-    // The quantum thread knows pocket-ui is on the shelf (`Q::Shelf`) since the last game or app. pocket-ui starts on
-    // the shelf (`start` runs at launch): its quantum before the first sound, not under it. A game it continues at
-    // once stops the sounds first (`stop`), which gives ROCKNIX's back.
-    let mut on_shelf = shelf_quantum(false, configured_quantum).is_some_and(|f| ask(Q::Shelf(f)));
+    // The quantum thread knows pocket-ui is on the shelf (`Q::Shelf`) since the last game or app. Check live after
+    // decoding the sound bank so a game launch calling `stop_for()` before or during decoding never gets overwritten.
+    let mut on_shelf = start_on_shelf() && shelf_quantum(false, configured_quantum).is_some_and(|f| ask(Q::Shelf(f)));
     let mut voices: Vec<Voice> = Vec::new();
     let mut chunk = vec![0i16; CHUNK_FRAMES * 2];
     let mut last_sound = Instant::now();
@@ -1842,7 +1917,7 @@ mod tests {
                 let (tx, rx) = sync_channel(1);
                 tx.send(checking.audible.load(Ordering::SeqCst)).unwrap();
                 rx
-            }, quantum, Some(0), Duration::from_millis(20));
+            }, quantum, Some(0), Duration::from_millis(20), || true);
         });
         let wait_for = |predicate: &dyn Fn() -> bool| {
             let start = Instant::now();
@@ -1927,7 +2002,7 @@ mod tests {
                         tx.send(ask.load(Ordering::SeqCst)).unwrap();
                     }
                     rx
-                }, quantum, Some(0), Duration::from_millis(20));
+                }, quantum, Some(0), Duration::from_millis(20), || true);
             });
             Rig { audible, opens, active, loud_writes: loud, checks, hold_check, tx, mixer: Some(mixer) }
         }
@@ -2171,7 +2246,8 @@ mod tests {
                 Sound::DiscShut => 6000,
                 Sound::TvStatic => 2000,
                 // These recordings carry their level through the movement, with less of it in a single sample.
-                Sound::NesSlide | Sound::NesPress | Sound::NesDoorShut | Sound::TrayOpen => {
+                // The 5.25-inch drive's latch knocks twice and its motor runs on.
+                Sound::NesSlide | Sound::NesPress | Sound::NesDoorShut | Sound::TrayOpen | Sound::Floppy525In => {
                     let rms = loudest_rms_db(&pcm);
                     assert!((-24.0..=-18.0).contains(&rms), "{s:?}: loudest 50 ms at {rms:.1} dBFS");
                     10000
@@ -2315,6 +2391,10 @@ mod tests {
         assert_eq!(going_in(Game::of("gamecube", "game.rom"), FormFactor::of("gamecube")), Sound::DiscIn);
         assert_eq!(going_in(Game::of("psp", "game.rom"), FormFactor::of("psp")), Sound::DiscIn);
         assert_eq!(going_in(Game::of("psvita", "game.rom"), FormFactor::of("psvita")), Sound::CardIn);
+        // Old computers' floppy disks and tapes, each into its drive or deck (0.9).
+        for (system, sound) in [("pc", Sound::FloppyIn), ("amiga", Sound::FloppyIn), ("atarist", Sound::FloppyIn), ("c64", Sound::Floppy525In), ("apple2", Sound::Floppy525In), ("zxspectrum", Sound::TapeIn)] {
+            assert_eq!(going_in(Game::of(system, "game.zip"), FormFactor::of(system)), sound, "{system}");
+        }
     }
 
     #[test]
@@ -2322,7 +2402,7 @@ mod tests {
         // The menu, photo, CRT and wrap are triggered directly by their own flows.
         let mut played = vec![Sound::Nav, Sound::Confirm, Sound::Back, Sound::Menu, Sound::Switcher, Sound::Error,
             Sound::Volume, Sound::Shutter, Sound::CrtOn, Sound::TvStatic, Sound::WrapTear];
-        for system in ["nes", "snes", "gba", "nds", "psx", "ps2", "psp", "wii"] {
+        for system in ["nes", "snes", "gba", "nds", "psx", "ps2", "psp", "wii", "pc", "c64", "zxspectrum"] {
             let medium = crate::media::Medium::of(system);
             let game = Game::of(system, "game.rom");
             let form = FormFactor::of(system);
@@ -2346,7 +2426,7 @@ mod tests {
     fn the_hit_is_where_hit_at_says() {
         for s in [Sound::CartIn, Sound::DiscIn, Sound::DiscDrop, Sound::DiscShut, Sound::CardIn, Sound::Insert, Sound::WrapTear,
             Sound::NesSlide, Sound::NesPress, Sound::NesDoorShut, Sound::TrayOpen, Sound::TrayShut,
-            Sound::JewelOpen, Sound::JewelShut, Sound::DvdOpen, Sound::DvdShut] {
+            Sound::JewelOpen, Sound::JewelShut, Sound::DvdOpen, Sound::DvdShut, Sound::FloppyIn, Sound::Floppy525In, Sound::TapeIn] {
             let pcm = synth(s);
             let loudest = pcm.iter().enumerate().max_by_key(|(_, v)| v.unsigned_abs()).unwrap().0;
             let ms = loudest as f32 * 1000.0 / RATE as f32;
@@ -2396,5 +2476,48 @@ mod tests {
         assert_eq!(shelf_quantum(false, configured_shelf_quantum(true, Some(256))), None);
         assert_eq!(configured_shelf_quantum(false, Some(256)), Some(256));
         assert_eq!(configured_shelf_quantum(false, None), None);
+    }
+
+    #[test]
+    fn mixer_skips_initial_shelf_quantum_when_stopped_before_start() {
+        struct NoSink;
+        impl MixerOutput for NoSink {
+            fn ring(&self) -> Option<crate::audio::Ring> { None }
+            fn write(&mut self, _: &[i16]) -> bool { true }
+            fn name(&self) -> &'static str { "none" }
+            fn latency_us(&mut self) -> u64 { 0 }
+        }
+        let (tx, rx) = sync_channel(4);
+        let (q_tx, q_rx) = sync_channel(4);
+        let h = std::thread::spawn(move || {
+            mixer_with(rx, |_| Option::<NoSink>::None, || {
+                let (a, b) = sync_channel(1);
+                let _ = a.send(false);
+                b
+            }, q_tx, Some(256), Duration::from_millis(20), || false);
+        });
+        drop(tx);
+        h.join().unwrap();
+        assert!(q_rx.try_recv().is_err(), "deferred mixer must not request Q::Shelf when stop_for ran first");
+    }
+
+    #[test]
+    fn player_sound_subset_covers_every_sound_the_player_and_crt_on_play() {
+        assert!(decode_wav(&[], WAV_RATE).is_empty(), "omitted sound returns silence cleanly");
+        let player = include_str!("../android/src/player.rs");
+        let crt = include_str!("../src/crt_on.rs");
+        for sound in ALL {
+            let needle = format!("Sound::{sound:?}");
+            let used = player.contains(&needle) || crt.contains(&needle);
+            let mapped = player_wav(sound);
+            assert_eq!(mapped.is_some(), PLAYER_SOUNDS.contains(&sound), "{needle}: player_wav and PLAYER_SOUNDS must agree");
+            if used {
+                assert!(mapped.is_some(), "{needle} is played in player/crt_on but missing from player_wav");
+            }
+            if let Some(bytes) = mapped {
+                assert_eq!(bytes, wav(sound), "{needle}: player_wav must match full wav");
+                assert!(!decode_wav(bytes, WAV_RATE).is_empty(), "{needle}: player_wav must decode to samples");
+            }
+        }
     }
 }

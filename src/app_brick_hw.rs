@@ -34,7 +34,7 @@ impl State {
     fn screen_choice(&mut self, saved: leds::Config, dark: bool) -> Option<leds::Config> {
         if saved.mode == Mode::Battery || Some(dark) == self.led_dark { return None; }
         self.led_dark = Some(dark);
-        Some(if dark && !(saved.mode == Mode::Colour && self.lights.shows_battery()) {
+        Some(if dark && !(saved.mode == Mode::Custom && self.lights.shows_battery()) {
             leds::Config { mode: Mode::Off, ..saved }
         } else { saved })
     }
@@ -109,12 +109,12 @@ impl App {
             return None;
         }
         let dark = self.sleep.state() != pocket_ui::sleep::State::Awake;
-        let colour = self.leds.mode == Mode::Colour;
+        let custom = self.leds.mode == Mode::Custom;
         let lights = self.brick.lights;
         // A dark screen (Light, Deep, powering off) puts the lights out, but for what shows the battery (the whole page on Battery &
-        // charging, or the lights set to it under Each light); awake again, the choice comes back.
+        // charging, or the lights set to it under Custom LEDs); awake again, the choice comes back.
         if let Some(choice) = self.brick.screen_choice(self.leds, dark) {
-            if dark && colour && lights.shows_battery() {
+            if dark && custom && lights.shows_battery() {
                 println!("lights: the screen is dark, only the battery lights stay on");
                 brick_hw::set_lights(lights.battery_only());
             } else if !dark {
@@ -126,9 +126,9 @@ impl App {
             leds::apply_in_background(Job::Choice(choice));
         }
         // The colour cycle turns while a light is on it and the screen is on.
-        brick_hw::set_rainbow(colour && !dark && lights.cycling(), std::path::Path::new("/"));
+        brick_hw::set_rainbow(custom && !dark && lights.cycling(), std::path::Path::new("/"));
         let st = &mut self.brick;
-        let battery_lights = colour && lights.shows_battery();
+        let battery_lights = custom && lights.shows_battery();
         if self.leds.mode != Mode::Battery && !battery_lights {
             st.led_last = None;
             st.led_next = None;
@@ -156,7 +156,7 @@ mod standby_tests {
 
     #[test]
     fn standby_keeps_default_lights_dark_and_restores_the_players_choice() {
-        for mode in Mode::ALL {
+        for mode in Mode::BRICK_ALL {
             for battery_zone in [false, true] {
                 let dir = tempfile::tempdir().unwrap();
                 let mut state = State::load(dir.path());
@@ -168,8 +168,8 @@ mod standby_tests {
                     assert_eq!(dark, None, "the chosen battery indication stays active");
                 } else {
                     let dark = dark.expect("screen-off updates the light output");
-                    let expected = if mode == Mode::Colour && battery_zone { mode } else { Mode::Off };
-                    assert_eq!(dark.mode, expected, "default and colour lights go dark; chosen battery zones stay active");
+                    let expected = if mode == Mode::Custom && battery_zone { mode } else { Mode::Off };
+                    assert_eq!(dark.mode, expected, "default and colour lights go dark; chosen Custom battery zones stay active");
                     assert!(state.screen_choice(saved, true).is_none(), "no repeated output while dark");
                     assert_eq!(state.screen_choice(saved, false), Some(saved), "wake restores the full saved choice");
                 }

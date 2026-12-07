@@ -36,24 +36,23 @@ homebrew titles share that single Save/Load slot (Continue moments still stay pe
 **Multi-disc PlayStation games need an `.m3u` playlist or multi-disc `.pbp`** to show the pause menu's **Disc** row.
 Individual disc files launch as separate games ([Games on several discs](systems.md#games-on-several-discs)).
 
-**Syncthing pairing hasn't been tested with an external device during dev** (the toggle, folders, protected web UI and
-post-game scans were verified on a Mini V2). PS2, GameCube, Wii and 3DS sync rows are new and awaiting hardware
-confirmation ([Sync](sync.md#what-is-shared)).
+**Syncthing pairing with a second device of your own hasn't been tried yet** (the switch, folders, the protected web
+page and the scan after a game work on a Mini V2). The PS2, GameCube, Wii and 3DS sync rows still need a check on a
+handheld ([Sync](sync.md#what-is-shared)). Tell us if something goes wrong.
 
 **Bluetooth controllers have been tested on an Anbernic H700 so far.** Wake-from-sleep reconnects, multi-controller play
 and specific third-party pads are still being validated; use [Test buttons](settings-sound.md#test-buttons) to verify
 inputs ([Bluetooth](bluetooth.md)).
 
-**PC streaming (Moonlight) hasn't been paired against a real PC during dev** (launch, discovery and return flow were
-verified, with pairing checked against a stub; see [PC streaming](pc-streaming.md#pair-once)).
+**PC streaming (Moonlight) hasn't been tried with a real PC yet** ([PC streaming](pc-streaming.md#pair-once)).
 
 **Smooth fan has an initial Mini V2 test.** Over an 8-minute load test, the fan spun up once instead of cycling twice
 ([Smooth fan](performance.md#smooth-fan)). Acoustics, minimum RPM and the 78 °C ceiling still need wider hardware
-checks. If your fan acts strangely, turn off Settings → Playing → Performance & fan → **Smooth fan** to restore the
+checks. If your fan acts strangely, turn off Settings → System → Advanced → Performance & fan → **Smooth fan** to restore the
 system curve immediately.
 
-**Settings → Help & tools → Tools, the Wi-Fi page's Wi-Fi country and Settings → System → Backup & reset** were verified in our virtual device and are
-awaiting real Mini V2 confirmation.
+**Settings → System → Advanced → Tools, the Wi-Fi page's Wi-Fi country and Settings → System → Backup & reset** haven't been
+checked on a real Mini V2 yet. If one of them misbehaves, let us know.
 
 ## Questions
 
@@ -82,8 +81,8 @@ The SD card failed to read your in-game save at launch, often an early sign of a
 original file by not writing over it (your current session won't save). Quit, copy the `.srm` or `.sav` off over File
 sharing, and run Settings → System → Backup & reset. If the error returns after a reboot, replace the SD card.
 
-**A tool from Settings → Help & tools → Tools doesn't let me out.**
-Hold HOME for a second and let go: pocket-ui stops the tool and Settings → Help & tools → Tools comes back. Tools that support it
+**A tool from Settings → System → Advanced → Tools doesn't let me out.**
+Hold HOME for a second and let go: pocket-ui stops the tool and Settings → System → Advanced → Tools comes back. Tools that support it
 also close with L1 held and SELECT + START.
 
 **A tool I installed from the Store was gone after a restart.**
@@ -110,8 +109,8 @@ was paired with a phone or a console before often tries to reconnect there first
 or start pairing mode again. Keep it close to the Pocket.
 
 **A button on my controller does nothing, or the wrong thing.**
-Open Settings → Controls → [Test buttons](settings-sound.md#test-buttons) and press it: if it lights up, the
-controller is fine and Settings → Controls → [Controller setup](controls-settings.md#controller-setup) puts it
+Open Settings → System → Advanced → [Test buttons](settings-sound.md#test-buttons) and press it: if it lights up, the
+controller is fine and Settings → System → Advanced → [Controller setup](controls-settings.md#controller-setup) puts it
 where you want it; if it stays dark or shows **Not recognised**, send a report (Report a problem) with that name.
 
 **My device was paired, but it does not reconnect.**
@@ -200,7 +199,7 @@ it crashes again, copy the game file to the card again, as a damaged file is the
 **The fan runs all the time, slowly.**
 That is Smooth fan: once the Pocket is warm, a slow, steady fan is quieter than one that switches on and off. It
 stops when the Pocket has been clearly cooler for most of a minute (below 46 °C with Quiet). For a fan that turns less
-often, choose **Quiet** in Settings → Playing → Performance & fan; for the system's on-and-off steps, switch **Smooth fan** off.
+often, choose **Quiet** in Settings → System → Advanced → Performance & fan; for the system's on-and-off steps, switch **Smooth fan** off.
 
 **The fan suddenly runs at full speed.**
 Some sensor reached 78 °C: the fan runs at full speed until everything is below 72 °C, whatever you chose. The page's
@@ -208,7 +207,7 @@ Some sensor reached 78 °C: the fan runs at full speed until everything is below
 likely.
 
 **The fan doesn't follow my choice.**
-Settings → Playing → Performance & fan → **Now** says who drives the fan. "smooth, …" is pocket-ui; "starts at … °C" is the
+Settings → System → Advanced → Performance & fan → **Now** says who drives the fan. "smooth, …" is pocket-ui; "starts at … °C" is the
 system's own control, which takes over while the Pocket sleeps, while a game has its own cooling profile in
 ROCKNIX's settings set to "custom", and for ten minutes when the system kept changing the fan back (pocket-ui then gives
 way rather than fight over it). `pocket-ui.log` says which, in lines starting with `fan curve:`.
@@ -309,6 +308,15 @@ Settings → Games → **Game check** looks at the whole card and says what stan
 disc without its track file, empty files, zips without a game, duplicates, files in the wrong folder. See
 [Game check](game-check.md).
 
+When a game doesn't start, its message leads on: **A** opens Game check right at that game (its file, its system's
+BIOS, or a row that says it didn't start and why), and B there brings you back to the shelf; or Settings → System →
+Updates when its emulator is missing, and **SELECT** opens the page of this manual about
+it. B closes the message. Every other message works the same way: the one about a clock that is off sets the clock
+with A, a full card shows what takes up the space, a card that can't be written copies your saves to a computer, and
+**SELECT More about this** opens the part of this manual that explains it. The hint bar under the message shows its
+keys (**A Check closely**, **SELECT More about this**, **B Close**); on a touch screen, tap a key to use it, or tap
+anywhere else to close the message.
+
 ## A zip game says it holds several games, is damaged or can't be opened
 
 pocket-core opens a `.zip` itself for most 8-bit and 16-bit systems and checks it first. It then says why it did not
@@ -336,6 +344,8 @@ When something goes wrong, Settings → Help & tools → **Report a problem** (a
 SELECT + START held on the shelf) puts what we need to find it into one
 file. Opening the row from Settings shows About with **Report a problem** selected: press A there once. When a game doesn't start, the message on the shelf says how to get there. A few seconds later the Pocket shows the file's name, for example `report-2026-10-26-164007.zip`
 (the date and time on the Pocket's clock, as for screenshots).
+
+The report names the [Last restart code](safe-mode.md#last-restart-code) of the last 30 days too.
 
 Sensor readings and logs may contain Unicode (for example °C and µs); these are kept in the report.
 
@@ -398,7 +408,7 @@ If "Power off" restarted the Pocket instead, the newest `boot-…` folder is the
 what the CPU and GPU were doing just before; `kernel.log` ends with the last thing the system said.
 
 **How to get the files off the Pocket.** The file sharing over the network only shares the games (`roms`), so the logs
-are not in it. Use remote access: Settings → Connections → [Remote access (SSH)](settings-system.md#remote-access-ssh), then on your computer
+are not in it. Use remote access: Settings → System → Advanced → [Remote access (SSH)](settings-system.md#remote-access-ssh), then on your computer
 
 ```
 scp -r root@<address>:/storage/.config/pocket-ui/logs ./pocket-logs
@@ -412,7 +422,7 @@ The logs contain the names of your games and may contain network details such as
 before you post them in public, or use [Report a problem](#report-a-problem), which leaves those out.
 
 **I lost the file sharing or remote access password.**
-Both are shown on screen: Settings → Games → Add games, and Settings → Connections → Remote access (SSH). Each Pocket has its own
+Both are shown on screen: Settings → Games → Add games, and Settings → System → Advanced → Remote access (SSH). Each Pocket has its own
 password; it does not change.
 
 **How do I get to ROCKNIX's standard menu?**
@@ -445,7 +455,7 @@ In `/storage/.config/pocket-ui/` on the SD card:
 | `share/`, `remote/` | The passwords for file sharing and remote access |
 | `tailscale.json` | The name you gave the Pocket on your Tailscale network (the sign-in is ROCKNIX's, in `/storage/.cache/tailscale`) |
 | `web.json`, `web/` | The web companion's switches, and the browsers paired with it (only a fingerprint of each, readable by the system alone) ([Web companion](web-companion.md)) |
-| `performance.json` | Settings → Playing → Performance & fan: what games start with, the fan outside games, and Smooth fan |
+| `performance.json` | Settings → System → Advanced → Performance & fan: what games start with, the fan outside games, and Smooth fan |
 | `store/`, `fonts/`, `frames/` | What the Store installed |
 
 Saves are kept with the games: in-game (battery) saves next to the game file in

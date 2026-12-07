@@ -1,5 +1,5 @@
 //! Helper programs (`grim`, `swaymsg`, `ip`, `nmcli` …) that the UI thread has to wait for. A helper that
-//! hangs must cost a bounded delay, never the whole UI (the internal review, B10).
+//! hangs must cost a bounded delay, never the whole UI.
 
 use std::io::{self, Read};
 use std::path::Path;

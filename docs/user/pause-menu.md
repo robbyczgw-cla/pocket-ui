@@ -236,7 +236,7 @@ turns on. Without it, a Pixel Path chosen before 0.4 shows the FPS line.
 
 **Where to set it.**
 
-- Settings → Playing → **Over the game**: what every game starts with (Left/Right or A). See
+- Settings → System → Advanced → **Over the game**: what every game starts with (Left/Right or A). See
   [Settings](settings-playing.md#over-the-game).
 - Options → Speed, rumble, fan → **Over the game**: for the running game, until you quit.
   [Keep for](options.md#keep-for) says whether it stays for this game or this console, like every option, and then it
@@ -251,7 +251,7 @@ emulators that run on their own (PS2, GameCube, Wii, 3DS) draw their own picture
 [Options](options-big.md); pocket-ui puts nothing over them.
 
 If you used the older settings: Show FPS **On** is now **FPS**, **Sensors** is **FPS + sensors**, and the Curator's **Pixel Path over every game**
-is now Settings → Playing → Over the game on **Pixel Path**. Your choices
+is now Settings → System → Advanced → Over the game on **Pixel Path**. Your choices
 were carried over.
 
 ### The FPS line and sensors
@@ -331,7 +331,7 @@ save states, so their menu is the same: Continue, Options, Quit, with the line a
 menu over the game, and Continue goes back to it. Quit closes the emulator's window, as its own Exit would, and gives
 it about eight seconds to finish; if it hangs, pocket-ui stops it (and, after five more seconds, ends it), and
 anything not saved in the game is lost. While one of them runs, the pad belongs to the game; only HOME is pocket-ui's.
-Performance in Quick settings and Settings → Playing → Performance & fan applies as for the other big systems.
+Performance in Quick settings and Settings → System → Advanced → Performance & fan applies as for the other big systems.
 
 ScummVM, PICO-8 and TIC-80 on pocket-ui's own host have no save states either. Their menu has no Save or Load and
 says where their saving is, for example "No save states for ScummVM: START opens its own Save and Load".

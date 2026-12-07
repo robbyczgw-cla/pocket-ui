@@ -259,7 +259,7 @@ mod tests {
     }
 
     /// Android's Handheld view doesn't know the optional cores: its report leaves them out instead of saying none were
-    /// chosen (review 03.12.2026).
+    /// chosen.
     #[test]
     fn a_host_that_does_not_know_the_downloads_says_nothing_about_them() {
         let mut f = facts();

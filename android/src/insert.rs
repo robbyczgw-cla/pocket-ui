@@ -102,7 +102,10 @@ impl Launch {
         let base = rig.map_or((300, 200), |(_, b)| b);
         let (blocks, stage) = insert_scene::phone_stage(rig.as_ref().map(|(r, _)| r), base, (w, h));
         let k = stage.k;
-        let sprite = system_art::get(system).or_else(|| system_art::get(insert_scene::STAND_IN)).map(|s| s.fitted((560.0 * k) as i32, (330.0 * k) as i32));
+        let (rw, rh) = insert_scene::scene_room(system);
+        // Never wider than the screen (a C64 with its drive beside it is wider than the consoles' box).
+        let room_w = ((560.0 * rw * k) as i32).min(w * 24 / 25);
+        let sprite = system_art::scene_get(system).or_else(|| system_art::get(insert_scene::STAND_IN)).map(|s| s.fitted(room_w, (330.0 * rh * k) as i32));
         let floor = if rig.is_some() {
             stage.floor
         } else {

@@ -159,7 +159,7 @@ impl Way {
     /// The way back's sounds for a game in the case `medium`, each with the moment its hit belongs to, from the end of
     /// the game: the old TV switching off as its picture pulls together, a top-loader's lid springing open as it starts
     /// to lift, the game coming out of its console as it leaves its seat, the case shutting round it. The launch's
-    /// sounds played backwards in kind: the way back is no longer silent (ritual review 14.11., finding 9).
+    /// sounds played backwards in kind: the way back is no longer silent.
     pub fn sounds(self, medium: crate::media::Medium, game: crate::media::Game, form: FormFactor, mechanism: Option<crate::insert_rig::Kind>) -> Vec<(Sound, Duration)> {
         let mut out = Vec::new();
         if self.off && self.screen == Screen::Tv {

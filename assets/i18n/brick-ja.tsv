@@ -86,10 +86,10 @@ pocket-ui closes and EmulationStation comes back. Your games, saves and settings
 The starter pack isn't available on dArkOS (pocket-ui only reads dArkOS's folders). Copy games into EASYROMS instead.	dArkOS ではスターターパックを利用できません（pocket-ui は dArkOS のフォルダを読み取るのみです）。ゲームは EASYROMS にコピーしてください。
 Set up Wi-Fi in dArkOS. pocket-ui uses the connection dArkOS makes.	Wi-Fi は dArkOS 側で設定します。pocket-ui は dArkOS の接続を使用します。
 Set up in dArkOS. Shows whether it is connected.	dArkOS 側で設定します。接続状態を表示します。
-The clock looks wrong. Play history and the dates on saves will be off until it is set. Set it in dArkOS.	時計がずれているようです。合わせるまでプレイ履歴やセーブの日時が正しくなりません。dArkOS で設定してください。
 The clock looks wrong, so the update server can't be checked. Set it in dArkOS, or wait for network time over Wi-Fi.	時計がずれているため更新サーバーを確認できません。dArkOS で設定するか、Wi-Fi 経由の時刻同期を待ってください。
 It listens on your Wi-Fi. Set up Wi-Fi in dArkOS; Settings › Connections › Wi-Fi shows the connection.	同じ Wi-Fi 上で待機します。Wi-Fi は dArkOS で設定し、接続状態は設定 › 接続 › Wi-Fi で確認できます。
 Turn on to browse your library in any browser on your Wi-Fi. The URL appears here.	オンにすると、同じ Wi-Fi のブラウザからライブラリを閲覧できます。URL がここに表示されます。
 Pair one in dArkOS, or plug one into the USB-C port. This handheld's own buttons show up here too.	dArkOS でペアリングするか、USB-C ポートに接続してください。この携帯機本体のボタンも表示されます。
 Copy games into dArkOS's EASYROMS folders (one per system), then restart pocket-ui.	dArkOS の EASYROMS フォルダ（機種ごとに 1 つ）にゲームをコピーして、pocket-ui を再起動してください。
 Sleep failed. Still on.	スリープに失敗しました。電源は入ったままです。
+The clock looks wrong, so play history and save dates will be off. Set it in dArkOS.	時計がずれているようなので、プレイ履歴とセーブの日付がずれます。dArkOS で合わせてください。

@@ -9,7 +9,7 @@ pocket-ui is a game frontend with its own player. Point it at the folders with y
 • More systems as free downloads, on first start or later in Settings, over Wi-Fi only: Nintendo DS, plus PSP, Nintendo 64 and Dreamcast as experimental
 • Works with a controller or with touch; the touch pad shows the buttons the game uses
 • Save backup: all saves and moments in one zip file you keep
-• English, German and Spanish; larger text and a gamepad keyboard
+• Ten languages; larger text and a gamepad keyboard
 
 <b>Your games stay yours</b>
 No games and no BIOS files are included. You pick the folders; Single-file games play straight from your folder; games made of several files, or kept by a storage provider that only offers streams, are copied once into the app's private storage (the last five big ones stay ready). Covers and facts are fetched from the internet only if you allow it in Settings, and only on Wi-Fi.

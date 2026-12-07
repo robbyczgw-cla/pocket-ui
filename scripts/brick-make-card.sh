@@ -118,6 +118,11 @@ for f in zone.tab iso3166.tab; do [ -f "$ZONESRC/$f" ] && cp "$ZONESRC/$f" "$P/z
 cp "$ROOT"/deploy/brick/licences/* "$P/licences/"
 mkdir -p "$P/licences/cores"
 cp -R "$CORES"/licences/. "$P/licences/cores/"
+# Drop compiled build artefacts (e.g. PPSSPP's Notice.cpp.o) and flattened CMake build dirs that an older core cache swept in.
+find "$P/licences/cores" -depth -mindepth 2 -type d \( -name 'build' -o -name '._build' -o -name 'build_*' -o -name '._build_*' \) -exec rm -rf {} +
+find "$P/licences/cores" -type f \( -name '*.o' -o -name '*.a' -o -name '*.d' -o -name '*.so' \) -delete
+find "$P/licences/cores" -depth -mindepth 2 -type d -empty -delete
+[ -z "$(find "$P/licences/cores" -type f \( -name '*.o' -o -name '*.a' -o -name '*.d' -o -name '*.so' \) | head -n 1)" ] || die "a core licence folder carries compiled build artefacts"
 cp "$CORES/CORES.txt" "$P/licences/cores/CORES.txt"
 # Licence files from a core's subfolders: core builds before 2026-11-05 named their folders "._src", "._ext_zlib": hidden, and macOS
 # takes "._" files for its own resource forks and drops them. Visible names ("src", "ext_zlib").
@@ -180,7 +185,7 @@ cp "$P/VERSION" "$P/BUILD-INFO.txt"; { echo; cat "$CORES/CORES.txt"; } >>"$P/BUI
 for f in bin/pocket-ui bin/pocket-core bin/pocket-fb bin/brick-hw bin/brick-egl lib/libwayland-client.so.0 lib/libffi.so.8 msg/starting.png msg/starting-brickpro.png msg/missing.png msg/missing.raw msg/crashed.png msg/starting-wide.png msg/missing-wide.png msg/missing-wide.raw msg/crashed-wide.png es_systems.cfg asoundrc \
   hwroot/usr/bin/volume hwroot/usr/bin/pactl hwroot/usr/bin/brightness hwroot/usr/bin/systemctl hwroot/usr/bin/wifictl hwroot/usr/bin/timedatectl zoneinfo/UTC hwroot/usr/bin/grim cores/gambatte_libretro.so cores/mgba_libretro.so \
   cores/nestopia_libretro.so cores/snes9x_libretro.so cores/pcsx_rearmed_libretro.so cores/gpsp_libretro.so cores/fceumm_libretro.so cores/picodrive_libretro.so VERSION \
-  fonts/FusionPixel12-zh_hans-CJK.otf fonts/NotoSansSC-Regular-CJK.otf fonts/FusionPixel12-ja-CJK.otf fonts/NotoSansJP-Regular-CJK.otf; do [ -s "$P/$f" ] || die "the card folder has no $f"; done
+  fonts/FusionPixel12-zh_hans-CJK.otf fonts/NotoSansSC-Regular-CJK.otf fonts/FusionPixel12-ja-CJK.otf fonts/NotoSansJP-Regular-CJK.otf fonts/Galmuri11-KSX1001.ttf fonts/NotoSansKR-Regular-KSX1001.otf; do [ -s "$P/$f" ] || die "the card folder has no $f"; done
 for f in .tmp_update/updater trimui/app/MainUI System/starts/pocket-ui-splash.sh trimui/app/premainui.sh trimui/app/preload.sh pocket-ui/start.sh pocket-ui/app/start.sh pocket-ui/app/RELEASE \
   pocket-ui/app/bin/tailscale pocket-ui/app/bin/tailscaled pocket-ui/app/bin/curl pocket-ui/app/bin/dropbearmulti pocket-ui/app/bin/syncthing pocket-ui/app/hwroot/usr/bin/brick-ssh pocket-ui/app/hwroot/usr/bin/brick-syncthing \
   pocket-ui/app/hwroot/usr/bin/brick-tailscale pocket-ui/app/hwroot/usr/bin/tailscale; do [ -s "$CARD/$f" ] || die "no $f"; done
@@ -256,8 +261,6 @@ TXT
 # BRICK_SOURCES_APART=1 (the public release): the cores' and pocket-ui's source go into their own zip next to the card zip, on the same
 # release page, instead of into the card zip (half its size; every player downloads the card, few the source).
 # BRICK_POCKETUI_SOURCE: pocket-ui's own source tarball (scripts/source-archive.sh), put into that zip.
-# Every core on the card has its system files where its system folder is filled from (docs/dev/tests.md, "Package completeness").
-python3 -I "$ROOT/scripts/package-complete.py" brick "$CARD" || die "the card is incomplete (scripts/package-complete.py above)"
 ZIP=$OUT/pocket-ui-trimui-card-$VERSION.zip
 SRCZIP=$OUT/pocket-ui-trimui-sources-$VERSION.zip
 rm -f "$ZIP" "$SRCZIP"
@@ -268,11 +271,40 @@ mv "$CARD/pocket-ui/sources/portmaster" "$SRC/sources/portmaster"
 if [ "${BRICK_SOURCES_APART:-0}" = 1 ]; then
   mv "$CARD/pocket-ui/sources/cores" "$SRC/sources/cores"; rmdir "$CARD/pocket-ui/sources"
   cp -R "$P/sources/network" "$SRC/sources/network"
+  # Network parts' source archives travel in pocket-ui-trimui-sources-$VERSION.zip (sources/network/),
+  # not in the card zip or OTA tarball; keep SOURCES.txt, patches, localoptions and add SOURCE-OFFER.txt.
+  {
+    printf '%s\n' \
+      "Corresponding source code for TrimUI network parts (pocket-ui $VERSION)" \
+      '========================================================================' \
+      '' \
+      "The complete corresponding source archives of the network parts bundled on this card" \
+      "(dropbear, libidn2, libunistring, static-curl; patches and build options next to this file)" \
+      "are in pocket-ui-trimui-sources-$VERSION.zip (folder sources/network/), published next to" \
+      "pocket-ui-trimui-card-$VERSION.zip on the pocket-ui release page." \
+      '' \
+      'Included archives (SHA-256):'
+    (cd "$P/sources/network" && for f in *.tar.*; do
+      [ -f "$f" ] || continue
+      printf '  %s  sources/network/%s\n' "$(sum256 "$f")" "$f"
+    done)
+    printf '\n%s\n' \
+      'Written offer' \
+      '-------------' \
+      '' \
+      "For at least three years from the release of pocket-ui $VERSION, anyone can get the complete" \
+      'corresponding source code of the GPL- and LGPL-licensed network parts on this card, for no' \
+      'charge beyond the cost of providing it. To ask, open an issue titled "Source request" at the' \
+      "pocket-ui issue tracker and name pocket-ui $VERSION (pocket-ui-trimui-sources-$VERSION.zip)." \
+      'This offer is valid for anyone who has this information.'
+  } >"$P/sources/network/SOURCE-OFFER.txt"
+  rm -f "$P/sources/network/"*.tar.*
   [ -z "${BRICK_POCKETUI_SOURCE:-}" ] || { [ -s "$BRICK_POCKETUI_SOURCE" ] || die "no pocket-ui source at $BRICK_POCKETUI_SOURCE"; cp "$BRICK_POCKETUI_SOURCE" "$SRC/sources/"; }
   cat >"$P/licences/SOURCES.txt" <<TXT
-The source of the cores on this card, and of pocket-ui itself, is in pocket-ui-trimui-sources-$VERSION.zip, published next to
+The source of the cores, network parts and pocket-ui itself is in pocket-ui-trimui-sources-$VERSION.zip, published next to
 pocket-ui-trimui-card-$VERSION.zip on the same release page (https://github.com/robbyczgw-cla/pocket-ui/releases, tag of this version).
-Each core's exact commit: CORES-LICENCES.txt. The network parts' source is on this card too: pocket-ui/app/sources/network/.
+Each core's exact commit: CORES-LICENCES.txt. The network parts' patches, build options and written source offer are in
+pocket-ui/app/sources/network/ (their source archives are in sources/network/ of the source zip).
 Bash's complete source is in the same source zip, sources/portmaster/.
 TXT
 else
@@ -282,6 +314,8 @@ sources/ in the update channel. Each core's exact commit: CORES-LICENCES.txt. Th
 Bash's complete source is in pocket-ui-trimui-sources-$VERSION.zip next to the card zip, sources/portmaster/.
 TXT
 fi
+# Every core on the card has its system files where its system folder is filled from (docs/dev/tests.md, "Package completeness").
+python3 -I "$ROOT/scripts/package-complete.py" brick "$CARD" || die "the card is incomplete (scripts/package-complete.py above)"
 python3 -I - "$CARD" "$ZIP" <<'PY'
 import os, sys, zipfile
 card, out = sys.argv[1:3]

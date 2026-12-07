@@ -8,7 +8,7 @@ Everything you need to start playing in two minutes in **pocket-ui for Android**
 
 Put games in one folder per console (`gba`, `snes`, `psx`) and BIOS files in `bios`:
 
-- **Handheld view (device storage or memory card):** copy games into `ROMs/<system>` (`ROMs/gba`, `ROMs/snes`, `ROMs/psx`) and BIOS files into `ROMs/bios` (Dreamcast BIOS also works in `ROMs/bios/dc`), then allow Android's access to all files when pocket-ui asks.
+- **Handheld view (internal storage or a memory card; cards set up by another OS on the handheld are left alone):** copy games into `ROMs/<system>` (`ROMs/gba`, `ROMs/snes`, `ROMs/psx`) and BIOS files into `ROMs/bios` (Dreamcast BIOS files also work in `ROMs/bios/dc`), then allow Android's "All files access" when prompted.
 - **Mobile view (folder picker):** switch under Settings → System → **View** to pick a games folder directly through Android, with no all-files access needed.
 - **Empty shelf?** Pick **Get the starter pack** on Home (or under Settings → Games → **Box art & downloads**) for free homebrew games.
 
@@ -36,13 +36,13 @@ Your last game sits first on Home, followed by Favourites and your consoles. The
 
 On Android TV and Google TV, pocket-ui opens on your shelf from the TV's apps row.
 
-- **The remote:** the arrows move, **OK** is A, **Back** is B. **Hold OK** for **More actions**: the buttons a remote
-  doesn't have, like **Settings**, **Details** and **Quick settings**. Menu or Info is X, Play/Pause is START, the
-  channel keys page through the shelf.
-- **A controller** works as on a handheld: pair it in the TV's settings. Play games with a controller; the remote moves
-  through the shelf and the menus.
-- **Picture:** pages keep a small margin from the TV's edges, and small text is a little larger for the sofa. The TV's
-  remote sets the volume. Settings has no View, Home app or Run in background on a TV.
+- **The remote:** arrow keys move, **OK** is A, and **Back** is B. **Hold OK** for **More actions** to reach controls a
+  remote lacks, like **Settings**, **Details** and **Quick settings**. Menu or Info acts as X, Play/Pause acts as START,
+  and the channel keys page through the shelf.
+- **A controller** works just like on a handheld once paired in your TV's settings. Use a controller to play games; the
+  remote is for navigating the shelf and menus.
+- **Picture:** pages keep a safe margin from the TV's edges, and small text scales up slightly for couch viewing. Use your
+  TV's remote for volume. Settings omits View, Home app and Run in background on a TV.
 
 ## Playing, saving and Continue
 
@@ -51,8 +51,8 @@ Press **A** on any game to play. Tap **HOME** or **Back** to pause:
 - **Continue:** back to the game (**B** or **Back** too).
 - **Save** and **Load:** eight visual save slots on pocket-ui's own player (pick with Left/Right).
 - **Earlier:** step back to automatic moments saved along the way.
-- **Options:** picture scaling and look, screen frames, controls, **Zoom**, **Screenshot** (saved to Settings → Screen & sound → **Screenshots** and the game's card), rumble and cheats.
-- **Save & quit:** keeps your spot and returns to the shelf (for separate emulator apps, save inside that app or set up Settings → System → **Android extras** for pocket-ui's pause menu over them).
+- **Options:** picture scaling and look, screen frames, controls, **Zoom**, **Screenshot** (saved to Settings → Games → **Screenshots** and the game's card), rumble and cheats.
+- **Save & quit:** keeps your spot and returns to the shelf (for separate emulator apps, save inside that app or set up Settings → System → Advanced → **Android extras** for pocket-ui's pause menu over them).
 
 Back on Home, your last game stands at **Continue**. Press **A** to pick up where you left off (for games played in pocket-ui's own player).
 

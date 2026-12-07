@@ -128,7 +128,7 @@ mod tests {
 
     /// The glow is mixed over most of the Cabinet's screen in every frame after dark, so it must cost well under painting
     /// the screen's wood once (`cabinet_art::blit`, the walls behind the shelves). Strip by strip (24 short runs per row,
-    /// `paint_strips`) it was 0.73x the wood on the Air (0.36x worked out at once) and 3.6 ms of a move in the evening on
+    /// `paint_strips`) it was 0.73x the wood on the aarch64 build machine (0.36x worked out at once) and 3.6 ms of a move in the evening on
     /// the RG35XX Plus (0.6.0:
     /// the Cabinet's p50 13.0 ms, 9.4 ms without the glow). At 640x480 painted natively (2 design pixels a screen pixel),
     /// with the TV about where it stands there. Only in an optimised build (`--profile gate`): unoptimised timings say

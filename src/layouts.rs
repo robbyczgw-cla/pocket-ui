@@ -26,7 +26,7 @@ pub enum Kind {
 
 /// Tags in brackets (`Game Boy Advance (GBA)`: MinUI and the systems built on it) and the short upper-case folder names
 /// of Anbernic's own firmware, with the ROCKNIX ids they mean, the first one this device has wins. Upper case.
-const TAGS: &[(&str, &[&str])] = &[
+pub(crate) const TAGS: &[(&str, &[&str])] = &[
     ("GB", &["gb"]),
     ("GBC", &["gbc"]),
     ("GBA", &["gba"]),
@@ -77,7 +77,7 @@ const TAGS: &[(&str, &[&str])] = &[
 /// Names people and other systems give a folder (lowercase letters and digits only) and the ROCKNIX id they mean. A guess is
 /// made only for an id this device has. Batocera/ES-DE ids (`wswan`, `genesis`), the long names of other cards
 /// (`nintendogameboyadvance`, `segamegadrivegenesis`) and the usual spellings.
-const ALIASES: &[(&str, &str)] = &[
+pub(crate) const ALIASES: &[(&str, &str)] = &[
     ("segagenesis", "megadrive"),
     ("genesis", "megadrive"),
     ("md", "megadrive"),
@@ -119,6 +119,20 @@ const ALIASES: &[(&str, &str)] = &[
     ("gc", "gamecube"),
     ("ngc", "gamecube"),
     ("nintendogamecube", "gamecube"),
+    // GameCube's "GCN" (Discord #testers 05.12.2026: an Android player's folder), and the big systems' full names as
+    // Android frontends' folder lists write them.
+    ("gcn", "gamecube"),
+    ("wii", "wii"),
+    ("nintendowii", "wii"),
+    ("wiiu", "wiiu"),
+    ("nintendowiiu", "wiiu"),
+    ("3ds", "3ds"),
+    ("nintendo3ds", "3ds"),
+    ("xbox", "xbox"),
+    ("microsoftxbox", "xbox"),
+    ("sonyplaystation2", "ps2"),
+    ("sonypsp", "psp"),
+    ("sonyplaystationportable", "psp"),
     ("dreamcast", "dreamcast"),
     ("dc", "dreamcast"),
     ("segadreamcast", "dreamcast"),
@@ -436,6 +450,14 @@ mod tests {
         assert_eq!(system_ids("Game Boy Advance (MGBA)"), ["gba"]);
         assert_eq!(system_ids("GBA"), ["gba"]);
         assert_eq!(system_ids("FC"), ["nes", "famicom"]);
+        assert_eq!(system_ids("GCN"), ["gamecube"]);
+        assert_eq!(system_ids("gcn"), ["gamecube"]);
+        assert_eq!(system_ids("Nintendo Wii"), ["wii"]);
+        assert_eq!(system_ids("Nintendo Wii U"), ["wiiu"]);
+        assert_eq!(system_ids("Nintendo 3DS"), ["3ds"]);
+        assert_eq!(system_ids("Microsoft Xbox"), ["xbox"]);
+        assert_eq!(system_ids("Sony PlayStation 2"), ["ps2"]);
+        assert_eq!(system_ids("Sony PSP"), ["psp"]);
         assert_eq!(system_ids("Nintendo Game Boy Advance"), ["gba"]);
         assert_eq!(system_ids("Sega Mega Drive - Genesis"), ["megadrive"]);
         assert_eq!(system_ids("wswan"), ["wonderswan"]);

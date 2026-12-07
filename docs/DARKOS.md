@@ -83,7 +83,7 @@ screenshot is turned back. `start.log` logs fbcon's `rotate` beside fb0's geomet
 
 pocket-ui lays 960×720 out as 1280×960 and reduces it by 3:4 (`scaled_layout`), so every page has the RG35XX Plus's
 proportions (the same 4:3 canvas); the sweep at 960×720 (dark and light, Normal and Large, English and German) is the
-layout check that lets the board run (`darkos::BETA_SCREENS`). The reduction is the frame's cost: on the Air a settled Home
+layout check that lets the board run (`darkos::BETA_SCREENS`). The reduction is the frame's cost: on the aarch64 build machine a settled Home
 took 2.0 ms against 0.13 ms painted at its own size (29.11.2026); on the RK3566 that is an estimate of 10 to 20 ms a full
 frame. Painting 960×720 natively would need the frame's shares for a 4:3 screen of 720 lines (`kit::chrome` keeps the
 design's pixels at 720 lines, made for the Smart Pro's 16:9) and is left until a device shows the menus are slow. The rest is

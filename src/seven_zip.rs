@@ -21,7 +21,7 @@ use crate::archive::{message, MAX_ROM, MAX_ZIP};
 const MEMORY_KB: usize = 256 << 10;
 /// The same on a Pocket with about 1 GB and no swap (the H700s, the RK3326s, the Brick): 7-Zip's strongest setting and
 /// a little over, so every 7z of one game still opens. 256 MiB there, beside the game's 64 MiB, the core and pocket-ui,
-/// could end pocket-core for want of memory (review 21.11.2026).
+/// could end pocket-core for want of memory.
 const SMALL_MEMORY_KB: usize = 80 << 10;
 /// Below this much memory (`MemTotal`, KiB) a Pocket gets [`SMALL_MEMORY_KB`]: a 1 GB board shows about 0.9 GB.
 const SMALL_DEVICE_KB: u64 = 1536 << 10;
@@ -298,7 +298,7 @@ mod tests {
         assert!(extract_rom(&huge, &["gba"]).unwrap_err().starts_with("Huge.7z is too big to load"));
     }
 
-    /// 21.11.2026 (review): a 7z could ask for 256 MiB of dictionary on every Pocket, also on the 1 GB ones without swap,
+    /// 21.11.2026: a 7z could ask for 256 MiB of dictionary on every Pocket, also on the 1 GB ones without swap,
     /// beside the game's 64 MiB, the core and pocket-ui. There it is 80 MiB now (7-Zip's strongest setting and a little
     /// over); a Pocket with more memory keeps 256 MiB, and every 7z of the test set opens on both.
     #[test]

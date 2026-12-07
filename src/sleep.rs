@@ -68,7 +68,7 @@ use std::time::{Duration, Instant};
 use crate::control;
 use crate::pad::{Axis, Button, PadEvent};
 use crate::powerkey::{Gate, PowerKey, Step};
-use crate::sleep_settings::{Hold, ShortPress};
+use crate::sleep_settings::{Hold, ShortPress, Swivel};
 use crate::system_ctl::PowerAction;
 
 /// Presses this soon after waking are the wake press itself (or its bounce), not a new request.
@@ -101,6 +101,16 @@ const RETRY_FIRST: Duration = Duration::from_secs(120);
 /// The longest wait before a failed suspend is tried again (the waits double from Sleep after's minutes).
 const RETRY_AT_MOST: Duration = Duration::from_secs(30 * 60);
 const CONFIG_FILE: &str = "sleep.json";
+/// The RG Rotate's swivel must stay closed this long before it sleeps (Settings › System › Sleep & power › Swivel closed):
+/// the hall sensor can flicker while the magnet passes, and a screen swung over and straight back is no wish to sleep.
+const SWIVEL_SETTLE: Duration = Duration::from_millis(1000);
+/// A swivel sleep held back by something that must not be interrupted (`Sleep::swivel_held`) looks again this often.
+const SWIVEL_RETRY: Duration = Duration::from_secs(1);
+/// Where the kernel lists the USB device controllers: a test card's USB network to a computer (`usbgadget`) is up while one
+/// says `configured`.
+const UDC_DIR: &str = "/sys/class/udc";
+/// A game this new may still be loading (its pocket-core not yet reading commands): a swivel sleep waits.
+const SWIVEL_LAUNCH_HOLD: Duration = Duration::from_secs(10);
 
 impl Config {
     pub fn load(data_dir: &Path) -> Self {
@@ -177,8 +187,63 @@ fn run_suspend_within(command: &str, limit: Duration) -> bool {
     }
 }
 
+/// How long a `no-autosuspend` marker counts after it was last touched. Agents' tools `touch` it at the start of every
+/// session; one that was forgotten (06.12.2026: the RG35XX Plus since 10.11., the Mini V2 for 8 days, each in light sleep
+/// at 260 to 420 mA until empty) stops holding idle deep sleep off a day later.
+pub const MARKER_FRESH: Duration = Duration::from_secs(24 * 3600);
+/// While light sleep goes no further only because such a marker counts, how often the timers look again, so a marker that
+/// stops counting while the screen is already dark leads on to the suspend without anyone pressing a button.
+pub const MARKER_RECHECK: Duration = Duration::from_secs(15 * 60);
+
+/// Whether a marker last touched at `modified` still counts at `now`. An age that can't be known counts: a clock that
+/// isn't set yet (before `play_log::CLOCK_SET`, no battery-backed clock), a marker dated before that (made while the clock
+/// wasn't set: it keeps counting until it is touched again or removed), or one dated in the future (until the clock
+/// passes it). A file system without modification times keeps the old rule: there means on.
+fn marker_fresh(modified: std::time::SystemTime, now: std::time::SystemTime) -> bool {
+    let secs = |t: std::time::SystemTime| t.duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    if secs(now) < crate::play_log::CLOCK_SET || secs(modified) < crate::play_log::CLOCK_SET {
+        return true;
+    }
+    now.duration_since(modified).map_or(true, |age| age <= MARKER_FRESH)
+}
+
+/// The marker file at `path`, if it is there and still counts (`marker_fresh`). A stale one is said once per run.
+fn marker_counts(path: &Path, now: std::time::SystemTime) -> bool {
+    let Ok(meta) = std::fs::metadata(path) else { return false };
+    let Ok(modified) = meta.modified() else { return true };
+    if marker_fresh(modified, now) {
+        return true;
+    }
+    static SAID: AtomicBool = AtomicBool::new(false);
+    if !SAID.swap(true, Ordering::Relaxed) {
+        let hours = now.duration_since(modified).map_or(0, |d| d.as_secs() / 3600);
+        println!("sleep: {} was last touched {hours} h ago (more than 24 h): it no longer holds idle sleep off", path.display());
+    }
+    false
+}
+
+/// The sooner of two optional deadlines.
+fn earliest(a: Option<Instant>, b: Option<Instant>) -> Option<Instant> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
+    }
+}
+
 fn no_autosuspend(data_dir: &Path, default_dir: &Path) -> bool {
-    data_dir.join("no-autosuspend").exists() || default_dir.join("no-autosuspend").exists()
+    no_autosuspend_at(data_dir, default_dir, std::time::SystemTime::now())
+}
+
+fn no_autosuspend_at(data_dir: &Path, default_dir: &Path, now: std::time::SystemTime) -> bool {
+    marker_counts(&data_dir.join("no-autosuspend"), now) || marker_counts(&default_dir.join("no-autosuspend"), now)
+}
+
+/// Whether a persistent `no-autosuspend` marker file disables idle deep sleep on a handheld that would otherwise
+/// suspend (`!screen_only && !nextui_owned`). Screen-off-only handhelds (including the Brick, whose remote-access
+/// marker stays on purpose) and env-only test runs (`POCKETUI_NO_AUTOSUSPEND`) stay quiet. Only a marker touched in
+/// the last day counts (`MARKER_FRESH`); the Brick never reads its age, because it never suspends from idle anyway.
+fn autosuspend_marker_at(screen_only: bool, nextui_owned: bool, data_dir: &Path, default_dir: &Path) -> bool {
+    !screen_only && !nextui_owned && no_autosuspend(data_dir, default_dir)
 }
 
 /// What the screen says while the device shuts down for `action` (after the game was saved).
@@ -216,8 +281,10 @@ pub struct Game {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum GameKind {
-    /// pocket-core, with the auto-resume state it writes on `autosave`.
+    /// pocket-core, with the auto-resume state it writes on `autosave` (its receipt confirms it, `exit_receipt`; the path
+    /// names the game's moment in the log and the tests).
     PocketCore {
+        #[cfg_attr(not(test), allow(dead_code))]
         auto_state: PathBuf,
     },
     RetroArch,
@@ -287,22 +354,27 @@ impl Game {
         }
     }
 
-    /// Writes the state the next start resumes from, before a suspend. Blocks for up to ~12 s.
-    fn save_for_sleep(&self, stopped: bool) -> bool {
+    /// Writes the state the next start resumes from, before a suspend. Blocks for up to ~12 s. `receipt`: where pocket-core
+    /// confirms it (`exit_receipt::autosave_file`).
+    fn save_for_sleep(&self, stopped: bool, receipt: &Path) -> bool {
         match &self.kind {
-            GameKind::PocketCore { auto_state } => {
-                // Only a new version of the state confirms it, not one written a moment before.
-                let before = crate::fsutil::stamp(auto_state);
-                if !control::pocket_core("autosave") {
+            GameKind::PocketCore { .. } => {
+                let Some(g) = self.pgid else { return false };
+                // Only this save's receipt confirms it, not one of before, nor a late answer to a request before (its token).
+                crate::exit_receipt::clear(receipt);
+                let token = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64 | 1);
+                if !control::pocket_core(&format!("autosave {token}")) {
                     return false;
                 }
-                // Slot saves still on their way go first (`state_writer::PENDING_MARK`, review 30.11.): a 10 s PSP
+                // Slot saves still on their way go first (`state_writer::PENDING_MARK`): a 10 s PSP
                 // save on a slow card must not use up the 10 s for the Auto state. Bounded: at most a minute for them.
                 let end = std::time::Instant::now() + Duration::from_secs(60);
                 while crate::state_writer::any_pending() && std::time::Instant::now() < end {
                     std::thread::sleep(Duration::from_millis(150));
                 }
-                crate::fsutil::wait_new_version(auto_state, before, Duration::from_secs(10), Duration::from_millis(150), None)
+                // pocket-core's receipt (`exit_receipt`): the moment written and read back from the card, its folder synced.
+                // A new file time alone confirmed a moment whose folder sync had failed.
+                autosave_confirmed(receipt, g, token, Duration::from_secs(10))
             }
             GameKind::Standalone => {
                 // The emulator answers PINE and its hotkeys only while running; it is stopped again after.
@@ -320,23 +392,31 @@ impl Game {
     }
 
     /// Saves and ends the game before power off; waits until its processes are gone (up to `wait`, ~25 s, longer while
-    /// it writes, `quit::power_off_waits`). False when the game is still there after that: nothing shows its progress
-    /// was written, and a requested power off keeps it (`keeps_game_on_failed_quit`, review #4).
-    fn quit_for_power_off(&self, wait: Duration) -> bool {
-        let Some(g) = self.pgid else { return true };
+    /// it writes, `quit::power_off_waits`), or until pocket-core says it kept the game because its save failed. How it
+    /// ended (`QuitEnd`): a pocket-core game counts as saved only with its receipt (`exit_receipt`); the other emulators
+    /// have none, ending is all they say. `confirm`: a power off the player asked for (not anyway): pocket-core keeps the
+    /// game when its save isn't confirmed. Without it (empty battery, heat, anyway) it gets its plain `quit`, which ends
+    /// it after one more try at the save. `anyway`: a game still there after the wait is stopped (SIGKILL). `saved` (for
+    /// `low_battery::EmptyNote`) only when the save of the moment is confirmed: pocket-core's receipt,
+    /// a standalone emulator's resume state; RetroArch and other programs give no word.
+    fn quit_for_power_off(&self, wait: Duration, confirm: bool, anyway: bool, receipt: &Path) -> PowerOffQuit {
+        let Some(g) = self.pgid else { return PowerOffQuit { end: QuitEnd::Saved, saved: false } };
+        let receipts = matches!(self.kind, GameKind::PocketCore { .. });
         control::resume_game(g);
+        let mut saved = false;
         match self.kind {
-            // Quitting writes the auto-resume state and the battery save.
+            // Quitting writes the auto-resume state and the battery save, and its receipt says whether they are on the card.
             GameKind::PocketCore { .. } => {
+                crate::exit_receipt::clear(receipt);
                 // No command FIFO (gone, or left by a pocket-core that crashed): SIGTERM, which pocket-core takes as the
-                // same Quit with the same exit save (`on_sigterm` → `should_exit`). It used to be dropped in silence.
-                if !control::pocket_core("quit") {
+                // same Quit with the same exit save (`on_sigterm` → `should_exit`); it ends even when the save fails.
+                if !control::pocket_core(if confirm { "quit confirm" } else { "quit" }) {
                     eprintln!("sleep: pocket-core's command FIFO took no quit; sending SIGTERM (the same exit save)");
                     control::terminate_game(g, false);
                 }
             }
             GameKind::Standalone => {
-                crate::standalone::save_resume_state();
+                saved = crate::standalone::save_resume_state();
                 control::terminate_game(g, false);
             }
             GameKind::RetroArch => {
@@ -350,10 +430,166 @@ impl Game {
         // SAFETY: kill(2) with signal 0 only checks that the process group exists.
         let alive = || unsafe { libc::kill(-g, 0) } == 0;
         while crate::quit::power_off_waits_for(wait, since.elapsed(), alive(), crate::fast_switch::saving_now(g)) {
+            // pocket-core kept the game (`quit confirm`, its save not on the card): no use waiting for it to end.
+            if let Some(r) = crate::exit_receipt::read_for(receipt, g).filter(|r| receipts && r.alive && confirm) {
+                return PowerOffQuit { end: QuitEnd::Kept { trouble: r.trouble(), frozen: r.verdict == crate::exit_receipt::Verdict::Frozen }, saved: false };
+            }
             std::thread::sleep(Duration::from_millis(200));
         }
-        !alive()
+        let end = if alive() {
+            if !anyway {
+                return PowerOffQuit { end: QuitEnd::Running, saved };
+            }
+            eprintln!("sleep: the game is still there after Quit; stopped, as the player chose");
+            control::terminate_game(g, true);
+            let end = Instant::now() + crate::quit::KILL_AFTER;
+            while alive() && Instant::now() < end {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            QuitEnd::Ended(None)
+        } else if !receipts {
+            QuitEnd::Saved
+        } else {
+            match crate::exit_receipt::read_for(receipt, g) {
+                Some(r) if r.saved() => QuitEnd::Saved,
+                Some(r) => QuitEnd::Ended(r.trouble()),
+                // Killed or crashed in the middle of its save, or a pocket-core that writes no receipt: nothing confirms it.
+                None => QuitEnd::Ended(None),
+            }
+        };
+        PowerOffQuit { end, saved: if receipts { end == QuitEnd::Saved } else { saved } }
     }
+}
+
+/// Waits up to `limit` for pocket-core's receipt of its sleep save (`exit_receipt::autosave_file`): true when it says the
+/// moment is on the card; false when it says it isn't, or none comes.
+fn autosave_confirmed(receipt: &Path, pgid: i32, token: u64, limit: Duration) -> bool {
+    let end = Instant::now() + limit;
+    loop {
+        if let Some(r) = crate::exit_receipt::read_answer(receipt, pgid, token) {
+            return r.saved();
+        }
+        if Instant::now() >= end {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(150));
+    }
+}
+
+/// How a game ended when a power off asked it to quit (`Game::quit_for_power_off`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum QuitEnd {
+    /// Gone, its exit save confirmed (pocket-core's receipt), or gone (an emulator without receipts).
+    Saved,
+    /// Gone without a confirmed save: its receipt says the save failed (why, if the player can act on it), or there is
+    /// none (killed or crashed mid-save).
+    Ended(Option<crate::save_trouble::Trouble>),
+    /// Still there, paused: pocket-core kept the game after `quit confirm` because its save isn't on the card (`frozen`:
+    /// the game looked frozen and its moment wasn't written, `freeze_guard`).
+    Kept { trouble: Option<crate::save_trouble::Trouble>, frozen: bool },
+    /// Still there after the wait: it didn't quit.
+    Running,
+}
+
+/// A power off the player asked for that didn't happen because the game's progress isn't confirmed on the card
+/// (`Sleep::take_power_refusal`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Refusal {
+    /// The game is still there (kept by pocket-core after its save failed, or it didn't quit): the pause menu asks, Keep
+    /// playing or go on anyway (`Sleep::shut_down_anyway`). `hung`: it didn't answer; `trouble`: why the save failed;
+    /// `frozen`: the game looked frozen, so its moment wasn't written (`freeze_guard`).
+    Ask { action: PowerAction, hung: bool, trouble: Option<crate::save_trouble::Trouble>, frozen: bool },
+    /// The game ended without a confirmed save: the shelf says so, and the next power off goes on.
+    Ended { action: PowerAction },
+}
+
+/// The pause menu's question after a refused power off (`Refusal::Ask`): its heading, and its rows with what each means.
+pub const SAVE_FAILED_OFF: &str = "Couldn't save. Switch off?";
+pub const SAVE_FAILED_RESTART: &str = "Couldn't save. Restart?";
+pub const NOT_QUIT_OFF: &str = "Game didn't quit. Switch off?";
+pub const NOT_QUIT_RESTART: &str = "Game didn't quit. Restart?";
+pub const SWITCH_OFF_ANYWAY: &str = "Switch off anyway";
+pub const RESTART_ANYWAY: &str = "Restart anyway";
+pub const KEEP_PLAYING_NOTE: &str = "Back to the game. Nothing is lost: save in the game, then try again.";
+/// What the answer that goes on risks, in its own action's words ("Couldn't save. Switch off?"
+/// said "Quitting now…", the Quit question's line, and the hung and frozen cases "Going on now…", which read like Keep
+/// playing): switching off, then restarting.
+pub const UNCONFIRMED_RISK_OFF: &str = "The save couldn't be confirmed on the SD card. Switching off now can lose progress since your last good save (that save stays safe).";
+pub const UNCONFIRMED_RISK_RESTART: &str = "The save couldn't be confirmed on the SD card. Restarting now can lose progress since your last good save (that save stays safe).";
+pub const NOT_QUIT_RISK_OFF: &str = "The game doesn't answer. Switching off now ends it and can lose progress since your last good save.";
+pub const NOT_QUIT_RISK_RESTART: &str = "The game doesn't answer. Restarting now ends it and can lose progress since your last good save.";
+pub const FROZEN_RISK_OFF: &str = "The game looked frozen, so this moment wasn't saved. Switching off now keeps your last good save.";
+pub const FROZEN_RISK_RESTART: &str = "The game looked frozen, so this moment wasn't saved. Restarting now keeps your last good save.";
+pub const FULL_RISK_OFF: &str = "SD card is full. Switching off now loses progress since your last good save (that save stays safe). Free some space first if you can.";
+pub const FULL_RISK_RESTART: &str = "SD card is full. Restarting now loses progress since your last good save (that save stays safe). Free some space first if you can.";
+pub const UNWRITABLE_RISK_OFF: &str = "SD card can't be written to. Switching off now loses progress since your last good save (that save stays safe).";
+pub const UNWRITABLE_RISK_RESTART: &str = "SD card can't be written to. Restarting now loses progress since your last good save (that save stays safe).";
+/// The shelf's notice when the game ended without a confirmed save (`Refusal::Ended`).
+pub const STAYED_ON: &str = "Stayed on: the game closed without a confirmed save. Switch off again to go on.";
+pub const DID_NOT_RESTART: &str = "Didn't restart: the game closed without a confirmed save. Restart again to go on.";
+
+impl Refusal {
+    pub fn action(self) -> PowerAction {
+        match self {
+            Refusal::Ask { action, .. } | Refusal::Ended { action } => action,
+        }
+    }
+
+    fn switches_off(self) -> bool {
+        self.action() == PowerAction::PowerOff
+    }
+
+    /// The question's heading (`Ask`).
+    pub fn heading(self) -> &'static str {
+        match (self, self.switches_off()) {
+            (Refusal::Ask { hung: true, .. }, true) => NOT_QUIT_OFF,
+            (Refusal::Ask { hung: true, .. }, false) => NOT_QUIT_RESTART,
+            (_, true) => SAVE_FAILED_OFF,
+            (_, false) => SAVE_FAILED_RESTART,
+        }
+    }
+
+    /// The question's rows, Keep playing first (B and A on it leave everything as it is), each with what it means.
+    pub fn rows(self) -> [(&'static str, &'static str); 2] {
+        use crate::save_trouble::Trouble;
+        let off = self.switches_off();
+        let pick = |when_off, when_restart| if off { when_off } else { when_restart };
+        let risk = match self {
+            Refusal::Ask { hung: true, .. } => pick(NOT_QUIT_RISK_OFF, NOT_QUIT_RISK_RESTART),
+            Refusal::Ask { frozen: true, .. } => pick(FROZEN_RISK_OFF, FROZEN_RISK_RESTART),
+            Refusal::Ask { trouble: Some(Trouble::Full), .. } => pick(FULL_RISK_OFF, FULL_RISK_RESTART),
+            Refusal::Ask { trouble: Some(Trouble::Unwritable), .. } => pick(UNWRITABLE_RISK_OFF, UNWRITABLE_RISK_RESTART),
+            // An unreadable save says what it is whatever the action (it names no action).
+            Refusal::Ask { trouble: Some(t), .. } => t.risk(),
+            _ => pick(UNCONFIRMED_RISK_OFF, UNCONFIRMED_RISK_RESTART),
+        };
+        let anyway = if off { SWITCH_OFF_ANYWAY } else { RESTART_ANYWAY };
+        [(crate::save_trouble::KEEP_PLAYING, KEEP_PLAYING_NOTE), (anyway, risk)]
+    }
+
+    /// The shelf's notice (`Ended`).
+    pub fn notice(self) -> &'static str {
+        if self.switches_off() { STAYED_ON } else { DID_NOT_RESTART }
+    }
+}
+
+/// What a requested power off does about how its game ended: None to go on.
+fn refusal_for(end: QuitEnd, why: Why, action: PowerAction, anyway: bool) -> Option<Refusal> {
+    if anyway || !keeps_game_on_failed_quit(why) {
+        return None;
+    }
+    match end {
+        QuitEnd::Saved => None,
+        QuitEnd::Ended(_) => Some(Refusal::Ended { action }),
+        QuitEnd::Kept { trouble, frozen } => Some(Refusal::Ask { action, hung: false, trouble, frozen }),
+        QuitEnd::Running => Some(Refusal::Ask { action, hung: true, trouble: None, frozen: false }),
+    }
+}
+
+/// What [`Game::quit_for_power_off`] saw: how the game ended, and whether its save of the moment is confirmed.
+struct PowerOffQuit {
+    end: QuitEnd,
+    saved: bool,
 }
 
 #[cfg(feature = "brick")]
@@ -430,6 +666,11 @@ pub struct Ctx {
     pub busy: bool,
     /// The power menu is open: a power press steps through it (`powerkey::MenuKey`) instead of sleeping or opening it.
     pub power_menu: bool,
+    /// The first-start setup (or its Add games steps) is open: the RG Rotate's swivel doesn't put it to sleep.
+    pub setup: bool,
+    /// The pause menu stopped the game's processes (SIGSTOP: not pocket-core, which pauses itself, nor RetroArch, which
+    /// pauses when it loses the focus): a refused power off stops them again.
+    pub menu_froze: bool,
 }
 
 /// Results from the worker threads.
@@ -443,6 +684,8 @@ enum Msg {
     Woke { seq: u64, slept: bool, hooks_us: Option<u64>, volume_us: Option<u64> },
     /// `systemctl poweroff` failed; the message was shown, the device stays on.
     PowerOffFailed,
+    /// A requested power off stays on: the game's save isn't confirmed (`Refusal`).
+    PowerOffRefused(Refusal),
     /// A suspend pocket-ui didn't start has ended, and its repairs are done.
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     ExternalWake,
@@ -466,6 +709,8 @@ enum Msg {
     Woke { seq: u64, slept: bool, hooks_us: Option<u64>, volume_us: Option<u64> },
     /// `systemctl poweroff` failed; the message was shown, the device stays on.
     PowerOffFailed,
+    /// A requested power off stays on: the game's save isn't confirmed (`Refusal`).
+    PowerOffRefused(Refusal),
     /// A suspend pocket-ui didn't start has ended, and its repairs are done.
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     ExternalWake,
@@ -496,16 +741,28 @@ enum Why {
     Hot(u32),
 }
 
-/// Said when a requested power off finds the game still running after Quit and the wait (`keeps_game_on_failed_quit`).
-pub const GAME_DID_NOT_QUIT: &str = "The game didn't quit. Save it, then switch off again.";
+/// A requested power off stays on (`refusal_for`): the log says why, the resume note it wrote goes (no power off happened),
+/// and alarms may be set again.
+fn refuse_power_off(data_dir: &Path, action: PowerAction, why: Why, end: QuitEnd, rtc: &crate::auto_off::Rtc) {
+    let what = match end {
+        QuitEnd::Running => "the game didn't quit".to_string(),
+        QuitEnd::Kept { trouble, frozen } => format!("the game's save failed ({trouble:?}, frozen {frozen}), the game kept"),
+        QuitEnd::Ended(t) => format!("the game ended without a confirmed save ({t:?})"),
+        QuitEnd::Saved => "saved".to_string(),
+    };
+    eprintln!("sleep: {action:?}: {what}; staying on");
+    crate::shutdown_log::event(data_dir, &format!("{action:?} ({why:?}): {what}; not switched off"));
+    clear_resume(data_dir);
+    rtc.reopen();
+}
 
 /// The power-off overlay's text (`Sleep::overlay`) as lines that fit `w` at `px` in the body face: "Saving…" stays one
-/// line, the refusal (`GAME_DID_NOT_QUIT`) wraps instead of running about 1900 px off the Brick's 1024.
+/// line, a long one wraps instead of running off the Brick's 1024.
 pub fn overlay_lines(text: &mut crate::text::Text, px: u32, msg: &str, w: i32) -> Vec<String> {
     text.wrap_prose(crate::text::Face::Body, px, msg, w)
 }
 
-/// Whether a power off whose game is still running after Quit and the wait stays on (review #4): one the player asked
+/// Whether a power off whose game is still running after Quit and the wait stays on: one the player asked
 /// for keeps the game, nothing proves its progress was written. An empty battery, the heat guard and a switch-off after
 /// sleeping (its state was confirmed saved before) go on, bounded: the power is going anyway.
 fn keeps_game_on_failed_quit(why: Why) -> bool {
@@ -521,11 +778,32 @@ fn output_on_first(dpms: bool, dark_game: bool, from_light: bool) -> bool {
 
 // Fake power backends never flush every filesystem of the shared build host (`fsutil::flush_all`). The real backend
 // still flushes immediately before suspend/shutdown.
-fn sync_filesystems() {
-    // The card writer's queue first (library and options changes, recent games, play time): sync(2) writes only what has
-    // reached the page cache, and a write still waiting there would be lost with the power.
-    crate::fsutil::settle();
-    crate::fsutil::flush_all();
+/// How long a power off or a suspend waits for sync(2): a card that stopped answering keeps it in writeback for good, and
+/// nothing more reaches that card anyway; it goes on, said in the log (review of the bounded settle).
+const SYNC_LIMIT: Duration = Duration::from_secs(45);
+
+fn sync_filesystems(sys: &System) -> bool {
+    let (tx, rx) = std::sync::mpsc::channel();
+    #[cfg(test)]
+    let hangs = sys.sync_hangs;
+    // All of it on a thread of its own, bounded together: the battery ledger's write, the card writer's queue (library
+    // and options changes, recent games, play time: sync(2) writes only what has reached the page cache), then sync(2).
+    // Each of them waits for a card that may have stopped answering.
+    std::thread::spawn(move || {
+        #[cfg(test)]
+        if hangs {
+            std::thread::sleep(Duration::from_secs(3600));
+        }
+        crate::battery_history::flush();
+        crate::fsutil::settle();
+        crate::fsutil::flush_all();
+        let _ = tx.send(());
+    });
+    let done = rx.recv_timeout(sys.sync_limit).is_ok();
+    if !done {
+        eprintln!("sleep: the card didn't finish syncing within {} s; going on", sys.sync_limit.as_secs());
+    }
+    done
 }
 
 /// The backlight, the suspend and power-off commands, and the panel; paths and commands can be replaced
@@ -544,6 +822,21 @@ struct System {
     refused_quit: Arc<Mutex<Option<(i32, Instant)>>>,
     /// Set by `Sleep::forced_shut_down` for the one power off it starts: its alert came while a power off was under way.
     carry_refused_wait: bool,
+    /// Tests: every wait `quit_wait` handed out, in turn (shared by the clones the power-off workers get).
+    #[cfg(test)]
+    quit_waits: Arc<Mutex<Vec<Duration>>>,
+    /// Set by `Sleep::shut_down_anyway` for the one power off it starts: the player answered "Switch off anyway" to the
+    /// pause menu's question (`Refusal::Ask`); nothing is refused again, a game that doesn't end is stopped.
+    anyway: bool,
+    /// Where pocket-core leaves its exit save's receipt (`exit_receipt::file`; tests: their own folder).
+    receipt: PathBuf,
+    /// The same for its sleep save (`exit_receipt::autosave_file`).
+    autosave_receipt: PathBuf,
+    /// How long sync(2) may take before a power off or suspend goes on (`SYNC_LIMIT`; tests shorten it).
+    sync_limit: Duration,
+    /// Tests: sync(2) never returns, as on a card that stopped answering.
+    #[cfg(test)]
+    sync_hangs: bool,
     dpms: bool,
     /// Bumped by every screen-off: a screen-on thread that finds another number leaves the screen dark (it went to
     /// sleep again before the thread got to it).
@@ -557,17 +850,20 @@ struct System {
 impl System {
     /// How long this power off waits for `pgid` to end after Quit. A forced one (empty battery, heat; `why` not kept on a
     /// failed quit) that was latched while a requested power off of the same game was under way and refused
-    /// (`carry_refused_wait`) gets only what is left of that wait: one wait in all, not a second 25 s after the refusal
-    ///. Every other one gets the whole wait: a critical battery hours after a refusal, with the game played
+    /// (`carry_refused_wait`) gets only what is left of that wait: one wait in all, not a second 25 s after the refusal.
+    /// Every other one gets the whole wait: a critical battery hours after a refusal, with the game played
     /// on since, must not find the old deadline long gone and switch off before the game even starts its save.
     fn quit_wait(&self, pgid: Option<i32>, why: Why) -> Duration {
         let refused = self.refused_quit.lock().map(|r| *r).unwrap_or(None);
-        match (refused, pgid) {
+        let wait = match (refused, pgid) {
             (Some((g, until)), Some(p)) if g == p && self.carry_refused_wait && !keeps_game_on_failed_quit(why) => {
                 until.saturating_duration_since(Instant::now())
             }
             _ => self.power_off_wait,
-        }
+        };
+        #[cfg(test)]
+        self.quit_waits.lock().unwrap().push(wait);
+        wait
     }
 
     fn new(backlight: Option<PathBuf>, suspend_cmd: String, dpms: bool) -> System {
@@ -581,6 +877,14 @@ impl System {
             power_off_wait: crate::quit::POWER_OFF_WAIT,
             refused_quit: Arc::new(Mutex::new(None)),
             carry_refused_wait: false,
+            #[cfg(test)]
+            quit_waits: Arc::new(Mutex::new(Vec::new())),
+            anyway: false,
+            receipt: crate::exit_receipt::file(),
+            autosave_receipt: crate::exit_receipt::autosave_file(),
+            sync_limit: SYNC_LIMIT,
+            #[cfg(test)]
+            sync_hangs: false,
             dpms,
             screen_gen: Arc::new(AtomicU64::new(0)),
             screen_lock: Arc::new(Mutex::new(())),
@@ -589,7 +893,10 @@ impl System {
     }
 
     fn from_env() -> System {
-        let backlight = std::env::var("POCKETUI_BACKLIGHT").ok().map(PathBuf::from).or_else(|| {
+        // Two panels (RG DS Plus): the upper one's; the lower one follows it (`second_screen::follow_light`).
+        let upper = crate::second_screen::Panels::current().and_then(|p| crate::second_screen::light_dir(Path::new("/"), &p.top_light));
+        if upper.is_some() { crate::second_screen::note_restore(); }
+        let backlight = std::env::var("POCKETUI_BACKLIGHT").ok().map(PathBuf::from).or(upper).or_else(|| {
             std::fs::read_dir("/sys/class/backlight")
                 .ok()?
                 .flatten()
@@ -639,6 +946,7 @@ impl System {
                 let _ = std::fs::write(&self.dark_file, saved.to_string());
             }
             let _ = std::fs::write(&file, "0");
+            crate::second_screen::follow_light(Path::new("/"), 0, 1);
             Some(saved)
         });
         if self.dpms {
@@ -678,7 +986,12 @@ impl System {
     /// The screen on, on the caller's thread.
     fn screen_on_now(&self, saved: Option<u32>) {
         if self.dpms {
-            crate::control::sway_command("output * power on");
+            if let Some(p) = crate::second_screen::Panels::current() {
+                // The second-screen worker restores the lower panel according to the game/setting.
+                crate::control::sway_command(&format!("output {} power on", p.top));
+            } else {
+                crate::control::sway_command("output * power on");
+            }
         }
         let max = self.backlight.as_ref().and_then(|dir| {
             std::fs::read_to_string(dir.join("max_brightness")).ok()?.trim().parse::<u32>().ok().filter(|v| *v > 0)
@@ -699,6 +1012,8 @@ impl System {
                 Ok(()) => { let _ = std::fs::remove_file(&self.dark_file); }
                 Err(error) => eprintln!("sleep: could not restore the backlight: {error}"),
             }
+            // Two panels (RG DS Plus): the lower one follows the upper one's level (`second_screen::follow_light`).
+            crate::second_screen::follow_light(Path::new("/"), level, max.unwrap_or(255));
         }
     }
 
@@ -1063,7 +1378,7 @@ enum Due {
 
 impl Timers {
     /// How long light sleep lasts before the (next) suspend: `deep_after`, doubled for each failed one, at most
-    /// `RETRY_AT_MOST`. It used to give up after two failures and stay dark for good (review B12). None:
+    /// `RETRY_AT_MOST`. It used to give up after two failures and stay dark for good. None:
     /// Sleep after is Never; a sleep asked for (the power button) that failed is tried again all the same, from
     /// `RETRY_FIRST`.
     fn deep_wait(&self) -> Option<Duration> {
@@ -1110,7 +1425,7 @@ fn shelf_battery_guard_runs(android_handheld: bool) -> bool {
 /// Whether pocket-ui runs its own low-battery guard (`spawn_battery_guard`): everywhere but on the Brick under NextUI,
 /// whose card owns the battery (`brick`: any Brick, `crate::device::brick`; `standalone`: the Brick's own card). The own card is
 /// pocket-ui's alone: without the guard a Brick left on ran past 2 % and 0 % until the cell gave out, the game unsaved
-/// (Alex's Brick, 23.11.2026: 2 % at 07:30, out at 3.0 V at 08:59; the same on 04.11.).
+/// (a Brick, 23.11.2026: 2 % at 07:30, out at 3.0 V at 08:59; the same on 04.11.).
 #[cfg(feature = "brick")]
 fn battery_guard_runs(brick: bool, standalone: bool) -> bool {
     !brick || standalone
@@ -1138,6 +1453,14 @@ fn wake_reason(e: &PadEvent) -> String {
 }
 
 /// `pad::counts_as_input`: the one rule, shared with the UI's own quiet spells.
+/// A USB device controller in `udc_dir` is `configured`: the card's USB gadget (the test card's USB network) is talking to
+/// a computer. A public card has no gadget, so this is false there however the cable goes.
+fn usb_host_session(udc_dir: &Path) -> bool {
+    std::fs::read_dir(udc_dir).into_iter().flatten().flatten().any(|e| {
+        std::fs::read_to_string(e.path().join("state")).is_ok_and(|s| s.trim() == "configured")
+    })
+}
+
 fn is_input(e: &PadEvent) -> bool {
     crate::pad::counts_as_input(e)
 }
@@ -1331,7 +1654,7 @@ struct DeepWorker {
 impl DeepSteps for DeepWorker {
     fn save(&mut self) -> bool {
         let Some(game) = &self.game else { return true };
-        let saved = game.save_for_sleep(self.stopped);
+        let saved = game.save_for_sleep(self.stopped, &self.sys.autosave_receipt);
         println!(
             "sleep: {} for {} after {:?}",
             if saved { "state saved" } else { "no state saved" },
@@ -1360,8 +1683,7 @@ impl DeepSteps for DeepWorker {
     }
 
     fn suspend(&mut self, origin: SuspendOrigin) -> bool {
-        crate::battery_history::flush();
-        sync_filesystems();
+        sync_filesystems(&self.sys);
         let before = SuspendProbe::now();
         let command = suspend_command(&self.sys.suspend_cmd, origin);
         println!("sleep: suspending ({command}, {origin:?}) after {:?}", self.t0.elapsed());
@@ -1493,8 +1815,23 @@ pub struct Sleep {
     game: Option<Game>,
     /// The RK3326's RetroArch route has no reliable first game frame signal.
     rk3326: bool,
-    /// The lid switch turns the screen, it is not a lid (the RG Rotate's swivel, `Model::lid_turns_screen`): `on_lid` leaves it alone.
+    /// The lid switch turns the screen, it is not a lid (the RG Rotate's swivel, `Model::lid_turns_screen`): `on_lid` sleeps
+    /// or only lets the picture turn, as `Config::swivel` says.
     lid_turns: bool,
+    /// The swivel's level as its events last said (None until the first, which is the reader's start level, never a close).
+    swivel_closed: Option<bool>,
+    /// The swivel was closed while awake: it sleeps at this moment if still closed (`SWIVEL_SETTLE`, or later while held).
+    swivel_due: Option<Instant>,
+    /// Dark because the swivel closed, and it still is: only Power or opening it wakes (a pocket presses the shoulder keys).
+    swivel_slept: bool,
+    /// `UDC_DIR`, a folder of the tests' own in tests.
+    udc_dir: PathBuf,
+    /// The pad reader whose swivel level `swivel_closed` is: a new reader's first event is its start level, never a close.
+    swivel_source: Option<usize>,
+    /// The waiting swivel sleep's hold was logged already (once per hold).
+    swivel_hold_said: bool,
+    /// When the current game was started (`SWIVEL_LAUNCH_HOLD`).
+    game_since: Option<Instant>,
     retroarch_load_until: Option<Instant>,
     /// We stopped the game's processes (not the pause menu).
     stopped_game: bool,
@@ -1514,6 +1851,13 @@ pub struct Sleep {
     too_hot: Option<u32>,
     /// The critical battery or heat alert came while a power off was under way (`forced_shut_down`).
     forced_while_powering_off: bool,
+    /// A requested power off that stayed on because the game's save isn't confirmed, for the app (`take_power_refusal`).
+    refusal: Option<Refusal>,
+    /// The pause menu has stopped the game's processes now (the last `tick`'s `Ctx::menu_froze`).
+    menu_froze: bool,
+    /// The game whose requested power off was refused (`Refusal::Ask`) and that hasn't played since (its pause menu still
+    /// open), with that power action: the same one asked again goes on (`shut_down`).
+    refused_game: Option<(i32, PowerAction)>,
     /// The TrimUI Brick's own card: a dark screen pauses the game (it never plays on unseen), and only the power key wakes it (a
     /// Brick in a bag woke itself on every button and ran its menu until the battery was empty, hot, 03.11.).
     #[cfg(feature = "brick")]
@@ -1560,6 +1904,8 @@ pub struct Sleep {
     battery_dir: PathBuf,
     /// What the last switch-off after sleeping left for this start (`take_switched_off`).
     switched_off: Option<crate::auto_off::Note>,
+    /// What the last switch-off at an empty battery left for this start (`take_switched_off`, `low_battery::EmptyNote`).
+    battery_empty_note: Option<crate::low_battery::EmptyNote>,
     /// Dark with the game going on (`screen_off_now`): no pause to undo, no sleep by the timers.
     dark_game: bool,
     /// The power menu's Restart pocket-ui is through (game saved and quit): the app ends with exit code 0 and the
@@ -1575,6 +1921,7 @@ impl Sleep {
         sleep.sys.recover();
         // Switched off after sleeping: the backlight was 0 then. One small file, and only that start finds one.
         sleep.switched_off = crate::auto_off::take_note(&sleep.data_dir);
+        sleep.battery_empty_note = crate::low_battery::take_empty_note(&sleep.data_dir);
         if let Some(level) = sleep.switched_off.as_ref().and_then(|n| n.brightness).filter(|_| sleep.sys.screen_dark()) {
             println!("sleep: switched off dark after sleeping; the screen on again");
             sleep.sys.screen_on_now(Some(level));
@@ -1597,6 +1944,7 @@ impl Sleep {
         sleep.sys.recover();
         // Switched off after sleeping: the backlight was 0 then. One small file, and only that start finds one.
         sleep.switched_off = crate::auto_off::take_note(&sleep.data_dir);
+        sleep.battery_empty_note = crate::low_battery::take_empty_note(&sleep.data_dir);
         if let Some(level) = sleep.switched_off.as_ref().and_then(|n| n.brightness).filter(|_| sleep.sys.screen_dark()) {
             println!("sleep: switched off dark after sleeping; the screen on again");
             sleep.sys.screen_on_now(Some(level));
@@ -1688,6 +2036,13 @@ impl Sleep {
             game: None,
             rk3326: crate::device::current().model.is_some_and(|m| m.is_rk3326()),
             lid_turns: crate::device::current().lid_turns_screen(),
+            swivel_closed: None,
+            swivel_due: None,
+            swivel_slept: false,
+            udc_dir: PathBuf::from(UDC_DIR),
+            swivel_source: None,
+            swivel_hold_said: false,
+            game_since: None,
             retroarch_load_until: None,
             stopped_game: false,
             menu_open: false,
@@ -1699,6 +2054,9 @@ impl Sleep {
             #[cfg(feature = "brick")]
             too_hot: None,
             forced_while_powering_off: false,
+            refusal: None,
+            menu_froze: false,
+            refused_game: None,
             #[cfg(feature = "brick")]
             brick_card: crate::device::brick() && crate::brick_profile::standalone(),
             #[cfg(feature = "brick")]
@@ -1726,6 +2084,7 @@ impl Sleep {
             rtc: crate::auto_off::Rtc::from_env(),
             battery_dir: crate::battery::dir(),
             switched_off: None,
+            battery_empty_note: None,
             dark_game: false,
             restart: false,
         }
@@ -1795,7 +2154,8 @@ impl Sleep {
     /// The last start was a switch-off after sleeping: what to say once ("Switched off after 3 h asleep to save the
     /// battery.").
     pub fn take_switched_off(&mut self) -> Option<String> {
-        self.switched_off.take().map(|n| n.text())
+        let empty = self.battery_empty_note.take();
+        self.switched_off.take().map(|n| n.text()).or_else(|| empty.map(|n| n.text()))
     }
 
     /// The battery fell to the warning level: true once per crossing, with the percentage.
@@ -1848,6 +2208,7 @@ impl Sleep {
         let now = Instant::now();
         self.retroarch_load_until = (self.rk3326 && game.kind == GameKind::RetroArch).then_some(now + RETROARCH_LOAD_WINDOW);
         self.game = Some(game);
+        self.game_since = Some(now);
         self.timers.last_input = now;
     }
 
@@ -1876,11 +2237,39 @@ impl Sleep {
 
     /// Whether idle goes on from light sleep to a suspend. Failed suspends no longer stop it (they are retried with
     /// longer waits, `Timers::deep_wait`); the low-battery guard covers a device that stays dark anyway.
+    #[cfg(test)]
     fn auto_suspend(&self) -> bool {
-        !self.screen_only
-            && !self.nextui_owned
-            && std::env::var_os("POCKETUI_NO_AUTOSUSPEND").is_none()
-            && !no_autosuspend(&self.data_dir, Path::new("/storage/.config/pocket-ui"))
+        self.suspends_from_idle() && !self.marker_holds()
+    }
+
+    /// Whether this handheld goes on from light sleep to a suspend at all, testing markers aside: not screen-off-only (the
+    /// Brick), not NextUI's or Android's, not an env-only test run.
+    fn suspends_from_idle(&self) -> bool {
+        !self.screen_only && !self.nextui_owned && std::env::var_os("POCKETUI_NO_AUTOSUSPEND").is_none()
+    }
+
+    /// Whether a counting `no-autosuspend` marker holds idle deep sleep off here (one read of the marker files).
+    fn marker_holds(&self) -> bool {
+        self.suspends_from_idle() && no_autosuspend(&self.data_dir, Path::new("/storage/.config/pocket-ui"))
+    }
+
+    /// When to look again while light sleep is held only by a counting marker (`MARKER_RECHECK`, `held` from the same
+    /// read that held the suspend off): it stops counting a day after its last touch, and nothing else would wake the
+    /// timers on a dark screen. None with Sleep after set to Never (no suspend to come back to, unless one asked for failed).
+    fn marker_recheck_for(&self, held: bool, now: Instant) -> Option<Instant> {
+        (held && self.state == State::Light && !self.dark_game && self.timers.deep_wait().is_some()).then(|| now + MARKER_RECHECK)
+    }
+
+    #[cfg(test)]
+    fn marker_recheck(&self, now: Instant) -> Option<Instant> {
+        self.marker_recheck_for(self.marker_holds(), now)
+    }
+
+    /// Whether a persistent `no-autosuspend` marker file holds idle deep sleep off on a handheld that would otherwise
+    /// suspend (`!screen_only && !nextui_owned`). Screen-off-only handhelds (including the Brick, whose remote-access
+    /// marker stays on purpose) and env-only test runs (`POCKETUI_NO_AUTOSUSPEND`) stay quiet.
+    pub fn autosuspend_marker(&self) -> bool {
+        autosuspend_marker_at(self.screen_only, self.nextui_owned, &self.data_dir, Path::new("/storage/.config/pocket-ui"))
     }
 
     /// pocket-ui handles the power key: logind's handling is inhibited (or forced for tests).
@@ -1891,13 +2280,21 @@ impl Sleep {
     /// Every pad event goes through here first. Returns true when it was sleep's (it woke the device,
     /// started sleep, or arrived while asleep) and must not reach the UI or the menu.
     pub fn on_pad(&mut self, e: &PadEvent, ctx: Ctx) -> bool {
-        if let PadEvent::Lid { closed, .. } = *e {
+        if let PadEvent::Lid { closed, source } = *e {
+            // The RG Rotate: a reader's first event (a new source) is the level it read at its start (`pad::lid_at_start`),
+            // also after a restart with the swivel closed in the gap: no closing edge.
+            if self.lid_turns && self.swivel_source.replace(source) != Some(source) {
+                self.swivel_closed = None;
+            }
             return self.on_lid(closed, ctx);
         }
         let now = Instant::now();
         let guarded = self.woke_at.is_some_and(|t| now < t + WAKE_GUARD);
         match self.state {
             State::Deep | State::PoweringOff => true,
+            // Dark because the RG Rotate's swivel closed, still closed: only the power key wakes it (the D-pad and face
+            // buttons are under the screen; a shoulder key pressed in a pocket must not light it up).
+            State::Light if self.swivel_slept && !matches!(e, PadEvent::Button { button: Button::Power, pressed: true, .. }) => true,
             // The Brick's own card: dark, only the power key wakes it (as a phone does); every other press is swallowed.
             #[cfg(feature = "brick")]
             State::Light if self.brick_card && !matches!(e, PadEvent::Button { button: Button::Power, pressed: true, .. }) => true,
@@ -1924,6 +2321,10 @@ impl Sleep {
             State::Awake => {
                 if is_input(e) {
                     self.timers.last_input = now;
+                    // A press with the swivel closed: someone plays it turned; a swivel sleep still waiting is off.
+                    if self.swivel_due.take().is_some() {
+                        println!("sleep: a press with the swivel closed, no swivel sleep");
+                    }
                 }
                 let step = match e {
                     PadEvent::Button {
@@ -1966,16 +2367,12 @@ impl Sleep {
     /// it logind suspends on the lid by itself (ROCKNIX's `HandleLidSwitch=suspend`) and pocket-ui stays out of its
     /// way. Never reaches the UI.
     ///
-    /// The RG Rotate's swivel (`Model::lid_turns_screen`) is no lid: turning the screen is a way to play, so it neither
-    /// sleeps nor darkens nor wakes. The panel's turn is the system's (the T618 card's `lid-rotate` service runs `swaymsg
-    /// output DSI-1 transform 90/0`); pocket-ui only logs it, and its inhibitor still keeps logind from suspending.
+    /// The RG Rotate's swivel (`Model::lid_turns_screen`) is no lid in the Flip 2's way: the panel's turn is the system's
+    /// either way (the T618 card's `lid-rotate` service runs `swaymsg output DSI-1 transform 90/0`), and what closing it
+    /// does is Settings › System › Sleep & power › Swivel closed (`on_swivel`).
     fn on_lid(&mut self, closed: bool, ctx: Ctx) -> bool {
         if self.lid_turns {
-            println!("sleep: swivel {}, the screen turns, no sleep", if closed { "closed" } else { "opened" });
-            if self.state == State::Awake {
-                self.timers.last_input = Instant::now();
-            }
-            return true;
+            return self.on_swivel(closed);
         }
         if !self.power_key_ours() {
             println!("sleep: lid {}, left to logind", if closed { "closed" } else { "opened" });
@@ -2001,6 +2398,126 @@ impl Sleep {
             (State::Deep | State::PoweringOff, _) => {}
         }
         true
+    }
+
+    /// The RG Rotate's swivel. Swivel closed: Rotate picture (the behaviour before the setting): it neither sleeps nor
+    /// darkens nor wakes; pocket-ui only logs it. Sleep (the default, 02.12.2026 "open = wake, close = sleep"):
+    /// closed for `SWIVEL_SETTLE` while awake, the screen goes off and the game pauses, the light sleep of a while without
+    /// input (`swivel_sleep`); opening it wakes the screen from any light sleep, the game back where it was. Only the
+    /// closing edge sleeps: the level a reader reads at its start (`pad::lid_at_start`) and a close after Power woke it
+    /// with the swivel still closed leave it awake. Only while pocket-ui holds logind's inhibitor (as for the Flip 2's lid).
+    fn on_swivel(&mut self, closed: bool) -> bool {
+        let was = self.swivel_closed.replace(closed);
+        let sleeps = self.config.swivel == Swivel::Sleep && self.power_key_ours();
+        if !closed {
+            self.swivel_due = None;
+            self.swivel_slept = false;
+            self.swivel_hold_said = false;
+        }
+        if was == Some(closed) {
+            return true;
+        }
+        if !sleeps {
+            println!("sleep: swivel {}, the screen turns, no sleep", if closed { "closed" } else { "opened" });
+            if self.state == State::Awake {
+                self.timers.last_input = Instant::now();
+            }
+            return true;
+        }
+        match (self.state, closed, was) {
+            (_, true, None) => println!("sleep: swivel closed at start, left awake"),
+            (State::Awake, true, Some(false)) => {
+                println!("sleep: swivel closed, asleep in {} ms if it stays so", SWIVEL_SETTLE.as_millis());
+                self.swivel_due = Some(Instant::now() + SWIVEL_SETTLE);
+            }
+            (State::Awake, false, _) => self.timers.last_input = Instant::now(),
+            // Dark already (a while without input, or Power's Screen off with the game on): the game pauses, and only Power
+            // or opening it wakes it now.
+            (State::Light, true, _) => {
+                println!("sleep: swivel closed while dark");
+                self.pause_dark_game();
+                self.swivel_slept = true;
+            }
+            (State::Light, false, _) => self.wake_light("the swivel"),
+            _ => {}
+        }
+        true
+    }
+
+    /// Why a swivel sleep waits (Settings › System › Sleep & power › Swivel closed): a game starting or quitting, an update,
+    /// install, download or backup (`Ctx::busy`), the first-start setup, a slot save being written, or a test card's USB
+    /// network to a computer. None: nothing holds it.
+    fn swivel_held(&self, ctx: Ctx) -> Option<&'static str> {
+        if ctx.busy {
+            Some("something must not be interrupted")
+        } else if self.game_since.is_some_and(|t| t.elapsed() < SWIVEL_LAUNCH_HOLD) {
+            Some("a game is starting")
+        } else if ctx.setup {
+            Some("the setup is open")
+        } else if ctx.power_menu {
+            Some("the power menu is open")
+        } else if crate::state_writer::any_pending() {
+            Some("a save is being written")
+        } else if usb_host_session(&self.udc_dir) {
+            Some("a computer is connected over USB")
+        } else {
+            None
+        }
+    }
+
+    /// The swivel's sleep when it is due (`on_swivel`): when to look again.
+    fn swivel_tick(&mut self, ctx: Ctx) -> Option<Instant> {
+        let due = self.swivel_due?;
+        let now = Instant::now();
+        if self.swivel_closed != Some(true) {
+            self.swivel_due = None;
+            return None;
+        }
+        if self.state != State::Awake {
+            // Dark by the idle timer while the close settled: it stays a closed swivel's sleep (Power or opening wakes it).
+            self.swivel_due = None;
+            self.swivel_slept = self.state == State::Light;
+            return None;
+        }
+        if now < due {
+            return Some(due);
+        }
+        if let Some(why) = self.swivel_held(ctx) {
+            if !std::mem::replace(&mut self.swivel_hold_said, true) {
+                println!("sleep: swivel closed, no sleep yet: {why}");
+            }
+            // Looked at again in a second, not on every frame of a busy screen.
+            self.swivel_due = Some(now + SWIVEL_RETRY);
+            return self.swivel_due;
+        }
+        self.swivel_due = None;
+        self.swivel_hold_said = false;
+        self.swivel_sleep(ctx);
+        None
+    }
+
+    /// Dark with the game paused, as after a while without input (`light`, on the RG Rotate a screen-off sleep only), and
+    /// pocket-core writes its Auto state in the background, as deep sleep's first step does (`DeepWorker::save`), so a
+    /// flat battery or a crash in the dark still continues from here.
+    fn swivel_sleep(&mut self, ctx: Ctx) {
+        println!("sleep: swivel closed, asleep");
+        // `autosave` goes into pocket-core's FIFO before the screen goes dark and before `sleep`, from this thread (a
+        // non-blocking write): a core waiting on a swap of the dark output could miss it, and a send from a thread
+        // could reach the next game. Only the wait for the new file is on a thread.
+        let auto_state = match self.game.as_ref().map(|g| &g.kind) {
+            Some(GameKind::PocketCore { auto_state }) => Some(auto_state.clone()),
+            _ => None,
+        };
+        let before = auto_state.as_deref().map(crate::fsutil::stamp);
+        let sent = auto_state.is_some() && control::pocket_core("autosave");
+        self.light(ctx);
+        self.swivel_slept = true;
+        if let (true, Some(path), Some(before)) = (sent, auto_state, before) {
+            let _ = std::thread::Builder::new().name("swivel-save".into()).spawn(move || {
+                let saved = crate::fsutil::wait_new_version(&path, before, Duration::from_secs(10), Duration::from_millis(150), None);
+                println!("sleep: swivel: the game's Auto state {}", if saved { "saved" } else { "not confirmed" });
+            });
+        }
     }
 
     /// Acts on what the power button just did (see `powerkey`), as Settings → System → Sleep & power says
@@ -2111,15 +2628,18 @@ impl Sleep {
 
     /// Call from the event loop's idle hook. Returns when to call again.
     pub fn tick(&mut self, ctx: Ctx) -> Option<Instant> {
+        self.menu_froze = ctx.menu_froze;
+        // Back in the game (its pause menu closed): a next power off asks again.
+        if !ctx.menu_open {
+            self.refused_game = None;
+        }
         if self.state == State::Awake {
             let step = self.power_key.poll(Instant::now());
             self.power_step(step, false, ctx);
         }
+        let swivel = self.swivel_tick(ctx);
         let timers = self.tick_timers(ctx);
-        match (timers, self.power_key.deadline()) {
-            (Some(a), Some(b)) => Some(a.min(b)),
-            (a, b) => a.or(b),
-        }
+        [timers, self.power_key.deadline(), swivel].into_iter().flatten().min()
     }
 
     #[cfg(not(feature = "brick"))]
@@ -2131,14 +2651,8 @@ impl Sleep {
                 // A deep sleep that a newer one overtook (asleep again while its wake hooks still ran): nothing of it is
                 // current, and a `wake` for pocket-core now would wake the game of the newer one.
                 Msg::Resumed { .. } | Msg::Woke { .. } => {}
-                Msg::PowerOffFailed => {
-                    if let Ok(mut o) = self.overlay.lock() {
-                        *o = None;
-                    }
-                    self.state = State::Awake;
-                    crate::battery_history::set_asleep(false);
-                    self.timers.last_input = Instant::now();
-                }
+                Msg::PowerOffFailed => self.power_off_over(None),
+                Msg::PowerOffRefused(r) => self.power_off_over(Some(r)),
                 Msg::ExternalWake => {
                     println!("sleep: the system was suspended without us; volume and quantum set again");
                     // No game's battery stretch reaches across that suspend (`battery_history`).
@@ -2188,7 +2702,7 @@ impl Sleep {
         if self.battery_empty && matches!(self.state, State::Awake | State::Light) {
             self.battery_empty = false;
             // Read now: the critical reading may be from before a suspend, and a charger plugged in since keeps the
-            // Pocket on (lead 03.12.2026).
+            // Pocket on.
             let during = std::mem::take(&mut self.forced_while_powering_off);
             if crate::low_battery::still_switch_off(crate::low_battery::read(&self.battery_dir)) {
                 self.forced_shut_down(Why::BatteryEmpty, during);
@@ -2220,26 +2734,29 @@ impl Sleep {
             self.timers.last_input = Instant::now();
         }
         // A game left running behind the dark screen (`screen_off_now`) is never put to sleep by the timers.
-        let auto_suspend = self.auto_suspend() && !self.dark_game;
+        // One read of the marker for both the suspend decision and the look again (it may stop counting in between).
+        let held = self.marker_holds();
+        let auto_suspend = self.suspends_from_idle() && !held && !self.dark_game;
         let (due, next) = self.timers.due(self.state, Instant::now(), auto_suspend);
         match due {
             Some(Due::Light) => {
                 println!("sleep: light after {:?} without input", self.timers.light_after.unwrap_or_default());
                 self.light(ctx);
+                if held {
+                    println!("sleep: auto-suspend is off for testing (no-autosuspend)");
+                }
                 if self.screen_only {
                     self.tick(ctx) // schedule the screen-off power-off deadline; there is no suspend timer
                 } else {
-                    self.timers.due(self.state, Instant::now(), self.auto_suspend()).1
+                    let now = Instant::now();
+                    earliest(self.timers.due(self.state, now, self.suspends_from_idle() && !held).1, self.marker_recheck_for(held, now))
                 }
             }
             Some(Due::Deep) => {
                 self.deep(ctx, SuspendOrigin::Other);
                 None
             }
-            None => match (next, light_off) {
-                (Some(a), Some(b)) => Some(a.min(b)),
-                (a, b) => a.or(b),
-            },
+            None => earliest(earliest(next, light_off), self.marker_recheck_for(held, Instant::now())),
         }
     }
 
@@ -2252,14 +2769,8 @@ impl Sleep {
                 // A deep sleep that a newer one overtook (asleep again while its wake hooks still ran): nothing of it is
                 // current, and a `wake` for pocket-core now would wake the game of the newer one.
                 Msg::Resumed { .. } | Msg::Woke { .. } => {}
-                Msg::PowerOffFailed => {
-                    if let Ok(mut o) = self.overlay.lock() {
-                        *o = None;
-                    }
-                    self.state = State::Awake;
-                    crate::battery_history::set_asleep(false);
-                    self.timers.last_input = Instant::now();
-                }
+                Msg::PowerOffFailed => self.power_off_over(None),
+                Msg::PowerOffRefused(r) => self.power_off_over(Some(r)),
                 Msg::ExternalWake => {
                     println!("sleep: the system was suspended without us; volume and quantum set again");
                     // No game's battery stretch reaches across that suspend (`battery_history`).
@@ -2314,7 +2825,7 @@ impl Sleep {
         if self.battery_empty && matches!(self.state, State::Awake | State::Light) {
             self.battery_empty = false;
             // Read now: the critical reading may be from before a suspend, and a charger plugged in since keeps the
-            // Pocket on (lead 03.12.2026).
+            // Pocket on.
             let during = std::mem::take(&mut self.forced_while_powering_off);
             if crate::low_battery::still_switch_off(crate::low_battery::read(&self.battery_dir)) {
                 self.forced_shut_down(Why::BatteryEmpty, during);
@@ -2322,6 +2833,12 @@ impl Sleep {
             }
             println!("sleep: a charger came after the critical battery reading; not switching off");
             self.battery_rearm.store(true, std::sync::atomic::Ordering::SeqCst);
+            // The heat alert of the same refused power off, waiting just below: it keeps what is left of that one wait
+            // instead of a second whole one (before: heat + empty battery + charger waited 25 s more).
+            #[cfg(feature = "brick")]
+            if self.too_hot.is_some() {
+                self.forced_while_powering_off = during;
+            }
         }
         #[cfg(feature = "brick")]
         crate::heat::set_dark(self.state != State::Awake);
@@ -2356,31 +2873,63 @@ impl Sleep {
             self.timers.last_input = Instant::now();
         }
         // A game left running behind the dark screen (`screen_off_now`) is never put to sleep by the timers.
-        let auto_suspend = self.auto_suspend() && !self.dark_game;
+        // One read of the marker for both the suspend decision and the look again (it may stop counting in between).
+        let held = self.marker_holds();
+        let auto_suspend = self.suspends_from_idle() && !held && !self.dark_game;
         let (due, next) = self.timers.due(self.state, Instant::now(), auto_suspend);
         match due {
             Some(Due::Light) => {
                 println!("sleep: light after {:?} without input", self.timers.light_after.unwrap_or_default());
                 self.light(ctx);
+                if held {
+                    println!("sleep: auto-suspend is off for testing (no-autosuspend)");
+                }
                 if self.screen_only {
                     self.tick(ctx) // schedule the screen-off power-off deadline; there is no suspend timer
                 } else {
-                    self.timers.due(self.state, Instant::now(), self.auto_suspend()).1
+                    let now = Instant::now();
+                    earliest(self.timers.due(self.state, now, self.suspends_from_idle() && !held).1, self.marker_recheck_for(held, now))
                 }
             }
             Some(Due::Deep) => {
                 self.deep(ctx, SuspendOrigin::Other);
                 None
             }
-            None => match (next, light_off) {
-                (Some(a), Some(b)) => Some(a.min(b)),
-                (a, b) => a.or(b),
-            },
+            None => earliest(earliest(next, light_off), self.marker_recheck_for(held, Instant::now())),
         }
     }
 
     /// Awake again since the last call (a light sleep or a deep one): true once. The app draws a frame then, so the
     /// clock and the battery in the corner are those of now, not of when it went dark.
+    /// A power off is over and the handheld stays on: it failed, or it was refused (`Refusal`, for the app to ask or say).
+    fn power_off_over(&mut self, refusal: Option<Refusal>) {
+        if let Ok(mut o) = self.overlay.lock() {
+            *o = None;
+        }
+        self.state = State::Awake;
+        crate::battery_history::set_asleep(false);
+        self.timers.last_input = Instant::now();
+        self.refused_game = match refusal {
+            Some(Refusal::Ask { action, .. }) => self.game.as_ref().and_then(|g| g.pgid).map(|g| (g, action)),
+            _ => None,
+        };
+        self.refusal = refusal;
+    }
+
+    /// A requested power off that stayed on because the game's progress isn't confirmed on the card: once. The app asks
+    /// in the pause menu (`Refusal::Ask`) or says it on the shelf (`Refusal::Ended`).
+    pub fn take_power_refusal(&mut self) -> Option<Refusal> {
+        self.refusal.take()
+    }
+
+    /// The pause menu's "Switch off anyway" (or "Restart anyway") after a `Refusal::Ask`: the same power off, but it goes
+    /// on whatever the game's save comes to, and a game that doesn't end is stopped.
+    pub fn shut_down_anyway(&mut self, action: PowerAction) {
+        self.sys.anyway = true;
+        self.shut_down_for(action, Why::Asked);
+        self.sys.anyway = false;
+    }
+
     pub fn take_woke(&mut self) -> bool {
         std::mem::take(&mut self.woke_news)
     }
@@ -2388,7 +2937,7 @@ impl Sleep {
     /// Screen off, game paused.
     #[cfg(not(feature = "brick"))]
     fn light(&mut self, ctx: Ctx) {
-        // Send from your phone closes before the screen goes dark (security review M2).
+        // Send from your phone closes before the screen goes dark.
         crate::phone_upload::sleeping();
         self.power_key.cancel();
         crate::trace::step("sleep: light");
@@ -2417,7 +2966,7 @@ impl Sleep {
 
     #[cfg(feature = "brick")]
     fn light(&mut self, ctx: Ctx) {
-        // Send from your phone closes before the screen goes dark (security review M2).
+        // Send from your phone closes before the screen goes dark.
         crate::phone_upload::sleeping();
         self.power_key.cancel();
         crate::trace::step("sleep: light");
@@ -2450,6 +2999,7 @@ impl Sleep {
     fn wake_light(&mut self, by: &str) {
         println!("sleep: awake ({by})");
         self.power_key.cancel();
+        self.swivel_slept = false;
         // The game first (a line into pocket-core's FIFO, or SIGCONT): its next frame is under way while the screen
         // comes on, on a thread of its own, so neither waits for the other or holds this thread.
         if let Some(game) = &self.game {
@@ -2822,7 +3372,16 @@ impl Sleep {
     /// The same for the power menu's Restart (`Reboot`), Restart to boot menu (`RebootBootloader`) and Restart
     /// pocket-ui (`RestartUi`, then `take_restart`): the game is saved and quit first, and the next start of pocket-ui
     /// opens it again.
+    /// Asked again for the game whose power off was just refused, with its pause menu still open (the question not
+    /// answered: Kids Mode's own pause screen, or only the power key works): the player means it, it goes on
+    /// (`shut_down_anyway`).
     pub fn shut_down(&mut self, action: PowerAction) {
+        // The same action only: a refused Restart pocket-ui followed by Power off asks again.
+        if self.refused_game.is_some() && self.refused_game == self.game.as_ref().and_then(|g| g.pgid).map(|g| (g, action)) {
+            println!("sleep: {action:?} asked again after a refusal; going on");
+            self.shut_down_anyway(action);
+            return;
+        }
         self.shut_down_for(action, Why::Asked);
     }
 
@@ -2876,6 +3435,8 @@ impl Sleep {
         let (notify, tx, wake_app) = (self.notify.clone(), self.tx.clone(), self.notify.clone());
         let rtc = self.rtc.clone();
         let stopped = self.stopped_game || self.menu_open;
+        // The pause menu stopped this game's processes: a refused power off stops them again.
+        let menu_stopped = self.menu_froze;
         let note = match why {
             Why::Slept(hours) => Some(crate::auto_off::Note { hours, brightness: self.brightness.filter(|b| *b > 0) }),
             Why::Asked | Why::BatteryEmpty => None,
@@ -2892,7 +3453,7 @@ impl Sleep {
         };
         std::thread::spawn(move || {
             crate::shutdown_log::event(&data_dir, &format!("{action:?} asked ({why:?})"));
-            // A store package half moved into place would stay half installed (review N5): it finishes first.
+            // A store package half moved into place would stay half installed: it finishes first.
             let end = Instant::now() + STORE_WAIT;
             if crate::store::changing() {
                 say("Finishing the install…");
@@ -2900,16 +3461,23 @@ impl Sleep {
                     std::thread::sleep(Duration::from_millis(100));
                 }
             }
+            // What the next start says about the game, when the battery ran out (0.9 #8).
+            let mut empty_note = crate::low_battery::EmptyNote::default();
             if let Some(game) = &game {
                 if dark_output {
                     let _turn = sys.screen_lock.lock().unwrap_or_else(|e| e.into_inner());
-                    crate::control::sway_command("output * power on");
+                    if let Some(p) = crate::second_screen::Panels::current() {
+                // The second-screen worker restores the lower panel according to the game/setting.
+                crate::control::sway_command(&format!("output {} power on", p.top));
+            } else {
+                crate::control::sway_command("output * power on");
+            }
                 }
                 say(if why == Why::BatteryEmpty { "Battery empty. Saving…" } else { "Saving…" });
                 // Nobody asked for this power off: it happens only with the game's spot confirmed saved right now
                 // (deep sleep checked once already before it sent `SwitchOff`; the dark light sleep of failed suspends
                 // and the SM8550 have only this check). Else the Pocket stays dark, the game paused where it was.
-                if note.is_some() && !game.save_for_sleep(stopped) {
+                if note.is_some() && !game.save_for_sleep(stopped, &sys.autosave_receipt) {
                     eprintln!("sleep: switch-off after sleeping: the game's state couldn't be saved; staying on, dark");
                     crate::shutdown_log::event(&data_dir, "PowerOff (Slept): no confirmed save; not switched off");
                     rtc.reopen();
@@ -2922,37 +3490,50 @@ impl Sleep {
                 let muted = dark.then(mute_sink).flatten();
                 let wait = sys.quit_wait(game.pgid, why);
                 let quit_until = Instant::now() + wait;
-                let gone = game.quit_for_power_off(wait);
+                let confirm = keeps_game_on_failed_quit(why) && !sys.anyway;
+                let PowerOffQuit { end, saved } = game.quit_for_power_off(wait, confirm, sys.anyway, &sys.receipt);
+                empty_note = crate::low_battery::EmptyNote { game: saved.then(|| game.name.clone()), ran: true };
                 if let Some(was) = muted {
                     set_mute(was);
                 }
-                // review #4: the game never quit (no FIFO, SIGTERM ignored, hung): switching off would lose what
-                // it holds in RAM. Asked for: it keeps running, the screen says why (the power menu can try again).
-                if !gone && keeps_game_on_failed_quit(why) {
-                    eprintln!("sleep: {action:?}: the game is still running after Quit; staying on");
-                    crate::shutdown_log::event(&data_dir, &format!("{action:?} ({why:?}): the game didn't quit; not switched off"));
-                    clear_resume(&data_dir);
-                    rtc.reopen();
-                    if let (Some(g), Ok(mut r)) = (game.pgid, sys.refused_quit.lock()) {
+                // The game's progress isn't confirmed on the card: its save failed (pocket-core kept it, paused, or it
+                // ended without), or it never quit (no FIFO, SIGTERM ignored, hung). Switching off would lose what it
+                // holds. Asked for: the handheld stays on, and the app asks (the game still there) or says so (gone).
+                if let Some(refusal) = refusal_for(end, why, action, sys.anyway) {
+                    refuse_power_off(&data_dir, action, why, end, &rtc);
+                    // The power off let the game run to quit (`control::resume_game`): one the pause menu had stopped stops
+                    // again, under the question (before, it ran on behind the menu). pocket-core keeps its own pause.
+                    if let (Refusal::Ask { .. }, Some(g), true) = (refusal, game.pgid, menu_stopped) {
+                        control::pause_game(g);
+                    }
+                    // A game switched off from light sleep was told `sleep`: awake again under the question (`wake` keeps
+                    // the menu's pause), so Keep playing's `resume` plays on.
+                    if matches!((refusal, &game.kind), (Refusal::Ask { .. }, GameKind::PocketCore { .. })) {
+                        control::pocket_core("wake");
+                    }
+                    if let (Some(g), Ok(mut r), Refusal::Ask { .. }) = (game.pgid, sys.refused_quit.lock(), refusal) {
                         *r = Some((g, quit_until));
                     }
-                    say(GAME_DID_NOT_QUIT);
-                    #[cfg(not(test))]
-                    std::thread::sleep(Duration::from_secs(5));
-                    let _ = tx.send(Msg::PowerOffFailed);
+                    let _ = tx.send(Msg::PowerOffRefused(refusal));
                     wake_app();
                     return;
+                }
+                if end != QuitEnd::Saved {
+                    eprintln!("sleep: {action:?} ({why:?}): the game's save isn't confirmed ({end:?}); going on");
+                    crate::shutdown_log::event(&data_dir, &format!("{action:?} ({why:?}): the game's save isn't confirmed ({end:?}); going on"));
                 }
             }
             if let Some(note) = &note {
                 crate::auto_off::write_note(&data_dir, note);
             }
-            say(if why == Why::BatteryEmpty { crate::low_battery::EMPTY_OFF_TEXT } else { shutdown_text(action) });
-            crate::battery_history::flush();
-            sync_filesystems();
+            // The next start says why the Pocket was off, and that the game was saved first (0.9 #8).
             if why == Why::BatteryEmpty {
-                // Switched on empty, or played down to it: the words say what to do, long enough to read them (lead
-                // 03.12.2026), the card already synced.
+                crate::low_battery::write_empty_note(&data_dir, &empty_note);
+            }
+            say(if why == Why::BatteryEmpty { crate::low_battery::EMPTY_OFF_TEXT } else { shutdown_text(action) });
+            sync_filesystems(&sys);
+            if why == Why::BatteryEmpty {
+                // Switched on empty, or played down to it: the words say what to do, long enough to read them, the card already synced.
                 #[cfg(not(test))]
                 std::thread::sleep(Duration::from_secs(3));
             }
@@ -2977,6 +3558,7 @@ impl Sleep {
                 // Still up: alarms may be set again by the next sleep, and a power cut is unexpected again.
                 rtc.reopen();
                 crate::logs::unmark_clean(&data_dir);
+                crate::low_battery::clear_empty_note(&data_dir);
                 if note.is_some() {
                     crate::auto_off::clear_note(&data_dir);
                     let _ = tx.send(Msg::SwitchOffFailed);
@@ -3027,6 +3609,8 @@ impl Sleep {
         let (notify, tx, wake_app) = (self.notify.clone(), self.tx.clone(), self.notify.clone());
         let rtc = self.rtc.clone();
         let stopped = self.stopped_game || self.menu_open;
+        // The pause menu stopped this game's processes: a refused power off stops them again.
+        let menu_stopped = self.menu_froze;
         let note = match why {
             Why::Slept(minutes) => Some(crate::auto_off::Note { minutes, hours: 0, brightness: self.brightness.filter(|b| *b > 0) }),
             Why::Asked | Why::BatteryEmpty => None,
@@ -3045,7 +3629,7 @@ impl Sleep {
         };
         std::thread::spawn(move || {
             crate::shutdown_log::event(&data_dir, &format!("{action:?} asked ({why:?})"));
-            // A store package half moved into place would stay half installed (review N5): it finishes first.
+            // A store package half moved into place would stay half installed: it finishes first.
             let end = Instant::now() + STORE_WAIT;
             if crate::store::changing() {
                 say("Finishing the install…");
@@ -3053,10 +3637,17 @@ impl Sleep {
                     std::thread::sleep(Duration::from_millis(100));
                 }
             }
+            // What the next start says about the game, when the battery ran out (0.9 #8).
+            let mut empty_note = crate::low_battery::EmptyNote::default();
             if let Some(game) = &game {
                 if dark_output {
                     let _turn = sys.screen_lock.lock().unwrap_or_else(|e| e.into_inner());
-                    crate::control::sway_command("output * power on");
+                    if let Some(p) = crate::second_screen::Panels::current() {
+                        // The second-screen worker restores the lower panel according to the game/setting.
+                        crate::control::sway_command(&format!("output {} power on", p.top));
+                    } else {
+                        crate::control::sway_command("output * power on");
+                    }
                 }
                 #[cfg(not(feature = "brick"))]
                 say(if why == Why::BatteryEmpty { "Battery empty. Saving…" } else { "Saving…" });
@@ -3065,7 +3656,7 @@ impl Sleep {
                 // Nobody asked for this power off: it happens only with the game's spot confirmed saved right now
                 // (deep sleep checked once already before it sent `SwitchOff`; the dark light sleep of failed suspends
                 // and the SM8550 have only this check). Else the Pocket stays dark, the game paused where it was.
-                if note.is_some() && !game.save_for_sleep(stopped) {
+                if note.is_some() && !game.save_for_sleep(stopped, &sys.autosave_receipt) {
                     eprintln!("sleep: switch-off after sleeping: the game's state couldn't be saved; staying on, dark");
                     crate::shutdown_log::event(&data_dir, "PowerOff (Slept): no confirmed save; not switched off");
                     rtc.reopen();
@@ -3078,37 +3669,50 @@ impl Sleep {
                 let muted = dark.then(mute_sink).flatten();
                 let wait = sys.quit_wait(game.pgid, why);
                 let quit_until = Instant::now() + wait;
-                let gone = game.quit_for_power_off(wait);
+                let confirm = keeps_game_on_failed_quit(why) && !sys.anyway;
+                let PowerOffQuit { end, saved } = game.quit_for_power_off(wait, confirm, sys.anyway, &sys.receipt);
+                empty_note = crate::low_battery::EmptyNote { game: saved.then(|| game.name.clone()), ran: true };
                 if let Some(was) = muted {
                     set_mute(was);
                 }
-                // review #4: the game never quit (no FIFO, SIGTERM ignored, hung): switching off would lose what
-                // it holds in RAM. Asked for: it keeps running, the screen says why (the power menu can try again).
-                if !gone && keeps_game_on_failed_quit(why) {
-                    eprintln!("sleep: {action:?}: the game is still running after Quit; staying on");
-                    crate::shutdown_log::event(&data_dir, &format!("{action:?} ({why:?}): the game didn't quit; not switched off"));
-                    clear_resume(&data_dir);
-                    rtc.reopen();
-                    if let (Some(g), Ok(mut r)) = (game.pgid, sys.refused_quit.lock()) {
+                // The game's progress isn't confirmed on the card: its save failed (pocket-core kept it, paused, or it
+                // ended without), or it never quit (no FIFO, SIGTERM ignored, hung). Switching off would lose what it
+                // holds. Asked for: the handheld stays on, and the app asks (the game still there) or says so (gone).
+                if let Some(refusal) = refusal_for(end, why, action, sys.anyway) {
+                    refuse_power_off(&data_dir, action, why, end, &rtc);
+                    // The power off let the game run to quit (`control::resume_game`): one the pause menu had stopped stops
+                    // again, under the question (before, it ran on behind the menu). pocket-core keeps its own pause.
+                    if let (Refusal::Ask { .. }, Some(g), true) = (refusal, game.pgid, menu_stopped) {
+                        control::pause_game(g);
+                    }
+                    // A game switched off from light sleep was told `sleep`: awake again under the question (`wake` keeps
+                    // the menu's pause), so Keep playing's `resume` plays on.
+                    if matches!((refusal, &game.kind), (Refusal::Ask { .. }, GameKind::PocketCore { .. })) {
+                        control::pocket_core("wake");
+                    }
+                    if let (Some(g), Ok(mut r), Refusal::Ask { .. }) = (game.pgid, sys.refused_quit.lock(), refusal) {
                         *r = Some((g, quit_until));
                     }
-                    say(GAME_DID_NOT_QUIT);
-                    #[cfg(not(test))]
-                    std::thread::sleep(Duration::from_secs(5));
-                    let _ = tx.send(Msg::PowerOffFailed);
+                    let _ = tx.send(Msg::PowerOffRefused(refusal));
                     wake_app();
                     return;
+                }
+                if end != QuitEnd::Saved {
+                    eprintln!("sleep: {action:?} ({why:?}): the game's save isn't confirmed ({end:?}); going on");
+                    crate::shutdown_log::event(&data_dir, &format!("{action:?} ({why:?}): the game's save isn't confirmed ({end:?}); going on"));
                 }
             }
             if let Some(note) = &note {
                 crate::auto_off::write_note(&data_dir, note);
             }
-            say(if why == Why::BatteryEmpty { crate::low_battery::EMPTY_OFF_TEXT } else { shutdown_text(action) });
-            crate::battery_history::flush();
-            sync_filesystems();
+            // The next start says why the Pocket was off, and that the game was saved first (0.9 #8).
             if why == Why::BatteryEmpty {
-                // Switched on empty, or played down to it: the words say what to do, long enough to read them (lead
-                // 03.12.2026), the card already synced.
+                crate::low_battery::write_empty_note(&data_dir, &empty_note);
+            }
+            say(if why == Why::BatteryEmpty { crate::low_battery::EMPTY_OFF_TEXT } else { shutdown_text(action) });
+            sync_filesystems(&sys);
+            if why == Why::BatteryEmpty {
+                // Switched on empty, or played down to it: the words say what to do, long enough to read them, the card already synced.
                 #[cfg(not(test))]
                 std::thread::sleep(Duration::from_secs(3));
             }
@@ -3133,6 +3737,7 @@ impl Sleep {
                 // Still up: alarms may be set again by the next sleep, and a power cut is unexpected again.
                 rtc.reopen();
                 crate::logs::unmark_clean(&data_dir);
+                crate::low_battery::clear_empty_note(&data_dir);
                 if note.is_some() {
                     crate::auto_off::clear_note(&data_dir);
                     let _ = tx.send(Msg::SwitchOffFailed);
@@ -3308,7 +3913,7 @@ mod tests {
 
     #[test]
     fn a_failed_suspend_is_tried_again_later_and_later_but_never_given_up() {
-        // Review B12: after two failures idle used to stay in light sleep for good.
+        // After two failures idle used to stay in light sleep for good.
         let t0 = Instant::now();
         let mut t = timers(t0);
         t.light_since = Some(t0);
@@ -3385,10 +3990,12 @@ mod tests {
     #[test]
     fn a_suspend_command_that_hangs_is_stopped() {
         let t = Instant::now();
-        assert!(!run_suspend_within("sleep 20", Duration::from_millis(200)));
-        assert!(t.elapsed() < Duration::from_secs(5), "waited {:?}", t.elapsed());
-        assert!(run_suspend_within("true", Duration::from_secs(5)));
-        assert!(!run_suspend_within("false", Duration::from_secs(5)));
+        // An hour-long hang and a fixed 5-minute bound: not stopped means an hour, while no load stretches a stopped
+        // 200 ms limit that far (a load-scaled bound could outgrow the hang). `true` below proves it starts.
+        assert!(!run_suspend_within("sleep 3600", Duration::from_millis(200)));
+        assert!(t.elapsed() < Duration::from_secs(300), "waited {:?}", t.elapsed());
+        assert!(run_suspend_within("true", crate::testutil::timeout(Duration::from_secs(5))));
+        assert!(!run_suspend_within("false", crate::testutil::timeout(Duration::from_secs(5))));
     }
 
     #[test]
@@ -3410,6 +4017,88 @@ mod tests {
         std::fs::remove_file(default.join("no-autosuspend")).unwrap();
         std::fs::write(data.join("no-autosuspend"), "").unwrap();
         assert!(no_autosuspend(&data, &default));
+    }
+
+    /// 06.12.2026: forgotten markers kept the RG35XX Plus (since 10.11.) and the Mini V2 (8 days) in light sleep until
+    /// the battery was empty. A marker nobody touched for a day no longer holds idle deep sleep off.
+    #[test]
+    fn a_no_autosuspend_marker_untouched_for_a_day_no_longer_blocks_idle_sleep() {
+        use std::time::UNIX_EPOCH;
+        let data = TestDir::new("sleep-stale-data");
+        let default = TestDir::new("sleep-stale-default");
+        let marker = default.join("no-autosuspend");
+        std::fs::write(&marker, "").unwrap();
+        let touched = UNIX_EPOCH + Duration::from_secs(1_796_000_000);
+        std::fs::File::options().write(true).open(&marker).unwrap().set_modified(touched).unwrap();
+        let hours = |h: u64| touched + Duration::from_secs(h * 3600);
+        assert!(no_autosuspend_at(&data, &default, hours(1)), "a marker touched an hour ago holds idle sleep off");
+        assert!(no_autosuspend_at(&data, &default, hours(24)), "still within the day");
+        assert!(!no_autosuspend_at(&data, &default, hours(25)), "forgotten for more than a day: idle sleep works again");
+        // Touching it again (as every test session does at its start) makes it count again.
+        std::fs::File::options().write(true).open(&marker).unwrap().set_modified(hours(25)).unwrap();
+        assert!(no_autosuspend_at(&data, &default, hours(26)));
+        // An age that can't be known counts: a clock not set yet, a marker made before it was, or one dated ahead.
+        assert!(marker_fresh(touched, UNIX_EPOCH + Duration::from_secs(1000)));
+        assert!(marker_fresh(UNIX_EPOCH + Duration::from_secs(1000), hours(100)));
+        assert!(marker_fresh(hours(2), hours(1)));
+        assert!(!marker_fresh(touched, hours(48)));
+    }
+
+    /// The Brick's remote-access marker stays on purpose: on a screen-off-only handheld a fresh marker neither holds a
+    /// recheck deadline nor changes the suspend decision (there is none), and it never warns.
+    #[test]
+    fn a_screen_off_only_handheld_never_looks_at_the_marker() {
+        let (dir, mut s, _) = test_sleep("brick-marker");
+        std::fs::write(dir.join("no-autosuspend"), "").unwrap();
+        s.screen_only = true;
+        s.light(Ctx::default());
+        assert_eq!(s.state(), State::Light);
+        assert_eq!(s.marker_recheck(Instant::now()), None, "no marker deadline on a screen-off-only handheld");
+        assert!(!s.auto_suspend() && !s.autosuspend_marker());
+    }
+
+    /// A marker that stops counting while the screen is already dark must still lead on to the suspend: as long as only a
+    /// counting marker holds light sleep, the timers look again every `MARKER_RECHECK` (the old code waited for a press).
+    #[test]
+    fn light_sleep_held_by_a_marker_looks_again_until_it_stops_counting() {
+        let (dir, mut s, _) = test_sleep("marker-recheck");
+        let marker = dir.join("no-autosuspend");
+        std::fs::write(&marker, "").unwrap();
+        // A handheld that suspends from idle (the ROCKNIX ones) after 2 minutes, whatever device the test host looks like.
+        s.screen_only = false;
+        s.nextui_owned = false;
+        s.timers.deep_after = Some(Duration::from_secs(120));
+        s.light(Ctx::default());
+        let before = Instant::now();
+        let next = s.tick(Ctx::default()).expect("a counting marker in light sleep keeps a deadline to look again");
+        assert!(next > before && next <= Instant::now() + MARKER_RECHECK, "looked at again within {MARKER_RECHECK:?}");
+        assert!(!s.auto_suspend(), "the fresh marker holds idle sleep off");
+        // A day and more later the marker no longer counts: the next look finds the suspend allowed again.
+        let old = std::time::SystemTime::now() - MARKER_FRESH - Duration::from_secs(3600);
+        std::fs::File::options().write(true).open(&marker).unwrap().set_modified(old).unwrap();
+        assert!(s.auto_suspend(), "a stale marker no longer holds idle sleep off");
+        assert_eq!(s.marker_recheck(Instant::now()), None);
+        // Sleep after: Never: a fresh marker keeps no deadline, there is no suspend to come back to.
+        std::fs::File::options().write(true).open(&marker).unwrap().set_modified(std::time::SystemTime::now()).unwrap();
+        s.timers.deep_after = None;
+        assert_eq!(s.marker_recheck(Instant::now()), None);
+    }
+
+    #[test]
+    fn the_no_autosuspend_warning_shows_only_for_a_marker_on_a_sleeping_handheld() {
+        let data = TestDir::new("sleep-marker-data");
+        let default = TestDir::new("sleep-marker-default");
+        assert!(!autosuspend_marker_at(false, false, &data, &default));
+        std::fs::write(data.join("no-autosuspend"), "").unwrap();
+        assert!(autosuspend_marker_at(false, false, &data, &default), "active marker on a sleeping handheld");
+        // Screen-off-only handhelds (including the Brick's permanent remote-access marker) and NextUI/Android stay quiet.
+        assert!(!autosuspend_marker_at(true, false, &data, &default));
+        assert!(!autosuspend_marker_at(false, true, &data, &default));
+        assert!(!autosuspend_marker_at(true, true, &data, &default));
+        // The default directory's marker warns even when data_dir is redirected.
+        std::fs::remove_file(data.join("no-autosuspend")).unwrap();
+        std::fs::write(default.join("no-autosuspend"), "").unwrap();
+        assert!(autosuspend_marker_at(false, false, &data, &default));
     }
 
     #[test]
@@ -4121,6 +4810,9 @@ mod tests {
         sys.dark_file = dir.join("dark-note");
         // Never the real thing from a test: a power off is a line in a file.
         sys.poweroff_cmd = format!("echo off >> {}", dir.join("powered-off").display());
+        // pocket-core's exit receipt of this test's games (`exit_receipt`), never the shared one in /tmp.
+        sys.receipt = dir.join("pocket-core.exit");
+        sys.autosave_receipt = dir.join("pocket-core.autosaved");
         let mut sleep = Sleep::build(dir.to_path_buf(), sys, Arc::new(|| {}), InhibitorSlot::Have(None));
         sleep.rtc = crate::auto_off::Rtc::at(dir.join("wakealarm"));
         let dir = SleepDir(dir, sleep.own_suspend.clone());
@@ -4322,7 +5014,7 @@ mod tests {
         assert!(s.rtc.set(Some(30)), "the next sleep can arm its alarm");
     }
 
-    /// Security review M2: going dark (light sleep, the power key's sleep) closes "Send from your phone" first.
+    /// Going dark (light sleep, the power key's sleep) closes "Send from your phone" first.
     #[test]
     fn going_dark_closes_the_phone_page() {
         let (_dir, mut s, _file) = test_sleep("phone-page");
@@ -4371,7 +5063,7 @@ mod tests {
         s.deep_seq = 1;
         s.tx.send(Msg::SwitchOff { seq: 1, minutes: 180 }).unwrap();
         s.tick(Ctx::default());
-        let end = Instant::now() + Duration::from_secs(5);
+        let end = Instant::now() + crate::testutil::timeout(Duration::from_secs(5));
         while s.state() != State::Light && Instant::now() < end {
             std::thread::sleep(Duration::from_millis(20));
             s.tick(Ctx::default());
@@ -4935,31 +5627,249 @@ mod tests {
         assert_eq!(s.state(), State::Deep, "closed while dark: on into deep sleep");
     }
 
-    /// The RG Rotate's swivel reports `SW_LID` (base618's "Hall Swivel"): turning the screen is a way to play, not a closed
-    /// lid. It must neither sleep nor darken, awake or dark; the lid's own handling stays on the Flip 2.
+    /// The RG Rotate's swivel reports `SW_LID` (base618's "Hall Swivel"). Swivel closed: Rotate picture, the behaviour
+    /// before the setting: turning the screen is a way to play, so it neither sleeps nor darkens, awake or dark; the lid's
+    /// own handling stays on the Flip 2.
     #[test]
-    fn the_rotates_swivel_never_sleeps_or_darkens_the_screen() {
+    fn the_rotates_swivel_set_to_turn_never_sleeps_or_darkens_the_screen() {
         for short_press in [ShortPress::Sleep, ShortPress::ScreenOff] {
-            let (_dir, mut s, file) = test_sleep("swivel-awake");
-            s.force_power_key = true;
-            s.lid_turns = true;
+            let (_dir, mut s, file) = swivel_sleep_test("swivel-awake", Swivel::Turn);
             with_buttons(&mut s, short_press, Hold::Menu);
             s.game_started(some_game());
             assert!(s.on_pad(&lid(true), Ctx::default()), "the swivel never reaches the UI");
+            settle(&mut s);
             assert_eq!((s.state(), s.dark_game()), (State::Awake, false), "{short_press:?}: turned, still playing");
             assert_ne!(level(&file), "0", "{short_press:?}: the screen stays lit");
             assert!(s.on_pad(&lid(false), Ctx::default()));
             assert_eq!(s.state(), State::Awake, "turned back: still playing");
         }
         // Dark already: turning it neither wakes the screen nor sends it on into deep sleep.
-        let (_dir, mut s, _) = test_sleep("swivel-light");
-        s.force_power_key = true;
-        s.lid_turns = true;
+        let (_dir, mut s, _) = swivel_sleep_test("swivel-light", Swivel::Turn);
         s.light(Ctx::default());
         s.on_pad(&lid(true), Ctx::default());
         assert_eq!(s.state(), State::Light);
         s.on_pad(&lid(false), Ctx::default());
         assert_eq!(s.state(), State::Light);
+    }
+
+    /// A Rotate as the pad reader leaves it: the swivel's start level (open) already reported.
+    fn swivel_sleep_test(name: &str, swivel: Swivel) -> (SleepDir, Sleep, PathBuf) {
+        let (dir, mut s, file) = test_sleep(name);
+        s.force_power_key = true;
+        s.lid_turns = true;
+        s.config.swivel = swivel;
+        s.udc_dir = dir.0.join("udc");
+        s.on_pad(&lid(false), Ctx::default());
+        (dir, s, file)
+    }
+
+    /// The swivel's settling time is over: the sleep it waits for is due now.
+    fn settle(s: &mut Sleep) {
+        if let Some(due) = s.swivel_due.as_mut() {
+            *due = Instant::now() - Duration::from_millis(1);
+        }
+        s.tick(Ctx::default());
+    }
+
+    fn press(s: &mut Sleep, button: Button) -> bool {
+        let down = s.on_pad(&PadEvent::Button { button, pressed: true, source: 0 }, Ctx::default());
+        s.on_pad(&PadEvent::Button { button, pressed: false, source: 0 }, Ctx::default());
+        down
+    }
+
+    /// 02.12.2026: "open = wake, close = sleep" on the RG Rotate (Swivel closed: Sleep, the default). Closed, it
+    /// waits `SWIVEL_SETTLE`, then the screen goes off with the game paused (the light sleep, not Power's Screen off
+    /// where the game plays on); the shoulder keys of a pocket don't wake it; opening it does, the game back where it was.
+    #[test]
+    fn closing_the_rotates_swivel_sleeps_once_settled_and_opening_it_wakes() {
+        assert_eq!(Config::default().swivel, Swivel::Sleep, "the default");
+        let (_dir, mut s, file) = swivel_sleep_test("swivel-sleep", Swivel::Sleep);
+        s.game_started(some_game());
+        s.game_since = Some(Instant::now() - SWIVEL_LAUNCH_HOLD);
+        assert!(s.on_pad(&lid(true), Ctx::default()), "the swivel never reaches the UI");
+        s.tick(Ctx::default());
+        assert_eq!(s.state(), State::Awake, "not before the swivel has settled");
+        let due = s.swivel_due.expect("a sleep waits for the swivel to settle");
+        assert!(due > Instant::now() + SWIVEL_SETTLE - Duration::from_millis(200));
+        settle(&mut s);
+        assert_eq!((s.state(), s.dark_game(), level(&file).as_str()), (State::Light, false, "0"), "dark, the game paused");
+        for b in [Button::R1, Button::L1, Button::Start, Button::South] {
+            assert!(press(&mut s, b), "{b:?} is sleep's while dark");
+            assert_eq!(s.state(), State::Light, "{b:?} in a pocket doesn't wake a closed swivel");
+        }
+        assert!(s.on_pad(&lid(false), Ctx::default()));
+        assert_eq!(s.state(), State::Awake, "opened: awake");
+        s.screen_job.take().unwrap().join().unwrap();
+        assert_eq!(level(&file), "120", "the screen as bright as before");
+    }
+
+    /// The hall sensor flickers while the magnet passes, and a screen swung over and straight back is no wish to sleep.
+    #[test]
+    fn a_swivel_bounce_or_a_swing_back_never_sleeps() {
+        let (_dir, mut s, _) = swivel_sleep_test("swivel-bounce", Swivel::Sleep);
+        for _ in 0..5 {
+            s.on_pad(&lid(true), Ctx::default());
+            s.on_pad(&lid(false), Ctx::default());
+        }
+        assert_eq!(s.swivel_due, None, "open again: nothing waits");
+        settle(&mut s);
+        assert_eq!(s.state(), State::Awake);
+        // Closed twice (a bounce) counts from the first close; still one sleep.
+        s.on_pad(&lid(true), Ctx::default());
+        let due = s.swivel_due;
+        s.on_pad(&lid(true), Ctx::default());
+        assert_eq!(s.swivel_due, due, "a repeated close doesn't start the wait again");
+        settle(&mut s);
+        assert_eq!(s.state(), State::Light);
+    }
+
+    /// Only the closing edge sleeps: a reader's start level (booted or restarted with the swivel closed), and a swivel
+    /// still closed after Power woke the screen, leave it awake: Power on a closed Rotate is a wish to look at it.
+    #[test]
+    fn a_swivel_closed_at_start_or_after_power_woke_it_stays_awake() {
+        let (_dir, mut s, _) = test_sleep("swivel-start");
+        s.force_power_key = true;
+        s.lid_turns = true;
+        s.on_pad(&lid(true), Ctx::default());
+        settle(&mut s);
+        assert_eq!((s.state(), s.swivel_due), (State::Awake, None), "the start level is no close");
+
+        let (_dir, mut s, _) = swivel_sleep_test("swivel-power", Swivel::Sleep);
+        s.on_pad(&lid(true), Ctx::default());
+        settle(&mut s);
+        assert_eq!(s.state(), State::Light);
+        assert!(press(&mut s, Button::Power), "Power wakes it, closed or not");
+        assert_eq!(s.state(), State::Awake);
+        s.on_pad(&lid(true), Ctx::default());
+        settle(&mut s);
+        assert_eq!(s.state(), State::Awake, "still closed: no new close, no sleep");
+    }
+
+    /// A press while the swivel is closed: someone plays it turned (the touch screen, the shoulder keys).
+    #[test]
+    fn a_press_with_the_swivel_closed_keeps_it_awake() {
+        let (_dir, mut s, _) = swivel_sleep_test("swivel-press", Swivel::Sleep);
+        s.on_pad(&lid(true), Ctx::default());
+        s.woke_at = None;
+        press(&mut s, Button::R1);
+        settle(&mut s);
+        assert_eq!(s.state(), State::Awake);
+    }
+
+    /// Nothing that must not be interrupted is: a game starting or quitting, an update or install (`Ctx::busy`), the
+    /// first-start setup, the power menu, a test card's USB network to a computer. The sleep waits for it and comes
+    /// once it is over, if the swivel is still closed.
+    #[test]
+    fn the_swivel_waits_for_what_must_not_be_interrupted() {
+        let held = [
+            ("busy", Ctx { busy: true, ..Ctx::default() }),
+            ("setup", Ctx { setup: true, ..Ctx::default() }),
+            ("power menu", Ctx { power_menu: true, ..Ctx::default() }),
+        ];
+        for (what, ctx) in held {
+            let (_dir, mut s, _) = swivel_sleep_test("swivel-held", Swivel::Sleep);
+            s.on_pad(&lid(true), ctx);
+            if let Some(due) = s.swivel_due.as_mut() {
+                *due = Instant::now() - Duration::from_millis(1);
+            }
+            let next = s.tick(ctx);
+            assert_eq!(s.state(), State::Awake, "{what}: no sleep");
+            assert!(s.swivel_due.is_some() && next.is_some(), "{what}: it looks again");
+            settle(&mut s);
+            assert_eq!(s.state(), State::Light, "{what}: over, still closed: asleep");
+        }
+        let (dir, mut s, _) = swivel_sleep_test("swivel-usb", Swivel::Sleep);
+        std::fs::create_dir_all(dir.0.join("udc/musb-hdrc.0")).unwrap();
+        std::fs::write(dir.0.join("udc/musb-hdrc.0/state"), "configured\n").unwrap();
+        s.on_pad(&lid(true), Ctx::default());
+        settle(&mut s);
+        assert_eq!(s.state(), State::Awake, "a computer on the test card's USB network: no sleep");
+        std::fs::write(dir.0.join("udc/musb-hdrc.0/state"), "not attached\n").unwrap();
+        settle(&mut s);
+        assert_eq!(s.state(), State::Light, "unplugged: asleep");
+        // Opened while held: nothing waits any more.
+        let (dir, mut s, _) = swivel_sleep_test("swivel-held-open", Swivel::Sleep);
+        let _ = dir;
+        s.on_pad(&lid(true), Ctx::default());
+        s.tick(Ctx { busy: true, ..Ctx::default() });
+        s.on_pad(&lid(false), Ctx::default());
+        settle(&mut s);
+        assert_eq!((s.state(), s.swivel_due), (State::Awake, None));
+    }
+
+    /// Dark already (a while without input, or Power's Screen off with the game playing on): closing it pauses that game,
+    /// and from then on only Power or opening it wakes the screen.
+    #[test]
+    fn closing_the_swivel_on_a_dark_screen_pauses_a_game_playing_on_and_opening_wakes_it() {
+        let (_dir, mut s, _) = swivel_sleep_test("swivel-dark", Swivel::Sleep);
+        with_buttons(&mut s, ShortPress::ScreenOff, Hold::Menu);
+        s.game_started(some_game());
+        s.screen_off_now(Ctx::default());
+        assert_eq!((s.state(), s.dark_game()), (State::Light, true));
+        s.on_pad(&lid(true), Ctx::default());
+        assert_eq!((s.state(), s.dark_game()), (State::Light, false), "paused, still dark");
+        assert!(press(&mut s, Button::R1));
+        assert_eq!(s.state(), State::Light);
+        s.on_pad(&lid(false), Ctx::default());
+        assert_eq!(s.state(), State::Awake);
+        // Idle light sleep with the swivel open: opening isn't needed, any button wakes as always.
+        s.light(Ctx::default());
+        assert!(press(&mut s, Button::South));
+        assert_eq!(s.state(), State::Awake);
+    }
+
+    /// Without logind's inhibitor the lid is logind's (as on the Flip 2): pocket-ui never sleeps on the swivel then.
+    #[test]
+    fn without_the_inhibitor_the_swivel_never_sleeps() {
+        let (_dir, mut s, _) = swivel_sleep_test("swivel-logind", Swivel::Sleep);
+        s.force_power_key = false;
+        s.on_pad(&lid(true), Ctx::default());
+        settle(&mut s);
+        assert_eq!(s.state(), State::Awake);
+    }
+
+    /// A reader that starts again (a new source) with the swivel closed in the gap reports its
+    /// start level, which is no close; a close the idle timer overtook stays a closed swivel's sleep; a game still
+    /// loading holds the sleep; a held sleep looks again once a second, not on every frame.
+    #[test]
+    fn a_new_readers_level_is_no_close_and_the_swivel_sleep_survives_the_races() {
+        let (_dir, mut s, _) = swivel_sleep_test("swivel-reader", Swivel::Sleep);
+        assert!(s.on_pad(&PadEvent::Lid { source: 9, closed: true }, Ctx::default()));
+        settle(&mut s);
+        assert_eq!((s.state(), s.swivel_due), (State::Awake, None), "the replacement reader's start level");
+        s.on_pad(&PadEvent::Lid { source: 9, closed: false }, Ctx::default());
+        s.on_pad(&PadEvent::Lid { source: 9, closed: true }, Ctx::default());
+        assert!(s.swivel_due.is_some(), "its own later close is one");
+
+        let (_dir, mut s, _) = swivel_sleep_test("swivel-idle-race", Swivel::Sleep);
+        s.on_pad(&lid(true), Ctx::default());
+        s.light(Ctx::default());
+        settle(&mut s);
+        assert_eq!(s.state(), State::Light);
+        assert!(press(&mut s, Button::R1));
+        assert_eq!(s.state(), State::Light, "dark by idle while it settled: still only Power or opening wakes it");
+
+        let (_dir, mut s, _) = swivel_sleep_test("swivel-launch", Swivel::Sleep);
+        s.game_started(some_game());
+        s.on_pad(&lid(true), Ctx::default());
+        settle(&mut s);
+        assert_eq!(s.state(), State::Awake, "a game that just started may still be loading");
+        let next = s.swivel_due.expect("it waits");
+        assert!(next > Instant::now() + SWIVEL_RETRY - Duration::from_millis(200), "once a second, not every frame");
+        s.game_since = Some(Instant::now() - SWIVEL_LAUNCH_HOLD);
+        settle(&mut s);
+        assert_eq!(s.state(), State::Light, "loaded: asleep");
+    }
+
+    #[test]
+    fn a_usb_host_session_is_a_configured_device_controller() {
+        let dir = TestDir::new("sleep-udc");
+        assert!(!usb_host_session(&dir.join("none")), "no controller folder");
+        std::fs::create_dir_all(dir.join("udc/a")).unwrap();
+        std::fs::write(dir.join("udc/a/state"), "not attached\n").unwrap();
+        assert!(!usb_host_session(&dir.join("udc")));
+        std::fs::write(dir.join("udc/a/state"), "configured\n").unwrap();
+        assert!(usb_host_session(&dir.join("udc")));
     }
 
     #[test]
@@ -5057,12 +5967,25 @@ mod tests {
         assert!(!s.take_restart(), "once");
     }
 
-    /// A game in a process group of its own running `script` in sh (reparented, so nothing here has to reap it).
+    /// A game in a process group of its own running `script` in sh (reparented, so nothing here has to reap it). The
+    /// script sets a TERM trap first; this returns once the kernel shows it, not after a fixed sleep (a loaded host
+    /// could send the power off's SIGTERM before the trap was set, and the game died where it should have stayed).
     fn game_group(script: &str) -> i32 {
         let out = Command::new("sh").arg("-c").arg(format!("setsid sh -c \"{script}\" >/dev/null 2>&1 & echo $!")).output().unwrap();
         let pgid: i32 = String::from_utf8_lossy(&out.stdout).trim().parse().unwrap();
-        std::thread::sleep(Duration::from_millis(150));
+        crate::testutil::clock::wait_for(|| term_trapped(pgid), Duration::from_secs(5), "the game's TERM trap");
         pgid
+    }
+
+    /// SIGTERM is caught or ignored by `pid` (/proc/<pid>/status: SigCgt, SigIgn).
+    fn term_trapped(pid: i32) -> bool {
+        let bit = 1u64 << (libc::SIGTERM - 1);
+        std::fs::read_to_string(format!("/proc/{pid}/status")).is_ok_and(|status| {
+            status
+                .lines()
+                .filter_map(|l| l.strip_prefix("SigCgt:").or_else(|| l.strip_prefix("SigIgn:")))
+                .any(|mask| u64::from_str_radix(mask.trim(), 16).is_ok_and(|m| m & bit != 0))
+        })
     }
 
     /// Ticks as the app does until the power off is over: powered off, or back on (at most 10 s).
@@ -5083,7 +6006,7 @@ mod tests {
         unsafe { libc::kill(-pgid, libc::SIGKILL) };
     }
 
-    /// review #4: the power menu's Switch off with a game that never quit (its FIFO gone and SIGTERM ignored, or
+    /// The power menu's Switch off with a game that never quit (its FIFO gone and SIGTERM ignored, or
     /// hung) waited 25 s and switched off, the progress in RAM lost. No test had a game that outlived Quit: the restart
     /// test's game ends on the first signal. Now the handheld stays on, the game keeps running and the screen says why.
     #[test]
@@ -5105,17 +6028,260 @@ mod tests {
         assert!(s.overlay().is_none(), "the screen is the app's again");
         assert!(shutdown_log_with(&dir, "didn't quit").contains("the game didn't quit; not switched off"));
         assert!(take_resume(&dir).is_none(), "no note to open the game at a next start that this power off never made");
+        assert_eq!(s.take_power_refusal(), Some(Refusal::Ask { action: PowerAction::PowerOff, hung: true, trouble: None, frozen: false }), "the pause menu asks");
+        assert_eq!(s.take_power_refusal(), None, "once");
     }
 
-    /// review #4: Quit through pocket-core's FIFO failed (no FIFO) and was dropped: the game got nothing and the
+    /// #4: a game the pause menu had stopped (SIGSTOP) was let run for the power off's Quit and, refused, ran on behind
+    /// the menu (its sound and all) while the screen showed the pause menu. Now it is stopped again under the question.
+    /// One the menu didn't stop (RetroArch pauses itself when it loses the focus) is left as it is: Keep playing sends
+    /// it no SIGCONT.
+    #[test]
+    fn a_refused_power_off_stops_the_game_behind_the_pause_menu_again() {
+        for froze in [true, false] {
+            let (dir, mut s, _) = test_sleep(&format!("power-off-stops-again-{froze}"));
+            s.sys.power_off_wait = Duration::from_secs(1);
+            let pgid = game_group("trap '' TERM; while :; do sleep 0.1; done");
+            s.game_started(Game { pgid: Some(pgid), kind: GameKind::Other, ..some_game() });
+            // The pause menu is open over it (and has stopped it, or not).
+            s.tick(Ctx { menu_open: true, menu_froze: froze, ..Ctx::default() });
+            if froze {
+                crate::control::pause_game(pgid);
+            }
+            s.shut_down(PowerAction::PowerOff);
+            power_off_settles(&mut s, &dir);
+            let state = std::fs::read_to_string(format!("/proc/{pgid}/stat")).unwrap_or_default();
+            let state = state.rsplit_once(')').map(|(_, rest)| rest.trim().chars().next().unwrap_or('?')).unwrap_or('?');
+            kill_group(pgid);
+            assert!(!powered_off_now(&dir));
+            assert_eq!(s.take_power_refusal(), Some(Refusal::Ask { action: PowerAction::PowerOff, hung: true, trouble: None, frozen: false }));
+            if froze {
+                assert_eq!(state, 'T', "the game runs on behind the pause menu");
+            } else {
+                assert_ne!(state, 'T', "stopped although the menu hadn't stopped it");
+            }
+        }
+    }
+
+    /// A pocket-core-like game for the power off: SIGTERM is its Quit (no FIFO in tests, `quit_for_power_off`); `on_quit`
+    /// runs then, with `$R` its receipt file and `$$` its group (`exit_receipt`).
+    fn pocket_core_game(s: &mut Sleep, dir: &Path, on_quit: &str) -> i32 {
+        assert!(!Path::new("/tmp/pocket-core.cmd").exists(), "a real pocket-core's FIFO on the test host");
+        // `game_group` hands the script to `sh -c "…"`: the `$` are the inner shell's.
+        let script = format!("R={}; trap '{}' TERM; while :; do sleep 0.1; done", s.sys.receipt.display(), on_quit.replace('$', "\\$"));
+        let pgid = game_group(&script);
+        std::fs::write(dir.join("Tetris.gb"), "rom").unwrap();
+        let auto_state = dir.join("Tetris.state.auto");
+        s.game_started(Game { pgid: Some(pgid), path: dir.join("Tetris.gb"), kind: GameKind::PocketCore { auto_state }, ..some_game() });
+        pgid
+    }
+
+    /// #4 (exit save receipt): the game ended at the power off's Quit, but its exit save didn't reach the card (a full card:
+    /// its receipt says so), or it ended with no receipt at all (killed or crashed in the middle of the save). Before, an
+    /// ended game counted as saved and the handheld switched off without a word; no test looked past the process ending.
+    /// Now it stays on, the log says why, and the app says it on the shelf (`Refusal::Ended`).
+    #[test]
+    fn a_requested_power_off_stays_on_when_the_game_ended_without_a_confirmed_save() {
+        for (name, on_quit) in [("full", "echo $$ failed full ended > $R; exit 0"), ("no-receipt", "exit 0")] {
+            let (dir, mut s, _) = test_sleep(&format!("power-off-unsaved-{name}"));
+            s.sys.power_off_wait = Duration::from_secs(3);
+            let pgid = pocket_core_game(&mut s, &dir, on_quit);
+            s.shut_down(PowerAction::PowerOff);
+            power_off_settles(&mut s, &dir);
+            kill_group(pgid);
+            assert!(!powered_off_now(&dir), "{name}: switched off with the game's progress not on the card");
+            assert_eq!(s.state(), State::Awake, "{name}");
+            assert_eq!(s.take_power_refusal(), Some(Refusal::Ended { action: PowerAction::PowerOff }), "{name}");
+            assert!(shutdown_log_with(&dir, "confirmed save").contains("without a confirmed save"), "{name}");
+            assert!(take_resume(&dir).is_none(), "{name}: no resume note for a power off that didn't happen");
+        }
+    }
+
+    /// The other side (no regression, not a red-on-old test): a confirmed save (pocket-core's receipt), also from a slow
+    /// card that takes its time, switches off as ever, without a question.
+    #[test]
+    fn a_power_off_with_a_confirmed_save_switches_off_also_after_a_slow_save() {
+        let (dir, mut s, _) = test_sleep("power-off-confirmed");
+        s.sys.power_off_wait = Duration::from_secs(5);
+        let pgid = pocket_core_game(&mut s, &dir, "sleep 1.5; echo $$ saved - ended > $R; exit 0");
+        s.shut_down(PowerAction::PowerOff);
+        power_off_settles(&mut s, &dir);
+        kill_group(pgid);
+        assert!(powered_off(&dir));
+        assert_eq!(s.take_power_refusal(), None);
+    }
+
+    /// #4: pocket-core kept the game because its save failed (`quit confirm`, receipt "alive"): the power off stops waiting
+    /// (before, the whole wait went by and it was taken for a game that didn't quit), the game stays, and the pause menu
+    /// asks with the reason (full card, not "didn't quit"). "Switch off anyway" then goes on: the game is told to quit, and stopped when it doesn't.
+    #[test]
+    fn a_power_off_asks_when_pocket_core_kept_its_game_and_anyway_switches_off() {
+        let (dir, mut s, _) = test_sleep("power-off-kept");
+        let wait = Duration::from_secs(8);
+        s.sys.power_off_wait = wait;
+        let pgid = pocket_core_game(&mut s, &dir, "echo $$ failed full alive > $R");
+        s.shut_down(PowerAction::PowerOff);
+        power_off_settles(&mut s, &dir);
+        assert!(!powered_off_now(&dir), "switched off under a game whose save failed");
+        assert!(group_alive(pgid), "the game is kept");
+        assert_eq!(s.take_power_refusal(), Some(Refusal::Ask { action: PowerAction::PowerOff, hung: false, trouble: Some(crate::save_trouble::Trouble::Full), frozen: false }));
+        s.sys.power_off_wait = Duration::from_secs(1);
+        s.shut_down_anyway(PowerAction::PowerOff);
+        power_off_settles(&mut s, &dir);
+        let alive = group_alive(pgid);
+        kill_group(pgid);
+        assert!(powered_off(&dir), "the player chose to switch off anyway");
+        assert!(!alive, "a game that doesn't end is stopped");
+        assert_eq!(s.take_power_refusal(), None, "no second question");
+    }
+
+    /// The question can't always be answered (Kids Mode paints its own pause screen; with a dead controller only the power
+    /// key works): the same power off asked again for the same game, its pause menu still open, goes on. Back in the game
+    /// first, it asks again; another action (a refused Restart pocket-ui, then Power off) asks for itself.
+    #[test]
+    fn a_power_off_asked_again_with_the_menu_still_open_goes_on() {
+        for (case, first) in [("again", PowerAction::PowerOff), ("back-in-game", PowerAction::PowerOff), ("other-action", PowerAction::RestartUi)] {
+            let (dir, mut s, _) = test_sleep(&format!("power-off-{case}"));
+            s.sys.power_off_wait = Duration::from_secs(1);
+            let pgid = pocket_core_game(&mut s, &dir, "echo $$ failed full alive > $R");
+            let menu = Ctx { menu_open: true, ..Ctx::default() };
+            let between = if case == "back-in-game" { Ctx::default() } else { menu };
+            s.tick(menu);
+            s.shut_down(first);
+            let end = Instant::now() + crate::testutil::timeout(Duration::from_secs(10));
+            while s.state() == State::PoweringOff && Instant::now() < end {
+                s.tick(menu);
+            }
+            assert!(matches!(s.take_power_refusal(), Some(Refusal::Ask { .. })), "{case}");
+            s.tick(between);
+            s.shut_down(PowerAction::PowerOff);
+            power_off_settles(&mut s, &dir);
+            let refusal = s.take_power_refusal();
+            kill_group(pgid);
+            if case == "again" {
+                assert!(powered_off(&dir), "asked twice for the same game: it goes on");
+                assert_eq!(refusal, None);
+            } else {
+                assert!(!powered_off_now(&dir), "{case}: asks again");
+                assert!(matches!(refusal, Some(Refusal::Ask { action: PowerAction::PowerOff, .. })), "{case}: {refusal:?}");
+            }
+        }
+    }
+
+    /// The freeze guard kept the Continue (the game looked frozen, its moment not written): pocket-core keeps the game for
+    /// the power off's question, which says why (before, a kept Continue counted as saved and the handheld switched off
+    /// with the older moment and no word).
+    #[test]
+    fn a_power_off_asks_when_the_game_looked_frozen() {
+        let (dir, mut s, _) = test_sleep("power-off-frozen");
+        s.sys.power_off_wait = Duration::from_secs(5);
+        let pgid = pocket_core_game(&mut s, &dir, "echo $$ failed frozen alive > $R");
+        s.shut_down(PowerAction::PowerOff);
+        power_off_settles(&mut s, &dir);
+        kill_group(pgid);
+        assert!(!powered_off_now(&dir));
+        let refusal = s.take_power_refusal().expect("asked");
+        assert_eq!(refusal, Refusal::Ask { action: PowerAction::PowerOff, hung: false, trouble: None, frozen: true });
+        assert_eq!(refusal.rows()[1].1, FROZEN_RISK_OFF);
+    }
+
+    /// "Couldn't save. Switch off?" explained itself with "Quitting now loses progress…" (the
+    /// pause menu's Quit line), and the hung and frozen cases with "Going on now…" (German "Wer jetzt weitermacht…",
+    /// no "du", and "going on" read like Keep playing). Every question's risk names its own action, in German too.
+    #[test]
+    fn a_power_questions_risk_names_its_own_action() {
+        use crate::i18n::{tr_in, Lang};
+        use crate::save_trouble::Trouble;
+        for action in [PowerAction::PowerOff, PowerAction::Reboot] {
+            for (hung, frozen, trouble) in [(true, false, None), (false, true, None), (false, false, Some(Trouble::Full)), (false, false, Some(Trouble::Unwritable)), (false, false, None)] {
+                let refusal = Refusal::Ask { action, hung, trouble, frozen };
+                let risk = refusal.rows()[1].1;
+                let (own, own_de) = if action == PowerAction::PowerOff { ("Switching off now", "Wenn du jetzt ausschaltest") } else { ("Restarting now", "Wenn du jetzt neu startest") };
+                assert!(risk.contains(own) && !risk.contains("Quitting") && !risk.contains("Going on"), "{refusal:?}: {risk}");
+                let de = tr_in(Lang::De, risk);
+                assert!(de.contains(own_de) && !de.contains("Wer ") && !de.contains("Beendest"), "{refusal:?}: {de}");
+            }
+        }
+    }
+
+    /// The switch-off after sleeping goes only with the game's spot confirmed saved: by pocket-core's receipt of the sleep
+    /// save now, which says whether the moment read back from the card (before, a new file time alone, also for a moment
+    /// whose folder sync had failed).
+    #[test]
+    fn a_sleep_save_counts_only_with_its_receipt() {
+        let d = TestDir::new("sleep-autosave-receipt");
+        std::fs::create_dir_all(&*d).unwrap();
+        let file = d.join("pocket-core.autosaved");
+        let r = |verdict| crate::exit_receipt::Receipt { pgid: 77, verdict, alive: true };
+        let wait = Duration::from_millis(300);
+        assert!(!autosave_confirmed(&file, 77, 5, wait), "none came");
+        crate::exit_receipt::write_answer(&file, &r(crate::exit_receipt::Verdict::Failed(None)), Some(5));
+        assert!(!autosave_confirmed(&file, 77, 5, wait), "not on the card");
+        crate::exit_receipt::write_answer(&file, &r(crate::exit_receipt::Verdict::Saved), Some(5));
+        assert!(!autosave_confirmed(&file, 78, 5, wait), "another game's");
+        assert!(!autosave_confirmed(&file, 77, 6, wait), "the answer to the request before (review: a late one)");
+        assert!(autosave_confirmed(&file, 77, 5, wait));
+    }
+
+    /// A card that stopped answering held sync(2) for good: the power off stayed at "Switching off…" until the battery
+    /// ran out, the power key no help (review of the bounded settle). Now it goes on after the sync's limit.
+    #[test]
+    fn a_power_off_goes_on_when_the_card_never_finishes_syncing() {
+        let (dir, mut s, _) = test_sleep("power-off-sync-hangs");
+        s.sys.sync_hangs = true;
+        s.sys.sync_limit = Duration::from_millis(300);
+        s.shut_down(PowerAction::PowerOff);
+        assert!(powered_off(&dir), "stuck in the sync");
+    }
+
+    /// An empty battery's power off gives pocket-core its plain `quit` (with `quit confirm` a failed save kept the
+    /// game paused, and the power went off under it without its last try at the battery save on the way out): the game
+    /// ends before the power goes.
+    #[test]
+    fn an_empty_battery_lets_the_game_end_before_the_power_goes() {
+        let (dir, mut s, _) = test_sleep("power-off-empty-plain-quit");
+        s.sys.power_off_wait = Duration::from_secs(5);
+        let pgid = pocket_core_game(&mut s, &dir, "echo $$ failed full alive > $R; sleep 1; exit 0");
+        s.forced_shut_down(Why::BatteryEmpty, false);
+        let end = Instant::now() + crate::testutil::timeout(Duration::from_secs(10));
+        while !dir.join("powered-off").exists() && Instant::now() < end {
+            s.tick(Ctx::default());
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let alive = group_alive(pgid);
+        kill_group(pgid);
+        assert!(powered_off(&dir));
+        assert!(!alive, "switched off under a game still ending");
+    }
+
+    /// An empty battery doesn't wait for an answer: the power goes anyway, and the log says the save wasn't confirmed.
+    #[test]
+    fn an_empty_battery_switches_off_with_an_unconfirmed_save_and_logs_it() {
+        let (dir, mut s, _) = test_sleep("power-off-empty-unsaved");
+        s.sys.power_off_wait = Duration::from_secs(3);
+        let pgid = pocket_core_game(&mut s, &dir, "echo $$ failed full ended > $R; exit 0");
+        s.forced_shut_down(Why::BatteryEmpty, false);
+        let end = Instant::now() + crate::testutil::timeout(Duration::from_secs(10));
+        while !powered_off_now(&dir) && Instant::now() < end {
+            s.tick(Ctx::default());
+        }
+        kill_group(pgid);
+        assert!(powered_off(&dir));
+        assert!(shutdown_log_with(&dir, "isn't confirmed").contains("the game's save isn't confirmed"));
+        assert_eq!(s.take_power_refusal(), None);
+    }
+
+    /// Quit through pocket-core's FIFO failed (no FIFO) and was dropped: the game got nothing and the
     /// power off came after the wait. Now SIGTERM, pocket-core's own way to the same exit save, ends it first.
     #[test]
     fn a_power_off_whose_quit_finds_no_fifo_ends_the_game_with_sigterm_first() {
         let (dir, mut s, _) = test_sleep("power-off-no-fifo");
         assert!(!Path::new("/tmp/pocket-core.cmd").exists(), "a real pocket-core's FIFO on the test host");
-        s.sys.power_off_wait = Duration::from_secs(1);
+        // The game ends on the SIGTERM; the wait only has to outlast a slow host (it ends when the game is gone).
+        s.sys.power_off_wait = crate::testutil::timeout(Duration::from_secs(5));
         let saved = dir.join("saved");
-        let pgid = game_group(&format!("trap 'echo exit save > {}; exit 0' TERM; while :; do sleep 0.1; done", saved.display()));
+        // pocket-core's SIGTERM is its Quit: the exit save, then the receipt that confirms it (`exit_receipt`).
+        let pgid = game_group(&format!("trap 'echo exit save > {}; echo \\$$ saved - ended > {}; exit 0' TERM; while :; do sleep 0.1; done", saved.display(), s.sys.receipt.display()));
         std::fs::write(dir.join("Tetris.gb"), "rom").unwrap();
         let auto_state = dir.join("Tetris.state.auto");
         s.game_started(Game { pgid: Some(pgid), path: dir.join("Tetris.gb"), kind: GameKind::PocketCore { auto_state }, ..some_game() });
@@ -5126,42 +6292,6 @@ mod tests {
         assert!(powered_off(&dir));
         assert!(!alive);
         assert!(saved.exists(), "the game was switched off without its exit save");
-    }
-
-    /// review of #4: the refusal was painted on one line, about 1925 px on the Brick's 1024 px screen; no test painted
-    /// the power-off screen with a long line. Now it wraps: every line fits the Brick and a 640 px screen, in every
-    /// language that has the line, at Normal and Large text, in at most four lines (480 px high screens).
-    #[test]
-    fn the_refusal_on_the_power_off_screen_fits_the_brick_and_small_screens() {
-        use crate::i18n::Lang;
-        use crate::text::Face;
-        use crate::type_scale::TextSize;
-        let mut text = crate::text::Text::new();
-        let px = crate::kit::FONT;
-        let english = overlay_lines(&mut text, px, GAME_DID_NOT_QUIT, 1024 * 9 / 10);
-        for lang in [Lang::En, Lang::De, Lang::Es, Lang::Pt, Lang::Fr, Lang::It] {
-            let _l = crate::i18n::for_this_thread(lang);
-            for size in [TextSize::Normal, TextSize::Large] {
-                crate::type_scale::set(size);
-                for screen in [1024, 640] {
-                    let w = screen * 9 / 10;
-                    if screen == 640 {
-                        assert!(text.width(Face::Body, px, GAME_DID_NOT_QUIT) > w, "{lang:?} {size:?}: one line would fit 640");
-                    }
-                    let lines = overlay_lines(&mut text, px, GAME_DID_NOT_QUIT, w);
-                    assert!((1..=4).contains(&lines.len()), "{lang:?} {size:?} {screen}: {lines:?}");
-                    for l in &lines {
-                        assert!(text.width(Face::Body, px, l) <= w, "{lang:?} {size:?} {screen}: {l:?} is wider than {w}");
-                    }
-                    if lang != Lang::En && size == TextSize::Normal && screen == 1024 {
-                        assert_ne!(lines, english, "{lang:?}: shown in English");
-                    }
-                }
-            }
-        }
-        crate::type_scale::set(TextSize::Normal);
-        let mut saving = crate::text::Text::new();
-        assert_eq!(overlay_lines(&mut saving, px, "Saving\u{2026}", 640 * 9 / 10).len(), 1, "a short line stays one");
     }
 
     /// A Sleep with a battery at 2 %, a quit wait of `wait` and a game that ignores SIGTERM (it never quits).
@@ -5178,16 +6308,19 @@ mod tests {
         (dir, s, pgid)
     }
 
-    /// review of #4: a critical battery latched while a requested power off was refused started a second whole Quit
+    /// A critical battery latched while a requested power off was refused started a second whole Quit
     /// wait (25 s) after the refusal. Now the forced power off gets only what is left of the first wait: one wait in all.
+    /// The waits handed to the game's Quit are checked, not the wall clock: a loaded gate host stretched the run past a
+    /// stopwatch bound with no second wait at all (04.12.2026).
     #[test]
     fn a_critical_battery_during_a_refused_power_off_waits_no_second_time() {
-        let wait = Duration::from_secs(3);
+        let wait = Duration::from_secs(1);
         let (dir, mut s, pgid) = stuck_game_on_empty_battery("power-off-refused-then-battery", wait);
         let t = Instant::now();
-        s.shut_down(PowerAction::PowerOff);
-        // The alert while the requested power off is still waiting for the game.
+        // The alert is taken while the requested power off is still waiting for the game: queued before the worker can
+        // queue its refusal, so a slow test thread can't let the refusal be read first.
         s.tx.send(Msg::Battery(crate::low_battery::Alert::Critical(2))).unwrap();
+        s.shut_down(PowerAction::PowerOff);
         s.tick(Ctx::default());
         assert_eq!(s.state(), State::PoweringOff);
         let end = Instant::now() + crate::testutil::timeout(Duration::from_secs(15));
@@ -5198,10 +6331,39 @@ mod tests {
         kill_group(pgid);
         assert!(powered_off_now(&dir));
         assert!(shutdown_log_with(&dir, "didn't quit").contains("the game didn't quit; not switched off"), "refused first");
-        assert!(took < wait + Duration::from_millis(1500), "{took:?}: a second Quit wait after the refused one");
+        // The refused Quit had its whole wait; the forced one only what was left of it, and the refusal came after
+        // that wait had run out: nothing.
+        let waits = s.sys.quit_waits.lock().unwrap().clone();
+        assert_eq!(waits, [wait, Duration::ZERO], "a second Quit wait after the refused one");
+        assert!(took >= wait, "{took:?}: switched off before the game's one wait was over");
     }
 
-    /// recheck: a critical battery long after a refusal (the game played on) inherited the long expired deadline and
+    /// A refused power off during which both the critical battery and the heat guard spoke,
+    /// and a charger came: the battery's branch took the "came during it" mark and kept the Pocket on (charger), so the
+    /// heat's power off waited a second whole Quit wait. Now the heat keeps what is left of the one wait.
+    #[cfg(feature = "brick")]
+    #[test]
+    fn heat_after_a_refused_power_off_and_a_charger_waits_no_second_time() {
+        let wait = Duration::from_secs(3);
+        let (dir, mut s, pgid) = stuck_game_on_empty_battery("power-off-refused-heat-charger", wait);
+        s.shut_down(PowerAction::PowerOff);
+        s.tx.send(Msg::Battery(crate::low_battery::Alert::Critical(2))).unwrap();
+        s.tx.send(Msg::Hot(95)).unwrap();
+        s.tick(Ctx::default());
+        assert_eq!(s.state(), State::PoweringOff);
+        std::fs::write(s.battery_dir.join("status"), "Charging").unwrap();
+        let end = Instant::now() + crate::testutil::timeout(Duration::from_secs(15));
+        while !powered_off_now(&dir) && Instant::now() < end {
+            s.tick(Ctx::default());
+        }
+        kill_group(pgid);
+        assert!(powered_off_now(&dir), "the heat guard switches off");
+        let waits = s.sys.quit_waits.lock().unwrap().clone();
+        assert_eq!(waits.len(), 2, "{waits:?}");
+        assert!(waits[1] < wait, "{waits:?}: a second whole Quit wait after the refused one");
+    }
+
+    /// A critical battery long after a refusal (the game played on) inherited the long expired deadline and
     /// got no time at all for its save. Only an alert that came during the refused power off carries its wait over.
     #[test]
     fn a_critical_battery_long_after_a_refused_power_off_gets_the_whole_wait() {
@@ -5224,9 +6386,10 @@ mod tests {
         kill_group(pgid);
         assert!(off);
         assert!(took >= wait - Duration::from_millis(100), "{took:?}: switched off without giving the game its wait");
+        assert_eq!(*s.sys.quit_waits.lock().unwrap(), [wait, wait], "the late alert's power off gets the whole wait again");
     }
 
-    /// review #4, the bounded side: an empty battery switches off even when the game doesn't end (the power goes anyway).
+    /// The bounded side: an empty battery switches off even when the game doesn't end (the power goes anyway).
     #[test]
     fn an_empty_battery_still_switches_off_when_the_game_does_not_quit() {
         let (dir, mut s, _) = test_sleep("power-off-battery-stuck");
@@ -5290,6 +6453,9 @@ mod tests {
         s.tick(Ctx::default());
         assert_eq!(std::fs::read_to_string(dir.join("powered-off")).unwrap().lines().count(), 1);
         assert_eq!(crate::auto_off::take_note(&dir), None, "the guard's power-off leaves no switch-off note");
+        // 0.9 (#8): it leaves its own, so the next start says why the Pocket was off (red before: none).
+        let said = crate::low_battery::take_empty_note(&dir).map(|n| n.text()).unwrap_or_default();
+        assert!(said.starts_with(crate::low_battery::EMPTY_SAID), "{said:?}");
     }
 
     #[cfg(feature = "brick")]
@@ -5316,9 +6482,12 @@ mod tests {
         s.tick(Ctx::default());
         assert_eq!(std::fs::read_to_string(dir.join("powered-off")).unwrap().lines().count(), 1);
         assert_eq!(crate::auto_off::take_note(&dir), None, "the guard's power-off leaves no switch-off note");
+        // 0.9 (#8): it leaves its own, so the next start says why the Pocket was off (red before: none).
+        let said = crate::low_battery::take_empty_note(&dir).map(|n| n.text()).unwrap_or_default();
+        assert!(said.starts_with(crate::low_battery::EMPTY_SAID), "{said:?}");
     }
 
-    /// Lead 03.12.2026: the critical reading came while a suspend was under way, the charger was plugged in
+    /// The critical reading came while a suspend was under way, the charger was plugged in
     /// before the Pocket came back: it used to switch off anyway on waking. Now a fresh look at the battery keeps it on.
     #[test]
     fn a_charger_plugged_in_after_the_critical_reading_keeps_the_pocket_on() {
@@ -5349,7 +6518,7 @@ mod tests {
             job.join().unwrap();
         }
         assert!(powered_off(&dir));
-        // The last words say what to do (lead 03.12.2026), not just "Switching off…".
+        // The last words say what to do, not just "Switching off…".
         assert_eq!(s.overlay().as_deref(), Some(crate::low_battery::EMPTY_OFF_TEXT));
     }
 

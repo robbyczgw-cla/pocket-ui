@@ -21,7 +21,7 @@ pub enum Row {
 pub const ROWS: [Row; 4] = [Row::GamesPerformance, Row::GamesFan, Row::OutsideFan, Row::SmoothFan];
 
 /// The rows this device shows: without a fan only the processor's (three rows of "No fan" were noise on the Brick, and
-/// on the H700, Rockchip and R36S handhelds until review 19.11. #2).
+/// on the H700, Rockchip and R36S handhelds before 19.11.2026).
 pub fn rows() -> &'static [Row] {
     rows_for(crate::device::no_fan())
 }

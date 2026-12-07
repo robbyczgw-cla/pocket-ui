@@ -103,6 +103,10 @@ fn the_ritual_uses_the_games_medium_for_every_packaged_system_and_extension() {
                         Nes if lid => Sound::NesSlide,
                         Disc | MiniDisc | Umd if lid => Sound::DiscDrop,
                         Disc | MiniDisc | Umd => Sound::DiscIn,
+                        // Old computers' floppy disks and tapes (0.9): their drive's or deck's own sound.
+                        Floppy35 => Sound::FloppyIn,
+                        Floppy525 => Sound::Floppy525In,
+                        Tape => Sound::TapeIn,
                         _ => Sound::CartIn,
                     };
                     assert_eq!(start(system, &file, playful)[1].sound, expected, "{system}/{file}, Playful {playful}");

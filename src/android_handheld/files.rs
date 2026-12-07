@@ -20,7 +20,7 @@ pub fn channel_url(json: &str, built_in: &str) -> String {
 /// into launcher.json, and the Mobile view's first start keeps only its games-folder step (`setup_carried`): Android asks
 /// that view for its folder itself. A Mobile view set up before keeps its own choices: `None`, nothing to write.
 /// The file as the Mobile view reads it: a cut-off launcher.json is its last good copy (`launcher.json.bak`), so a set-up
-/// Mobile view whose file broke is never taken for a new one (review 03.12.2026).
+/// Mobile view whose file broke is never taken for a new one.
 pub fn carry_setup_to_mobile_in(files: &Path, s: &crate::settings::Settings) -> std::io::Result<bool> {
     let path = files.join("launcher.json");
     let launcher = crate::fsutil::read_json_or_backup::<serde_json::Value>(&path).map(|v| v.to_string()).unwrap_or_default();
@@ -584,7 +584,7 @@ mod tests {
         let kept: serde_json::Value = serde_json::from_str(&carry_setup_to_mobile(r#"{"onboarding_step":1,"favorites":["k"]}"#, &s).unwrap()).unwrap();
         assert_eq!(kept["favorites"][0], "k", "the rest of the file stays");
         assert_eq!(carry_setup_to_mobile(r#"{"onboarding_done":true,"language":"en"}"#, &s), None, "a Mobile view set up before keeps its own choices");
-        // Read as the Mobile view reads it: a cut-off file with a good backup is a set-up view, left alone (review 03.12.2026).
+        // Read as the Mobile view reads it: a cut-off file with a good backup is a set-up view, left alone.
         let d = TestDir::new("carry-mobile");
         let file = d.join("launcher.json");
         let set_up = r#"{"onboarding_done":true,"favorites":["k"]}"#;

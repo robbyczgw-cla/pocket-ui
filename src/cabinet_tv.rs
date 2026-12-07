@@ -16,7 +16,6 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 
 use crate::cabinet_art::Pic;
 use crate::system_art::Sprite;
-#[cfg(test)]
 use crate::image::Image;
 
 #[path = "cabinet_tv_art.rs"]
@@ -25,16 +24,17 @@ pub use art::*;
 #[cfg(test)]
 use art::GLASS;
 
-/// Which picture the TV shows for a game, best first: the downloaded screenshot, the player's newest own picture
-/// (the resume state's preview, the frame kept at Quit), the cover. Reads the disk: the loader's thread calls it.
+/// Which picture the TV shows for a game, best first: the player's newest own picture (the resume state's preview, the
+/// frame kept at Quit: where Continue takes them), the downloaded screenshot, the cover. Reads the disk: the loader's
+/// thread calls it. (04.12.2026, on the RG Rotate: Golden Sun, just started at its options screen, showed the
+/// screenshot's battle; the screenshot came first since 30.10.)
 pub fn source(data_dir: &Path, system: &str, rom: &Path, cover: Option<&Path>) -> Option<PathBuf> {
+    if let Some(p) = own_moment(data_dir, system, rom) {
+        return Some(p);
+    }
     let snap = crate::game_pictures::path(data_dir, crate::game_pictures::Kind::Snap, system, rom);
     if snap.is_file() {
         return Some(snap);
-    }
-    match crate::launch_picture::source(data_dir, system, rom) {
-        Some(crate::launch_picture::Source::Resume(p) | crate::launch_picture::Source::Kept(p)) => return Some(p),
-        None => {}
     }
     cover.filter(|c| c.is_file()).map(Path::to_path_buf)
 }
@@ -44,9 +44,38 @@ pub fn source(data_dir: &Path, system: &str, rom: &Path, cover: Option<&Path>) -
 fn make(dir: &Path, w: &Want) -> Option<Pic> {
     let img = source(dir, &w.system, &w.rom, w.cover.as_deref()).and_then(|p| crate::image::load_image(&p));
     if w.lcd {
-        return img.map(|img| lcd(&img, w.w, w.h));
+        return img.map(|img| lcd_for(&img, w.w, w.h, w.quad));
     }
     img.map(|img| crt(&img, w.w, w.h)).or_else(|| console_screen(&w.system, w.w, w.h))
+}
+
+/// The player's newest own picture of a game: armGBA and DSperate keep their moments apart from the other cores'
+/// (`slots::base_for_core`), so the newest of those and the others' is the one the core played last wrote, the one
+/// Continue goes back to (the empty core alone missed armGBA's). Known limit: after switching
+/// the core without playing, this is still the last played core's moment until the new core writes one.
+fn own_moment(data_dir: &Path, system: &str, rom: &Path) -> Option<PathBuf> {
+    let own = crate::region_pairs::own_system(system, rom);
+    let special = if own == "nds" { Some("dsperate") } else if crate::armgba::is_system(own) { Some(crate::armgba::CORE) } else { None };
+    let bases: Vec<PathBuf> = std::iter::once("").chain(special).map(|core| crate::slots::base_for_core_at(own, rom, core)).collect();
+    own_moment_in(&bases, &crate::lastframe::frame_path(data_dir, system, rom))
+}
+
+/// [`own_moment`] over the given moment bases and the frame kept at Quit: the newest picture of them.
+fn own_moment_in(bases: &[PathBuf], kept: &Path) -> Option<PathBuf> {
+    bases
+        .iter()
+        .filter_map(|base| match crate::launch_picture::source_at(base, kept)? {
+            crate::launch_picture::Source::Resume(p) | crate::launch_picture::Source::Kept(p) => Some(p),
+        })
+        .max_by_key(|p| std::fs::metadata(p).and_then(|m| m.modified()).ok())
+}
+
+/// A handheld's display picture: laid into its tilted glass (`lcd_in`) where it has one of one piece, else straight.
+pub fn lcd_for(img: &Image, w: i32, h: i32, quad: Option<Quad>) -> Pic {
+    match quad {
+        Some(q) => lcd_in(img, w, h, q),
+        None => lcd(img, w, h),
+    }
 }
 
 /// The handheld a game is shown on instead of the TV (hand test idea, 16.11.2026: a Game Boy game on a Game Boy, a PSP
@@ -71,6 +100,8 @@ pub struct Want {
     pub h: i32,
     /// For a handheld's display (`handheld`): the LCD look instead of the CRT's.
     pub lcd: bool,
+    /// The handheld's glass as it stands in its picture (`Body::quad`): the LCD picture is laid into it, tilted with it.
+    pub quad: Option<Quad>,
 }
 
 /// The `cabinet-tv` thread and the screens it made. `get` never waits: it asks once and answers None until the
@@ -79,6 +110,8 @@ pub struct Loader {
     tx: Option<Sender<(u64, Want)>>,
     /// What the thread did with a wish: None skipped (a newer one came), Some(None) the game has no picture.
     rx: Option<Receiver<(u64, Want, Option<Option<Pic>>)>>,
+    /// Optional UI wake-up called whenever the worker posts a finished picture (keeps idle at 0 fps).
+    wake: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
     /// Invalidating pictures keeps this worker; replies from earlier generations cannot refill its cache.
     generation: u64,
     data_dir: PathBuf,
@@ -89,7 +122,11 @@ pub struct Loader {
 
 impl Loader {
     pub fn new(data_dir: &Path) -> Loader {
-        Loader { tx: None, rx: None, generation: 0, data_dir: data_dir.to_path_buf(), done: HashMap::new(), order: VecDeque::new(), asked: Default::default() }
+        Loader { tx: None, rx: None, wake: None, generation: 0, data_dir: data_dir.to_path_buf(), done: HashMap::new(), order: VecDeque::new(), asked: Default::default() }
+    }
+
+    pub fn with_wake(data_dir: &Path, wake: std::sync::Arc<dyn Fn() + Send + Sync>) -> Loader {
+        Loader { wake: Some(wake), ..Loader::new(data_dir) }
     }
 
     /// Picture files changed, possibly at the same paths. Keep one decoder thread, discard its stale results.
@@ -104,6 +141,7 @@ impl Loader {
         let (tx, jobs) = channel::<(u64, Want)>();
         let (back, rx) = channel();
         let dir = self.data_dir.clone();
+        let wake = self.wake.clone();
         let started = std::thread::Builder::new().name("cabinet-tv".into()).spawn(move || {
             while let Ok((mut generation, mut w)) = jobs.recv() {
                 // Only the newest wish counts: a held direction asks for every game it passes.
@@ -115,6 +153,9 @@ impl Loader {
                 let pic = make(&dir, &w);
                 if back.send((generation, w, Some(pic))).is_err() {
                     break;
+                }
+                if let Some(wake) = &wake {
+                    wake();
                 }
             }
         });
@@ -186,7 +227,7 @@ mod tests {
     #[test]
     fn invalidation_reuses_the_worker_and_ignores_old_replies_for_the_same_picture() {
         let dir = crate::testutil::TestDir::new("tv-generation");
-        let want = Want { system: "snes".into(), rom: PathBuf::from("Game.sfc"), cover: None, w: 4, h: 4, lcd: false };
+        let want = Want { system: "snes".into(), rom: PathBuf::from("Game.sfc"), cover: None, w: 4, h: 4, lcd: false, quad: None };
         let mut loader = Loader::new(&dir);
         // Use the worker's real channels, controlling when it answers instead of racing the filesystem decoder.
         let (tx, jobs) = channel();
@@ -263,22 +304,177 @@ mod tests {
         assert!(template().body.w as f32 * f <= 150.0 + 0.01);
     }
 
+    /// A game the player has played shows where they left it, even with a downloaded screenshot (04.12.2026, on
+    /// the RG Rotate: Golden Sun showed the screenshot's battle instead of the options screen he had just quit on).
     #[test]
-    fn the_picture_is_the_screenshot_then_the_players_then_the_cover() {
+    fn the_picture_is_the_players_own_moment_then_the_screenshot_then_the_cover() {
         let d = crate::testutil::TestDir::new("tv-source");
         let rom = Path::new("/roms/snes/Game (USA).sfc");
         let cover = d.join("cover.png");
         assert_eq!(source(&d, "snes", rom, Some(&cover)), None, "nothing at all");
         std::fs::write(&cover, b"x").unwrap();
         assert_eq!(source(&d, "snes", rom, Some(&cover)), Some(cover.clone()));
-        let frame = crate::lastframe::frame_path(&d, "snes", rom);
-        std::fs::create_dir_all(frame.parent().unwrap()).unwrap();
-        std::fs::write(&frame, b"x").unwrap();
-        assert_eq!(source(&d, "snes", rom, Some(&cover)), Some(frame));
         let snap = crate::game_pictures::path(&d, crate::game_pictures::Kind::Snap, "snes", rom);
         std::fs::create_dir_all(snap.parent().unwrap()).unwrap();
         std::fs::write(&snap, b"x").unwrap();
-        assert_eq!(source(&d, "snes", rom, Some(&cover)), Some(snap));
+        assert_eq!(source(&d, "snes", rom, Some(&cover)), Some(snap.clone()), "never played: the screenshot");
+        let frame = crate::lastframe::frame_path(&d, "snes", rom);
+        std::fs::create_dir_all(frame.parent().unwrap()).unwrap();
+        std::fs::write(&frame, b"x").unwrap();
+        assert_eq!(source(&d, "snes", rom, Some(&cover)), Some(frame), "played: the player's own last moment");
+    }
+
+    /// 04.12.2026, on the RG Rotate (720x720): the GBA stood tilted in the TV's place, its game sat straight in the
+    /// tilted glass. Every handheld whose glass is tilted shows its game tilted with it: a picture red above, blue below
+    /// has its border at the glass's own slope (between its top and bottom edges'), on the square and the Mini V2's size. No test looked at the picture
+    /// inside the glass before, only at the glass.
+    #[test]
+    fn a_handhelds_game_tilts_with_its_glass() {
+        let mut img = Image { w: 160, h: 144, px: vec![0xff_e02020; 160 * 144] };
+        for p in &mut img.px[160 * 72..] {
+            *p = 0xff_2020e0;
+        }
+        let slope = |pts: &[(f32, f32)]| {
+            let n = pts.len() as f32;
+            let (mx, my) = (pts.iter().map(|p| p.0).sum::<f32>() / n, pts.iter().map(|p| p.1).sum::<f32>() / n);
+            let (sxy, sxx) = pts.iter().fold((0.0, 0.0), |(a, b), p| (a + (p.0 - mx) * (p.1 - my), b + (p.0 - mx) * (p.0 - mx)));
+            sxy / sxx.max(1e-6)
+        };
+        let mut tilted = 0;
+        let mut wrong = Vec::new();
+        for (w, h) in [(216, 140), (330, 214)] {
+            for system in ["gb", "gbc", "gba", "gamegear", "ngpc", "atarilynx", "wonderswan", "psp", "gbav"] {
+                let (sprite, d) = handheld(system).unwrap();
+                let body = handheld_body(sprite, d.at, d.fuzz, d.lit, w, h).unwrap();
+                let (_, _, gw, gh) = body.glass;
+                let screen = lcd_for(&img, gw, gh, body.quad);
+                let glass = |x: i32, y: i32| body.mask[(y * gw + x) as usize];
+                let blue = |x: i32, y: i32| {
+                    let p = screen.px[(y * screen.w + x) as usize];
+                    (p & 0xff) > (p >> 16 & 0xff) + 40
+                };
+                let (mut top, mut bottom, mut border) = (Vec::new(), Vec::new(), Vec::new());
+                for x in gw / 5..gw * 4 / 5 {
+                    let Some(t) = (0..gh).find(|&y| glass(x, y)) else { continue };
+                    top.push((x as f32, t as f32));
+                    if let Some(b) = (0..gh).rev().find(|&y| glass(x, y)) {
+                        bottom.push((x as f32, b as f32));
+                    }
+                    if let Some(b) = (t..gh).find(|&y| glass(x, y) && blue(x, y)) {
+                        border.push((x as f32, b as f32));
+                    }
+                }
+                if top.len() < 8 || border.len() < 8 {
+                    continue;
+                }
+                // In perspective its top and bottom edges slope differently; the picture's middle line runs between them.
+                let (st, sb) = ((slope(&top) + slope(&bottom)) / 2.0, slope(&border));
+                if st.abs() < 0.08 {
+                    continue;
+                }
+                tilted += 1;
+                if (sb - st).abs() > 0.08 {
+                    wrong.push(format!("{system} {w}x{h}: glass slope {st:.2}, the game's border {sb:.2}"));
+                }
+            }
+        }
+        assert!(tilted >= 4, "tilted handhelds checked: {tilted}");
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    /// ArmGBA (and DSperate) keep their moments apart; the TV shows the newest of them and the
+    /// other cores', the one Continue takes the player back to, never an older one of another core.
+    #[test]
+    fn the_newest_moment_of_the_cores_is_the_players_own() {
+        let d = crate::testutil::TestDir::new("tv-moments");
+        let (legacy, armgba) = (d.join("gba/Game"), d.join("gba/.cores/armgba/Game"));
+        let preview = |base: &Path| crate::slots::auto_previews(&crate::slots::auto_path(base))[0].clone();
+        let kept = d.join("frames/gba/Game.png");
+        let write = |p: &Path, secs: u64| {
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            let f = std::fs::File::create(p).unwrap();
+            f.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_790_000_000 + secs)).unwrap();
+        };
+        write(&preview(&legacy), 10);
+        write(&preview(&armgba), 20);
+        assert_eq!(own_moment_in(&[legacy.clone(), armgba.clone()], &kept), Some(preview(&armgba)), "armGBA's is newer");
+        write(&preview(&legacy), 30);
+        assert_eq!(own_moment_in(&[legacy.clone(), armgba.clone()], &kept), Some(preview(&legacy)), "the other core's is newer");
+        assert_eq!(own_moment_in(&[d.join("none/Game")], &kept), None, "no moment at all");
+    }
+
+    /// The 0.9 idea (04.12.2026): the TV matches the game's console, by its era; aliases go with their console,
+    /// what has no single era keeps today's TV.
+    #[test]
+    fn the_tv_matches_the_consoles_era() {
+        for (system, model) in [
+            ("nes", TvModel::Wood80s),
+            ("snes", TvModel::Wood80s),
+            ("megadrive", TvModel::Wood80s),
+            ("genesis", TvModel::Wood80s),
+            ("pcengine", TvModel::Wood80s),
+            ("psx", TvModel::Black90s),
+            ("n64", TvModel::Black90s),
+            ("saturn", TvModel::Black90s),
+            ("dreamcast", TvModel::Black90s),
+            ("ps2", TvModel::Silver2000s),
+            ("gamecube", TvModel::Silver2000s),
+            ("xbox", TvModel::Silver2000s),
+            ("wii", TvModel::Silver2000s),
+            ("arcade", TvModel::Today),
+            ("ports", TvModel::Today),
+            ("", TvModel::Today),
+        ] {
+            assert_eq!(TvModel::of(system), model, "{system}");
+        }
+    }
+
+    /// Every era TV stands in today's TV's box at every size the Cabinet draws it (so the case and the console beside it
+    /// keep their room, a wider model touched the console), as large as fits; its glass is there and big,
+    /// and the marker colour never shows: also below one screen pixel a template pixel, where it is averaged down.
+    #[test]
+    fn every_era_tv_fits_todays_box_with_a_clean_glass_at_every_size() {
+        let today = &template().body;
+        for model in [TvModel::Wood80s, TvModel::Black90s, TvModel::Silver2000s] {
+            for f in [0.8f32, 1.0, 1.5, 2.0, 2.5, 3.0, 3.5, 4.5, 7.0] {
+                let b = body_for(model, f);
+                let (bw, bh) = ((today.w as f32 * f).round() as i32, (today.h as f32 * f).round() as i32);
+                assert!(b.pic.w <= bw && b.pic.h <= bh, "{model:?} at {f}: {}x{} over the box {bw}x{bh}", b.pic.w, b.pic.h);
+                assert!(b.pic.w >= bw - 2 || b.pic.h >= bh - 2, "{model:?} at {f}: {}x{} fills the box {bw}x{bh}", b.pic.w, b.pic.h);
+                let glass = b.mask.iter().filter(|m| **m).count() as i32;
+                // The glass's box is the mask's: glass on each of its four edges, none of the body's tube outside it
+                // (a glass column left of the box was a dark strip along the game).
+                let (gw, gh) = (b.glass.2, b.glass.3);
+                let at = |x: i32, y: i32| b.mask[(y * gw + x) as usize];
+                assert!((0..gw).any(|x| at(x, 0)) && (0..gw).any(|x| at(x, gh - 1)), "{model:?} at {f}: glass box {:?} too tall", b.glass);
+                assert!((0..gh).any(|y| at(0, y)) && (0..gh).any(|y| at(gw - 1, y)), "{model:?} at {f}: glass box {:?} too wide", b.glass);
+                assert!(glass * 2 > b.glass.2 * b.glass.3, "{model:?} at {f}: glass {glass} of {:?}", b.glass);
+                let magenta = b.pic.px.iter().filter(|&&p| p >> 24 != 0 && (p >> 16 & 255) > 200 && (p >> 8 & 255) < 80 && (p & 255) > 200).count();
+                assert_eq!(magenta, 0, "{model:?} at {f}: marker pixels on the body");
+                let pinkish = b.pic.px.iter().filter(|&&p| p >> 24 != 0 && (p >> 16 & 255) > (p >> 8 & 255) + 60 && (p & 255) > (p >> 8 & 255) + 60).count();
+                assert!(pinkish * 200 < b.pic.px.len(), "{model:?} at {f}: {pinkish} pink pixels (the marker mixed into the bezel)");
+            }
+        }
+    }
+
+    /// Between whole factors an era TV's thin lines keep one weight (at the Brick's 1.16 nearest drew the wood
+    /// TV's grille lines one and two pixels wide by turns, uneven bands): every one-pixel line of a template, white on
+    /// black, comes out with the same light in the screen pixels it covers, the factor's worth.
+    #[test]
+    fn an_era_tvs_thin_lines_keep_one_weight_between_whole_factors() {
+        let (w, h) = (60u32, 4u32);
+        let px = (0..w * h).map(|i| if (i % w) % 3 == 0 { 0xffff_ffff } else { 0xff00_0000 }).collect();
+        let t = Template { body: Sprite { w, h, px }, glass: (0, 0, 0, 0) };
+        for f in [1.16f32, 1.63, 2.5] {
+            let b = art::body_of(&t, f, true);
+            let light: Vec<f32> = (0..b.pic.w).map(|x| (b.pic.px[x as usize] >> 8 & 255) as f32 / 255.0).collect();
+            for line in (0..w).step_by(3).skip(1).take(15) {
+                // The screen pixels the line touches (it is alone in a black run of two on each side).
+                let (a, z) = (((line as f32 - 0.9) * f) as usize, (((line as f32 + 1.9) * f).ceil() as usize).min(light.len()));
+                let got: f32 = light[a..z].iter().sum();
+                assert!((got - f).abs() < 0.08, "line {line} at {f}: {got} of light, the factor is {f}");
+            }
+        }
     }
 
     /// The hand test's idea (16.11.2026): a handheld system's game shows on its handheld in the TV's place, a console's on the TV.

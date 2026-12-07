@@ -1,6 +1,6 @@
 //! The Anbernic RG Rotate's 3.95" 720x720 screen (about 10.2 pixels a millimetre) is laid out at 1440x1440: in Settings,
 //! the pause menu and the keyboards its rows and keys came out a fifth smaller than on an RG35XX Plus, and smaller still
-//! than on a Brick or an RG556 (the owner on the device, 01.12.2026: "everything too small"). Its pages are painted 1.3 larger
+//! than on a Brick or an RG556 (on the device: "everything too small"). Its pages are painted 1.3 larger
 //! (`type_scale::SQUARE_PAGE`) and its keys taller (`type_scale::keyboard_key`). Rendered with the real binary as the
 //! Rotate (`POCKETUI_DEVICE=rgrotate`), measured on the 720x720 picture it shows: the selected row and the selected key
 //! are tall enough to read and tap, and no string runs into another or off its page (`POCKETUI_TEXT_BOXES`).

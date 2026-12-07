@@ -25,7 +25,7 @@ pub(crate) struct OpenConsole {
     pub page: Page,
     pub system: usize,
     /// The pages a link of Credits & links was followed from, newest last: B goes back to them, and to the game's card that
-    /// lay over one of them when its More › Console opened the next page (a recheck 03.12.2026).
+    /// lay over one of them when its More › Console opened the next page.
     pub back: Vec<(Page, usize, Option<super::app_card::OpenCard>)>,
     /// The game's card the page was opened from (X More › Console): the last B puts it back.
     pub card: Option<super::app_card::OpenCard>,
@@ -64,7 +64,7 @@ impl App {
     }
 
     /// X More › Console on a game's card: its console page over the card, which comes back with the page's last B. The way to
-    /// a console (and its START Runs on) in the Cabinet, which has no console to select (Alex 02.12.2026).
+    /// a console (and its START Runs on) in the Cabinet, which has no console to select.
     pub(crate) fn open_console_from_card(&mut self) {
         let Some(system) = self.card.as_ref().map(|o| o.system.clone()) else { return };
         let Some(s) = self.systems.iter().position(|sys| pocket_ui::region_pairs::same_shelf(&sys.name, &system)) else {
@@ -77,7 +77,7 @@ impl App {
         };
         let card = self.card.take();
         // A card followed from Credits & links lies over a console page: the new page goes onto that page's way back
-        // (B returns to it, then to the card it was opened from), as a followed link does (review 02.12.2026).
+        // (B returns to it, then to the card it was opened from), as a followed link does.
         if let Some(mut open) = self.console.take() {
             let from = std::mem::replace(&mut open.page, page);
             open.back.push((from, open.system, card));
@@ -297,6 +297,10 @@ impl App {
     /// What plays the system here, as `launch` would start one of its games.
     pub(crate) fn system_runs_on(&self, s: usize) -> Option<String> {
         let sys = self.systems.get(s)?;
+        // Android: no app for a system only an app plays ("Cemu (not installed)"), as its Get row and the start say.
+        if let Some(missing) = consoles::app_not_installed(&sys.name) {
+            return Some(missing);
+        }
         let (emulator, core) = self.route(sys, None, pocket_core_installed());
         // The default remains selected while the bundle is missing. This line describes
         // what is available on this device. Runs on and the launch notice explain the choice.
@@ -448,6 +452,7 @@ impl App {
         self.theme = match parts.next().unwrap_or("split") {
             "shelf" => Theme::Shelf,
             "cabinet" => Theme::Cabinet,
+            "easy" => Theme::Big,
             _ => Theme::Split,
         };
         self.screen = Screen::Home;

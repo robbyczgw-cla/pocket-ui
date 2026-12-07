@@ -506,7 +506,7 @@ fn file_source_rule_sync_record_crc_cache_and_saves() {
     }
 }
 
-// review 19.11.2026 #2: the name fallback dropped the subfolder, so gba/A/Game.srm here was paired with
+// The name fallback dropped the subfolder, so gba/A/Game.srm here was paired with
 // gba/B/Game.srm there although gba/B/Game.srm existed here too.
 #[test]
 fn the_same_path_pairs_first_and_an_ambiguous_name_never_pairs() {
@@ -534,7 +534,7 @@ fn a_new_save_finds_its_game_in_a_subfolder() {
     assert_eq!(target(&layout, &mut c, "gba", "srm", crc32fast::hash(b"emerald")).as_deref(), Some("gba/RPG/Pokemon Emerald (USA).srm"));
 }
 
-// review 19.11.2026 #3: an unreadable record started this device's count at 1 again, so a peer's older save with
+// An unreadable record started this device's count at 1 again, so a peer's older save with
 // a higher count of this device won over the newer one here.
 #[test]
 fn an_unreadable_record_never_makes_an_older_save_win() {

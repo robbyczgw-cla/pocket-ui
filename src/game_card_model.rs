@@ -149,8 +149,11 @@ pub struct CardData {
     pub port_update: bool,
     /// An Android game (Android's handheld view): its app starts it, so the card has no "This game" (START does nothing).
     pub app_game: bool,
+    /// Android's handheld view: X More offers "This game" (START's page, where Runs on is). A full hint bar drops START, and
+    /// on Android an external emulator app is often the reason to look there (Android walk 03.12.2026).
+    pub this_game_in_more: bool,
     /// The game's console has a console page (`consoles::for_system`): X More offers "Console", the way to it from every look,
-    /// the Cabinet too (it has no console to select, Alex 02.12.2026).
+    /// the Cabinet too (it has no console to select).
     pub console_page: bool,
     /// Opened by X on Just Play: why this game ("Not played for 3 months · you like platformers"); Right picks again.
     pub surprise: Option<String>,

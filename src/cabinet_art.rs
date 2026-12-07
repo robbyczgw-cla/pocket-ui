@@ -67,23 +67,95 @@ impl Pic {
         let (fx, fy) = (fx as i32 & 1, fy as i32 & 1);
         let (hw, hh) = ((fx + self.w + 1) / 2, (fy + self.h + 1) / 2);
         let v = self.half[(fy * 2 + fx) as usize].get_or_init(|| {
-            let mut out = Vec::with_capacity((hw * hh) as usize);
-            let at = |x: i32, y: i32| if x < 0 || y < 0 || x >= self.w || y >= self.h { None } else { Some(self.px[(y * self.w + x) as usize]) };
-            for j in 0..hh {
-                for i in 0..hw {
-                    let (x, y) = (2 * i - fx, 2 * j - fy);
-                    let q = [at(x, y), at(x + 1, y), at(x, y + 1), at(x + 1, y + 1)];
-                    out.push(match q {
-                        [Some(a), Some(b), Some(c), Some(d)] if (a & b & c & d) >> 24 == 255 => OPAQUE | avg4(a, b, c, d),
-                        _ if q.iter().all(|p| p.is_none_or(|p| p >> 24 == 0)) => HALF_CLEAR,
-                        [Some(a), Some(b), Some(c), Some(d)] if a == b && a == c && a == d => a,
-                        _ => HALF_MIXED,
-                    });
-                }
-            }
+            let mut out = vec![0u32; (hw * hh) as usize];
+            self.fill_half_cells(&mut out, fx, fy, hw, 0..hw, 0..hh);
             out
         });
         (v, hw as usize)
+    }
+
+    #[inline]
+    fn half_cell_border(&self, x: i32, y: i32) -> u32 {
+        let at = |x: i32, y: i32| if x < 0 || y < 0 || x >= self.w || y >= self.h { None } else { Some(self.px[(y * self.w + x) as usize]) };
+        let q = [at(x, y), at(x + 1, y), at(x, y + 1), at(x + 1, y + 1)];
+        match q {
+            [Some(a), Some(b), Some(c), Some(d)] if (a & b & c & d) >> 24 == 255 => OPAQUE | avg4(a, b, c, d),
+            _ if q.iter().all(|p| p.is_none_or(|p| p >> 24 == 0)) => HALF_CLEAR,
+            [Some(a), Some(b), Some(c), Some(d)] if a == b && a == c && a == d => a,
+            _ => HALF_MIXED,
+        }
+    }
+
+    fn fill_half_cells(&self, out: &mut [u32], fx: i32, fy: i32, hw: i32, cols: std::ops::Range<i32>, rows: std::ops::Range<i32>) {
+        let (pw, ph) = (self.w, self.h);
+        let pwu = pw as usize;
+        // Interior screen columns where both 2*i - fx and 2*i - fx + 1 lie in 0..pw.
+        let in_i0 = ((fx + 1) / 2).clamp(cols.start, cols.end);
+        let in_i1 = ((pw - 1 + fx) / 2).clamp(in_i0, cols.end);
+        for j in rows {
+            let y = 2 * j - fy;
+            let dst_row = &mut out[(j * hw) as usize..((j + 1) * hw) as usize];
+            if y < 0 || y + 1 >= ph {
+                for i in cols.clone() {
+                    dst_row[i as usize] = self.half_cell_border(2 * i - fx, y);
+                }
+                continue;
+            }
+            for i in cols.start..in_i0 {
+                dst_row[i as usize] = self.half_cell_border(2 * i - fx, y);
+            }
+            let r0 = &self.px[y as usize * pwu..][..pwu];
+            let r1 = &self.px[(y + 1) as usize * pwu..][..pwu];
+            for i in in_i0..in_i1 {
+                let x = (2 * i - fx) as usize;
+                let (a, b, c, d) = (r0[x], r0[x + 1], r1[x], r1[x + 1]);
+                dst_row[i as usize] = if (a & b & c & d) >> 24 == 255 {
+                    OPAQUE | avg4(a, b, c, d)
+                } else if (a | b | c | d) >> 24 == 0 {
+                    HALF_CLEAR
+                } else if a == b && a == c && a == d {
+                    a
+                } else {
+                    HALF_MIXED
+                };
+            }
+            for i in in_i1..cols.end {
+                dst_row[i as usize] = self.half_cell_border(2 * i - fx, y);
+            }
+        }
+    }
+
+    /// Clones `self`, applies `mutate` which only modifies pixels inside `(rx, ry, rw, rh)`, and preserves any already
+    /// computed `half` caches by updating only the cells overlapping that rectangle.
+    pub fn clone_and_patch(&self, rect: (i32, i32, i32, i32), mutate: impl FnOnce(&mut Pic)) -> Pic {
+        let mut out = Pic::of(self.w, self.h, self.px.clone());
+        mutate(&mut out);
+        let (rx, ry, rw, rh) = rect;
+        if rw <= 0 || rh <= 0 {
+            for (slot, src) in self.half.iter().enumerate() {
+                if let Some(v) = src.get() {
+                    let _ = out.half[slot].set(v.clone());
+                }
+            }
+            return out;
+        }
+        let (rx0, rx1) = (rx.max(0), (rx + rw).min(self.w));
+        let (ry0, ry1) = (ry.max(0), (ry + rh).min(self.h));
+        for (slot, src) in self.half.iter().enumerate() {
+            let Some(v) = src.get() else { continue };
+            let (fx, fy) = ((slot & 1) as i32, (slot >> 1) as i32);
+            let (hw, hh) = ((fx + self.w + 1) / 2, (fy + self.h + 1) / 2);
+            let mut patched = v.clone();
+            if rx0 < rx1 && ry0 < ry1 {
+                let c0 = ((rx0 + fx) / 2).clamp(0, hw);
+                let c1 = ((rx1 - 1 + fx) / 2 + 1).clamp(c0, hw);
+                let r0 = ((ry0 + fy) / 2).clamp(0, hh);
+                let r1 = ((ry1 - 1 + fy) / 2 + 1).clamp(r0, hh);
+                out.fill_half_cells(&mut patched, fx, fy, hw, c0..c1, r0..r1);
+            }
+            let _ = out.half[slot].set(patched);
+        }
+        out
     }
 
     #[inline]
@@ -406,7 +478,7 @@ pub fn paint_strip(c: &mut Canvas, (left, top): (i32, i32), (view, room): (i32, 
     for sr in sr0.max(0)..(sr1 + 1).min(rows) {
         let yy = y0 - gy as i32 + 2 * (sr - sr0);
         let line = &mut out[sr as usize * stride..][..stride];
-        let mut cell = |line: &mut [u32], sc: i32| {
+        let cell = |line: &mut [u32], sc: i32| {
             let bg = line[sc as usize];
             let x = 2 * sc;
             let q = |x: i32, y: i32| at(x, y).unwrap_or(bg);
@@ -490,10 +562,8 @@ fn blit_row(dst: &mut [u32], src: &[u32], shade: u32) {
     let mut s8 = src.chunks_exact(8);
     for (d, s) in (&mut d8).zip(&mut s8) {
         if s.iter().fold(0xff, |m, &p| m & (p >> 24)) == 0xff {
-            for (d, &s) in d.iter_mut().zip(s) {
-                *d = shaded(s, shade);
-            }
-        } else {
+            crate::gfx::copy_shaded_run(d, s, shade);
+        } else if s.iter().fold(0, |m, &p| m | (p >> 24)) != 0 {
             for (d, &s) in d.iter_mut().zip(s) {
                 put(d, s, shade);
             }
@@ -554,14 +624,33 @@ fn blit_half(c: &mut Canvas, p: &Pic, (x, y): (i32, i32), shade: u32, (x0, x1, y
                 general(&mut line[sc as usize], sc);
             }
             let src = &hrow[(ci0 - sx) as usize..(ci1 - sx) as usize];
-            for (i, &v) in src.iter().enumerate() {
-                let d = &mut line[ci0 as usize + i];
+            let dst = &mut line[ci0 as usize..ci1 as usize];
+            let mut d8 = dst.chunks_exact_mut(8);
+            let mut s8 = src.chunks_exact(8);
+            let mut col = ci0;
+            for (d, s) in (&mut d8).zip(&mut s8) {
+                if s.iter().fold(0xff, |m, &p| m & (p >> 24)) == 0xff {
+                    crate::gfx::copy_shaded_run(d, s, shade);
+                } else if s.iter().fold(0, |m, &p| m | p) != 0 {
+                    for (j, (&v, dp)) in s.iter().zip(d.iter_mut()).enumerate() {
+                        if v >> 24 == 255 {
+                            *dp = shaded(v, shade);
+                        } else if v != HALF_MIXED {
+                            put(dp, v, shade);
+                        } else {
+                            general(dp, col + j as i32);
+                        }
+                    }
+                }
+                col += 8;
+            }
+            for (j, (&v, dp)) in s8.remainder().iter().zip(d8.into_remainder().iter_mut()).enumerate() {
                 if v >> 24 == 255 {
-                    *d = shaded(v, shade);
+                    *dp = shaded(v, shade);
                 } else if v != HALF_MIXED {
-                    put(d, v, shade);
+                    put(dp, v, shade);
                 } else {
-                    general(d, ci0 + i as i32);
+                    general(dp, col + j as i32);
                 }
             }
             for sc in ci1..sc1 {
@@ -896,16 +985,49 @@ pub fn dim(c: &mut Canvas, y0: i32, y1: i32, keep: u32) {
         let (r0, r1) = (full0.max(0), (full1 + 1).min(rows));
         let px = c.pixels_mut();
         for r in r0..r1 {
-            for p in &mut px[r as usize * stride..][..cols] {
-                *p = shaded(*p, keep);
-            }
+            crate::gfx::shade_u32_run(&mut px[r as usize * stride..][..cols], keep);
         }
         return;
     }
     let c_w = c.w;
-    for p in &mut c.pixels_mut()[(y0 * c_w) as usize..(y1 * c_w) as usize] {
-        *p = shaded(*p, keep);
+    crate::gfx::shade_u32_run(&mut c.pixels_mut()[(y0 * c_w) as usize..(y1 * c_w) as usize], keep);
+}
+
+/// Exact ring membership matching `glow`'s `lit`: `d < 1.0 && ((1.0 - d) * 4.0).ceil() >= min_ring`.
+#[inline]
+fn glow_in_ring(d: f32, min_ring: u8) -> bool {
+    d < 1.0 && ((1.0 - d) * 4.0).ceil() >= min_ring as f32
+}
+
+/// Exact horizontal half-open design span `[l, r)` clamped to `[x0, x1)` where `glow_in_ring(dx^2 + dy2, min_ring)`.
+#[inline]
+fn glow_span(cx: i32, rx: i32, dy2: f32, min_ring: u8, x0: i32, x1: i32) -> (i32, i32) {
+    if !glow_in_ring(dy2, min_ring) {
+        return (cx.clamp(x0, x1), cx.clamp(x0, x1));
     }
+    let thresh = 1.0 - (min_ring - 1) as f32 * 0.25;
+    let rxf = rx as f32;
+    let mut k = ((thresh - dy2).max(0.0).sqrt() * rxf) as i32;
+    if k < 0 {
+        k = 0;
+    }
+    while k > 0 {
+        let dx = k as f32 / rxf;
+        if glow_in_ring(dx * dx + dy2, min_ring) {
+            break;
+        }
+        k -= 1;
+    }
+    loop {
+        let dx = (k + 1) as f32 / rxf;
+        if !glow_in_ring(dx * dx + dy2, min_ring) {
+            break;
+        }
+        k += 1;
+    }
+    let l = (cx - k).clamp(x0, x1);
+    let r = (cx + k + 1).clamp(l, x1);
+    (l, r)
 }
 
 /// A light at (`cx`, `cy`): an ellipse `rx` by `ry` brightening towards `color`, strongest in the middle, `strength`
@@ -917,7 +1039,17 @@ pub fn glow(c: &mut Canvas, cx: i32, cy: i32, rx: i32, ry: i32, color: u32, stre
     }
     let (x0, x1) = ((cx - rx).max(0), (cx + rx).min(c.w));
     let (y0, y1) = ((cy - ry).max(0), (cy + ry).min(c.h));
+    if x0 >= x1 || y0 >= y1 {
+        return;
+    }
     let max = (strength.min(1.0) * 200.0) as u32;
+    let t = [
+        0u32,
+        (max as f32 * 0.0625) as u32,
+        (max as f32 * 0.25) as u32,
+        (max as f32 * 0.5625) as u32,
+        max,
+    ];
     let lit = |x: i32, y: i32, bg: u32| {
         let (dx, dy) = ((x - cx) as f32 / rx as f32, (y - cy) as f32 / ry as f32);
         let d = dx * dx + dy * dy;
@@ -928,15 +1060,109 @@ pub fn glow(c: &mut Canvas, cx: i32, cy: i32, rx: i32, ry: i32, color: u32, stre
         let step = ((1.0 - d) * 4.0).ceil() / 4.0;
         mix(bg, color, (max as f32 * step * step) as u32)
     };
+    let row_spans = |y: i32| -> [(i32, i32); 4] {
+        let dy = (y - cy) as f32 / ry as f32;
+        let dy2 = dy * dy;
+        let s1 = glow_span(cx, rx, dy2, 1, x0, x1);
+        let s2 = glow_span(cx, rx, dy2, 2, s1.0, s1.1);
+        let s3 = glow_span(cx, rx, dy2, 3, s2.0, s2.1);
+        let s4 = glow_span(cx, rx, dy2, 4, s3.0, s3.1);
+        [s1, s2, s3, s4]
+    };
     if c.n() != 1 {
-        // Painted natively: the four design pixels of each screen pixel lit as below and averaged.
-        return cells_over(c, x0, x1, y0, y1, lit);
+        // Painted natively: the four design pixels of each screen pixel lit and averaged.
+        // Screen pixels whose four design pixels all sit in the same ring average to that one mix,
+        // so uniform interior runs execute via SIMD `mix_run` and only the 1-2 px ring borders use `avg4`.
+        let stride = c.stride();
+        let rows = (c.pixels().len() / stride.max(1)) as i32;
+        let (_, sr0, _, gy) = c.cell(0, y0);
+        let (_, sr1, _, _) = c.cell(0, y1 - 1);
+        let (sc0, sc1) = (x0 / 2, ((x1 - 1) / 2 + 1).min(stride as i32));
+        let px = c.pixels_mut();
+        for sr in sr0.max(0)..(sr1 + 1).min(rows) {
+            let top = y0 - gy as i32 + 2 * (sr - sr0);
+            let (in0, in1) = (top >= y0, top + 1 < y1);
+            let line = &mut px[sr as usize * stride..][..stride];
+            let slow_cell = |line: &mut [u32], sc: i32| {
+                let x = sc * 2;
+                let (l, r) = (x >= x0, x + 1 < x1);
+                let bg = line[sc as usize];
+                let a = if in0 && l { lit(x, top, bg) } else { bg };
+                let b = if in0 && r { lit(x + 1, top, bg) } else { bg };
+                let cc = if in1 && l { lit(x, top + 1, bg) } else { bg };
+                let e = if in1 && r { lit(x + 1, top + 1, bg) } else { bg };
+                line[sc as usize] = avg4(a, b, cc, e);
+            };
+            if !in0 || !in1 {
+                for sc in sc0..sc1 {
+                    slow_cell(line, sc);
+                }
+                continue;
+            }
+            let st = row_spans(top);
+            let sb = row_spans(top + 1);
+            // Active screen column range where either design row is inside ring 1.
+            let act_l = st[0].0.min(sb[0].0);
+            let act_r = st[0].1.max(sb[0].1);
+            if act_l >= act_r {
+                continue;
+            }
+            let ac0 = (act_l / 2).clamp(sc0, sc1);
+            let ac1 = ((act_r - 1) / 2 + 1).clamp(ac0, sc1);
+            // Uniform screen column runs where all 4 design pixels lie in the exact same ring.
+            let u_span = |dl: i32, dr: i32| -> (i32, i32) {
+                let sl = ((dl + 1) / 2).clamp(ac0, ac1);
+                let sr_e = (dr / 2).clamp(sl, ac1);
+                (sl, sr_e)
+            };
+            let runs = [
+                (u_span(st[0].0.max(sb[0].0), st[1].0.min(sb[1].0)), t[1]),
+                (u_span(st[1].0.max(sb[1].0), st[2].0.min(sb[2].0)), t[2]),
+                (u_span(st[2].0.max(sb[2].0), st[3].0.min(sb[3].0)), t[3]),
+                (u_span(st[3].0.max(sb[3].0), st[3].1.min(sb[3].1)), t[4]),
+                (u_span(st[3].1.max(sb[3].1), st[2].1.min(sb[2].1)), t[3]),
+                (u_span(st[2].1.max(sb[2].1), st[1].1.min(sb[1].1)), t[2]),
+                (u_span(st[1].1.max(sb[1].1), st[0].1.min(sb[0].1)), t[1]),
+            ];
+            let mut cur = ac0;
+            for ((u0, u1), amount) in runs {
+                let u0 = u0.max(cur);
+                if u0 < u1 {
+                    for sc in cur..u0 {
+                        slow_cell(line, sc);
+                    }
+                    if amount > 0 {
+                        crate::gfx::mix_run(&mut line[u0 as usize..u1 as usize], color, amount);
+                    }
+                    cur = u1;
+                }
+            }
+            for sc in cur..ac1 {
+                slow_cell(line, sc);
+            }
+        }
+        return;
     }
-    let c_w = c.w;
+    let c_w = c.w as usize;
+    let px = c.pixels_mut();
     for y in y0..y1 {
-        for x in x0..x1 {
-            let i = (y * c_w + x) as usize;
-            c.pixels_mut()[i] = lit(x, y, c.pixels()[i]);
+        let [s1, s2, s3, s4] = row_spans(y);
+        if s1.0 >= s1.1 {
+            continue;
+        }
+        let row = &mut px[y as usize * c_w..][..c_w];
+        for ((a, b), amount) in [
+            ((s1.0, s2.0), t[1]),
+            ((s2.0, s3.0), t[2]),
+            ((s3.0, s4.0), t[3]),
+            ((s4.0, s4.1), t[4]),
+            ((s4.1, s3.1), t[3]),
+            ((s3.1, s2.1), t[2]),
+            ((s2.1, s1.1), t[1]),
+        ] {
+            if a < b && amount > 0 {
+                crate::gfx::mix_run(&mut row[a as usize..b as usize], color, amount);
+            }
         }
     }
 }
@@ -974,9 +1200,7 @@ pub fn fade_band_to(c: &mut Canvas, y0: i32, y1: i32, page: u32) {
         }
         let keep = 256 - (k * 256 / n) as u32;
         let keep = keep * keep / 256;
-        for p in &mut c.pixels_mut()[(row * c_w) as usize..((row + 1) * c_w) as usize] {
-            *p = mix(*p, page, 255 - keep.min(255));
-        }
+        crate::gfx::mix_run(&mut c.pixels_mut()[(row * c_w) as usize..((row + 1) * c_w) as usize], page, 255 - keep.min(255));
     }
 }
 
@@ -996,9 +1220,7 @@ pub fn fade_band(c: &mut Canvas, y0: i32, y1: i32) {
         }
         let keep = 256 - (k * 256 / n) as u32;
         let keep = keep * keep / 256;
-        for p in &mut c.pixels_mut()[(row * c_w) as usize..((row + 1) * c_w) as usize] {
-            *p = shaded(*p, keep);
-        }
+        crate::gfx::shade_u32_run(&mut c.pixels_mut()[(row * c_w) as usize..((row + 1) * c_w) as usize], keep);
     }
 }
 
@@ -1023,17 +1245,21 @@ pub fn soft_shadow(c: &mut Canvas, x: i32, y: i32, w: i32, h: i32, blur: i32, st
     if x0 >= x1 {
         return;
     }
-    let cols: Vec<f32> = (x0..x1)
-        .map(|col| {
-            fall(if col < x {
-                x - col
-            } else if col >= x + w {
-                col - (x + w) + 1
-            } else {
-                0
-            })
-        })
-        .collect();
+    let (r0, r1) = ((y - blur).max(clip.0).max(0), (y + h + blur).min(clip.1).min(c.h));
+    if r0 >= r1 {
+        return;
+    }
+    let fx_at = |col: i32| -> f32 {
+        if col < x0 || col >= x1 {
+            0.0
+        } else if col < x {
+            fall(x - col)
+        } else if col >= x + w {
+            fall(col - (x + w) + 1)
+        } else {
+            1.0
+        }
+    };
     let fy_at = |row: i32| {
         strength
             * fall(if row < y {
@@ -1044,18 +1270,21 @@ pub fn soft_shadow(c: &mut Canvas, x: i32, y: i32, w: i32, h: i32, blur: i32, st
                 0
             })
     };
-    let (r0, r1) = ((y - blur).max(clip.0).max(0), (y + h + blur).min(clip.1).min(c.h));
     if c.n() != 1 {
-        // Painted natively: the fall-off of each design pixel as below, the four of a screen pixel averaged.
-        if r0 >= r1 {
-            return;
-        }
-        // The fall-off is a product of one across and one down, so its mean over a screen pixel's four is the product
-        // of the two means: one multiply per screen pixel (within a step of the old picture's rounding).
-        let fx = |col: i32| if (x0..x1).contains(&col) { cols[(col - x0) as usize] } else { 0.0 };
+        // Painted natively: the fall-off is a product of one across and one down, so its mean over a screen pixel's
+        // four is the product of the two means. Screen columns wholly inside [x, x + w) have horizontal mean 1.0 and
+        // execute in one SIMD `shade_u32_run`; only the left/right blur fringes evaluate `fx_at` with zero heap allocs.
         let fy = |row: i32| if (r0..r1).contains(&row) { fy_at(row) } else { 0.0 };
         let (sc0, sc1) = (x0 / 2, ((x1 - 1) / 2 + 1).min(c.stride() as i32));
-        let across: Vec<f32> = (sc0..sc1).map(|sc| (fx(2 * sc) + fx(2 * sc + 1)) / 2.0).collect();
+        // Screen columns whose two design columns both lie in [x.max(x0), (x + w).min(x1)) have across == 1.0.
+        let (ix0, ix1) = (x.max(x0), (x + w).min(x1));
+        let (in0, in1) = if ix0 < ix1 {
+            let a = ((ix0 + 1) / 2).clamp(sc0, sc1);
+            let b = (ix1 / 2).clamp(a, sc1);
+            (a, b)
+        } else {
+            (sc0, sc0)
+        };
         let (_, sr0, _, gy) = c.cell(0, r0);
         let (_, sr1, _, _) = c.cell(0, r1 - 1);
         let stride = c.stride();
@@ -1063,29 +1292,55 @@ pub fn soft_shadow(c: &mut Canvas, x: i32, y: i32, w: i32, h: i32, blur: i32, st
         let px = c.pixels_mut();
         for sr in sr0.max(0)..(sr1 + 1).min(rows) {
             let top = r0 - gy as i32 + 2 * (sr - sr0);
-            let down = (fy(top) + fy(top + 1)) / 2.0;
-            if down <= 0.0 {
+            let down = (fy(top) + fy(top + 1)) * 0.5;
+            if down <= 0.004 {
                 continue;
             }
-            let line = &mut px[sr as usize * stride + sc0 as usize..][..across.len()];
-            for (p, k) in line.iter_mut().zip(&across) {
+            let line = &mut px[sr as usize * stride..][..stride];
+            for sc in sc0..in0 {
+                let k = (fx_at(2 * sc) + fx_at(2 * sc + 1)) * 0.5;
                 let a = down * k;
                 if a > 0.004 {
-                    *p = shaded(*p, 256 - (a * 256.0) as u32);
+                    line[sc as usize] = shaded(line[sc as usize], 256 - (a * 256.0) as u32);
+                }
+            }
+            if in0 < in1 {
+                let keep = 256 - (down * 256.0) as u32;
+                crate::gfx::shade_u32_run(&mut line[in0 as usize..in1 as usize], keep);
+            }
+            for sc in in1..sc1 {
+                let k = (fx_at(2 * sc) + fx_at(2 * sc + 1)) * 0.5;
+                let a = down * k;
+                if a > 0.004 {
+                    line[sc as usize] = shaded(line[sc as usize], 256 - (a * 256.0) as u32);
                 }
             }
         }
         return;
     }
+    let (in0, in1) = (x.clamp(x0, x1), (x + w).clamp(x0, x1));
+    let px = c.pixels_mut();
     for row in r0..r1 {
         let fy = fy_at(row);
-        if fy <= 0.0 {
+        if fy <= 0.004 {
             continue;
         }
-        let line = &mut c.pixels_mut()[(row * c_w + x0) as usize..(row * c_w + x1) as usize];
-        for (p, fx) in line.iter_mut().zip(&cols) {
-            let a = fy * fx;
+        let base = (row * c_w) as usize;
+        for col in x0..in0 {
+            let a = fy * fall(x - col);
             if a > 0.004 {
+                let p = &mut px[base + col as usize];
+                *p = shaded(*p, 256 - (a * 256.0) as u32);
+            }
+        }
+        if in0 < in1 {
+            let keep = 256 - (fy * 256.0) as u32;
+            crate::gfx::shade_u32_run(&mut px[base + in0 as usize..base + in1 as usize], keep);
+        }
+        for col in in1..x1 {
+            let a = fy * fall(col - (x + w) + 1);
+            if a > 0.004 {
+                let p = &mut px[base + col as usize];
                 *p = shaded(*p, 256 - (a * 256.0) as u32);
             }
         }
@@ -1156,6 +1411,16 @@ const WALL_FACE: u32 = 0x4f3a2b;
 /// (Settings → Look → Theme → Colours, `palette::Scheme::wood`), each part as much lighter or darker than the board's
 /// top as it was, so the shading stays.
 fn wood(walnut: u32) -> u32 {
+    // The 2000s room's cabinet is brushed aluminium with dark titanium compartments (`era_room::metal`).
+    if metal() {
+        let (top, edge, face, back) = crate::era_room::metal(crate::palette::pal().t > 127);
+        return match walnut {
+            BACK => back,
+            BOARD_TOP => top,
+            BOARD_EDGE => edge,
+            _ => face,
+        };
+    }
     let oak = match walnut {
         BACK => 0xb09372,
         BOARD_TOP => 0xe2cca8,
@@ -1174,6 +1439,11 @@ fn wood(walnut: u32) -> u32 {
     mix(plain, scale_rgb(stain, k.sqrt() as f32), s.stain as u32)
 }
 
+/// Whether the cabinet is metal (the 2000s room): its grain then runs along the boards, brushed, not up the wood.
+fn metal() -> bool {
+    crate::palette::era_now() == Some(crate::era_room::Era::TwoThousands)
+}
+
 /// One compartment of the cabinet, `w` wide: the back panel `inner` pixels high (shaded under the board above
 /// and towards the walls), the walls at both sides, then the board the cases stand on (`BOARD` high).
 pub fn compartment(w: i32, inner: i32, seed: u32) -> Pic {
@@ -1184,8 +1454,9 @@ pub fn compartment(w: i32, inner: i32, seed: u32) -> Pic {
     let back = grain_table(w as usize + 64, seed);
     let walls = grain_table(4 * WALL as usize + 64, seed ^ 0x51);
     let board = grain_table(3 * BOARD as usize + 64, seed ^ 0x77);
+    let brushed = metal();
     let drift: Vec<f32> = (0..w)
-        .map(|x| 3.0 * (x as f32 * 0.004 + seed as f32).sin() + 4.0 + 2.0 * noise(x as f32 * 0.02, seed))
+        .map(|x| if brushed { 0.0 } else { 3.0 * (x as f32 * 0.004 + seed as f32).sin() + 4.0 + 2.0 * noise(x as f32 * 0.02, seed) })
         .collect();
     // Per column: how far from a wall (darker near them), and whether it is the wall's inner side.
     let from_wall: Vec<i32> = (0..w).map(|x| (x - WALL).min(w - WALL - 1 - x)).collect();
@@ -1212,8 +1483,10 @@ pub fn compartment(w: i32, inner: i32, seed: u32) -> Pic {
             let row_ao = (0.42 + 0.58 * top * top) * if y > inner - 10 { 0.86 } else { 1.0 };
             let side_k = 0.62 * (0.75 + 0.25 * top);
             let i = shift.max(0.0) as usize;
+            // Brushed metal: the grain runs across, one value a row (a little of the wood's along it for life).
+            let across = back[(y as usize * 3) % back.len()];
             for x in WALL..w - WALL {
-                let k = back[(x as usize + i).min(back.len() - 1)];
+                let k = if brushed { 0.6 * across + 0.4 * (0.93 + 0.07 * back[(x as usize + i).min(back.len() - 1)]) } else { back[(x as usize + i).min(back.len() - 1)] };
                 row[x as usize] = OPAQUE
                     | if from_wall[x as usize] < 10 {
                         // The wall's inner side, seen at an angle.
@@ -1258,7 +1531,8 @@ pub fn top_board(w: i32, h: i32) -> Pic {
     let mut p = Pic::new(w, h, OPAQUE);
     let board_edge = wood(BOARD_EDGE);
     let table = grain_table(3 * h as usize + 64, 0x1234);
-    let drift: Vec<_> = (0..w).map(|x| 3.0 * (x as f32 * 0.004).sin() + 4.0 + 2.0 * noise(x as f32 * 0.02, 9)).collect();
+    let brushed = metal();
+    let drift: Vec<_> = (0..w).map(|x| if brushed { 0.0 } else { 3.0 * (x as f32 * 0.004).sin() + 4.0 + 2.0 * noise(x as f32 * 0.02, 9) }).collect();
     for (y, row) in (0..h).zip(p.px.chunks_exact_mut(p.w as usize)) {
         let shade = if y == 0 { 1.3 } else if y >= h - 3 { 0.66 } else { 1.0 };
         for (pixel, &drift) in row.iter_mut().zip(&drift) {
@@ -1349,23 +1623,31 @@ pub fn cover_fill(img: &Image, w: i32, h: i32) -> Image {
         (img.w, (img.w as u64 * h as u64 / w as u64).max(1) as u32)
     };
     let (ox, oy) = ((img.w - sw) / 2, (img.h - sh) / 2);
+    let x_spans: Vec<(usize, usize)> = (0..w)
+        .map(|tx| {
+            let x0 = (ox + tx * sw / w) as usize;
+            let x1 = (ox + ((tx + 1) * sw / w).max(tx * sw / w + 1)).min(img.w) as usize;
+            (x0, x1)
+        })
+        .collect();
+    let iw = img.w as usize;
     let mut px = Vec::with_capacity((w * h) as usize);
     for ty in 0..h {
-        let (y0, y1) = (oy + ty * sh / h, oy + ((ty + 1) * sh / h).max(ty * sh / h + 1));
-        for tx in 0..w {
-            let (x0, x1) = (ox + tx * sw / w, ox + ((tx + 1) * sw / w).max(tx * sw / w + 1));
-            let (mut r, mut g, mut b, mut n) = (0u32, 0u32, 0u32, 0u32);
-            for sy in y0..y1.min(img.h) {
-                for sx in x0..x1.min(img.w) {
-                    let p = img.px[(sy * img.w + sx) as usize];
-                    r += p >> 16 & 0xff;
-                    g += p >> 8 & 0xff;
+        let y0 = (oy + ty * sh / h) as usize;
+        let y1 = (oy + ((ty + 1) * sh / h).max(ty * sh / h + 1)).min(img.h) as usize;
+        let rows = y1.saturating_sub(y0) as u32;
+        for &(x0, x1) in &x_spans {
+            let (mut r, mut g, mut b) = (0u32, 0u32, 0u32);
+            for sy in y0..y1 {
+                let row = &img.px[sy * iw + x0..sy * iw + x1];
+                for &p in row {
+                    r += (p >> 16) & 0xff;
+                    g += (p >> 8) & 0xff;
                     b += p & 0xff;
-                    n += 1;
                 }
             }
-            let n = n.max(1);
-            px.push((r / n) << 16 | (g / n) << 8 | b / n);
+            let n = (rows * x1.saturating_sub(x0) as u32).max(1);
+            px.push((r / n) << 16 | (g / n) << 8 | (b / n));
         }
     }
     Image { w, h, px }
@@ -1374,7 +1656,7 @@ pub fn cover_fill(img: &Image, w: i32, h: i32) -> Image {
 /// The whole cover in a label `w` x `h`, undistorted: scaled down (averaging, so it stays smooth) until it fits, in
 /// the middle, the rest of the label in the colour of the cover's edge a little darker, as a printed label's margin.
 /// Box art rarely has its label's shape (a Game Boy Advance box is near square, its cartridge's label wide); filling
-/// the label cut off the box's sides and top (Alex's photo, 2026-10-28).
+/// the label cut off the box's sides and top.
 pub fn cover_fit(img: &Image, w: i32, h: i32) -> Image {
     fit_with(img, w, h, 0.0, 50)
 }
@@ -1384,7 +1666,7 @@ pub fn cover_fit(img: &Image, w: i32, h: i32) -> Image {
 pub const CASE_TRIM: f32 = 0.10;
 
 /// `cover_fit` for a case's insert `m`: a DS or 3DS case's cover may lose up to [`CASE_TRIM`] of its longer side and
-/// the rest of the insert takes the cover's own edge colour, not a darker margin (review 26.11.2026: thick
+/// the rest of the insert takes the cover's own edge colour, not a darker margin (thick
 /// grey bars above and below Mario Kart DS). Every other case as `cover_fit`.
 pub fn cover_fit_case(img: &Image, w: i32, h: i32, m: crate::media::Medium) -> Image {
     if matches!(m, crate::media::Medium::Ds | crate::media::Medium::N3ds) {
@@ -1432,7 +1714,7 @@ fn fit_with(img: &Image, w: i32, h: i32, trim: f32, darken: u32) -> Image {
 /// A label for a game without box art: its colour, its console and its name, clearly not a real cover. Laid out as a
 /// printed title card: the picture (the console, or the emblem of a box that isn't a game: Favourites' star, the
 /// search's glass) and the name under it, centred, the pair a little above the label's middle (it read as an empty
-/// box with both at the top, a review of 2026-10-29).
+/// box with both at the top).
 pub fn plain_label(text: &mut Text, p: &mut Pic, (x, y, w, h): (i32, i32, i32, i32), look: Look, title: &str, art: Option<&Sprite>) {
     p.changed();
     // A game without any box art: plain, with the name on a strip of masking tape (`tape_label`).
@@ -1708,7 +1990,7 @@ fn face_px(k: &FaceCol, row: i32, bg: u32, tex: &Pic, shade: u32) -> u32 {
     if alpha == 0 {
         return bg;
     }
-    let alpha = (alpha as f32 * k.edge) as u32;
+    let alpha = if k.edge >= 1.0 { alpha } else { (alpha as f32 * k.edge) as u32 };
     if alpha >= 255 {
         shaded(s, shade)
     } else {
@@ -1897,6 +2179,125 @@ pub fn plate_ink(bg: u32) -> u32 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn fast_glow_and_soft_shadow_match_reference_bit_for_bit() {
+        use crate::gfx::{mix, Canvas};
+        let (pw, ph) = (80u32, 60u32);
+        let start: Vec<u32> = (0..pw * ph).map(|i| (i.wrapping_mul(2_654_435_761) >> 8) & 0x00ff_ffff).collect();
+        for n in [1u32, 2] {
+            let (w, h) = ((pw * n) as i32, (ph * n) as i32);
+            // Reference glow.
+            for (cx, cy, rx, ry, col, strength) in [(40, 30, 29, 21, 0xffc070, 0.72f32), (5, 7, 35, 35, 0x80a0ff, 1.0f32), (w - 3, h - 5, 19, 13, 0xffffff, 0.35f32)] {
+                let (mut want, mut got) = (start.clone(), start.clone());
+                let max = (strength.min(1.0) * 200.0) as u32;
+                let (x0, x1) = ((cx - rx).max(0), (cx + rx).min(w));
+                let (y0, y1) = ((cy - ry).max(0), (cy + ry).min(h));
+                let lit = |x: i32, y: i32, bg: u32| {
+                    let (dx, dy) = ((x - cx) as f32 / rx as f32, (y - cy) as f32 / ry as f32);
+                    let d = dx * dx + dy * dy;
+                    if d >= 1.0 {
+                        return bg;
+                    }
+                    let step = ((1.0 - d) * 4.0).ceil() / 4.0;
+                    mix(bg, col, (max as f32 * step * step) as u32)
+                };
+                {
+                    let mut cw = if n == 1 { Canvas::new(&mut want, pw, ph) } else { Canvas::screen(&mut want, (pw, ph), 2) };
+                    if n == 1 {
+                        for y in y0..y1 {
+                            for x in x0..x1 {
+                                let i = (y * w + x) as usize;
+                                cw.pixels_mut()[i] = lit(x, y, cw.pixels()[i]);
+                            }
+                        }
+                    } else {
+                        super::cells_over(&mut cw, x0, x1, y0, y1, lit);
+                    }
+                }
+                {
+                    let mut cg = if n == 1 { Canvas::new(&mut got, pw, ph) } else { Canvas::screen(&mut got, (pw, ph), 2) };
+                    super::glow(&mut cg, cx, cy, rx, ry, col, strength);
+                }
+                assert_eq!(got, want, "glow n={n} ({cx},{cy}) {rx}x{ry}");
+            }
+            // Reference soft_shadow.
+            for (x, y, sw, sh, blur, strength, clip) in [(17, 13, 41, 29, 9, 0.55, (0, h)), (-5, 7, 30, 40, 12, 0.7, (10, h - 5)), (51, 33, 3, 5, 8, 0.4, (0, h))] {
+                let (mut want, mut got) = (start.clone(), start.clone());
+                let fall = |d: i32| {
+                    let t = 1.0 - d as f32 / blur as f32;
+                    if t <= 0.0 { 0.0 } else { t * t }
+                };
+                let (x0, x1) = ((x - blur).max(0), (x + sw + blur).min(w));
+                let (r0, r1) = ((y - blur).max(clip.0).max(0), (y + sh + blur).min(clip.1).min(h));
+                let cols: Vec<f32> = (x0..x1).map(|c| fall(if c < x { x - c } else if c >= x + sw { c - (x + sw) + 1 } else { 0 })).collect();
+                let fy_at = |r: i32| strength * fall(if r < y { y - r } else if r >= y + sh { r - (y + sh) + 1 } else { 0 });
+                {
+                    let mut cw = if n == 1 { Canvas::new(&mut want, pw, ph) } else { Canvas::screen(&mut want, (pw, ph), 2) };
+                    if n == 1 {
+                        for row in r0..r1 {
+                            let fy = fy_at(row);
+                            if fy <= 0.0 { continue; }
+                            let line = &mut cw.pixels_mut()[(row * w + x0) as usize..(row * w + x1) as usize];
+                            for (p, fx) in line.iter_mut().zip(&cols) {
+                                let a = fy * fx;
+                                if a > 0.004 { *p = super::shaded(*p, 256 - (a * 256.0) as u32); }
+                            }
+                        }
+                    } else {
+                        let fx = |c: i32| if (x0..x1).contains(&c) { cols[(c - x0) as usize] } else { 0.0 };
+                        let fy = |r: i32| if (r0..r1).contains(&r) { fy_at(r) } else { 0.0 };
+                        let (sc0, sc1) = (x0 / 2, ((x1 - 1) / 2 + 1).min(cw.stride() as i32));
+                        let across: Vec<f32> = (sc0..sc1).map(|sc| (fx(2 * sc) + fx(2 * sc + 1)) / 2.0).collect();
+                        let (_, sr0, _, gy) = cw.cell(0, r0);
+                        let (_, sr1, _, _) = cw.cell(0, r1 - 1);
+                        let stride = cw.stride();
+                        let rows = (cw.pixels().len() / stride.max(1)) as i32;
+                        let px = cw.pixels_mut();
+                        for sr in sr0.max(0)..(sr1 + 1).min(rows) {
+                            let top = r0 - gy as i32 + 2 * (sr - sr0);
+                            let down = (fy(top) + fy(top + 1)) / 2.0;
+                            if down <= 0.0 { continue; }
+                            let line = &mut px[sr as usize * stride + sc0 as usize..][..across.len()];
+                            for (p, k) in line.iter_mut().zip(&across) {
+                                let a = down * k;
+                                if a > 0.004 { *p = super::shaded(*p, 256 - (a * 256.0) as u32); }
+                            }
+                        }
+                    }
+                }
+                {
+                    let mut cg = if n == 1 { Canvas::new(&mut got, pw, ph) } else { Canvas::screen(&mut got, (pw, ph), 2) };
+                    super::soft_shadow(&mut cg, x, y, sw, sh, blur, strength, clip);
+                }
+                assert_eq!(got, want, "soft_shadow n={n} ({x},{y}) {sw}x{sh}");
+            }
+        }
+    }
+
+    #[test]
+    fn pic_clone_and_patch_matches_fresh_half_for_all_alignments() {
+        let base = handheld(37, 29);
+        for fy in 0..=1u8 {
+            for fx in 0..=1u8 {
+                let _ = base.half(fx, fy);
+            }
+        }
+        let rect = (9, 7, 15, 11);
+        let patched = base.clone_and_patch(rect, |p| {
+            for y in rect.1..rect.1 + rect.3 {
+                for x in rect.0..rect.0 + rect.2 {
+                    p.px[(y * p.w + x) as usize] = 0xff_12_34_56;
+                }
+            }
+        });
+        let fresh = super::Pic::of(patched.w, patched.h, patched.px.clone());
+        for fy in 0..=1u8 {
+            for fx in 0..=1u8 {
+                assert_eq!(patched.half(fx, fy), fresh.half(fx, fy), "half mismatch fx={fx} fy={fy}");
+            }
+        }
+    }
+
     /// A handheld-like picture: a rounded body with see-through corners and a hole (its screen's bezel is solid).
     fn handheld(w: i32, h: i32) -> super::Pic {
         let px = (0..w * h)
@@ -1933,7 +2334,7 @@ mod tests {
     }
 
     /// A handheld's shadow in the Cabinet TV's place is painted in every frame: it must cost about what painting the
-    /// handheld itself costs (its area is larger: the fall-off round it). Put by put it cost 14x the picture on the Air,
+    /// handheld itself costs (its area is larger: the fall-off round it). Put by put it cost 14x the picture on the aarch64 build machine,
     /// and the frames with a handheld were the Cabinet's slowest on the RG35XX Plus (p95 33.0 -> 37.9 ms from 0.5.1 to
     /// 0.6.0, the handheld larger); from its kept mask 1.9x. The size the Plus's handheld has (2 design pixels a screen
     /// pixel). Only in an optimised build (`--profile gate`): unoptimised timings say nothing.
@@ -2380,7 +2781,7 @@ mod tests {
         let ((narrow, covered), (wide, _)) = (cost(400), cost(16384));
         assert!(covered.2 > 300 && covered.3 > 550 && covered.0 + covered.2 <= 400, "a large case inside the narrow canvas: {covered:?}");
         eprintln!("turning {covered:?}: {narrow:?} on 400 pixels wide, {wide:?} on 16384");
-        // Measured: column by column 3.3x on the Air, 2.25x on x86; row by row 1.0x and 1.15x.
+        // Measured: column by column 3.3x on the aarch64 build machine, 2.25x on x86; row by row 1.0x and 1.15x.
         assert!(wide * 5 < narrow * 8, "{wide:?} on a wide canvas against {narrow:?} on a narrow one");
     }
 
@@ -2465,7 +2866,7 @@ mod tests {
 
     #[test]
     fn a_ds_case_shows_its_near_square_cover_large_on_its_own_colour_never_grey_bars() {
-        // The lead's review 26.11.2026: Mario Kart DS (box art 512 x 459) in the DS case's taller insert had thick grey
+        // Mario Kart DS (box art 512 x 459) in the DS case's taller insert had thick grey
         // bars above and below. White cover with a blue middle; the insert 146 x 160 (the DS case's).
         let (iw, ih) = (512u32, 459u32);
         let img = Image { w: iw, h: ih, px: (0..ih).flat_map(|y| (0..iw).map(move |x| if (100..400).contains(&x) && (100..360).contains(&y) { 0x2040c0 } else { 0xf4f4f4 })).collect() };
@@ -2508,6 +2909,30 @@ mod tests {
         blit(&mut c, &p, 0, 0, 128, (0, 2));
         assert_eq!(c.pixels()[0], 0x404040);
         assert_eq!(c.pixels()[1], 0x101010, "transparent pixel left alone");
+    }
+
+    #[test]
+    fn glow_matches_pixel_reference_at_ring_boundaries() {
+        let (w, h) = (32i32, 32i32);
+        let (cx, cy, rx, ry, color, strength) = (16, 16, 10, 10, 0x00ff_ffff, 1.0f32);
+        let max = (strength.min(1.0) * 200.0) as u32;
+        let mut got = vec![0u32; (w * h) as usize];
+        let mut exp = vec![0u32; (w * h) as usize];
+        {
+            let mut c = Canvas::new(&mut got, w as u32, h as u32);
+            glow(&mut c, cx, cy, rx, ry, color, strength);
+        }
+        for y in 0..h {
+            for x in 0..w {
+                let (dx, dy) = ((x - cx) as f32 / rx as f32, (y - cy) as f32 / ry as f32);
+                let d = dx * dx + dy * dy;
+                if d < 1.0 {
+                    let step = ((1.0 - d) * 4.0).ceil() / 4.0;
+                    exp[(y * w + x) as usize] = mix(0, color, (max as f32 * step * step) as u32);
+                }
+            }
+        }
+        assert_eq!(got, exp, "glow n=1 ring boundary mismatch (e.g. offset (1, 7) with rx=ry=10)");
     }
 }
 
@@ -2632,52 +3057,126 @@ impl ShapeShadow {
         let blur = blur.max(2);
         let pad = blur + 1;
         let (w, h) = (p.w + dx.max(0) + 2 * pad, p.h + 2 * pad);
+        let (wu, hu) = (w as usize, h as usize);
         // The picture's solid pixels moved by (dx, dy), above the line it stands on.
-        let mut m = vec![0f32; (w * h) as usize];
-        for y in 0..p.h {
-            for x in 0..p.w {
-                let (sx, sy) = (x - dx, y - dy);
-                if sx >= 0 && sy >= 0 && sx < p.w && sy < p.h && p.px[(sy * p.w + sx) as usize] >> 24 != 0 {
-                    m[((y + pad) * w + x + pad) as usize] = 1.0;
+        let mut mask = vec![0u8; wu * hu];
+        let x_start = dx.max(0).min(p.w);
+        let y_start = dy.max(0).min(p.h);
+        let x_end = (p.w + dx).clamp(x_start, p.w);
+        let y_end = (p.h + dy).clamp(y_start, p.h);
+        for y in y_start..y_end {
+            let src_row = &p.px[((y - dy) * p.w) as usize..][..p.w as usize];
+            let dst_row = &mut mask[((y + pad) as usize) * wu..][..wu];
+            for x in x_start..x_end {
+                if src_row[(x - dx) as usize] >> 24 != 0 {
+                    dst_row[(x + pad) as usize] = 1;
                 }
             }
         }
         // Full strength up to a quarter of the fall-off out, then two box blurs over the rest: `soft_shadow`'s soft edge.
         let grow = blur / 4;
         let r = ((blur - grow) / 2).max(1);
-        // One pass along rows (or columns): the most within `r` (to grow it) or the mean (a running sum: a pixel costs
-        // the same whatever the fall-off).
-        let pass = |m: &[f32], r: i32, across: bool, max: bool| -> Vec<f32> {
-            let mut out = vec![0f32; m.len()];
-            let (lines, len) = if across { (h, w) } else { (w, h) };
-            let at = |line: i32, i: i32| if across { (line * w + i) as usize } else { (i * w + line) as usize };
-            for line in 0..lines {
-                if max {
-                    for i in 0..len {
-                        let v = (i - r).max(0)..=(i + r).min(len - 1);
-                        out[at(line, i)] = v.map(|j| m[at(line, j)]).fold(0.0, f32::max);
+        let mut m = vec![0f32; wu * hu];
+        if grow > 0 {
+            let g = grow as usize;
+            let mut hmask = vec![0u8; wu * hu];
+            for y in 0..hu {
+                let s = &mask[y * wu..(y + 1) * wu];
+                let d = &mut hmask[y * wu..(y + 1) * wu];
+                let mut cnt: i32 = s[..=g.min(wu - 1)].iter().map(|&v| v as i32).sum();
+                for x in 0..wu {
+                    if cnt > 0 {
+                        d[x] = 1;
                     }
-                    continue;
-                }
-                let mut sum: f32 = (0..=r.min(len - 1)).map(|j| m[at(line, j)]).sum();
-                for i in 0..len {
-                    out[at(line, i)] = sum / (2 * r + 1) as f32;
-                    if i + r + 1 < len {
-                        sum += m[at(line, i + r + 1)];
+                    if x + g + 1 < wu {
+                        cnt += s[x + g + 1] as i32;
                     }
-                    if i - r >= 0 {
-                        sum -= m[at(line, i - r)];
+                    if x >= g {
+                        cnt -= s[x - g] as i32;
                     }
                 }
             }
-            out
-        };
-        let mut m = m;
-        if grow > 0 {
-            m = pass(&pass(&m, grow, true, true), grow, false, true);
+            // Row-major vertical dilation using a sliding per-column counter.
+            let mut col_cnt = vec![0i32; wu];
+            for y in 0..=g.min(hu - 1) {
+                let s = &hmask[y * wu..(y + 1) * wu];
+                for x in 0..wu {
+                    col_cnt[x] += s[x] as i32;
+                }
+            }
+            for y in 0..hu {
+                let d = &mut m[y * wu..(y + 1) * wu];
+                for x in 0..wu {
+                    if col_cnt[x] > 0 {
+                        d[x] = 1.0;
+                    }
+                }
+                if y + g + 1 < hu {
+                    let add = &hmask[(y + g + 1) * wu..(y + g + 2) * wu];
+                    for x in 0..wu {
+                        col_cnt[x] += add[x] as i32;
+                    }
+                }
+                if y >= g {
+                    let sub = &hmask[(y - g) * wu..(y - g + 1) * wu];
+                    for x in 0..wu {
+                        col_cnt[x] -= sub[x] as i32;
+                    }
+                }
+            }
+        } else {
+            for (d, &s) in m.iter_mut().zip(&mask) {
+                if s != 0 {
+                    *d = 1.0;
+                }
+            }
         }
+        let ru = r as usize;
+        let denom = (2 * r + 1) as f32;
+        let mut tmp = vec![0f32; wu * hu];
+        let mut col_sum = vec![0f32; wu];
         for _ in 0..2 {
-            m = pass(&pass(&m, r, true, false), r, false, false);
+            // Horizontal running sum (sequential).
+            for y in 0..hu {
+                let s = &m[y * wu..(y + 1) * wu];
+                let d = &mut tmp[y * wu..(y + 1) * wu];
+                let mut sum: f32 = s[..=ru.min(wu - 1)].iter().sum();
+                for x in 0..wu {
+                    d[x] = sum / denom;
+                    if x + ru + 1 < wu {
+                        sum += s[x + ru + 1];
+                    }
+                    if x >= ru {
+                        sum -= s[x - ru];
+                    }
+                }
+            }
+            // Vertical running sum in row-major order (sequential cache-friendly access).
+            col_sum.fill(0.0);
+            for y in 0..=ru.min(hu - 1) {
+                let s = &tmp[y * wu..(y + 1) * wu];
+                for x in 0..wu {
+                    col_sum[x] += s[x];
+                }
+            }
+            for y in 0..hu {
+                let d = &mut m[y * wu..(y + 1) * wu];
+                for x in 0..wu {
+                    d[x] = col_sum[x] / denom;
+                }
+                if y + ru + 1 < hu {
+                    let add = &tmp[(y + ru + 1) * wu..(y + ru + 2) * wu];
+                    for x in 0..wu {
+                        col_sum[x] += add[x];
+                    }
+                }
+                if y >= ru {
+                    let sub = &tmp[(y - ru) * wu..(y - ru + 1) * wu];
+                    for x in 0..wu {
+                        col_sum[x] -= sub[x];
+                    }
+                }
+            }
         }
         ShapeShadow { pad, w, h, a: m.iter().map(|v| (v * 255.0).round().clamp(0.0, 255.0) as u8).collect(), at: Default::default(), half: Default::default() }
     }

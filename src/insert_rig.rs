@@ -37,11 +37,11 @@ pub const LIT_AFTER: (f32, f32) = (110.0, 270.0);
 /// The power light starts coming up this long (ms) after the game is in, as its switch is slid on (`insert_scene::switch_on_cue`).
 pub const LED_AFTER_MS: u64 = 90;
 /// How long a console's light takes to come on after its lid, tray or door has shut (`pose_of`'s `led`): quick, the launch
-/// fade follows the clunk (review 03.12.: over 150 ms it was swallowed by the fade).
+/// fade follows the clunk (over 150 ms it was swallowed by the fade).
 const LED_RISE_MS: f32 = 40.0;
 /// A console that turned round to its back for its game (the PSP) turns back to its front once its door has shut, as long as
 /// the turn there (`TURN_MS`) and in the same motion, before its display lights: its power light and display come this much
-/// later, and so do the fade and the game's window (16.11., Alex: the PSP's display lights too, a little longer start).
+/// later, and so do the fade and the game's window (16.11., the PSP's display lights too, a little longer start).
 pub const TURN_BACK: Duration = Duration::from_millis(SHUT_AFTER.as_millis() as u64 + (TURN_MS.1 - TURN_MS.0) as u64);
 /// A front-loader's cartridge, slid in, is pressed down over this long, ending with the click at `IN_AT_COZY`.
 pub(crate) const PRESS_MS: f32 = 110.0;
@@ -1317,6 +1317,46 @@ mod tests {
             }
             assert!(compared > 10, "{system}: the lid and the console overlap in the picture ({compared} columns)");
         }
+    }
+
+    /// A picture warped past its photo's edge repeats that edge's pixels down to its outline: neighbouring columns in
+    /// different colours make a comb of stripes along its rim (03.12., review: the GameCube's open lid showed one on its
+    /// underside, 64 such columns; every other picture has at most 2). Every compiled-in picture of every rig.
+    #[test]
+    fn no_rig_picture_has_a_comb_of_repeated_edge_pixels_along_its_rim() {
+        let comb = |png: &[u8]| -> usize {
+            let s = crate::system_art::decode(png).unwrap();
+            let (w, h) = (s.w as usize, s.h as usize);
+            let px = |x: usize, y: usize| s.px[y * w + x];
+            let solid = |x: usize, y: usize| px(x, y) >> 24 != 0;
+            let near = |a: u32, b: u32, tol: i32| [16u32, 8, 0].iter().all(|sh| ((a >> sh & 255) as i32 - (b >> sh & 255) as i32).abs() <= tol);
+            // Per column: the run of repeated pixels that ends at its lowest solid pixel, and that pixel.
+            let runs: Vec<Option<u32>> = (0..w)
+                .map(|x| {
+                    let b = (0..h).rev().find(|&y| solid(x, y))?;
+                    let run = (1..=b).take_while(|&k| solid(x, b - k) && near(px(x, b - k), px(x, b - k + 1), 3)).count() + 1;
+                    (run >= 6).then_some(px(x, b))
+                })
+                .collect();
+            runs.windows(2).filter(|p| matches!(p, [Some(a), Some(b)] if !near(*a, *b, 23))).count()
+        };
+        let mut wrong = Vec::new();
+        for row in RIGS {
+            let pictures = [Some(("base", row.2)), row.3.map(|p| ("over", p)), row.4.map(|p| ("top", p)), row.5.map(|p| ("under", p))];
+            for (name, png) in pictures.into_iter().flatten() {
+                let n = comb(png);
+                if n >= 8 {
+                    wrong.push(format!("{}/{name}: {n} columns of repeated edge pixels in a comb", row.0[0]));
+                }
+            }
+        }
+        for (system, png) in FRONTS {
+            let n = comb(png);
+            if n >= 8 {
+                wrong.push(format!("{system}/front: {n} columns of repeated edge pixels in a comb"));
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
     #[test]

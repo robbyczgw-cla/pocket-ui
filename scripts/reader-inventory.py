@@ -54,7 +54,7 @@ COVERAGE = {
     'display.rs': ['display-config'], 'storage.rs': ['storage-warning'],
     'ui_sound.rs': ['sounds-config'], 'night_light.rs': ['night-light'], 'bezel.rs': ['frame-pack'], 'insert_rig.rs': ['rig-json', 'rig-base'],
     'power.rs': ['power-restore'], 'pixel_path.rs': ['pixel-report'], 'pixel_standalone.rs': ['pixel-standalone','pixel-disc-plain','pixel-disc-rvz','pixel-disc-wia','pixel-disc-ciso','pixel-disc-wbfs','pixel-disc-gcz-stored','pixel-disc-gcz-deflate'],
-    'search.rs': ['recent-searches'], 'wiki_text.rs': ['wiki-cache'], 'eject.rs': ['eject-note'],
+    'search.rs': ['recent-searches'], 'wiki_text.rs': ['wiki-cache'], 'eject.rs': ['eject-note'], 'first_seen.rs': ['first-seen'],
     'setup.rs': ['setup-resume'], 'game_check.rs': ['check-zip','check-rom'], 'document_check.rs': ['document-zip'],
     'fan_curve.rs': ['fan-recovery-note','fan-beat'], 'dpad_stick_rocknix.rs': ['dpad-remap'],
     'starter.rs': ['starter-zip'], 'quick.rs': ['kids-normal-volume'], 'brick_hw.rs': ['brick-fkeys','brick-lights','brick-slider'],

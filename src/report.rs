@@ -548,6 +548,8 @@ fn system_txt(src: &Sources, now: u64) -> String {
     let last_crash = std::fs::read_to_string(src.data_dir.join(crate::crash::LOG_FILE)).ok().and_then(|t| t.lines().rev().find(|l| !l.trim().is_empty()).map(str::to_string));
     kv("last_crash", last_crash.as_deref().unwrap_or("none recorded"));
     kv("last_crash_notice", if src.data_dir.join(crate::crash::MARKER_FILE).exists() { "waiting to be shown" } else { "none" });
+    // The "Last restart" code a tester may have pasted already (`restart_code`), with what it means.
+    kv("last_restart", &crate::restart_code::shown(now).or_else(|| crate::restart_code::last(&src.data_dir, now)).map_or_else(|| "none in the last 30 days".to_string(), |r| r.log_line()));
     s.push_str("\n[free_space]\n");
     for l in free_space_lines(src) {
         s.push_str(&l);

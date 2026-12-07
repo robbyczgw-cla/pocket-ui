@@ -57,6 +57,10 @@ fn step(at: usize, b: Button, len: usize) -> usize {
     }
 }
 
+/// X on the Lens: its picks become a smart shelf. A label of its own, not the game's "Save" (Japanese セーブ is a game's
+/// save; the shelf is 保存).
+pub const SAVE: &str = "Save shelf";
+
 impl LensPage {
     pub fn new(lens: Lens, shelf: Option<usize>) -> LensPage {
         LensPage { lens, col: Some(Col::Facets), facet: 0, value: 0, shelf, order: Order::Name }
@@ -121,9 +125,36 @@ impl LensPage {
         (self.facet, self.value, self.column(), self.lens.picks.values().map(Vec::len).sum())
     }
 
+    /// The bar: A, START Show and B always, then what this moment needs most (before 0.9: a bar with four places always
+    /// showed X Save, also with nothing picked, and never Y Clear or SELECT Order, the one way to sort the games):
+    /// X Save once anything is picked, then Y Clear where the facet under the cursor has picks (only there), else SELECT Order. Every
+    /// key stays in the list (a wider bar shows more, a TV remote's sheet offers them all).
+    pub fn hints_at(&self, index: &Index) -> Vec<(&'static str, &'static str)> {
+        let here = index.shown_facets().get(self.facet).is_some_and(|f| !self.lens.keys(*f).is_empty());
+        let any = !self.lens.is_empty();
+        let a = if self.column() == Col::Values { "Pick" } else { "Open" };
+        // Once something is picked, saving it as a shelf comes first (Clear in its place hid the
+        // shelf's one cue on the Brick); A on a pick takes it off again.
+        let mut h = vec![("A", a), ("START", "Show")];
+        if any {
+            h.push(("X", SAVE));
+        }
+        if here {
+            h.push(("Y", "Clear"));
+        }
+        h.push(("SELECT", "Order"));
+        if !any {
+            h.push(("X", SAVE));
+        }
+        // Without picks in this facet Y clears nothing: no hint for it (it took X Save's place on the Brick).
+        h.push(("B", "Back"));
+        h
+    }
+
+    /// The bar's hints before the library is read (nothing picked, nothing to clear).
     pub fn hints(&self) -> Vec<(&'static str, &'static str)> {
         let a = if self.column() == Col::Values { "Pick" } else { "Open" };
-        vec![("A", a), ("START", "Show"), ("X", "Save"), ("Y", "Clear"), ("SELECT", "Order"), ("B", "Back")]
+        vec![("A", a), ("START", "Show"), ("SELECT", "Order"), ("X", SAVE), ("B", "Back")]
     }
 }
 
@@ -324,6 +355,42 @@ mod tests {
         ];
         let cat = Arc::new(Catalog::build(games, systems));
         Index::build(cat, UserState::default())
+    }
+
+    #[test]
+    fn the_lens_saves_a_shelf_in_words_of_its_own_not_a_game_s_save() {
+        // Japanese showed セーブ (a game's save) on the Lens, which saves a smart shelf.
+        let _l = crate::i18n::for_this_thread(crate::i18n::Lang::Ja);
+        assert_eq!(crate::i18n::tr(SAVE), "保存");
+        assert_ne!(crate::i18n::tr(SAVE), crate::i18n::tr("Save"), "the game's save keeps its own word");
+        for lang in [crate::i18n::Lang::De, crate::i18n::Lang::Es, crate::i18n::Lang::Pt, crate::i18n::Lang::Fr, crate::i18n::Lang::It, crate::i18n::Lang::Ko, crate::i18n::Lang::Zh, crate::i18n::Lang::Vi] {
+            let _l = crate::i18n::for_this_thread(lang);
+            assert_ne!(crate::i18n::tr(SAVE), SAVE, "{lang:?}: translated");
+        }
+        let p = LensPage::new(Lens::default(), None);
+        assert!(p.hints().contains(&("X", SAVE)));
+    }
+
+    #[test]
+    fn the_lens_bar_of_four_names_order_with_nothing_picked_and_clear_where_something_is() {
+        // Found in the 0.9 hint-bar check: four places always held X Save, so SELECT Order (the one way to sort) and Y Clear never
+        // showed. The fourth place now follows what is picked; every key stays for a wider bar and a TV remote's sheet.
+        let ix = index();
+        let mut p = LensPage::new(Lens::default(), None);
+        let four = |p: &LensPage| crate::kit::top_hints(&p.hints_at(&ix), crate::kit::MAX_HINTS);
+        assert!(four(&p).contains(&("SELECT", "Order")), "{:?}", four(&p));
+        p.press(Button::Right, &ix);
+        p.press(CONFIRM, &ix);
+        assert!(!p.lens.is_empty());
+        assert!(four(&p).contains(&("X", SAVE)), "something picked: save it: {:?}", four(&p));
+        assert!(p.hints_at(&ix).iter().position(|h| h.0 == "Y") < p.hints_at(&ix).iter().position(|h| h.0 == "SELECT"), "Clear next where the facet has picks");
+        p.press(Button::Left, &ix);
+        p.press(Button::Down, &ix);
+        assert!(four(&p).contains(&("X", SAVE)), "picks in another facet: save them: {:?}", four(&p));
+        assert!(!p.hints_at(&ix).iter().any(|h| h.0 == "Y"), "nothing to clear in this facet: no Y");
+        for k in ["START", "X", "SELECT", "B", "A"] {
+            assert!(p.hints_at(&ix).iter().any(|(key, _)| *key == k), "{k} stays in the list");
+        }
     }
 
     #[test]

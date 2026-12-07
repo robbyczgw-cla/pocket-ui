@@ -113,7 +113,7 @@ On 3DS, **Top only** hides the bottom screen; games that need touch controls req
 this game and all others, whatever a game's own Rumble choice says. It is the same switch as Settings → Controls →
 **Game rumble**. Azahar (3DS) and Xbox games rumble on their own, and the PSP has no rumble, so the row isn't there.
 
-If you haven't set a per-game choice here, the game follows **Games: performance** (Settings → Playing → Performance &
+If you haven't set a per-game choice here, the game follows **Games: performance** (Settings → System → Advanced → Performance &
 fan, or Quick settings' **Performance** row; see [Quick settings](quick-settings.md#quick-settings)): Battery stays
 Battery, while Auto and Max both run at Max since these heavy systems need full power. Changing Performance in Quick
 settings updates immediately unless the game has its own override here (Quick settings notes "this game: Auto"). When

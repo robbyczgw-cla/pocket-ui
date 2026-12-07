@@ -29,6 +29,10 @@ These are meant for development and tests; normal use needs none of them. On a d
 | `POCKETUI_SNAPSHOT_NATIVE=1` | Snapshots only: bypass the logical canvas for raw small-panel layout comparisons |
 | `POCKETUI_PAINT=native\|scaled` | How a 640x480, 720x480 or 720x720 panel's frames and snapshots are painted: `native` (the default, and any other value) paints the 1280x960 / 1440x960 / 1440x1440 layout straight into the panel's pixels at a divisor of 2; `scaled` (or `old`, the fallback) paints it at that size and reduces it. Read once at start; safe mode always paints `scaled` ([native-paint.md](native-paint.md)) |
 | `POCKETUI_FRAME_BENCH=1` | Snapshots (`home`, `settings`, `main`): report settled paint and paint-plus-reduction (painted natively by default, or with `POCKETUI_PAINT=scaled` the old way) thread CPU medians and p95, excluding startup, PNG and presentation (H700-SCALED-LAYOUT.md) |
+| `POCKETUI_SNAPSHOT_RESTART=A\|D\|G` | `--snapshot`: a "Last restart" code of that cause from today, as after an unexpected restart (Settings › Help & tools shows its row, `restart_code`) |
+| `POCKETUI_START_WAIT=0` | No early window with "Reading your games…" while a slow game list is read at the start (`app_start_wait`) |
+| `POCKETUI_START_WAIT_TRY=<s>` | The game list comes that many seconds later at the start, to see the early "Reading your games…" picture on a device or the virtual device (`app_start_wait`); never set in a normal run |
+| `POCKETUI_START_STAGE` | Moves the stage file `/run/pocket-ui-start` that pocket-splash reads for a long start's line (`start_stage`) |
 | `POCKETUI_SNAPSHOT_WIFI=1\|0` | `--snapshot`: the status corner as if Wi-Fi were connected (`1`) or not (`0`) (the `--snapshot` table above) |
 | `POCKETUI_SNAPSHOT_GAMES_CARD=1` | `--snapshot`: Add games as with a games card in (`games_card`) |
 | `POCKETUI_SNAPSHOT_IMAGE_CARD=1` | `--snapshot`: Home and Add games as with a flashed system image in the second slot (`card_health::image_card`) |
@@ -121,6 +125,9 @@ These are meant for development and tests; normal use needs none of them. On a d
 | `POCKETUI_LOG=<file>` | The log the logger copies to the card (`/var/log/pocket-ui.log` by default); the launcher writes it |
 | `POCKETUI_SNAPSHOT_SIZE=<w>x<h>` | `--snapshot`: paint at this size instead of the panel's 1240x1080, e.g. `1920x1080` for a TV ([DISPLAY-OUT.md](../DISPLAY-OUT.md)) |
 | `POCKETUI_TV_OUTPUT=<output>` | Treat this sway output as a TV too (besides `DP-*`, `HDMI-*`): a second headless output in a test sway ([DISPLAY-OUT.md](../DISPLAY-OUT.md)) |
+| `POCKETUI_SECOND_RESTORE_FILE=<file>` | The recovery marker the second screen writes before its first brightness or output change (`second_screen::note_restore`), so the launcher can restore both screens' power and brightness after an exit, abort or SIGKILL (`pocket-ui --restore-second-screen`); default `/tmp/pocket-ui-second.restore`. For tests and the virtual device ([DUAL-SCREEN.md](../DUAL-SCREEN.md)) |
+| `POCKETUI_SECOND_OUTPUT=<output>` | Explicitly opt into a second screen (the lower one) on a profile other than RG DS Plus: a second headless output in the virtual device; the shelf goes on another one, and Settings → Screen & sound → Lower screen shows ([DUAL-SCREEN.md](../DUAL-SCREEN.md)) |
+| `POCKETUI_DUAL_PANELS=<key=value ...>` | Corrects the RG DS Plus's panel table (`second_screen::Panels`: `top`, `bottom`, `top_light`, `bottom_light`, `touch`, `touch_turn`) on the device without a new build ([DUAL-SCREEN.md](../DUAL-SCREEN.md)) |
 | `POCKETUI_TOUCH_ROTATE=0\|90\|180\|270` | Turn the touch mapping if taps land in the wrong place |
 | `POCKETUI_CHARGE_SCREEN`, `POCKETUI_CHARGE_KEEP_WIFI`, `POCKETUI_CHARGE_DONE`, `POCKETUI_CHARGE_WIFI_NOTE`, `POCKETUI_CHARGE_FILE`, `POCKETUI_RFKILL` | The charge screen: `1` shows it whatever the bootloader said, `0` never; keep the Wi-Fi on; the paths of its done mark, its Wi-Fi note, the flag the launcher reads while it runs and the rfkill folder, for tests (CHARGE-SCREEN.md) |
 | `POCKETUI_SUSPEND_CMD`, `POCKETUI_POWEROFF_CMD`, `POCKETUI_REBOOT_CMD`, `POCKETUI_BOOTLOADER_CMD` | Replace the commands sleep and the power menu run, for tests ([SLEEP.md](../SLEEP.md)) |
@@ -132,7 +139,7 @@ These are meant for development and tests; normal use needs none of them. On a d
 | `POCKETUI_SLEEP_DPMS=1` | Light sleep also switches the panel off through sway, not only the backlight |
 | `POCKETUI_RTC_ALARM=<file>` | The RTC's wake alarm for switching off after sleeping, and the one disarmed before every power off and restart, instead of `/sys/class/rtc/rtc0/wakealarm` ([SLEEP.md](../SLEEP.md#l3-switch-off-after-sleeping-2026-10-25)) |
 | `POCKETUI_RTC_PROC=<file>` | The stand-in for `/proc/driver/rtc` (`alarm_IRQ`, `alrm_pending`) read back after the disarm; with `POCKETUI_RTC_ALARM` set and this not, the proc file is not read ([SLEEP.md](../SLEEP.md#power-off-restart-and-the-rtc-alarm-2026-10-26-fixpower-off-rtc)) |
-| `POCKETUI_NO_AUTOSUSPEND=1` | Light sleep never goes on to a suspend (as `no-autosuspend` in either `<data>` or `/storage/.config/pocket-ui` does); the low-battery guard still switches off |
+| `POCKETUI_NO_AUTOSUSPEND=1` | Light sleep never goes on to a suspend (as `no-autosuspend` in either `<data>` or `/storage/.config/pocket-ui` does, for 24 h after it was last touched); the low-battery guard still switches off |
 | `POCKETUI_POWER_KEY=1` | Read the power key even without logind (the virtual device) |
 | `POCKETUI_SAFE=1` | Start in safe mode, the rescue page, as `pocket-ui --safe` does ([ARCHITECTURE.md](../ARCHITECTURE.md#rescue-path)) |
 | `POCKETUI_SAFE_REASON=<sentence>` | Why safe mode started, shown on the rescue page; set by the launcher |
@@ -149,6 +156,7 @@ These are meant for development and tests; normal use needs none of them. On a d
 | `POCKETUI_NO_BOOT_MENU=1` | The power menu as on a device that can't restart into the boot menu |
 | `POCKETUI_CLOCK_SHIFT=<seconds>` | Move the clock that Automatic appearance and the night light's schedule follow, to see the change at once ([DESIGN.md](../DESIGN.md), [SYSTEM-CONTROLS.md](../SYSTEM-CONTROLS.md#night-light)) |
 | `POCKETUI_ROOM_MONTH=1..12` | The month the window's sill follows (Look → Cozy extras → Window: tulips, sunflower, pumpkin, snow globe), instead of the clock's: snapshots, trying it without waiting |
+| `POCKETUI_ROOM_DATE=MM-DD` | The date Settings → Look → Seasons follows (`seasons::today`: 12-24 Christmas, 12-31 New Year, 01-15 winter), instead of the clock's: snapshots, trying a season without waiting. |
 | `POCKETUI_ROOM_TIME=HH:MM` | The time of day the Shelf look's and the Cabinet's light and the window's sky follow (Look → Cozy extras → Light by time of day, Window), instead of the clock: snapshots, trying it without waiting ([DESIGN.md](../DESIGN.md#the-room-light-and-decorations-room_light-room_deco-app_room_extrasrs)) |
 | `POCKETUI_SEALED=1\|0` | Sealed new games (Look → Cozy extras, [`shrink_wrap.rs`](../../src/shrink_wrap.rs)): `1` seals the never-played games of a snapshot's or the test driver's made-up library (ordinary snapshots paint every game unsealed otherwise, their pictures being about other things; timing runs (`bench-*`, `POCKETUI_FRAME_BENCH`, `POCKETUI_BENCH_FRAMES`, launch series) measure sealed games by default), `0` turns sealing off anywhere. Unset on a device or in `bench-*`: the Cozy extra decides (`tests/sealed_games.rs`) |
 | `POCKETUI_ES_HOME=<dir>` | Where pocket-ui looks for EmulationStation's and ES-DE's `gamelists` and `downloaded_media` folders (`<dir>/.config/emulationstation`, `<dir>/.emulationstation`, `<dir>/ES-DE`; `/storage` by default): the virtual device and snapshots. The ROM folders' own `gamelist.xml` need no variable (`gamelist.rs`) |
@@ -268,6 +276,7 @@ These are meant for development and tests; normal use needs none of them. On a d
 | `POCKETUI_SNAPSHOT_ALBUM_OPEN_MS=<ms>`, `POCKETUI_SNAPSHOT_ALBUM_MOVE_MS=<ms>` | `--snapshot box:…`: the photo album's case that long into its opening, and into the last photo's move |
 | `POCKETUI_SNAPSHOT_SHELF_SPACE=<n>` | `--snapshot crate:…`: Shelf space on with that many places (10 when not given) |
 | `POCKETUI_TEST_REAL_CORE=1` | With the test driver: start the real pocket-core instead of the stand-in |
+| `POCKETUI_TEST_UNREAD=1` | With the test driver: an empty shelf counts the game files that can't be read, as a real start does, so Home's "Some game files couldn't be read" line can be seen (`App::library_unread_for_empty_home`) |
 | `POCKET_DS_LEGACY_MARK=<json>` | Set by pocket-ui for pocket-core: the DS game's old moment mark when it switches cores (`ds::LEGACY_MARK_ENV`) |
 | `POCKET_LCD_PANEL=<key>` | Set by pocket-ui for a handheld's game with Handheld switch-on on: the panel's key (`lcd_on`) |
 | `POCKET_POWER_LIGHTS=0` | Set by pocket-ui for pocket-core when Power lights is off |

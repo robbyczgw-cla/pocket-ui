@@ -711,7 +711,7 @@ mod tests {
             }
         }
         assert_eq!(tr_in(Lang::De, &card_line("TrimUI Brick", now - 600, now, 0)), "Mit TrimUI Brick um 12:55");
-        assert_eq!(tr_in(Lang::De, &shelf_line(Why::Start, &[g(0, 1)]).unwrap()), "Neuer Spielstand von Brick · Golden Sun");
+        assert_eq!(tr_in(Lang::De, &shelf_line(Why::Start, &[g(0, 1)]).unwrap()), "Neuer Spielspeicher von Brick · Golden Sun");
         assert_eq!(tr_in(Lang::De, &status(&State { last: Last::Synced, ok_at: Some(now - 180), down_since: None }, false, now, 0).1), "Abgeglichen · vor 3 min");
     }
 

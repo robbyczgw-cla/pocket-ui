@@ -6,20 +6,27 @@ computer once to set up the card.
 > **Already playing on ROCKNIX, dArkOS or Android?** Read [Coming from ROCKNIX, dArkOS or Android](coming-from.md) to
 > see what carries over for saves, states, favourites and settings.
 
-> **Not on a Mini V2?** The two-file card install below is for the Mini V2 only. Other Retroid models, SM8550 devices
-> and Anbernic H700 handhelds are covered on [Other handhelds](other-handhelds.md) (marked **experimental** where not
-> yet tested on hardware). The R36S has its own beta card, also described there.
-
 ## 1. Put pocket-ui on the card
 
-Head to the [install page](https://pocketui.xyz/install.html) and pick the method that fits your setup:
+Pick your handheld on the [install page](https://pocketui.xyz/install.html): it has the right file for every model and
+its steps.
 
-- **Ready-made SD card image (easiest):** available for the Mini V2, Anbernic H700 models and the R36S (beta). Flash it to a spare card
-  with balenaEtcher or Raspberry Pi Imager. Flashing wipes the card while leaving your handheld untouched. On H700
-  handhelds, just pop the card in and power on; on a Mini V2, continue with [section 2](#2-start-pocket-ui).
-- **Ports installer:** for a card already running ROCKNIX (see section 2 below).
-- **Fresh card, two files:** right below.
-- **Over SSH:** see the [install guide](../INSTALL-DUAL-BOOT.md).
+- **Anbernic (RG35XX, RG28XX, RG34XX, RG40XX, RG CubeXX, RG-SP):** download the ready-made SD card image (`.img.xz`)
+  for your model and flash it to a spare microSD card with balenaEtcher or Raspberry Pi Imager (no need to unzip it).
+  Flashing wipes that card; your handheld and your stock card stay untouched. Slide it into the first slot and power on:
+  the first start sets up the card and restarts once on its own.
+- **Retroid Pocket Mini V2:** the same kind of image, then one step in Retroid's boot menu: continue with
+  [section 2](#2-start-pocket-ui).
+- **R36S, AYN Odin 2, other Retroid models and RK3566 handhelds:** each has its own card and steps on the install page
+  (the R36S keeps your original card in the second slot; some Retroid and Odin models need a one-time boot step first).
+  More on [Other handhelds](other-handhelds.md).
+- **TrimUI Brick, Smart Pro and Brick Pro:** unzip the TrimUI card zip onto an empty microSD card. Nothing is flashed
+  ([pocket-ui on the TrimUI Brick](brick-index.md.inc)).
+- **Android handheld or TV box:** install the app ([pocket-ui for Android](device-android.md)).
+- **Already on ROCKNIX?** Keep your card and add pocket-ui with the **Ports installer** (see [section 2](#2-start-pocket-ui)), the two
+  files right below, or [over SSH](../INSTALL-DUAL-BOOT.md).
+- **On dArkOS?** Unzip pocket-ui beta for dArkOS into your card's `ports` folder and start it from Ports
+  ([install page: dArkOS](https://pocketui.xyz/install.html#darkos)).
 
 pocket-ui includes no games or BIOS files; bring your own.
 
@@ -55,9 +62,7 @@ built-in boot menu picks which OS starts:
 
 Your choice sticks: from now on, powering on boots straight into pocket-ui whenever the SD card is inserted.
 
-**What boot looks like:** Retroid's logo, a brief black screen, then a dark screen with a "pocket-ui" bar whose glowing
-edge shifts colour while the system loads (~20 seconds). Then the shelf fades in. Your first boot shows "Getting ready
-for the first start…", and any boot over a minute shows "Still starting…".
+**What boot looks like:** you'll see Retroid's logo, a brief black screen, and then a dark boot screen with a "pocket-ui" progress bar while the system loads (~20 seconds) before your shelf fades in. First boot shows "Getting ready for the first start…", and any boot taking over a minute shows "Still starting…". If startup takes longer than usual for a known reason, pocket-ui explains what it's doing after about 10 seconds: after an unexpected power-off it checks the GAMES drive first ("Checking the card after an unexpected power-off…", with a progress bar and time remaining), and with a large new library it shows "Reading your games…" until your shelf is ready.
 
 **Switching back to Android:** hold Volume Down + Power, toggle **Switch boot mode** back to **Boot mode: Android**, and
 select **Start**. You can leave the SD card in.
@@ -80,18 +85,18 @@ pocket-ui cannot launch at all.
 
 ## 3. First start
 
-On first launch, pocket-ui walks you through five quick screens: language, Wi-Fi, games, layout and coziness. Progress
+On first launch, pocket-ui walks you through six quick screens: language, Wi-Fi, games, layout, coziness and your 4 buttons. Progress
 dots sit at the top right. Navigation matches Settings everywhere: **Up/Down** moves between rows, **Left/Right**
 changes values, **A** confirms and advances, **B** or **L1** goes back, and **START** skips the rest (inside a keyboard
-or list, B, L1 and START belong to that screen). Hit **L2** on any step to toggle **Big text** immediately (marked **L2
-Aa** at top right). You can re-run setup later in Settings → Help & tools → **First-start setup**.
+or list, B, L1 and START belong to that screen). Hit **L2** on any step to switch **Text size** between Normal and Large immediately (marked **L2
+Aa** at top right, **Aa Large** while it is Large). You can re-run setup later in Settings → Help & tools → **First-start setup**.
 
 ![The first start: choose the language, then a few short steps](pictures/first-start.webp)
 
-1. **Your language.** Use Left/Right to choose **English**, **Deutsch**, **Español**, **Português (Brasil)**,
-   **Français**, **Italiano**, **한국어**, **简体中文**, **Tiếng Việt** or **日本語** (the screen updates live, defaulting to ROCKNIX's language; in Spanish it reads
-   **Bienvenido a tu Pocket**; see [Language](language.md)). Below it sit **Big text** (also toggled anywhere with L2)
-   and **For a child** (toggle with Left/Right or Y to launch Kids Mode setup after your games). Press **A** ("Get
+1. **Your language.** Use Left/Right to preview **English**, **Deutsch**, **Español**, **Português (Brasil)**,
+   **Français**, **Italiano**, **한국어**, **简体中文**, **Tiếng Việt** or **日本語** live under the cursor (defaulting to ROCKNIX's language; in Spanish it reads
+   **Bienvenido a tu Pocket**; see [Language](language.md)). Nothing is saved until you press **A** ("Get started") to take it; press **B** ("Restore") at any time to go back to the previous language. Below it sit **Text size**, **Normal** or **Large** (also
+   switched anywhere with L2), and **For a child** (toggle with Left/Right or Y to launch Kids Mode setup after your games). Press **A** ("Get
    started") from any row to continue, or **SELECT** to open this manual on the handheld (B returns).
 2. **Wi-Fi.** Pick a network and hit A to connect (if already connected, A continues). A successful connection shows
    "Connected to Home" and moves on automatically. Below the network list sit **Other network…**, **Wi-Fi country**,
@@ -99,48 +104,53 @@ Aa** at top right). You can re-run setup later in Settings → Help & tools → 
    automatically and shown with local time ("Vienna, 22:41"); press A to change it. Setup only prompts for a city if it
    cannot guess unambiguously (see [Time zone](#time-zone)). Handhelds without Wi-Fi show the time zone picker here
    instead.
-3. **Your games.** Shows what pocket-ui found ("Found 81 games" plus per-console counts), or how to copy games if the
+3. **Your games.** Shows what pocket-ui found ("Found 81 games" plus per-console counts), or explains how to copy games if the
    card is empty. Choose **Next** (or **I'll add games later**), or open **Add more…** for system folders and file
-   sharing ([Add games](#5-add-games); B returns). Unrecognised folders or disc games missing files are flagged cleanly
-   on their own line. **Box art** is a single toggle (**On** by default; only game names are sent while online, with
-   finer controls in [Box art & downloads](extras.md#box-art)). Under it, **Real box pictures (ScreenScraper)** brings
-   real spines, labels, box backs and manuals from ScreenScraper.fr after the box art (**Off** until you switch it on; no
-   account needed, sign in later in Box art & downloads). **A** opens its page: tick each kind on its own with **A**, with a
-   real example of the chosen one beside the list, and the line that says what is sent; **START** (Turn on) switches it on
-   with the kinds ticked, **B** (Not now) leaves it off. **Real box backs** starts unticked, so turning a box over shows
-   pocket-ui's own back with your progress ([ScreenScraper](extras.md#screenscraper)). It is the same page as the
-   [New in this version](tour.md) card after an update; A on the row while it is on switches it off. Nothing downloads
-   until you leave this screen. Both are hidden on non-Wi-Fi handhelds.
+   sharing ([Add games](#5-add-games); press B to return). Unrecognised folders and disc games with missing tracks are flagged cleanly
+   on their own lines. **Box art** is a single toggle (**On** by default; only game names are sent while online, with
+   finer controls in [Box art & downloads](extras.md#box-art)). Below it, **Real box pictures (ScreenScraper)** downloads
+   real spines, labels, box backs and manuals from ScreenScraper.fr after regular box art (**Off** by default; no
+   account needed, though you can sign in later under Box art & downloads). Press **A** to open its setup page, where you can
+   tick each item (spines, labels, box backs and manuals) individually with **A** while viewing a real preview beside the list
+   and a note explaining what is sent. Press **START** (Turn on) to enable your choices, or **B** (Not now) to leave it off.
+   **Real box backs** starts unticked so flipping a box over shows pocket-ui's own back with your game progress
+   ([ScreenScraper](extras.md#screenscraper)). Pressing **A** on the row while it is on turns it off. Nothing downloads
+   until you leave this screen. Both rows are hidden on handhelds without Wi-Fi.
 
-   **pocket-ui for Android** follows this with **Your handheld** (part of the same step, no extra dot): **Start on the
-   shelf** makes pocket-ui your Home app, so the handheld starts on the shelf and Home in a game opens its pause menu.
-   It is **Off** until you switch it on; Android then asks once with its own question. A line below points to
-   Settings → System → **Android extras** for more. The page opens on **Next**, which goes on to the layouts, so
-   pressing A through the first start never brings up Android's question. When you run the first start again, the
-   emulator apps found on **Your games** are only taken when you switch that row on.
+   **pocket-ui for Android** follows this with **Your handheld** on the same step (no extra progress dot): **Start on the
+   shelf** sets pocket-ui as your Home app so your handheld boots straight to the shelf and HOME in a game opens the pause menu.
+   It starts **Off**, and Android asks you to confirm once if you enable it. A note below points to
+   Settings → System → Advanced → **Android extras** for more options. The page opens focused on **Next**, so pressing A
+   through first-time setup won't accidentally trigger Android's Home app prompt. When you re-run first-time setup later,
+   newly detected emulator apps on **Your games** are only selected if you switch their row on.
 4. **How your games stand.** Previews each shelf layout using your own library (or sample games on an empty card). Use
-   Left/Right to compare layouts (Easy notes "One big game at a time, simple menus."). Down once reaches **Order**
-   beside the layout's name (**By console**, the start, or **By series**: a shelf for each series, see
-   [Shelves by series](playing.md#shelves-by-series)); further down, adjust **Style** (Barlow or [Retro](theme.md#style)), **Colours** (Cocoa or Pea when Retro is active) and
+   Left/Right to compare layouts (Easy notes "One big game at a time, simple menus."). Press Down once to reach **Order**
+   beside the layout name (**By console** by default, or **By series** to give each series its own shelf; see
+   [Shelves by series](playing.md#shelves-by-series)). Further down, adjust **Style** (Barlow or [Retro](theme.md#style)), **Colours** (Cocoa or Pea when Retro is active) and
    **Appearance** (Dark, Light or Automatic), seeing every change live. Press **A** ("Next") from any row to keep
-   your pick and advance; B returns to your games. A quick note below reminds you that layouts can change any time in
+   your pick and continue, or B to go back to your games. A short note below reminds you that layouts can change anytime in
    Settings → Look and that optional downloads live in Settings → Games → Box art & downloads. See [Playing](playing.md#looks) for all four looks.
-5. **How cozy should it be?** Pick one preset instead of hunting through toggles: **Plain** (quick starts, no case
+5. **How cozy should it be?** Pick a preset instead of toggling effects one by one: **Plain** (quick starts, no case
    sounds or extras), **Cozy** (the default: opening cases, console start animations and sounds, time-of-day lighting,
    evening TV glow, old-TV switch-on/off, stickers, printed discs and sealed new games) or **Everything** (Cozy plus
-   live attract-mode demos on the Cabinet TV for unplayed games, which uses extra battery). Press **A** ("Finish") to
-   enter your shelf, B to go back, or START to finish unchanged. When you run the first start again with your own mix
-   of these touches, a fourth row, **As now**, is selected: **A** there keeps every touch exactly as you set it. Every effect remains individually toggleable in
+   live attract-mode demos on the Cabinet TV for unplayed games, which uses extra battery). Press **A** ("Next") to
+   continue, B to go back, or START to finish unchanged. If you re-run setup after customising individual toggles,
+   a fourth row called **As now** is selected by default so pressing **A** keeps your exact mix. Below the presets sits one
+   more row, **Seasons in your room** (where supported), set to **Off** on a new handheld. Press Down to highlight it and
+   Left/Right to pick Off, Lights only or On, with a live preview beside it. Pressing **A** on this row keeps your current
+   cozy settings; to apply a preset instead, highlight that preset and press A. Every effect remains individually toggleable in
    Settings › Look › [Cozy extras](settings.md#cozy-extras) and Game start animation; **Lived-in shelf** is always
    opt-in there.
+6. **Your 4 buttons.** One calm card right before the shelf showing the four keys that run everything: **A** (open, pick, or start a game), **B** (go back or close a menu), **START** (open Settings from the shelf) and the pause key, which pauses a game or opens quick settings on the shelf. The card names it as your handheld prints it, such as **MENU** on TrimUI Brick and Anbernic H700, **FN** on R36S, or **F** or **R3** on RK3566 handhelds. On Android, Back pauses a game too. More shortcuts live in Settings → Help & tools → **Shortcuts**. Press **A** ("Go to your games") to enter your shelf, or **B** to step back.
 
-If you turned on **For a child**, Kids Mode setup (PIN, allowed games, colour, time limit and max volume) replaces the
-layout step ([Kids mode](kids-mode.md)). Pressing B on its first page returns to normal layout setup; if the card has no
+If you turned on **For a child**, Kids Mode setup (PIN, allowed games, colour, time limit and max volume) takes the
+place of the remaining steps and finishes on the child's shelf ([Kids mode](kids-mode.md)). Pressing B on its first
+page returns to normal layout setup; if the card has no
 compatible games yet, Kids Mode is skipped so you never land on an empty shelf (set it up later in Settings → System →
 Kids mode).
 
-The last page, **You're all set**, says what HOME does in a game and where **Pocket Sync** is (Settings → Connections →
-Pocket Sync), for when you have pocket-ui on a second device: the first start doesn't ask about it.
+If you have pocket-ui on a second device, **Pocket Sync** lives in Settings → Connections → Pocket Sync (the first
+start doesn't ask about it).
 
 No pad at hand? In **pocket-ui for Android** every key on the first start's hint bar is a button too, and on Your games
 a tap on a row selects it (a second tap does it), so the first start reaches your shelf by touch alone.
@@ -156,31 +166,26 @@ The first-start welcome then leads straight to your games.
 
 ### Time zone
 
-The time zone is guessed while the Wi-Fi page is up and shown on its last row with the time it is there now.
-pocket-ui guesses it without asking any web service, so nothing about you leaves the device. It looks, in this order,
-at:
+pocket-ui guesses your time zone while the Wi-Fi screen is open and shows it on the bottom row alongside the current local time.
+It never contacts any web service for this, so no location data leaves your handheld. It checks these sources in order:
 
-1. **The zone the system already has**, if it is not UTC and somebody chose it. The zone a fresh image ships with
-   (New York) does not count: nobody chose it, so the next two decide.
-2. **The country of your Wi-Fi region.** The Wi-Fi chip knows the country it is allowed to transmit in (the same
-   setting that decides which channels it may use; it often learns it from the network once connected). For a
-   country with one time zone, such as Austria or Germany, that zone is set at once and the row says it. For a
-   country with several time zones (the United States, Canada, Australia, Brazil, Russia, Mexico and a few more),
-   there is no single answer: right after Wi-Fi the setup opens on a list of that country's cities.
-3. **Nothing known:** right after Wi-Fi the setup asks, "Couldn't tell where you are".
+1. **The system's existing time zone**, if it isn't UTC and someone already set it. The default zone on a fresh image
+   (New York) doesn't count, so the next two rules decide.
+2. **Your Wi-Fi country code.** The Wi-Fi chip tracks which country's channels it may use (often learned automatically from
+   your router once connected). For countries with a single time zone, such as Austria or Germany, pocket-ui sets it right away.
+   For countries with multiple time zones (the United States, Canada, Australia, Brazil, Russia, Mexico and a few others),
+   setup opens a list of that country's cities right after Wi-Fi.
+3. **Unknown location:** right after Wi-Fi, setup shows "Couldn't tell where you are".
 
-When it asks: two rows under the card. **Looks right** (or **Keep UTC**) keeps what is shown, **Choose another…**
-(X does it too) opens the regions with a search row on top (the same list as Settings → System →
-[Time](settings-system.md#time); L1 empties the search field). A country's own list of cities ends with **Other
-places…**. **B** goes back to the Wi-Fi page it belongs to. It asks once: after an answer, leaving Wi-Fi again (B
-back, a connection later) goes straight on. On the Time zone row of the Wi-Fi
-page, A opens the same regions and B comes back to Wi-Fi; a zone you
-pick there stays.
+When prompted, choose between two options below the card: **Looks right** (or **Keep UTC**) keeps the suggested zone, while
+**Choose another…** (or X) opens the full region list with a search bar at the top (the same list as Settings → System →
+[Time](settings-system.md#time); press L1 to clear search). Country city lists end with **Other places…**, and **B** returns
+to the Wi-Fi screen. Setup only asks once: after you confirm, returning to Wi-Fi later won't trigger the prompt again. You
+can also press A on the **Time zone** row of the Wi-Fi screen anytime to pick a zone manually.
 
-The Wi-Fi region is only a hint to where you live: a Pocket bought abroad can still carry another country's
-setting, so look at the city on the row. The clock sets itself from the internet whenever Wi-Fi is on; that switch
-stays under Settings → System → Time. Without Wi-Fi, set the date and time by hand there
-([Date and time](settings-system.md#time)).
+Your Wi-Fi region is only a hint: a handheld bought abroad may still carry another country's code, so double-check the
+city shown. The clock syncs automatically from the internet whenever Wi-Fi is connected (toggleable in Settings → System →
+Time). Without Wi-Fi, you can set the date and time by hand there ([Date and time](settings-system.md#time)).
 
 ## 4. Connect to Wi-Fi
 
@@ -214,16 +219,14 @@ If the Pocket is already connecting to the network you chose, it waits for that 
 starting again. Choosing a different network leaves the previous one first; a newly typed password replaces an old
 attempt. "Wi-Fi isn't ready yet" means the radio or network service is still starting; try again in a moment.
 
-The **Scan again** row (or X) refreshes the list. The line under the title is always true to what happened:
+The **Scan again** row (or X) refreshes the list. The status line under the title always tells you what happened:
 
-- **Wi-Fi is off. Press A to turn it on.** The radio is off (switched off in quick settings, or blocked while the
-  Pocket started), and the first row, **Wi-Fi is off**, turns it on with A. The list is empty because there is nothing
-  to search with, not because nobody is near. If it does not come on, the line says "Couldn't turn Wi-Fi on. Press A to
-  try again."
-- **Couldn't search for networks. Try again (X).** The search itself did not work (the system's network service did not
-  answer). X tries again. After a start, or when Wi-Fi has just come on, pocket-ui tries once more by itself after a
-  few seconds.
-- **No networks found. Press X to scan again.** The search worked and nobody is in reach.
+- **Wi-Fi is off. Press A to turn it on.** The radio is off (switched off in quick settings or blocked at boot). Highlight
+  the first row, **Wi-Fi is off**, and press A to turn it on. The list is empty because Wi-Fi is off, not because no networks
+  are nearby. If it fails to turn on, the line says "Couldn't turn Wi-Fi on. Press A to try again."
+- **Couldn't search for networks. Try again (X).** The scan itself failed because the system's network service didn't respond.
+  Press X to try again. Right after boot, or right after turning Wi-Fi on, pocket-ui retries automatically after a few seconds.
+- **No networks found. Press X to scan again.** The scan finished, and no Wi-Fi networks are in range.
 
 Quick settings and this page show the same state: switching Wi-Fi in one shows in the other. The network is remembered and reconnects when the
 system starts. If the connection drops while pocket-ui runs, it reconnects by itself (see
@@ -258,15 +261,17 @@ A card with no games shows **No games yet** on Home, with **Get the starter pack
 a handful of small games that their authors share for anyone to play, from Game Boy to Super Nintendo, Mega Drive and GBA. You can
 also open it from Settings → Games → Box art & downloads → **Starter pack**.
 
-1. Offline, Home's button says **Connect to Wi-Fi** (A opens the Wi-Fi page; B comes back here).
-2. Press A on **Get the starter pack**. **Get all** takes every game, A on a game takes just that one (Up/Down choose a
-   game; Left/Right leave the focus where it is). Each is checked and put into
-   its system's folder (for example `roms/gb`); B leaves the page while it runs, and the games appear on the shelf when it is done.
+1. If you're offline, Home shows **Connect to Wi-Fi** (press A to open Wi-Fi settings, and B to return).
+2. Press A on **Get the starter pack**. Choose **Get all** to download every game, or press A on a single title to grab just
+   that one (Up/Down move through the list). Each file is verified and placed into its console's folder (for example
+   `roms/gb`). You can press B to leave the page while downloads finish, and the games appear on your shelf automatically.
 
-**Add games** works online or not and opens the ways to copy your own. **Look around** (B) puts the hint away and shows the empty
-shelf in your look; A brings it back, START opens Settings. The hint returns at the next start while the card is empty.
+**Add games** works online or offline and shows all the ways to copy your own files. **Look around** (B) hides the prompt
+and lets you browse the empty shelf; press A to bring it back or START to open Settings. The prompt reappears on your next
+boot as long as the card stays empty. If your card contains files pocket-ui can't read (such as a `.rar` or an incomplete copy),
+Home flags it and pressing **Y** opens [Game check](game-check.md) to show each file and how to fix it.
 
-Nothing is added without your A, and a file that is already there is never replaced. Each game's card (X) names its author and
+Nothing is downloaded until you press A to confirm, and existing files are never overwritten. Each game's card (X) credits its author and
 licence; [the credits](../STARTER-PACK.md) list them all.
 
 ### Where your games go
@@ -310,8 +315,8 @@ many.
   `roms/bios` (in red while one is missing), or, for systems pocket-ui knows nothing about, that a BIOS would go
   into `roms/bios`.
 - The game counts are read when the page opens and again on a button press.
-- **Ways to copy games.** Down from the last row: **File sharing**, **From your phone** (what your
-  handheld has). Left/Right choose, A switches. [Second card](copy-games.md).
+- **Ways to copy games:** press Down past the last row to reach **File sharing** and **From your phone** (depending on what
+  your handheld supports). Use Left/Right to pick one and A to open or toggle it. See also [Second card](copy-games.md).
 
 ### Over Wi-Fi (file sharing)
 
@@ -332,7 +337,7 @@ many.
    PortMaster games take their own files in their folder inside `ports`. The `screenshots`
    folder is shared: that is where [screenshots](playing.md#screenshots) taken in a game end up.
 4. Copy your games into the right system folders.
-5. Press X again ("Turn off file sharing") when you're done. Otherwise it stays on, also after a restart, and comes back by itself once the Pocket is on Wi-Fi.
+5. Press X again ("Turn off file sharing") when you're done. Otherwise it stays on even after a restart and resumes automatically whenever your handheld connects to Wi-Fi.
 
 The password stays the same for this Pocket. BIOS files go into the `bios` folder of the share. Anyone who has the
 password can add or change files there, so keep it to yourself.
@@ -347,20 +352,14 @@ Without Wi-Fi there's also a second card on a handheld with two slots: [Second c
 
 ### Existing gamelists
 
-The whole move, saves included, is on [Coming from ROCKNIX, dArkOS or Android](coming-from.md). Only the gamelists are here.
+For a full migration guide (including saves), see [Coming from ROCKNIX, dArkOS or Android](coming-from.md). This section covers gamelists only.
 
-If your games come from another handheld system that writes `gamelist.xml` files, copy each system's `gamelist.xml` with the games:
-pocket-ui reads the names, descriptions and pictures in it, and never changes it (deleting a game from the card removes that game's entry). More:
-[Your gamelists](library-files.md#your-gamelists).
+If your games come from another handheld system that uses `gamelist.xml` files, copy each console's `gamelist.xml` alongside its games.
+pocket-ui reads the titles, descriptions and art listed there without modifying the file (unless you delete a game from the card, which removes its entry). See
+[Your gamelists](library-files.md#your-gamelists) for details.
 
 ### When new games appear
 
-The game list is read when pocket-ui starts. To be on screen quickly, the shelf first shows the list as it was
-last time and reads the folders again right after; games you added or deleted since then appear or disappear within
-about a second, the way they do after Add games. It is also read again whenever you leave a step you opened from
-Settings (for example Settings → Games → Add games, then B). If a game does not show up, check that it is directly
-in the right folder and has a file type that system accepts; Add games names folders it doesn't read and disc games
-missing a file.
+pocket-ui scans your game folders on startup. To get you to the shelf quickly, it displays your cached library first and scans for changes in the background; games you added or removed appear or disappear within about a second. Your library also refreshes whenever you exit a setup screen opened from Settings (such as Settings → Games → Add games). If a game doesn't appear, check that it sits directly inside the right console folder and uses a supported file format. Add games lists any unrecognised folders and disc games missing track files.
 
-A game whose file is no longer on the SD card (deleted or moved over file sharing, for example) does not start: the
-Pocket says "*Game* can't start: its file … is no longer there" and reads the list again.
+If a game's file was removed from the SD card (for example deleted or moved over file sharing), pocket-ui shows "*Game* can't start: its file … is no longer there" and refreshes your library.

@@ -23,7 +23,7 @@ pub const VERSION: u32 = 1;
 pub const CASE_H: i32 = 280;
 /// The shortcut icon: an adaptive icon's full square, the whole case (corners too) inside a circle of `ICON_CIRCLE` px:
 /// a round mask shows a circle of 128 px of the 192 (72 of 108 dp) and the safe zone is less, so the case keeps 10 px
-/// clear of it in any shape of case (review 03.12.: fitted to a 104 px square, a square case's corners were cut).
+/// clear of it in any shape of case (fitted to a 104 px square, a square case's corners were cut).
 pub const ICON: i32 = 192;
 pub const ICON_CIRCLE: f32 = 96.0;
 /// Painted again on every device when the way the pictures are made changes (`pic_name`).
@@ -111,7 +111,7 @@ pub fn case_pic(text: &mut crate::text::Text, system: &str, system_name: &str, t
 }
 
 /// The shortcut icon: the case on the shelf's dark, its corners inside the circle a round mask keeps, scaled down with a box
-/// filter (each pixel the mean of the case's pixels it covers: thin case edges and small writing stay, review 03.12.).
+/// filter (each pixel the mean of the case's pixels it covers: thin case edges and small writing stay).
 pub fn icon_pic(case: &crate::cabinet_art::Pic) -> crate::cabinet_art::Pic {
     let mut out = crate::cabinet_art::Pic::new(ICON, ICON, ICON_GROUND);
     let k = ICON_CIRCLE / ((case.w * case.w + case.h * case.h) as f32).sqrt();
@@ -210,7 +210,7 @@ static PUBLISH_TURN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64
 static PUBLISHING: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// `make` on a thread, one at a time and the newest last: a list asked for while an older one is still being made is the
-/// one that ends on disk (review 03.12.: an older thread finishing after Kids Mode's list put a grown-up's game back). `done`
+/// one that ends on disk (an older thread finishing after Kids Mode's list put a grown-up's game back). `done`
 /// runs after a list that changed (the Java side draws then).
 pub fn publish(dir: PathBuf, kids: bool, wanted: Vec<Wanted>, done: impl FnOnce(usize, usize) + Send + 'static) {
     use std::sync::atomic::Ordering;

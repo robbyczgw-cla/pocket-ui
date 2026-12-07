@@ -732,7 +732,7 @@ to leave sub-10 ms drifts alone. These small start/menu/game differences are not
 regression exceeds that floor. The guard's normal 15% / 3 ms defaults remain unchanged. `close.pause_menu` times the
 UI moving behind the game, not a new core frame or panel reveal.
 
-`POCKETUI_FRAME_BENCH=1` on the Air repeats Home, Settings, pause and Quick Settings. The 5,000-game after build
+`POCKETUI_FRAME_BENCH=1` on the aarch64 build machine repeats Home, Settings, pause and Quick Settings. The 5,000-game after build
 costs 0.206 / 0.154 / 0.069 / 0.102 ms of median frame CPU respectively. Previously that benchmark painted the Quick
 Settings overlay once, then timed only its background; it now includes the overlay every time. Its old Quick value
 is therefore not a before/after performance comparison. PNG encoding and compositor waits are excluded.
@@ -1030,7 +1030,7 @@ picture as the frame before it.
 Causes, all fixed (`game_box`, `power::quick_ondemand`):
 - **The turn went down the screen column by column.** At n = 1 (the Brick paints at its design size) `face_columns` and
   `edge_columns` read and wrote every pixel a whole row (4 KB) away from the one before. The A53's caches missed on almost
-  every pixel: 150 to 260 ms a turning frame at 2 GHz, so a 280 ms turn showed two or three frames. On the Air the same frame
+  every pixel: 150 to 260 ms a turning frame at 2 GHz, so a 280 ms turn showed two or three frames. On the aarch64 build machine the same frame
   takes 1 to 5 ms, and 640x480 screens (n = 2) go through `cells_over`, which works row by row, so no bench saw it. They
   now go row by row as well, pixel for pixel the same (`the_turn_paints_row_by_row_what_it_painted_column_by_column`).
 - **Every turn laid out the back again** (its text, its screenshots scaled), the first turn twice: the back's pixels were
@@ -1070,7 +1070,7 @@ The repeated x86-64 film guard failure on 2026-11-14 was exposed by faster case 
 
 Both collections became faster, but the remaining film blend exceeded the relative guard once the bare case was cheap. The glare cache lookup took about 2 µs for a 360×500 front; the pixel blend took 178 µs. On x86-64 the blend now uses baseline SSE2 with 16-bit channel products (86 µs in the same isolated probe). The packed red/blue scalar formula needs 32-bit products, expensive to emulate with SSE2. A constant-film rewrite needs one product per channel, and an unsigned high-word product divides by 255 exactly over the blend’s range. The batch path preserves every source alpha and the exact floor division by 255. The existing scrolling guard and its limits remain unchanged; exhaustive colour/alpha checks cover distinct neighbouring pixels and partial groups.
 
-AArch64 already handles the ordinary loop efficiently and keeps that path. On the Air, the same Easy guard passed before and after (sealed p50 / p95: 351 / 389 µs before, 327 / 341 µs after; opened 276 / 314 and 261 / 279 µs). These host timings are not H700 measurements: the Plus was offline; a fresh Plus comparison remains open. The guard also passed Cabinet at 640×480 and 720×720, Split, and Easy at 100 ms.
+AArch64 already handles the ordinary loop efficiently and keeps that path. On the aarch64 build machine, the same Easy guard passed before and after (sealed p50 / p95: 351 / 389 µs before, 327 / 341 µs after; opened 276 / 314 and 261 / 279 µs). These host timings are not H700 measurements: the Plus was offline; a fresh Plus comparison remains open. The guard also passed Cabinet at 640×480 and 720×720, Split, and Easy at 100 ms.
 
 The shelf benchmark freezes animation time: each measured image is the first refresh (16.7 ms) after a press, with continuous moves one refresh apart. Add `:settled` after the system (for example `bench-shelf:big:gbc:settled`) to paint at 100 ms, including Easy’s neighbour fronts after their 80 ms delay. Both moments are covered by the film regression guard. Faster hosts therefore paint the same turning cases as handhelds. Box timings report `boxed` and `sealed`; use a Shelf/Cabinet theme to measure a box (Split opens the information card).
 

@@ -824,7 +824,7 @@ mod android_storage_tests {
         assert!(src.contains("if crate::device::android_profile() { &ANDROID_ROWS } else { &ROWS }"));
     }
 
-    /// Nothing on Android's Storage page names an SD card (review 03.12.2026): Hidden games, its only row, said "Counting…
+    /// Nothing on Android's Storage page names an SD card: Hidden games, its only row, said "Counting…
     /// Scanning SD card usage" until a walk of the storage ended, a hidden game whose file is gone said "not on the SD card", and
     /// the low-space notice named the SD card and sent you to a Storage page that has no sizes. The tests only looked at the
     /// Settings row lines, never at the page's own lines or the notice.

@@ -294,7 +294,7 @@ class CheckChangelog(unittest.TestCase):
         return rc, out, tree.changelog.read_bytes().decode("utf-8")
 
     def test_fix_moves_no_line_the_branch_start_had(self):
-        # review 01.12.: a line main took out (or reworded) at the cut, revived by a union, must not come back as new.
+        # A line main took out (or reworded) at the cut, revived by a union, must not come back as new.
         good = with_unreleased(PUBLISHED_TEXT)
         broken = good.replace("- **Old fix.**", "- **A rejected line.**\n- **Old fix.**")
         tree = self.tree(broken)

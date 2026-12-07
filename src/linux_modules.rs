@@ -17,6 +17,8 @@ pub mod save_media;
 /// Save made visible in the pause menu: the saved picture flies from the preview into its slot, Cozy and Motion Full (`save_fill`).
 pub mod save_fill;
 pub mod crash;
+/// The "Last restart" code: cause, version and day in six characters (Settings › Help & tools, Report a problem).
+pub mod restart_code;
 pub mod logs;
 pub mod net_log;
 pub mod shutdown_log;
@@ -52,6 +54,8 @@ pub mod text;
 pub mod this_game_page;
 /// The boot screen pocket-splash draws until sway takes over (docs/BOOT-SPLASH.md).
 pub mod splash;
+/// What a long start is doing, for the boot screen and pocket-ui's own wait for its games (docs/BOOT-SPLASH.md).
+pub mod start_stage;
 /// The first frame after the Pocket starts fades in from black (docs/BOOT-SPLASH.md).
 pub mod boot_fade;
 /// Settings → Playing → Console boot screen: a fresh start runs the console's own boot screen (the player's BIOS file).
@@ -93,19 +97,25 @@ pub mod kit;
 pub mod shares;
 /// What a frame offers the D-pad, for tests/nav_explorer.rs (off unless POCKETUI_NAV_PROBE is set).
 pub mod nav_probe;
-/// Where the UI is, one line in /tmp/pocket-ui.status for agents and test helpers (docs/DEVICE-TESTS.md).
+/// Where the UI is, one line in /tmp/pocket-ui.status for test helpers (docs/DEVICE-TESTS.md).
 pub mod ui_status;
 pub mod appearance;
 pub mod setup;
 // The feature registry, its cards and their previews (first start, Settings → Tour, "New in this version").
 pub mod features;
 pub mod feature_previews;
+/// The update tour: what is new since the version last seen, at most three pages (`features` registry).
+pub mod update_tour;
 pub mod covers;
 pub mod dir_index;
 /// RomM as a source of games: pairing, the server's list on the shelf, a game's download at its first start (docs/ROMM.md).
 pub mod romm;
 pub mod romm_net;
 pub mod romm_page;
+/// RomM save sync: a RomM game's in-game save to RomM after playing and back on every Pocket paired with it.
+pub mod romm_saves;
+/// MD5, only to compare a save with RomM's copy (RomM names saves by it).
+pub mod md5;
 /// ScreenScraper.fr: box art and the box's other faces by checksum, only in builds with pocket-ui's developer id (docs/SCREENSCRAPER.md).
 pub mod screenscraper;
 /// What ScreenScraper says of a game besides its pictures: its description in the player's language, genre, players, dates.
@@ -160,6 +170,12 @@ pub mod picture_fx;
 #[cfg(target_os = "linux")]
 pub mod headless_gl;
 pub mod hakux;
+/// PS2 starts without ARMSX2's own menus: ROCKNIX's start_armsx2.sh with `-batch -nogui`, for this game only.
+#[cfg(target_os = "linux")]
+pub mod armsx2_launch;
+/// A GameCube/Wii Continue starts Dolphin on the moment (`-s`): ROCKNIX's script with that added, for this game only.
+#[cfg(target_os = "linux")]
+pub mod dolphin_launch;
 pub mod heap_trim;
 pub mod hostsys;
 pub mod notice;
@@ -229,7 +245,7 @@ pub mod swap_note;
 pub mod stale_controls;
 pub mod first_game;
 pub mod h700_gba;
-/// armGBA, an optional core of pocket-core for Game Boy Advance, Game Boy and Game Boy Color (Runs on), with its own moments.
+/// armGBA, pocket-core's Game Boy Advance default on the Brick and a choice for Game Boy and Game Boy Color (Runs on), with its own moments.
 pub mod armgba;
 pub mod core_prewarm;
 pub mod emu_choice;
@@ -265,7 +281,7 @@ pub mod sleep;
 pub mod sleep_settings;
 /// Switch off after sleeping (L3 of sleep).
 pub mod auto_off;
-/// Low-battery warning and power-off (review B12).
+/// Low-battery warning and power-off.
 pub mod low_battery;
 /// Settings → System → Battery's "Reset battery reading" on RK817 devices (R36S, RK3326/RK3566).
 pub mod fuel_gauge;
@@ -286,17 +302,24 @@ pub mod display;
 pub mod display_out;
 /// TV mode: the handheld view on Android TV (safe area, remote keys, held OK's sheet; docs/ANDROID-TV.md).
 pub mod tv_mode;
+/// Two screens: the shelf on top, the selected game's box below (the RG DS Plus, Retroid's add-on; docs/DUAL-SCREEN.md).
+pub mod second_screen;
+/// The console deck on the lower screen: layout and the start's clock (`app_console_deck`, docs/DUAL-SCREEN.md).
+pub mod console_deck;
 /// Which handheld this is: the Mini V2 (tested) or one of its experimental SM8250 siblings (docs/DEVICES.md).
 pub mod device;
 #[cfg(target_os = "linux")]
 pub mod gamma;
 pub mod night_light;
 pub mod room_light;
+pub mod era_room;
 pub mod tv_glow;
 pub mod room_deco;
 pub mod room_props;
-/// The window on the room's wall: the sky now and the season on its sill (Cozy extras → Window).
-pub mod room_window;
+/// Cups for RetroAchievements progress (bronze, silver, gold) from the kept tallies (Cozy extras → Trophies).
+pub mod trophies;
+pub mod seasons;
+pub mod season_art;
 pub mod osd;
 pub mod fn_keys;
 pub mod mako_osd;
@@ -332,6 +355,8 @@ pub mod pause_list;
 pub mod pause_options;
 pub mod quit;
 pub mod exit_guard;
+/// The exit save's receipt from pocket-core to pocket-ui's power off (`exit_receipt`).
+pub mod exit_receipt;
 pub mod fast_switch;
 pub mod system_art;
 pub mod ui_art;
@@ -408,6 +433,8 @@ pub mod phone_upload_page;
 pub mod bluetooth;
 pub mod bluetooth_page;
 pub mod perf_fan;
+/// Gentle "getting warm" notice on fanless handhelds (`perf_fan::hottest_zone`).
+pub mod warm_notice;
 pub mod osd_sensors;
 pub mod fan_curve;
 pub mod perf_fan_page;
@@ -419,6 +446,10 @@ pub mod home_panel;
 pub mod play_log;
 pub mod play_history;
 pub mod history_page;
+/// "Your year on pocket-ui": the Year (and Month) in review as cards on a shelf, and its posters (docs/HISTORY.md).
+pub mod year_shelf;
+// The day each game first appeared on the shelf, for a later year's review (docs/HISTORY.md "First seen").
+pub mod first_seen;
 pub mod startup;
 pub mod on_start;
 // Settings > System > Cartridge mode: a games card with one game starts it at power on; Quit powers off.
@@ -426,6 +457,7 @@ pub mod cartridge;
 pub mod launch_picture;
 /// Android's handheld view: where the games are and the Mobile view's key of each (android/handheld/app_android.rs).
 pub mod android_handheld;
+pub mod android_licences;
 /// The Android games: apps the player calls games, one list for both views (`launcher.json` `android_games`).
 pub mod android_games;
 /// Settings → System → Android extras: the ADB grant, Shizuku, root and the pause menu over other emulators (docs/ANDROID-EXTRAS.md).

@@ -37,7 +37,11 @@ pub struct Subject {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Row {
-    /// An entry of `options::GROUPS`, by key.
+    /// Opens the Picture settings group (scaling, look, frame, orientation, resolution).
+    Picture,
+    /// Opens the Speed & shortcuts settings group (fast-forward, rewind, rumble, fan, run-ahead, shortcuts).
+    SpeedShortcuts,
+    /// An entry of `options::GROUPS`, by key (inside Picture or Speed & shortcuts).
     Setting(&'static str),
     /// Row `n` of the standalone emulator's table.
     Standalone(usize),
@@ -50,8 +54,12 @@ pub enum Row {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Mode {
     List,
+    /// The Picture rows, on this one.
+    Picture(usize),
     /// The Controls rows, on this one.
     Controls(usize),
+    /// The Speed, rumble, fan and Shortcuts rows, on this one.
+    SpeedShortcuts(usize),
 }
 
 pub enum Action {
@@ -61,11 +69,20 @@ pub enum Action {
     RunsOn,
 }
 
-/// The pause menu's groups listed, in this order (each whole: an empty list means every setting of the group).
-const GROUPS: [(&str, &[&str]); 3] = [("Picture", &[]), ("Speed, rumble, fan", &[]), ("Shortcuts", &[])];
+/// The pause menu's groups inside Speed & shortcuts, in this order.
+const SPEED_GROUPS: [&str; 2] = ["Speed, rumble, fan", "Shortcuts"];
 
 /// What a Picture row says besides its own text: there is no running game to show it on.
 pub const PICTURE_HINT: &str = "You see it when the game starts. In the pause menu, Options > Picture shows it live.";
+
+/// The line under Speed & shortcuts: without the fan where there is none (`device::no_fan`).
+fn speed_shortcuts_words() -> &'static str {
+    if crate::device::no_fan() {
+        "Fast-forward, rewind, earlier states, rumble, performance, run-ahead and button shortcuts."
+    } else {
+        "Fast-forward, rewind, earlier states, rumble, performance, fan, run-ahead and button shortcuts."
+    }
+}
 
 pub struct ThisGamePage {
     pub subject: Subject,
@@ -99,24 +116,41 @@ impl ThisGamePage {
         ThisGamePage { subject, data_dir: data_dir.to_path_buf(), files, settings, controls, standalone, sel: 0, mode: Mode::List, note: None, rev: 0 }
     }
 
-    /// The rows of the list: the settings of the groups, Controls, Runs on, the standalone emulator's, Reset.
+    /// The Picture settings for this game (empty when unhosted or when the device hides picture rows).
+    pub fn picture_rows(&self) -> Vec<Row> {
+        #[cfg(feature = "brick")]
+        if crate::brick_profile::picture_rows_out() {
+            return Vec::new();
+        }
+        let Some(s) = self.settings.as_ref() else { return Vec::new() };
+        let Some(g) = options::GROUPS.iter().find(|g| g.name == "Picture") else { return Vec::new() };
+        g.visible(Some(s)).into_iter().map(|x| Row::Setting(x.key)).collect()
+    }
+
+    /// The Speed, rumble, fan and Shortcuts settings for this game (empty on Android, which has none of them).
+    pub fn speed_shortcut_rows(&self) -> Vec<Row> {
+        let Some(s) = self.settings.as_ref() else { return Vec::new() };
+        let mut rows = Vec::new();
+        for name in SPEED_GROUPS {
+            if let Some(g) = options::GROUPS.iter().find(|g| g.name == name) {
+                rows.extend(g.visible(Some(s)).into_iter().map(|x| Row::Setting(x.key)));
+            }
+        }
+        rows
+    }
+
+    /// The top-level rows of the page: clean groups (Picture, Controls, Speed & shortcuts, Runs on), any standalone
+    /// emulator's rows, and Reset once the game has its own settings.
     pub fn rows(&self) -> Vec<Row> {
         let mut rows = Vec::new();
-        if let Some(s) = self.settings.as_ref() {
-            for (name, only) in GROUPS {
-                #[cfg(feature = "brick")]
-                if name == "Picture" && crate::brick_profile::picture_rows_out() {
-                    continue;
-                }
-                let Some(g) = options::GROUPS.iter().find(|g| g.name == name) else { continue };
-                let visible = g.visible(Some(s));
-                if only.is_empty() {
-                    rows.extend(visible.into_iter().map(|x| Row::Setting(x.key)));
-                } else {
-                    rows.extend(only.iter().filter_map(|k| visible.iter().find(|x| x.key == *k)).map(|x| Row::Setting(x.key)));
-                }
+        if self.settings.is_some() {
+            if !self.picture_rows().is_empty() {
+                rows.push(Row::Picture);
             }
             rows.push(Row::Controls);
+            if !self.speed_shortcut_rows().is_empty() {
+                rows.push(Row::SpeedShortcuts);
+            }
         }
         rows.push(Row::RunsOn);
         if let Some(m) = self.standalone.as_ref() {
@@ -128,15 +162,32 @@ impl ThisGamePage {
         rows
     }
 
+    /// The rows shown in the current mode (`Mode::List`, `Mode::Picture`, or `Mode::SpeedShortcuts`).
+    pub fn active_rows(&self) -> Vec<Row> {
+        match self.mode {
+            Mode::List => self.rows(),
+            Mode::Picture(_) => self.picture_rows(),
+            Mode::SpeedShortcuts(_) => self.speed_shortcut_rows(),
+            Mode::Controls(_) => Vec::new(),
+        }
+    }
+
     pub fn row(&self) -> Row {
-        let rows = self.rows();
-        rows[self.sel.min(rows.len() - 1)]
+        let (rows, sel) = match self.mode {
+            Mode::List => (self.rows(), self.sel),
+            Mode::Picture(sel) => (self.picture_rows(), sel),
+            Mode::SpeedShortcuts(sel) => (self.speed_shortcut_rows(), sel),
+            Mode::Controls(_) => (self.rows(), self.sel),
+        };
+        rows[sel.min(rows.len() - 1)]
     }
 
     /// (name, value, explanation) of a row; the value is ">" for one that opens a page, empty for an action.
     #[cfg(not(feature = "brick"))]
     pub fn describe(&self, row: Row) -> (String, String, String) {
         match row {
+            Row::Picture => ("Picture".into(), ">".into(), options::GROUPS.iter().find(|g| g.name == "Picture").map_or("", |g| g.desc).into()),
+            Row::SpeedShortcuts => ("Speed & shortcuts".into(), ">".into(), speed_shortcuts_words().into()),
             Row::Setting(key) => {
                 let (Some(setting), Some(s)) = (options::setting(key), self.settings.as_ref()) else { return Default::default() };
                 // Rewind and Over the game are in Speed, rumble, fan and Shortcuts both: the shortcut says so.
@@ -154,6 +205,8 @@ impl ThisGamePage {
     #[cfg(feature = "brick")]
     pub fn describe(&self, row: Row) -> (String, String, String) {
         match row {
+            Row::Picture => ("Picture".into(), ">".into(), options::GROUPS.iter().find(|g| g.name == "Picture").map_or("", |g| g.desc).into()),
+            Row::SpeedShortcuts => ("Speed & shortcuts".into(), ">".into(), speed_shortcuts_words().into()),
             Row::Setting(key) => {
                 let (Some(setting), Some(s)) = (options::setting(key), self.settings.as_ref()) else { return Default::default() };
                 // Rewind and Over the game are in Speed, rumble, fan and Shortcuts both: the shortcut says so.
@@ -185,7 +238,7 @@ impl ThisGamePage {
 
     /// Whether the selected row is a picture setting, which the page can't show on a running game (`PICTURE_HINT`).
     pub fn picture_selected(&self) -> bool {
-        matches!(self.mode, Mode::List) && matches!(self.row(), Row::Setting(k) if options::GROUPS.iter().any(|g| g.name == "Picture" && g.settings.iter().any(|x| x.key == k)))
+        matches!(self.mode, Mode::Picture(_))
     }
 
     /// Where the settings in use come from.
@@ -223,7 +276,7 @@ impl ThisGamePage {
     }
 
     /// "Runs on" changed while the page was open (the App asks on each paint): the note and the standalone emulator's
-    /// rows follow the new runner, so a game moved off PPSSPP never shows PPSSPP's rows or names it (review 30.11.).
+    /// rows follow the new runner, so a game moved off PPSSPP never shows PPSSPP's rows or names it.
     pub fn set_runner(&mut self, runs_on: String, on_pocket_core: bool, emu: Option<Emu>) {
         if runs_on == self.subject.runs_on && on_pocket_core == self.subject.on_pocket_core {
             return;
@@ -256,10 +309,62 @@ impl ThisGamePage {
     pub fn press(&mut self, b: Button, confirm: Button, cancel: Button) -> Action {
         match self.mode {
             Mode::List => self.press_list(b, confirm, cancel),
+            Mode::Picture(sel) => {
+                self.press_group(sel, true, b, confirm, cancel);
+                Action::Nothing
+            }
+            Mode::SpeedShortcuts(sel) => {
+                self.press_group(sel, false, b, confirm, cancel);
+                Action::Nothing
+            }
             Mode::Controls(sel) => {
                 self.press_controls(sel, b, confirm, cancel);
                 Action::Nothing
             }
+        }
+    }
+
+    fn press_group(&mut self, sel: usize, is_picture: bool, b: Button, confirm: Button, cancel: Button) {
+        let rows = if is_picture { self.picture_rows() } else { self.speed_shortcut_rows() };
+        let back_row = if is_picture { Row::Picture } else { Row::SpeedShortcuts };
+        if b == cancel || rows.is_empty() {
+            self.note = None;
+            self.mode = Mode::List;
+            self.sel = self.rows().iter().position(|r| *r == back_row).unwrap_or(0);
+            return;
+        }
+        let n = rows.len();
+        let sel = sel.min(n - 1);
+        let set_sel = |this: &mut Self, next: usize| {
+            this.mode = if is_picture { Mode::Picture(next) } else { Mode::SpeedShortcuts(next) };
+        };
+        let step = |b: Button| match b {
+            Button::Left => Some(-1),
+            Button::Right => Some(1),
+            _ => None,
+        };
+        match b {
+            Button::Up => set_sel(self, (sel + n - 1) % n),
+            Button::Down => set_sel(self, (sel + 1) % n),
+            Button::L1 => set_sel(self, sel.saturating_sub(5)),
+            Button::R1 => set_sel(self, (sel + 5).min(n - 1)),
+            _ if b == confirm || step(b).is_some() => {
+                let delta = step(b).unwrap_or(1);
+                self.note = None;
+                if let Row::Setting(key) = rows[sel] {
+                    if let (Some(setting), Some(s)) = (options::setting(key), self.settings.as_mut()) {
+                        // Custom opens Sharpness and Effect and changes nothing: no file is written for it.
+                        if s.step(setting, delta).is_empty() {
+                            self.rev += 1;
+                        } else {
+                            self.keep();
+                        }
+                    }
+                }
+                let updated = if is_picture { self.picture_rows().len() } else { self.speed_shortcut_rows().len() };
+                set_sel(self, sel.min(updated.saturating_sub(1)));
+            }
+            _ => {}
         }
     }
 
@@ -292,6 +397,10 @@ impl ThisGamePage {
     fn activate(&mut self, delta: i32, ok: bool) -> Action {
         self.note = None;
         match self.row() {
+            Row::Picture if ok => self.mode = Mode::Picture(0),
+            Row::Picture => {}
+            Row::SpeedShortcuts if ok => self.mode = Mode::SpeedShortcuts(0),
+            Row::SpeedShortcuts => {}
             Row::Setting(key) => {
                 if let (Some(setting), Some(s)) = (options::setting(key), self.settings.as_mut()) {
                     // Custom opens Sharpness and Effect and changes nothing: no file is written for it.
@@ -406,20 +515,47 @@ mod tests {
     }
 
     fn select(p: &mut ThisGamePage, key: &'static str) {
-        p.sel = p.rows().iter().position(|r| *r == Row::Setting(key)).unwrap_or_else(|| panic!("no row {key}"));
+        if let Some(pos) = p.picture_rows().iter().position(|r| *r == Row::Setting(key)) {
+            p.mode = Mode::Picture(pos);
+        } else if let Some(pos) = p.speed_shortcut_rows().iter().position(|r| *r == Row::Setting(key)) {
+            p.mode = Mode::SpeedShortcuts(pos);
+        } else {
+            panic!("no row {key}");
+        }
     }
 
     #[test]
-    fn lists_the_pause_menus_picture_rows_first_then_extras_controls_and_runs_on() {
+    fn groups_into_picture_controls_speed_shortcuts_and_runs_on() {
         let dir = TestDir::new("tg-rows");
-        let p = page(&dir, "gba");
+        let mut p = page(&dir, "gba");
         let rows = p.rows();
         let names: Vec<String> = rows.iter().map(|r| p.describe(*r).0).collect();
-        assert_eq!(&names[..3], ["Screen scaling", "Look", "Screen frame"]);
-        for want in ["Screen frame", "Screen orientation", "Over the game", "Performance", "Fan", "Run-ahead", "Fast-forward speed", "Rewind", "Earlier states", "Rumble", "Shortcut: Save state", "Shortcut: Rewind", "Controls", "Runs on"] {
-            assert!(names.iter().any(|n| n == want), "{want} is missing: {names:?}");
-        }
+        assert_eq!(names, ["Picture", "Controls", "Speed & shortcuts", "Runs on"]);
         assert_eq!(rows.last(), Some(&Row::RunsOn), "no Reset before the game has settings of its own");
+
+        // Enter Picture, verify its rows, and B returns straight to Picture on the overview.
+        p.press(CONFIRM, CONFIRM, CANCEL);
+        assert_eq!(p.mode, Mode::Picture(0));
+        assert!(p.picture_selected());
+        let pic_names: Vec<String> = p.picture_rows().iter().map(|r| p.describe(*r).0).collect();
+        assert_eq!(&pic_names[..3], ["Screen scaling", "Look", "Screen frame"]);
+        assert!(pic_names.iter().any(|n| n == "Screen orientation"), "{pic_names:?}");
+        p.press(CANCEL, CONFIRM, CANCEL);
+        assert_eq!(p.mode, Mode::List);
+        assert_eq!(p.row(), Row::Picture);
+
+        // Enter Speed & shortcuts, verify both groups are there, and B returns to Speed & shortcuts.
+        p.sel = rows.iter().position(|r| *r == Row::SpeedShortcuts).unwrap();
+        p.press(CONFIRM, CONFIRM, CANCEL);
+        assert_eq!(p.mode, Mode::SpeedShortcuts(0));
+        assert!(!p.picture_selected());
+        let speed_names: Vec<String> = p.speed_shortcut_rows().iter().map(|r| p.describe(*r).0).collect();
+        for want in ["Over the game", "Performance", "Fan", "Run-ahead", "Fast-forward speed", "Rewind", "Earlier states", "Rumble", "Shortcut: Save state", "Shortcut: Rewind"] {
+            assert!(speed_names.iter().any(|n| n == want), "{want} is missing: {speed_names:?}");
+        }
+        p.press(CANCEL, CONFIRM, CANCEL);
+        assert_eq!(p.mode, Mode::List);
+        assert_eq!(p.row(), Row::SpeedShortcuts);
     }
 
     #[test]
@@ -455,9 +591,9 @@ mod tests {
         while p.settings.as_ref().unwrap().index(frame) != shell {
             p.press(Button::Right, CONFIRM, CANCEL);
         }
-        assert!(p.rows().contains(&Row::Setting("frame_colour")), "GBC offers its colour");
+        assert!(p.picture_rows().contains(&Row::Setting("frame_colour")), "GBC offers its colour");
         p.press(Button::Right, CONFIRM, CANCEL);
-        assert!(!p.rows().contains(&Row::Setting("frame_colour")));
+        assert!(!p.picture_rows().contains(&Row::Setting("frame_colour")));
     }
 
     #[test]

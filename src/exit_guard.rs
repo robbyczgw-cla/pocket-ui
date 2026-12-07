@@ -4,7 +4,7 @@
 //! core that the exit save makes (`CoreCalls::during`) and a watcher thread (`CoreCalls::watch`) ends the process when
 //! one takes longer than the limit.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -125,6 +125,16 @@ impl Progress {
         s.exiting = true;
     }
 
+    /// The exit was taken back (`quit confirm` whose save wasn't confirmed keeps the game, paused): the clocks of a game in
+    /// its pause again, from now.
+    pub fn stays(&self) {
+        let mut s = self.state.lock().unwrap();
+        s.last = Instant::now();
+        s.request = None;
+        s.exiting = false;
+        s.busy = false;
+    }
+
     /// `terminate` is written by the async-signal-safe SIGTERM handler; all locks and I/O remain on this thread.
     pub fn watch(self: &Arc<Self>, limits: Limits, poll: Duration, terminate: &'static AtomicBool, on_stuck: impl FnOnce() + Send + 'static) {
         let me = Arc::clone(self);
@@ -160,6 +170,8 @@ impl Progress {
 pub struct CoreCalls {
     since: Mutex<Option<Instant>>,
     stopped: AtomicBool,
+    /// The newest `watch`: an older watcher ends when another is armed.
+    generation: AtomicU64,
 }
 
 impl CoreCalls {
@@ -179,13 +191,18 @@ impl CoreCalls {
     /// every `poll`. Ends with `stop` or after it fired.
     pub fn watch(self: &Arc<Self>, limit: Duration, poll: Duration, on_stuck: impl FnOnce(Duration) + Send + 'static) {
         let me = Arc::clone(self);
+        // Each exit save arms its own watcher: a Quit that kept the game (`quit confirm`) stopped the one before, the next
+        // Quit's must watch again (an older watcher sees the new generation and ends).
+        let generation = me.generation.fetch_add(1, Ordering::SeqCst) + 1;
+        me.stopped.store(false, Ordering::SeqCst);
+        let current = move |me: &Self| me.generation.load(Ordering::SeqCst) == generation && !me.stopped.load(Ordering::Relaxed);
         std::thread::spawn(move || {
-            while !me.stopped.load(Ordering::Relaxed) {
+            while current(&me) {
                 std::thread::sleep(poll);
                 // Keep the lock until the terminal callback returns: a core call that
                 // finishes at the deadline must not proceed to write files concurrently.
                 let active = me.since.lock().unwrap();
-                if me.stopped.load(Ordering::Relaxed) { return; }
+                if !current(&me) { return; }
                 if let Some(since) = active.filter(|s| s.elapsed() > limit) {
                     on_stuck(since.elapsed());
                     return;

@@ -54,6 +54,12 @@ pub struct Switches {
     pub screenscraper_show: crate::screenscraper::Show,
     /// Settings › Look › Layout › Order (settings.json's `shelf_order`).
     pub shelf_order: ShelfOrder,
+    /// Settings › Look › Cozy extras › Trophies (settings.json's `extras.trophies`): off until the player turns it on.
+    pub trophies: bool,
+    /// Settings › Look › Seasons (settings.json's `seasons`) as the index of [`crate::seasons::Mode::ALL`]: 0 Off, 1
+    /// Lights only, 2 On. Off on a new device and after an update until the player chooses (nothing switches on by
+    /// itself).
+    pub seasons: u8,
 }
 
 impl Default for Switches {
@@ -74,6 +80,8 @@ impl Default for Switches {
             screenscraper: false,
             screenscraper_show: crate::screenscraper::Show::default(),
             shelf_order: ShelfOrder::Console,
+            trophies: false,
+            seasons: 0,
         }
     }
 }
@@ -89,6 +97,17 @@ pub fn reading_on(text_size: TextSize, motion: Motion) -> bool {
 pub struct Switch {
     pub get: fn(&Switches) -> bool,
     pub set: fn(&mut Switches, bool),
+}
+
+/// A setting with more than On and Off (Seasons: Off, Lights only, On), read from and written to `Switches` as the index
+/// of its value in `names`. Its card offers the names and Later (`Cards::rows`); value 0 is what a new device has, so a
+/// profile's `Pick::Off` sets it and `Pick::On` is not used (docs/dev/tour.md).
+#[derive(Clone, Copy)]
+pub struct Values {
+    /// The values as the Settings row names them, the device's start value first.
+    pub names: &'static [&'static str],
+    pub get: fn(&Switches) -> usize,
+    pub set: fn(&mut Switches, usize),
 }
 
 /// What a profile does with a switch.
@@ -187,13 +206,15 @@ pub struct Feature {
     pub since: &'static str,
     /// None: nothing to switch, the card says where it is (Settings → Tour and "New in this version" only).
     pub switch: Option<Switch>,
+    /// A setting with more than two values instead of `switch` (never both): the card offers each value.
+    pub values: Option<Values>,
     pub simple: Pick,
     pub enthusiast: Pick,
     pub preview: Preview,
     /// Not wired yet: which branch brings it. Such entries are never shown.
     pub todo: Option<&'static str>,
     /// "New in this version" only: while the switch is off, A says this ("Try Retro") once the player chose On. The card
-    /// itself starts on what is set, as every card (the owner, 02.12.2026: clicking through with A never changes
+    /// itself starts on what is set, as every card (clicking through with A never changes
     /// anything). None: A says Next or Done.
     pub try_it: Option<&'static str>,
 }
@@ -246,6 +267,7 @@ pub static FEATURES: &[Feature] = &[
         guide: "settings-playing.md#continue-where-i-quit",
         since: "0.1.0",
         switch: Some(Switch { get: |s| s.remember_quit, set: |s, on| s.remember_quit = on }),
+        values: None,
         simple: Pick::Keep,
         enthusiast: Pick::Keep,
         preview: pv::remember_quit,
@@ -264,6 +286,7 @@ pub static FEATURES: &[Feature] = &[
             get: |s| s.on_start == OnStart::Continue,
             set: |s, on| s.on_start = if on { OnStart::Continue } else { OnStart::Home },
         }),
+        values: None,
         simple: Pick::Off,
         enthusiast: Pick::On,
         preview: pv::last_game,
@@ -283,6 +306,7 @@ pub static FEATURES: &[Feature] = &[
             get: |s| s.motion == Motion::Full,
             set: |s, on| s.motion = if on { Motion::Full } else { Motion::Off },
         }),
+        values: None,
         simple: Pick::On,
         enthusiast: Pick::On,
         preview: pv::motion,
@@ -313,9 +337,53 @@ pub static FEATURES: &[Feature] = &[
             },
         }),
         // A choice of its own, not part of a profile: Simple is the defaults, and larger text is for whoever needs it.
+        values: None,
         simple: Pick::Keep,
         enthusiast: Pick::Keep,
         preview: pv::easy_to_read,
+        todo: None,
+        try_it: None,
+    },
+    Feature {
+        // The 0.9 update tour's choice of the two text sizes (Normal, Large): a setting of several values (`Values`). The
+        // first start asks it on the welcome (`FIRST_START_ASKS`).
+        id: "text_size",
+        title: "Text size",
+        plain: "larger text",
+        line: "Text now reads the same size on every handheld. Pick the size you like.",
+        place: "Settings › Look › Text size",
+        guide: "settings.md#text-size",
+        since: "0.9.0",
+        switch: None,
+        values: Some(Values {
+            names: &["Normal", "Large"],
+            get: |s| usize::from(s.text_size == TextSize::Large),
+            set: |s, i| s.text_size = if i == 1 { TextSize::Large } else { TextSize::Normal },
+        }),
+        simple: Pick::Keep,
+        enthusiast: Pick::Keep,
+        preview: pv::text_size,
+        todo: None,
+        try_it: None,
+    },
+    Feature {
+        id: "seasons",
+        title: "Seasons in your room",
+        plain: "decorations for the time of year",
+        line: "Warm lights, a wreath and candles in winter: your room follows the seasons.",
+        place: "Settings › Look › Seasons",
+        guide: "settings.md#seasons",
+        since: "0.9.0",
+        switch: None,
+        values: Some(Values {
+            names: &["Off", "Lights only", "On"],
+            get: |s| s.seasons as usize,
+            set: |s, i| s.seasons = i.min(2) as u8,
+        }),
+        // A taste, not part of a profile (Off on every new device anyway: nothing switches on by itself).
+        simple: Pick::Keep,
+        enthusiast: Pick::Keep,
+        preview: pv::seasons,
         todo: None,
         try_it: None,
     },
@@ -334,6 +402,7 @@ pub static FEATURES: &[Feature] = &[
             set: |s, on| s.font = if on { FontStyle::Retro } else { FontStyle::Barlow },
         }),
         // A taste, not part of a profile.
+        values: None,
         simple: Pick::Keep,
         enthusiast: Pick::Keep,
         preview: pv::retro_look,
@@ -352,6 +421,7 @@ pub static FEATURES: &[Feature] = &[
             get: |s| s.sound.on,
             set: |s, on| s.sound.on = on,
         }),
+        values: None,
         simple: Pick::Keep,
         enthusiast: Pick::Keep,
         preview: pv::sounds,
@@ -370,6 +440,7 @@ pub static FEATURES: &[Feature] = &[
             get: |s| s.haptics,
             set: |s, on| s.haptics = on,
         }),
+        values: None,
         simple: Pick::Keep,
         enthusiast: Pick::Keep,
         preview: pv::haptics,
@@ -395,6 +466,7 @@ pub static FEATURES: &[Feature] = &[
                 }
             },
         }),
+        values: None,
         simple: Pick::Keep,
         enthusiast: Pick::Keep,
         preview: pv::leds,
@@ -414,6 +486,7 @@ pub static FEATURES: &[Feature] = &[
             get: |s| s.frames == Frames::Every,
             set: |s, on| s.frames = if on { Frames::Every } else { Frames::Off },
         }),
+        values: None,
         simple: Pick::Off,
         enthusiast: Pick::On,
         preview: pv::frames,
@@ -432,6 +505,7 @@ pub static FEATURES: &[Feature] = &[
             get: |s| s.curator.echoes,
             set: |s, on| curator(s).echoes = on,
         }),
+        values: None,
         simple: Pick::Off,
         enthusiast: Pick::On,
         preview: pv::echoes,
@@ -450,6 +524,7 @@ pub static FEATURES: &[Feature] = &[
             get: |s| s.curator.merge_versions,
             set: |s, on| curator(s).merge_versions = on,
         }),
+        values: None,
         simple: Pick::Off,
         enthusiast: Pick::On,
         preview: pv::versions,
@@ -471,6 +546,7 @@ pub static FEATURES: &[Feature] = &[
             set: |s, on| curator(s).history = on,
         }),
         // On from the start for everyone: it takes no room until something was played, and never pops up.
+        values: None,
         simple: Pick::Keep,
         enthusiast: Pick::On,
         preview: pv::play_history,
@@ -489,6 +565,7 @@ pub static FEATURES: &[Feature] = &[
             get: |s| s.curator.not_on_device,
             set: |s, on| curator(s).not_on_device = on,
         }),
+        values: None,
         simple: Pick::Off,
         enthusiast: Pick::On,
         preview: pv::echoes_elsewhere,
@@ -507,6 +584,7 @@ pub static FEATURES: &[Feature] = &[
             get: |s| s.curator.pixel_path,
             set: |s, on| curator(s).pixel_path = on,
         }),
+        values: None,
         simple: Pick::Off,
         enthusiast: Pick::On,
         preview: pv::pixel_path,
@@ -518,7 +596,7 @@ pub static FEATURES: &[Feature] = &[
         title: "Pixel Path over every game",
         plain: "a line of picture details over every game",
         line: "A clean live strip over the game: core, scale, FPS, latency and audio.",
-        place: "Settings › Playing › Over the game",
+        place: "Settings › System › Advanced › Over the game",
         guide: "pause-menu.md#pixel-path-over-the-game",
         since: "0.1.0",
         // Over the game's Pixel Path level (below a console's or a game's own choice); Off takes only that level
@@ -536,8 +614,9 @@ pub static FEATURES: &[Feature] = &[
                 }
             },
         }),
+        values: None,
         simple: Pick::Keep,
-        // A line over every game is a choice of its own, not part of a profile (Alex, 2026-10-31, on the RG28XX).
+        // A line over every game is a choice of its own, not part of a profile (on the RG28XX).
         enthusiast: Pick::Keep,
         preview: pv::pixel_path_live,
         todo: None,
@@ -556,11 +635,30 @@ pub static FEATURES: &[Feature] = &[
             set: |s, on| curator(s).lens = on,
         }),
         // Curator's depth is Enthusiast's (Streichliste 0.4); the shelf has Just Play for "pick me something".
+        values: None,
         simple: Pick::Off,
         enthusiast: Pick::On,
         preview: pv::lens,
         todo: None,
         try_it: None,
+    },
+    Feature {
+        // 0.9.0: Off until the player switches it on (nothing new starts by itself); a Cozy extra, so its Settings row
+        // and this card switch the same key (`cozy_extras::Extra::Trophies`).
+        id: "trophies",
+        title: "Trophies on the shelf",
+        plain: "cups for your achievements",
+        line: "Your RetroAchievements stand as bronze, silver and gold cups next to your games.",
+        place: "Settings › Look › Cozy extras › Trophies",
+        guide: "achievements.md#trophies-on-the-shelf",
+        since: "0.9.0",
+        switch: Some(Switch { get: |s| s.trophies, set: |s, on| s.trophies = on }),
+        values: None,
+        simple: Pick::Keep,
+        enthusiast: Pick::Keep,
+        preview: pv::trophies,
+        todo: None,
+        try_it: Some("Turn on"),
     },
     Feature {
         // 0.8.0: Off on every device until the player switches it on (a card's A or Settings), never by a profile. The
@@ -574,6 +672,7 @@ pub static FEATURES: &[Feature] = &[
         guide: "extras.md#screenscraper",
         since: "0.8.0",
         switch: Some(Switch { get: |s| s.screenscraper, set: |s, on| s.screenscraper = on }),
+        values: None,
         simple: Pick::Keep,
         enthusiast: Pick::Keep,
         preview: pv::screenscraper,
@@ -594,12 +693,13 @@ pub static FEATURES: &[Feature] = &[
             set: |s, on| s.shelf_order = if on { ShelfOrder::Series } else { ShelfOrder::Console },
         }),
         // A taste, not part of a profile.
+        values: None,
         simple: Pick::Keep,
         enthusiast: Pick::Keep,
         preview: pv::shelf_by_series,
         todo: None,
         // No offer: the card starts on what is set (Off), so A clicking through the update's cards keeps Home by console;
-        // Up to On turns it on (the owner, 01.12.2026, after reukiodo turned it on by chance).
+        // Up to On turns it on (after reukiodo turned it on by chance).
         try_it: None,
     },
     Feature {
@@ -611,6 +711,7 @@ pub static FEATURES: &[Feature] = &[
         guide: "playing.md#finding-a-game",
         since: "0.1.0",
         switch: None,
+        values: None,
         simple: Pick::Keep,
         enthusiast: Pick::Keep,
         preview: pv::search,
@@ -626,6 +727,7 @@ pub static FEATURES: &[Feature] = &[
         guide: "console-pages.md#credits--links",
         since: "0.1.0",
         switch: None,
+        values: None,
         simple: Pick::Keep,
         enthusiast: Pick::Keep,
         preview: pv::console_credits,
@@ -641,6 +743,7 @@ pub static FEATURES: &[Feature] = &[
         guide: "pause-menu.md#players",
         since: "0.1.0",
         switch: None,
+        values: None,
         simple: Pick::Keep,
         enthusiast: Pick::Keep,
         preview: pv::players,
@@ -656,6 +759,7 @@ pub static FEATURES: &[Feature] = &[
         guide: "options.md#run-ahead",
         since: "0.1.0",
         switch: None,
+        values: None,
         simple: Pick::Keep,
         enthusiast: Pick::Keep,
         preview: pv::run_ahead,
@@ -671,6 +775,7 @@ pub static FEATURES: &[Feature] = &[
         guide: "options.md#runs-on",
         since: "0.1.0",
         switch: None,
+        values: None,
         simple: Pick::Keep,
         enthusiast: Pick::Keep,
         preview: pv::runs_on,
@@ -686,6 +791,7 @@ pub static FEATURES: &[Feature] = &[
         guide: "achievements.md#sign-in",
         since: "0.1.0",
         switch: None,
+        values: None,
         simple: Pick::Keep,
         enthusiast: Pick::Keep,
         preview: pv::achievements,
@@ -697,10 +803,11 @@ pub static FEATURES: &[Feature] = &[
         title: "Sync",
         plain: "Sync",
         line: "Keeps saves and save states synced across your devices via Syncthing.",
-        place: "Settings › Connections › Sync",
+        place: "Settings › System › Advanced › Sync",
         guide: "sync.md#turn-it-on",
         since: "0.1.0",
         switch: None,
+        values: None,
         simple: Pick::Keep,
         enthusiast: Pick::Keep,
         preview: pv::sync,
@@ -712,10 +819,11 @@ pub static FEATURES: &[Feature] = &[
         title: "Tailscale",
         plain: "Tailscale",
         line: "Access this Pocket from your phone or PC, even away from home.",
-        place: "Settings › Connections › Tailscale",
+        place: "Settings › System › Advanced › Tailscale",
         guide: "remote.md#turn-it-on-and-sign-in",
         since: "0.1.0",
         switch: None,
+        values: None,
         simple: Pick::Keep,
         enthusiast: Pick::Keep,
         preview: pv::tailscale,
@@ -727,10 +835,11 @@ pub static FEATURES: &[Feature] = &[
         title: "Tools",
         plain: "Tools",
         line: "Emulator menus, controller test & calibration, file manager and terminal.",
-        place: "Settings › Help & tools › Tools",
+        place: "Settings › System › Advanced › Tools",
         guide: "extras.md#tools",
         since: "0.1.0",
         switch: None,
+        values: None,
         simple: Pick::Keep,
         enthusiast: Pick::Keep,
         preview: pv::tools,
@@ -746,6 +855,7 @@ pub static FEATURES: &[Feature] = &[
         guide: "settings.md#cozy-extras",
         since: "0.1.0",
         switch: None,
+        values: None,
         simple: Pick::Keep,
         enthusiast: Pick::Keep,
         preview: pv::cozy_extras,
@@ -757,10 +867,11 @@ pub static FEATURES: &[Feature] = &[
         title: "Performance & fan",
         plain: "Performance & fan",
         line: "Tune performance and a smooth fan curve that ramps gently instead of pulsing.",
-        place: "Settings › Playing › Performance & fan",
+        place: "Settings › System › Advanced › Performance & fan",
         guide: "performance.md#performance-and-fan",
         since: "0.1.0",
         switch: None,
+        values: None,
         simple: Pick::Keep,
         enthusiast: Pick::Keep,
         preview: pv::perf_fan,
@@ -777,9 +888,112 @@ pub static FEATURES: &[Feature] = &[
         guide: "settings.md#open-settings",
         since: "0.4.1",
         switch: None,
+        values: None,
         simple: Pick::Keep,
         enthusiast: Pick::Keep,
         preview: pv::settings_tabs,
+        todo: None,
+        try_it: None,
+    },
+    // ---- 0.9.0: new, nothing to switch (lines on the update tour's "Also new") ----
+    Feature {
+        // "Your year on pocket-ui" (`year_shelf`): nothing to switch, the first line on the update tour's "Also new" (a
+        // seasonal feature: on a screen with room for three lines it must not be the one left out). Its own
+        // toast on Home comes from 15 December, never on the start the tour opened (`app_year::year_tick`).
+        id: "your_year",
+        title: "Your year on pocket-ui",
+        plain: "Your year on pocket-ui",
+        line: "Your year in review as cards on your own shelf, with posters to share. In Curator.",
+        place: "Curator › Your 2026",
+        guide: "curator.md#your-year-on-pocket-ui",
+        since: "0.9.0",
+        switch: None,
+        values: None,
+        simple: Pick::Keep,
+        enthusiast: Pick::Keep,
+        preview: pv::search,
+        todo: None,
+        try_it: None,
+    },
+    Feature {
+        id: "tv_era",
+        title: "The TV fits your console",
+        plain: "The TV fits your console",
+        line: "In the Cabinet look, 80s, 90s and 2000s games each get a TV of their time.",
+        place: "Settings › Look › Layout › Cabinet",
+        guide: "playing.md#the-tv-on-the-cabinet",
+        since: "0.9.0",
+        switch: None,
+        values: None,
+        simple: Pick::Keep,
+        enthusiast: Pick::Keep,
+        preview: pv::search,
+        todo: None,
+        try_it: None,
+    },
+    Feature {
+        id: "search_cue",
+        title: "Search from the top shelf",
+        plain: "Search from the top shelf",
+        line: "In the Cabinet look, press Up on the top shelf to search.",
+        place: "Home: Up on the top shelf",
+        guide: "playing.md#finding-a-game",
+        since: "0.9.0",
+        switch: None,
+        values: None,
+        simple: Pick::Keep,
+        enthusiast: Pick::Keep,
+        preview: pv::search,
+        todo: None,
+        try_it: None,
+    },
+    Feature {
+        id: "lamp_soft",
+        title: "A softer lamp light",
+        plain: "A softer lamp light",
+        line: "For the Cabinet look: Settings › Look › Cozy extras › Soft lamp light.",
+        place: "Settings › Look › Cozy extras › Soft lamp light",
+        guide: "settings.md#cozy-extras",
+        since: "0.9.0",
+        switch: None,
+        values: None,
+        simple: Pick::Keep,
+        enthusiast: Pick::Keep,
+        preview: pv::search,
+        todo: None,
+        try_it: None,
+    },
+    Feature {
+        id: "armgba",
+        title: "Game Boy Advance runs lighter",
+        plain: "Game Boy Advance runs lighter",
+        line: "A lighter emulator with the same picture and saves. Switch back in Settings › Games › Emulators.",
+        place: "Settings › Games › Emulators › Game Boy Advance",
+        guide: "systems.md#armgba",
+        since: "0.9.0",
+        switch: None,
+        values: None,
+        simple: Pick::Keep,
+        enthusiast: Pick::Keep,
+        preview: pv::search,
+        todo: None,
+        try_it: None,
+    },
+    // Old computers' games start with their floppy disk or tape (`media::floppy_of`, `insert_scene::Way`): a line on
+    // "Also new", after Your year and the other 0.9 lines (Smart Pro Large shows three).
+    Feature {
+        id: "computer_media",
+        title: "Old computer games start on disk",
+        plain: "Old computer games start on disk",
+        line: "DOS, Amiga and C64 floppies go into the drive, ZX Spectrum tapes into the deck.",
+        place: "Settings › Look › Game start animation",
+        guide: "playing.md#cozy-launch-animations",
+        since: "0.9.0",
+        switch: None,
+        values: None,
+        simple: Pick::Keep,
+        enthusiast: Pick::Keep,
+        preview: pv::search,
         todo: None,
         try_it: None,
     },
@@ -934,6 +1148,10 @@ pub fn apply(profile: Profile, s: &mut Switches) {
                 Pick::Keep => {}
             }
         }
+        // A setting of several values: Off is its start value; On has no meaning there (`Values`).
+        if let (Some(v), Pick::Off) = (f.values, f.pick(profile)) {
+            (v.set)(s, 0);
+        }
     }
 }
 
@@ -950,7 +1168,7 @@ pub fn profile_summary(p: Profile) -> (Vec<&'static str>, Vec<&'static str>) {
 
 /// The switch cards the first start asks on a step of its own (Box art: ScreenScraper; the look: Order), so "Choose for
 /// yourself" leaves them out and nothing is asked twice.
-pub const FIRST_START_ASKS: &[&str] = &["screenscraper", "shelf_by_series"];
+pub const FIRST_START_ASKS: &[&str] = &["screenscraper", "shelf_by_series", "text_size"];
 
 /// The cards of the first start's "Choose for yourself": every feature with a switch that the first start doesn't ask
 /// elsewhere (`FIRST_START_ASKS`).
@@ -961,7 +1179,18 @@ pub fn choose_list() -> Vec<usize> {
 /// Whether this build has the card's feature: ScreenScraper only with pocket-ui's developer id, as its Settings row
 /// (`screenscraper::shown`). "New in this version" asks this; Settings › Tour shows no such card.
 pub fn in_this_build(f: &Feature) -> bool {
-    f.id != "screenscraper" || crate::screenscraper::shown()
+    match f.id {
+        "screenscraper" => crate::screenscraper::shown(),
+        // Only where Game Boy Advance starts on armGBA: the Brick and the Smart Pro, Android (the H700 class keeps gpSP).
+        // On Android only where its core is in this app too, as the start decides (`play_route::own_core_here`).
+        // On Android as the start decides for Game Boy Advance with nobody's choice (`play_route::own_core_here`): the APK's
+        // default, and its core among the phone's (`Phone::cores`, the APK's own and downloaded ones).
+        "armgba" => crate::h700_gba::armgba_default()
+            || (crate::device::android_profile()
+                && crate::play_route::armgba_default("gba")
+                && crate::play_route::phone().is_some_and(|p| p.own_core("gba") == Some(crate::armgba::CORE))),
+        _ => true,
+    }
 }
 
 /// A card's note under its line, across the page (the preview below gets smaller for it): what it sends where
@@ -1000,6 +1229,27 @@ pub fn due(seen: Option<&str>, current: &str) -> Vec<usize> {
         }
     });
     list.truncate(NEW_MAX);
+    list
+}
+
+/// Every feature `due` would list, without its limit of `NEW_MAX`: the update tour groups them itself (`update_tour::pages`).
+pub fn due_all(seen: Option<&str>, current: &str) -> Vec<usize> {
+    let seen = seen.unwrap_or(BASELINE);
+    if !newer(current, seen) {
+        return Vec::new();
+    }
+    let mut list: Vec<usize> = available().filter(|(_, f)| newer(f.since, seen) && !newer(f.since, current) && in_this_build(f)).map(|(i, _)| i).collect();
+    // Newest first, the registry's order among the same version (a stable sort).
+    list.sort_by(|a, b| {
+        let (a, b) = (FEATURES[*a].since, FEATURES[*b].since);
+        if newer(a, b) {
+            std::cmp::Ordering::Less
+        } else if newer(b, a) {
+            std::cmp::Ordering::Greater
+        } else {
+            std::cmp::Ordering::Equal
+        }
+    });
     list
 }
 
@@ -1107,10 +1357,11 @@ impl Cards {
             (self.picks, self.choice) = (self.switches.screenscraper_show, 0);
             return;
         }
-        // Every card starts on what is set: A on it as it opens changes nothing (the owner, 02.12.2026, after a
+        // Every card starts on what is set: A on it as it opens changes nothing (after a
         // player clicked through the 0.8 cards and found Home by series).
-        self.choice = match self.feature().and_then(|f| f.is_on(&self.switches)) {
-            Some(false) => 1,
+        self.choice = match (self.feature().and_then(|f| f.values), self.feature().and_then(|f| f.is_on(&self.switches))) {
+            (Some(v), _) => (v.get)(&self.switches).min(v.names.len().saturating_sub(1)),
+            (None, Some(false)) => 1,
             _ => 0,
         };
     }
@@ -1228,8 +1479,8 @@ impl Cards {
 
     /// Row `i` chosen (a finger on a row, `setup`'s Real box pictures page), within the rows there are.
     pub fn select(&mut self, i: usize) {
-        let rows = if self.picker() { crate::screenscraper::PICTURE_NAMES.len() } else { CHOICES.len() };
-        self.choice = i.min(rows - 1);
+        let rows = if self.picker() { crate::screenscraper::PICTURE_NAMES.len() } else { self.rows().len() };
+        self.choice = i.min(rows.saturating_sub(1));
     }
 
     /// The switches after a change, once.
@@ -1252,8 +1503,49 @@ impl Cards {
         Out::Stay
     }
 
+    /// The choice rows of the card shown: On, Off, Later for a switch; each value and Later for a setting of several
+    /// values (`Values`); none for a card that says where a feature is.
+    pub fn rows(&self) -> Vec<&'static str> {
+        match self.feature() {
+            Some(Feature { values: Some(v), .. }) => v.names.iter().copied().chain(std::iter::once(CHOICES[LATER])).collect(),
+            Some(Feature { switch: Some(_), .. }) => CHOICES.to_vec(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// The row that puts the card off (Later): the last one.
+    fn later_row(&self) -> usize {
+        self.rows().len().saturating_sub(1)
+    }
+
+    /// The row the card's setting stands at now ("Now" beside it).
+    fn now_row(&self) -> Option<usize> {
+        let f = self.feature()?;
+        match (f.values, f.switch) {
+            (Some(v), _) => Some((v.get)(&self.switches)),
+            (None, Some(w)) => Some(if (w.get)(&self.switches) { 0 } else { 1 }),
+            _ => None,
+        }
+    }
+
     /// Takes the choice on the card shown: switches it, or puts it off.
     fn take(&mut self) -> bool {
+        if let Some(f) = self.feature().filter(|f| f.values.is_some()) {
+            let v = f.values.expect("filtered");
+            if self.choice >= self.later_row() {
+                if !self.later.iter().any(|l| l == f.id) {
+                    self.later.push(f.id.to_string());
+                }
+                return false;
+            }
+            self.later.retain(|l| l != f.id);
+            if (v.get)(&self.switches) == self.choice {
+                return false;
+            }
+            (v.set)(&mut self.switches, self.choice);
+            self.changed = true;
+            return true;
+        }
         let Some(f) = self.feature() else { return false };
         let Some(w) = f.switch else { return false };
         if self.choice == LATER {
@@ -1276,10 +1568,10 @@ impl Cards {
         if self.picker() {
             return self.press_picker(b);
         }
-        let switch = self.feature().is_some_and(|f| f.switch.is_some());
+        let n = self.rows().len();
         match b {
-            Button::Up if switch => self.choice = (self.choice + CHOICES.len() - 1) % CHOICES.len(),
-            Button::Down if switch => self.choice = (self.choice + 1) % CHOICES.len(),
+            Button::Up if n > 0 => self.choice = (self.choice + n - 1) % n,
+            Button::Down if n > 0 => self.choice = (self.choice + 1) % n,
             Button::East => {
                 let changed = self.take();
                 let out = self.next();
@@ -1350,7 +1642,7 @@ impl Cards {
         // The list takes what its longest name needs (German, Large text), from 46 up to 60 % of the width.
         let room = c.w - 2 * MARGIN - 44;
         // Each row ends in a tick box (ticked: fetched and shown), the same width in every language, so a long word for
-        // Off (Desactivado) never squeezes the name (review 27.11.2026).
+        // Off (Desactivado) never squeezes the name.
         let box_w = |px: u32| (px as i32 * 3 / 4).max(16);
         // A narrow screen (640x480 is painted at its own size) gets tighter paddings and up to two thirds for the list.
         let narrow = c.w < 800;
@@ -1360,7 +1652,7 @@ impl Cards {
         let lw = need(text, 37).clamp(room * 46 / 100, room * if narrow { 66 } else { 60 } / 100);
         let x = MARGIN;
         let lead = "Changed any time in";
-        // Under the rows, always (review 28.11.2026): the ticks send nothing, START does.
+        // Under the rows, always: the ticks send nothing, START does.
         let promise = text.wrap_prose(Face::Body, 24, NOTHING_BEFORE_START, lw);
         let promise_h = promise.len() as i32 * crate::type_scale::line(24, 10) + 10;
         let step = |px: u32| crate::type_scale::line(px, 12);
@@ -1384,7 +1676,7 @@ impl Cards {
             }
         });
         // Every name whole: its type gets smaller before a name is cut.
-        // Tall rows (88) take a size bigger where the names fit (review 28.11.2026: thin at 640x480 in Retro).
+        // Tall rows (88) take a size bigger where the names fit (thin at 640x480 in Retro).
         let top_px = if row >= 88 { 44 } else { label_px };
         let label_px = [top_px, label_px, 32, 28, 24, 21, 18].into_iter().filter(|px| *px <= top_px).find(|px| need(text, *px) <= lw).unwrap_or(18);
         let mut y = top;
@@ -1528,14 +1820,16 @@ impl Cards {
         let w = c.w - MARGIN - x;
         let f = self.feature().expect("shown above");
         let put_off = self.later.iter().any(|l| l == f.id);
-        let lead = match (f.switch.is_some(), self.choice == LATER) {
+        let choice_rows = self.rows();
+        let later_row = self.later_row();
+        let lead = match (!choice_rows.is_empty(), self.choice == later_row) {
             (false, _) => "Nothing to switch. Find it here:",
             (true, true) => "Unchanged for now. Tweak any time in",
             (true, false) => "Changed any time in",
         };
         // The way to the setting can be long (German, two settings, Large text) and must stay readable whole, above the hint
         // bar: when it doesn't fit, its type goes 28, 24, 21 px, and last the rows are lower, before anything is cut.
-        let (mut lead_lines, rows) = (text.wrap_prose(Face::Body, 24, lead, w), if f.switch.is_some() { CHOICES.len() as i32 } else { 0 });
+        let (mut lead_lines, rows) = (text.wrap_prose(Face::Body, 24, lead, w), choice_rows.len() as i32);
         let tiers = if short { [(72, 10, 20, 28), (72, 10, 20, 24), (72, 10, 20, 21), (60, 8, 22, 21)] } else { [(88, 14, 30, 28), (88, 14, 30, 24), (88, 14, 30, 21), (60, 8, 22, 21)] };
         let top = py - 8;
         let limit = crate::kit::hint_bar_top(c.h) - 8;
@@ -1557,9 +1851,8 @@ impl Cards {
         }
         let (row, gap, extra, font, place_lines) = chosen.expect("tiers is not empty");
         let mut y = top;
-        if let Some(sw) = f.switch {
-            let now = if (sw.get)(&self.switches) { 0 } else { 1 };
-            for (k, label) in CHOICES.iter().enumerate() {
+        if let Some(now) = self.now_row() {
+            for (k, label) in choice_rows.iter().enumerate() {
                 let selected = k == self.choice;
                 c.rect(x, y, w, row, if selected { pal().label } else { pal().spine });
                 if selected {
@@ -1570,7 +1863,7 @@ impl Cards {
                 // What it is now, at the right end, as the status picker marks its rows.
                 let note = match k {
                     _ if k == now => "Now",
-                    LATER if put_off => "Put off",
+                    _ if k == later_row && put_off => "Put off",
                     _ => "",
                 };
                 if !note.is_empty() {
@@ -1600,7 +1893,7 @@ impl Cards {
             _ => "Next",
         };
         let mut h: Vec<(&str, &str)> = Vec::new();
-        if f.switch.is_some() {
+        if !choice_rows.is_empty() {
             h.push(("Up/Down", "Choose"));
         }
         h.push(("A", a));
@@ -1659,6 +1952,17 @@ pub fn render_preview(f: &Feature, text: &mut Text, light: bool) -> Image {
 
 /// `px` (`w` x `h`) at half the size, each pixel the average of four: red and blue are added in one word, green in
 /// another, so a preview scales in about a millisecond instead of the three of `Image::resized`.
+/// A feature's preview at the design's whole size (1240 x 1080), for a caller that scales it itself (the update tour).
+pub fn render_preview_full(f: &Feature, text: &mut Text, light: bool) -> Image {
+    let (w, h) = SCREEN;
+    let mut px = vec![0u32; (w * h) as usize];
+    crate::palette::scoped(if light { 255 } else { 0 }, || {
+        let mut c = Canvas::new(&mut px, w, h);
+        (f.preview)(&mut c, text);
+    });
+    Image { w, h, px }
+}
+
 fn half(px: &[u32], w: usize, h: usize) -> Image {
     let (hw, hh) = (w / 2, h / 2);
     let mut out = Vec::with_capacity(hw * hh);
@@ -1700,8 +2004,7 @@ pub fn paint_profiles(c: &mut Canvas, text: &mut Text, sel: usize, profiles: &[P
         (140, 192, 230, 124, 112)
     };
     // Larger text grows the name and the line under it: on a short screen's rows the row grows with them, as the cozy
-    // page's rows do (`cozy_level::paint`), so the name stays in its row (Large stood out of the Brick's 86-px rows, Brick
-    // review 20.11.). The 112-px rows of 960 lines and more hold it as they are (five grown rows reached the hint bar there).
+    // page's rows do (`cozy_level::paint`), so the name stays in its row (Large stood out of the Brick's 86-px rows). The 112-px rows of 960 lines and more hold it as they are (five grown rows reached the hint bar there).
     // Half of each one's growth is enough for the name (its line has its own room under the name); the whole of it took
     // 44 lines from what the selected way turns on and off under the rows.
     let extra = if short { crate::type_scale::grow(46) / 2 + crate::type_scale::grow(24) / 2 } else { 0 };
@@ -1728,7 +2031,7 @@ pub fn paint_profiles(c: &mut Canvas, text: &mut Text, sel: usize, profiles: &[P
             other => {
                 c.rect(px, py, pw, ph, pal().spine);
                 // In the preview's frame, as small as the pictures: not a wide page's larger type (`type_scale::wide_page`).
-                let _frame = crate::type_scale::panel(1.0);
+                let _frame = crate::type_scale::drawing();
                 let name = text.fit(Face::Title, 37, other.name(), pw - 24);
                 text.draw(c, Face::Title, 37, px + 12, py + ph / 2, pal().dust, &name);
             }
@@ -2002,7 +2305,7 @@ mod tests {
         assert!(!unseen(None, BASELINE), "a dev build of the baseline");
     }
 
-    /// After the update to 0.3.0 the Retro card starts on Off, what is set (the owner, 02.12.2026: A clicking through
+    /// After the update to 0.3.0 the Retro card starts on Off, what is set (A clicking through
     /// changes nothing); Up to On and A says "Try Retro" and switches the style at once; B leaves the style as it was.
     #[test]
     fn the_retro_card_after_an_update_starts_on_off_up_tries_retro_and_b_leaves_the_style() {
@@ -2106,7 +2409,7 @@ mod tests {
         assert_eq!(c.press(Button::Start), Out::Done);
         assert!(c.take_switches().is_none(), "none ticked: still off");
 
-        // Left on the first card keeps the ticks (review 27.11.2026).
+        // Left on the first card keeps the ticks.
         let mut c = cards(new(), &["screenscraper", "shelf_by_series"]);
         c.press(Button::East);
         assert_eq!(c.press(Button::Left), Out::Stay);
@@ -2125,7 +2428,7 @@ mod tests {
         // Not in "Choose for yourself" (`FIRST_START_ASKS`); the Tour doesn't list it (`in_this_build`).
         assert!(!cards(Mode::First, &["screenscraper"]).picker());
 
-        // Shelves by series on its own (the owner, 01.12.2026): it starts on Off, what is set, and A clicking through keeps
+        // Shelves by series on its own: it starts on Off, what is set, and A clicking through keeps
         // Home by console; Up to On and A turns it on.
         let mut c = cards(new(), &["shelf_by_series"]);
         assert_eq!((c.choice(), c.offer()), (1, None), "Off chosen, A says Done");
@@ -2174,7 +2477,7 @@ mod tests {
         Cards::new(mode, list, Switches::default(), Vec::new())
     }
 
-    /// The owner, 02.12.2026: on every card of every kind (first start, Tour, new in this version), A pressed through
+    /// On every card of every kind (first start, Tour, new in this version), A pressed through
     /// the cards as they open never changes a switch, whatever is set.
     #[test]
     fn clicking_through_every_card_with_a_changes_nothing() {
@@ -2222,6 +2525,36 @@ mod tests {
         c.press(Button::Down);
         assert_eq!(c.choice(), 0);
         assert_eq!(c.press(Button::East), Out::Done);
+    }
+
+    #[test]
+    fn a_card_of_several_values_starts_on_the_one_set_and_takes_only_a_choice() {
+        // The text_size entry is not wired yet (`todo`), so only this test opens its card: a setting of several values.
+        let i = FEATURES.iter().position(|f| f.id == "text_size").expect("the entry");
+        let f = &FEATURES[i];
+        let v = f.values.expect("several values");
+        assert!(f.switch.is_none(), "values or a switch, never both");
+        for set in [TextSize::Normal, TextSize::Large] {
+            let switches = Switches { text_size: set, ..Switches::default() };
+            let mut c = Cards::new(Mode::New { version: "0.9.0".into() }, vec![i], switches.clone(), Vec::new());
+            assert_eq!(c.rows(), vec!["Normal", "Large", "Later"]);
+            assert_eq!(c.choice(), (v.get)(&switches), "the card opens on what is set");
+            // A straight through changes nothing.
+            assert_eq!(c.press(Button::East), Out::Done);
+            assert!(c.take_switches().is_none(), "{set:?}: A alone changed something");
+        }
+        // Down to Large and A: Large is taken, once.
+        let mut c = Cards::new(Mode::New { version: "0.9.0".into() }, vec![i], Switches::default(), Vec::new());
+        c.press(Button::Down);
+        assert_eq!(c.press(Button::East), Out::Done);
+        assert_eq!(c.take_switches().map(|s| s.text_size), Some(TextSize::Large));
+        // Later (the last row) puts it off and changes nothing; Up from the first row wraps to it.
+        let mut c = Cards::new(Mode::New { version: "0.9.0".into() }, vec![i], Switches::default(), Vec::new());
+        c.press(Button::Up);
+        assert_eq!(c.choice(), 2);
+        c.press(Button::East);
+        assert!(c.take_switches().is_none());
+        assert_eq!(c.later, vec!["text_size".to_string()]);
     }
 
     #[test]

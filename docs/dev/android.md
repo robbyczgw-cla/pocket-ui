@@ -55,6 +55,36 @@ The private Brick build keeps its extractor and card installer in `src/untar/bri
 in their original locations; Brick translations and manual variants are separate. See
 BRICK-CFG.md for the reference comparison and outstanding verification.
 
+### 120 Hz panels (01.12.2026)
+
+The player locks a core to the panel's refreshes (`core_pacing::refreshes_per_frame`): once per refresh within 5 % of
+the display's rate (unchanged), and on panels of 80 Hz or more also every second to fourth refresh where the display's
+rate is that multiple of the core's within 2 % (60 fps on 120 Hz: every second refresh; 30 on 90 and 48 on 144: every
+third). The refreshes in between are planned rests (`Pacer::resting`; the `player pacing:` line says
+`mode=every-2-refreshes` and ends with `rests=`), and the sound is fed at the panel's pace (`audio_skew` = display / (k × core)).
+Off any multiple (60 on 90 or 144, PAL on 120) frames go by time as before. Below 80 Hz nothing changed: the old pacer is
+kept word for word in `core_pacing::tests` and every call's result is compared against it
+(`panels_below_80_hz_pace_exactly_as_before`).
+
+On API 30+ the player votes the core's rate to the compositor (`FrameRate.java`, `Surface.setFrameRate` with
+`FRAME_RATE_COMPATIBILITY_FIXED_SOURCE`, again for each new Surface), but only on a panel that has a mode of 80 Hz or more:
+a 60 Hz handheld such as the Mini V2 gets no vote. Android may then run the panel at 60 Hz (one frame per refresh) or keep
+120 Hz (every second refresh); on such a panel (judged by its modes, whether or not the first vote found a surface) the
+player reads the display's rate every tenth of a second for 3 s after each vote, then every second (`player display rate:`
+in the log), so the pacer follows a switch within a few frames, and a change of divisor starts the new rhythm at the frame
+that just ran. Off the display's rate on such a panel, a core too slow for the game's speed runs one frame per call (below
+80 Hz it keeps the old one-refresh rule, so 60 Hz handhelds pace exactly as before). The performance hint's target is a
+core frame's time (two refreshes at 60 fps on 120 Hz, `perf_hint::target_for_core`). A 60 Hz panel keeps its look every ten seconds and gets no vote. No Android 15 frame-rate category hint is set: the explicit vote takes
+precedence over categories, and Android 15's 60 Hz game default applies to apps declaring `appCategory="game"`, which the
+app does not; either rate is paced correctly.
+
+What the host tests can't show, and only a real 120 Hz device can: whether Android switches the panel for the vote
+(seamless or with a blink, or not at all), the rate `Display.getRefreshRate()` reports after a switch or under a frame-rate
+override, whether `GLSurfaceView` is really called once per 120 Hz refresh with less than half a refresh of jitter, and
+whether the sound stays steady (`player audio:` underruns) with the core every second refresh: a five-minute check with
+the player's log lines (`player frame rate vote:`, `player display rate:`, `player pacing:`) on such a device. Tests: `core_pacing::tests` (simulated vsync on 60/90/120/144 Hz for
+cores at 50, 59.94, 60 and the consoles' rates), `scripts/android/test/FrameRateTest.java` (the vote's rule on the JVM).
+
 ### Android 0.1.14 refresh modules
 
 `src/state_policy.rs` is the portable raw-state size exception list, used by

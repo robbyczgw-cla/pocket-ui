@@ -1,4 +1,4 @@
-//! The low-battery safeguard (review B12): a device left dark in light sleep (a suspend that keeps
+//! The low-battery safeguard: a device left dark in light sleep (a suspend that keeps
 //! failing, or `<data>/no-autosuspend` while testing) or played on until the cell is empty used to run until the
 //! battery browned out, with the game in memory lost. Now a reading every [`EVERY`]:
 //!
@@ -132,7 +132,7 @@ impl Guard {
     }
 
     /// One reading with the voltage's word on it. A vetoed reading never counts toward the switch-off and breaks a run of
-    /// critical readings, but it warns as any low reading does (lead 03.12.2026: starting at 3 to 5 % with the voltage
+    /// critical readings, but it warns as any low reading does (starting at 3 to 5 % with the voltage
     /// still high used to give no warning at all, then "Battery empty" out of the blue). A vetoed 0 % is the gauge's
     /// known false zero (the Brick at 4.10 V, the Plus at 3.70 V, the Mini V2 at 4.135 V): no warning for it.
     pub fn observe_reading(&mut self, reading: Option<Reading>) -> Option<Alert> {
@@ -227,11 +227,10 @@ pub fn warning_text(percent: u8) -> String {
 }
 
 /// The warning for a switch-off at `critical` %. Already at or under it (switched on with an empty battery and no
-/// charger): it says to connect the charger; the switch-off needs CONFIRM critical readings in a row without a voltage veto
-/// (lead 03.12.2026).
+/// charger): it says to connect the charger; the switch-off needs CONFIRM critical readings in a row without a voltage veto.
 pub fn warning_text_at(percent: u8, critical: u8) -> String {
     if percent <= critical {
-        // No "in a minute": a reading the voltage vetoes warns too and doesn't switch off (review 03.12.).
+        // No "in a minute": a reading the voltage vetoes warns too and doesn't switch off.
         format!("Battery empty ({percent}%). Connect the charger.")
     } else {
         format!("Battery low ({percent}%). At {critical}% the game is saved and the Pocket switches off.")
@@ -319,10 +318,78 @@ pub fn parse_android(text: &str) -> Option<Level> {
     Some(Level { percent, external_power })
 }
 
+/// Over a pocket-core game at [`WARN_AT`] %: how to save now, the pause menu's Save (it is there whatever shortcuts are
+/// switched on), beside the level pill.
+pub fn save_now_text(percent: u8) -> String {
+    format!("Battery low ({percent}%). To save now, press HOME and choose Save.")
+}
+
+/// Left by the switch-off at [`CRITICAL_AT`] % (`sleep::shut_down_for`, `Why::BatteryEmpty`) for the next start, which
+/// says why the Pocket was off and that the game was saved first (`Sleep::take_switched_off`, `app_auto_off`).
+pub const EMPTY_NOTE: &str = "battery-empty.json";
+/// How its line begins (`EmptyNote::text`): the shelf's SELECT then opens the manual about the battery.
+pub const EMPTY_SAID: &str = "The battery ran out, so the Pocket switched off.";
+
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Default)]
+pub struct EmptyNote {
+    /// The game whose save of the moment was confirmed on the way (its name).
+    #[serde(default)]
+    pub game: Option<String>,
+    /// A game ran; with `game` None its save wasn't confirmed, and the line claims nothing about it.
+    #[serde(default)]
+    pub ran: bool,
+}
+
+impl EmptyNote {
+    pub fn text(&self) -> String {
+        match &self.game {
+            Some(game) => format!("{EMPTY_SAID} {game} was saved first, right where you were."),
+            None if self.ran => EMPTY_SAID.to_string(),
+            None => format!("{EMPTY_SAID} Your saves are safe."),
+        }
+    }
+}
+
+pub fn write_empty_note(data_dir: &std::path::Path, note: &EmptyNote) {
+    if let Ok(json) = serde_json::to_vec(note) {
+        let _ = crate::fsutil::write_atomic(&data_dir.join(EMPTY_NOTE), &json);
+    }
+}
+
+pub fn clear_empty_note(data_dir: &std::path::Path) {
+    let _ = std::fs::remove_file(data_dir.join(EMPTY_NOTE));
+}
+
+/// The note of the last switch-off at an empty battery, once (it is removed). A damaged one is dropped.
+pub fn take_empty_note(data_dir: &std::path::Path) -> Option<EmptyNote> {
+    let path = data_dir.join(EMPTY_NOTE);
+    let bytes = std::fs::read(&path).ok()?;
+    let _ = std::fs::remove_file(&path);
+    serde_json::from_slice(&bytes).ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::testutil::TestDir;
+
+    /// 0.9 (#8): the start after the switch-off at 2 % says why the Pocket was off and that the game was saved first;
+    /// the note is read once. Red before: the next start said nothing at all.
+    #[test]
+    fn the_start_after_an_empty_battery_says_the_game_was_saved_first_once() {
+        let d = TestDir::new("battery-empty-note");
+        write_empty_note(&d, &EmptyNote { game: Some("Metroid Fusion".into()), ran: true });
+        let note = take_empty_note(&d).unwrap();
+        assert_eq!(note.text(), "The battery ran out, so the Pocket switched off. Metroid Fusion was saved first, right where you were.");
+        assert!(take_empty_note(&d).is_none(), "said once");
+        write_empty_note(&d, &EmptyNote::default());
+        assert!(take_empty_note(&d).unwrap().text().contains("Your saves are safe"));
+        // A game ran but its save wasn't confirmed (RetroArch, a write that failed): nothing claimed.
+        assert_eq!(EmptyNote { game: None, ran: true }.text(), EMPTY_SAID);
+        std::fs::write(d.join(EMPTY_NOTE), "garbage").unwrap();
+        assert!(take_empty_note(&d).is_none() && !d.join(EMPTY_NOTE).exists(), "a damaged note is dropped");
+        assert_eq!(save_now_text(5), "Battery low (5%). To save now, press HOME and choose Save.");
+    }
 
     fn bat(percent: u8) -> Option<Level> {
         Some(Level {
@@ -449,7 +516,7 @@ mod tests {
         assert!(line.contains("(5%)") && line.contains("At 2%"), "{line}");
     }
 
-    /// Switched on with an empty battery and no charger (lead 03.12.2026): the first reading is already at the
+    /// Switched on with an empty battery and no charger: the first reading is already at the
     /// switch-off level. The note says so and asks for the charger, not "At 2% it switches off" at 1 %.
     #[test]
     fn switched_on_empty_the_note_asks_for_the_charger() {
@@ -658,7 +725,7 @@ mod tests {
         assert_eq!(guard.observe_reading(read_for_guard(&battery, model)), Some(Alert::Critical(1)));
     }
 
-    /// Lead 03.12.2026 (a review of the 10 %/5 % levels): a Pocket started at 4 % with the cell still at 3.75 V gave
+    /// The 10 %/5 % levels: a Pocket started at 4 % with the cell still at 3.75 V gave
     /// no warning at all, the veto dropped the whole reading; later, the voltage down, it switched off with nothing said
     /// before. Now the veto only holds the switch-off back: the warning comes. A vetoed 0 % stays silent (false zero).
     #[test]
@@ -685,7 +752,7 @@ mod tests {
         assert_eq!((0..4).filter_map(|_| fresh.observe_reading(read_for_guard(&battery, model))).count(), 0);
     }
 
-    /// Lead 03.12.2026: a charger plugged in after the critical reading but before the switch-off starts keeps the
+    /// A charger plugged in after the critical reading but before the switch-off starts keeps the
     /// handheld on; an unreadable battery doesn't stop the switch-off.
     #[test]
     fn a_charger_plugged_in_before_the_switch_off_starts_keeps_the_handheld_on() {

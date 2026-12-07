@@ -170,7 +170,7 @@ fn widths(png: &Path) -> Vec<i32> {
     runs.iter().map(|r| r.1 - r.0 + 1).collect()
 }
 
-/// The owner, 2026-10-29: "same platform, different sizes?" Every box of one system stands on the shelf exactly as wide
+/// "same platform, different sizes?" Every box of one system stands on the shelf exactly as wide
 /// as the others, white covers, dark covers, long titles and the selected one alike (it is lifted, not scaled).
 #[test]
 fn every_box_of_one_system_stands_as_wide_as_the_others() {

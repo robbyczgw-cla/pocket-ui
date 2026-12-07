@@ -22,7 +22,7 @@ never changes them**, except that deleting a game from the card also removes tha
   right from its original path without copying anything. Images larger than 1 MB are skipped so scrolling stays smooth.
   Games with a local box image aren't looked up online; games with only a screenshot still fetch a proper box cover
   automatically, which then takes priority.
-- **Favourites and ratings:** nothing is imported automatically. Open Settings → Games → **From EmulationStation** to
+- **Favourites and ratings:** nothing is imported automatically. Open Settings → System → Advanced → **From EmulationStation** to
   see how many gamelist favourites and ratings were found, then press A to add those favourites or import their ratings
   as **My rating** (0.1 to 1.0 maps to 1 to 5 stars). It only adds: existing favourites and your own star ratings are never
   overwritten. You can run it anytime; if no gamelists exist, it tells you where to place them.

@@ -6,6 +6,9 @@ use std::time::Duration;
 
 pub const RETROARCH_APP_ID: &str = "com.libretro.RetroArch";
 pub const OWN_APP_ID: &str = "pocket-ui";
+/// pocket-ui's window on a two-screen handheld's lower screen (`second_screen`). Not a game: the rules below that
+/// catch "every window but pocket-ui" leave it alone.
+pub const SECOND_APP_ID: &str = "pocket-ui-second";
 pub(crate) const RETROARCH_CMD_PORT: u16 = 55355;
 /// Sends one RetroArch network command (e.g. "SAVE_STATE" or "LOAD_STATE") to localhost.
 pub fn retroarch(cmd: &str) -> bool {
@@ -194,9 +197,54 @@ fn sway_ok(cmd: &mut Command, timeout: Duration) -> bool {
 
 /// Makes every other window (the games) open fullscreen and focused. Some emulators, Dolphin's
 /// nogui build among them, don't ask for fullscreen and would otherwise be tiled next to pocket-ui.
+/// On a two-screen handheld DraStic is left out (`hostsys::spans_both_screens`): its window lies over both screens.
 pub fn games_open_fullscreen() -> bool {
-    swaymsg(&format!(r#"for_window [app_id="{}"] fullscreen enable, focus"#, game_app_pattern()))
+    let two = crate::device::current().model.is_some_and(|m| m.two_screens());
+    swaymsg(&format!(r#"for_window [app_id="{}"] fullscreen enable, focus"#, fullscreen_app_pattern(crate::second_screen::offered(), two)))
         && swaymsg(r#"for_window [class=".*"] fullscreen enable, focus"#)
+}
+
+/// The windows the rule above makes fullscreen as they open: every game; with a second screen (`dual`) not pocket-ui's
+/// window on it, and on a two-screen handheld (`two_screens`) not DraStic's.
+fn fullscreen_app_pattern(dual: bool, two_screens: bool) -> String {
+    if two_screens {
+        format!("^(?!({OWN_APP_ID}|{OWN_APP_ID}-second|{})$).*", crate::hostsys::DRASTIC_APP_ID)
+    } else {
+        game_app_pattern(dual)
+    }
+}
+
+/// The process group of the running game whose window lies over both screens (`hostsys::spans_both_screens`), 0 for
+/// none: giving it the screen back after the menu focuses it and leaves its size alone (no `fullscreen enable`).
+static BOTH_SCREENS: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+
+/// The game in process group `pgid` lies over both screens (`spawn_game`). pocket-ui leaves fullscreen, or its window
+/// would hide the game's: sway draws no floating window over a fullscreen one. Alone on its screen, it still fills it.
+pub fn game_on_both_screens(pgid: i32) {
+    mark_both_screens(pgid);
+    swaymsg(STEP_BACK);
+}
+
+/// pocket-ui's window stops being fullscreen; the game's comes in front.
+const STEP_BACK: &str = r#"[app_id="pocket-ui"] fullscreen disable"#;
+
+fn mark_both_screens(pgid: i32) {
+    BOTH_SCREENS.store(pgid, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// The game in `pgid` has ended (a later game's mark stays): pocket-ui is fullscreen again, as after any game.
+pub fn game_off_both_screens(pgid: i32) {
+    if unmark_both_screens(pgid) {
+        swaymsg(&format!(r#"[app_id="{OWN_APP_ID}"] fullscreen enable"#));
+    }
+}
+
+fn unmark_both_screens(pgid: i32) -> bool {
+    BOTH_SCREENS.compare_exchange(pgid, 0, std::sync::atomic::Ordering::SeqCst, std::sync::atomic::Ordering::SeqCst).is_ok()
+}
+
+fn on_both_screens() -> bool {
+    BOTH_SCREENS.load(std::sync::atomic::Ordering::SeqCst) != 0
 }
 
 /// The `games_open_fullscreen` that `games_open_fullscreen_soon` started and nobody has waited for yet.
@@ -231,17 +279,17 @@ pub fn show_ui_within(timeout: Duration) -> bool {
 
 /// Gives the screen and focus back to the game, which resumes by itself.
 pub fn show_game() -> bool {
-    swaymsg(&show_game_cmd())
+    swaymsg(&show_game_cmd(on_both_screens()))
 }
 
 /// Every window but pocket-ui: the game, whichever emulator it is (Wayland and XWayland). Used when the
 /// game's window id is unknown, e.g. sway answered too slowly under load when the menu opened.
-fn game_app_pattern() -> String {
-    format!("^(?!{OWN_APP_ID}$).*")
+fn game_app_pattern(dual: bool) -> String {
+    if dual { format!("^(?!{OWN_APP_ID}(-second)?$).*") } else { format!("^(?!{OWN_APP_ID}$).*") }
 }
 
 fn games() -> [String; 2] {
-    [format!(r#"[app_id="{}"]"#, game_app_pattern()), r#"[class=".*"]"#.to_string()]
+    [format!(r#"[app_id="{}"]"#, game_app_pattern(crate::second_screen::offered())), r#"[class=".*"]"#.to_string()]
 }
 
 fn show_ui_cmd() -> String {
@@ -249,8 +297,12 @@ fn show_ui_cmd() -> String {
     format!(r#"{wayland} fullscreen disable; {x} fullscreen disable; [app_id="{OWN_APP_ID}"] focus; [app_id="{OWN_APP_ID}"] fullscreen enable"#)
 }
 
-fn show_game_cmd() -> String {
+/// `both_screens`: the game's window lies over both screens and only gets the focus back (`BOTH_SCREENS`).
+fn show_game_cmd(both_screens: bool) -> String {
     let [wayland, x] = games();
+    if both_screens {
+        return format!(r#"[app_id="{OWN_APP_ID}"] fullscreen disable; {wayland} focus"#);
+    }
     format!(r#"[app_id="{OWN_APP_ID}"] fullscreen disable; {wayland} focus; {wayland} fullscreen enable; {x} focus; {x} fullscreen enable"#)
 }
 
@@ -372,7 +424,15 @@ pub fn show_ui_over_within(con: i64, timeout: Duration) -> bool {
 
 /// Gives the screen and focus back to the game window `con`.
 pub fn show_window(con: i64) -> bool {
-    swaymsg(&format!(r#"[app_id="{OWN_APP_ID}"] fullscreen disable; [con_id={con}] focus; [con_id={con}] fullscreen enable"#))
+    swaymsg(&show_window_cmd(con, on_both_screens()))
+}
+
+/// `both_screens` as in `show_game_cmd`.
+fn show_window_cmd(con: i64, both_screens: bool) -> String {
+    if both_screens {
+        return format!(r#"[app_id="{OWN_APP_ID}"] fullscreen disable; [con_id={con}] focus"#);
+    }
+    format!(r#"[app_id="{OWN_APP_ID}"] fullscreen disable; [con_id={con}] focus; [con_id={con}] fullscreen enable"#)
 }
 
 /// Asks the game window to close, as its own close button would; the emulator saves its config and exits.
@@ -397,16 +457,40 @@ mod tests {
     /// move any game window, not only RetroArch: ARMSX2 stayed tiled next to pocket-ui after Continue.
     #[test]
     fn single_screen_game_rules_keep_their_original_scope() {
-        assert_eq!(game_app_pattern(), format!("^(?!{OWN_APP_ID}$).*"));
+        assert_eq!(game_app_pattern(false), format!("^(?!{OWN_APP_ID}$).*"));
+        assert_eq!(game_app_pattern(true), format!("^(?!{OWN_APP_ID}(-second)?$).*"));
+        assert_eq!(fullscreen_app_pattern(false, false), game_app_pattern(false), "one screen: every game window as before");
+    }
+
+    /// RG DS Plus: ROCKNIX's menu plays a DS game on both screens, pocket-ui squeezed it onto the upper
+    /// one, because its own rule made DraStic's window (sized over both outputs by libdrastouch) fullscreen on one output.
+    #[test]
+    fn on_two_screens_drastic_keeps_its_window_over_both() {
+        let pattern = fullscreen_app_pattern(true, true);
+        assert_eq!(pattern, format!("^(?!({OWN_APP_ID}|{OWN_APP_ID}-second|drastic)$).*"));
+        // After the menu: the focus back, no fullscreen, with or without the window id.
+        for cmd in [show_game_cmd(true), show_window_cmd(7, true)] {
+            assert!(!cmd.contains("fullscreen enable") && cmd.contains("focus"), "{cmd}");
+            assert!(cmd.starts_with(&format!(r#"[app_id="{OWN_APP_ID}"] fullscreen disable"#)), "pocket-ui steps back: {cmd}");
+        }
+        assert_eq!(show_window_cmd(7, false), format!(r#"[app_id="{OWN_APP_ID}"] fullscreen disable; [con_id=7] focus; [con_id=7] fullscreen enable"#));
+        // The mark belongs to its game: an old game's end leaves a newer one's.
+        assert_eq!(STEP_BACK, format!(r#"[app_id="{OWN_APP_ID}"] fullscreen disable"#), "pocket-ui stops covering it at the start");
+        mark_both_screens(41);
+        assert!(!unmark_both_screens(40));
+        assert!(on_both_screens());
+        assert!(unmark_both_screens(41));
+        assert!(!on_both_screens());
     }
 
     #[test]
     fn without_a_window_id_any_game_window_is_shown_and_hidden() {
-        for cmd in [show_ui_cmd(), show_game_cmd()] {
-            assert!(cmd.contains(&format!(r#"[app_id="{}"]"#, game_app_pattern())), "any non-pocket-ui window: {cmd}");
+        for cmd in [show_ui_cmd(), show_game_cmd(false)] {
+            assert!(cmd.contains(&format!(r#"[app_id="{}"]"#, game_app_pattern(crate::second_screen::offered()))), "any non-pocket-ui window: {cmd}");
+            assert_eq!(format!("{OWN_APP_ID}-second"), SECOND_APP_ID, "the second screen's window is not a game");
             assert!(cmd.contains(r#"[class=".*"]"#), "XWayland games too: {cmd}");
         }
-        assert!(show_game_cmd().contains("fullscreen enable") && show_game_cmd().starts_with(&format!(r#"[app_id="{OWN_APP_ID}"] fullscreen disable"#)));
+        assert!(show_game_cmd(false).contains("fullscreen enable") && show_game_cmd(false).starts_with(&format!(r#"[app_id="{OWN_APP_ID}"] fullscreen disable"#)));
         assert!(show_ui_cmd().ends_with(&format!(r#"[app_id="{OWN_APP_ID}"] fullscreen enable"#)));
         assert!(MENU_TREE >= Duration::from_millis(250), "get_tree under PS2 load took longer than 100 ms");
     }

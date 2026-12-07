@@ -146,7 +146,7 @@ impl App {
     }
 
     pub(crate) fn android_extras_input(&mut self, b: pocket_ui::pad::Button) -> Option<SettingsPage> {
-        let back = Some(if self.android_extras.from_emulators { SettingsPage::Emulators } else { SettingsPage::List(super::settings_row(SETTINGS_NAME)) });
+        let back = Some(if self.android_extras.from_emulators { SettingsPage::Emulators } else { super::settings_back(SETTINGS_NAME) });
         let Some(page) = self.android_extras.page.as_mut() else { return back };
         match page.press(b, CONFIRM, CANCEL) {
             Action::Nothing => {}

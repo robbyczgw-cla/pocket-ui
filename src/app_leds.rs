@@ -41,7 +41,7 @@ impl Row {
 /// Colour and brightness only mean something for one colour; the battery colours are ROCKNIX's own and always full.
 fn rows(c: &Config) -> &'static [Row] {
     match c.mode {
-        Mode::Colour => &[Row::Mode, Row::Colour, Row::Brightness],
+        Mode::Colour | Mode::Custom => &[Row::Mode, Row::Colour, Row::Brightness],
         Mode::Off | Mode::Battery => &[Row::Mode],
     }
 }
@@ -91,7 +91,7 @@ impl App {
     /// main colour of the game's cover instead (the stripe when it has none), read on a thread of its own.
     #[cfg(not(feature = "brick"))]
     pub(crate) fn leds_game_started(&self, system: &str) {
-        if self.leds.mode == Mode::Colour && self.leds.hue == Hue::Game {
+        if matches!(self.leds.mode, Mode::Colour | Mode::Custom) && self.leds.hue == Hue::Game {
             leds::apply_in_background(Job::Direct(self.leds.level, leds::unpack(stripe(system))));
         }
     }
@@ -100,7 +100,8 @@ impl App {
     pub(crate) fn leds_game_started(&self, system: &str, rom: &std::path::Path) {
         #[cfg(not(feature = "brick"))]
         let _ = rom;
-        if self.leds.mode == Mode::Colour && self.leds.hue == Hue::Game {
+        if matches!(self.leds.mode, Mode::Colour | Mode::Custom) && self.leds.hue == Hue::Game {
+            let custom = self.leds.mode == Mode::Custom;
             #[cfg(feature = "brick")]
             if pocket_ui::device::brick() {
                 let (level, fallback) = (self.leds.level, stripe(system));
@@ -110,7 +111,8 @@ impl App {
                     let rgb = cover_colour(&cover).unwrap_or(fallback);
                     // The game may have ended while the cover was read: the menu colour is already back.
                     if GAME_TURN.load(std::sync::atomic::Ordering::SeqCst) == turn {
-                        leds::apply_in_background(Job::Direct(level, leds::unpack(rgb)));
+                        let job = if custom { Job::DirectCustom(level, leds::unpack(rgb)) } else { Job::Direct(level, leds::unpack(rgb)) };
+                        leds::apply_in_background(job);
                     }
                 });
                 return;
@@ -123,8 +125,16 @@ impl App {
     pub(crate) fn leds_game_ended(&self) {
         #[cfg(feature = "brick")]
         GAME_TURN.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        if self.leds.mode == Mode::Colour && self.leds.hue == Hue::Game {
-            leds::apply_in_background(Job::Direct(self.leds.level, Hue::Game.rgb()));
+        if matches!(self.leds.mode, Mode::Colour | Mode::Custom) && self.leds.hue == Hue::Game {
+            #[cfg(feature = "brick")]
+            let job = if self.leds.mode == Mode::Custom {
+                Job::DirectCustom(self.leds.level, Hue::Game.rgb())
+            } else {
+                Job::Direct(self.leds.level, Hue::Game.rgb())
+            };
+            #[cfg(not(feature = "brick"))]
+            let job = Job::Direct(self.leds.level, Hue::Game.rgb());
+            leds::apply_in_background(job);
         }
         // The Brick Pro: Off is put on again after a game. Its firmware's input daemon raises the brightness files again on a key
         // press (MinUI-Zero, read on the device); the zones' effects at 0 keep them dark, and this writes both once more.
@@ -159,7 +169,10 @@ impl App {
                 self.text.draw(c, Face::Body, font, pad + NU_BTN_PAD, base, pal().text, name);
             }
             let value = match r {
-                Row::Mode => cfg.mode.label().to_string(),
+                Row::Mode => match cfg.mode {
+                    Mode::Custom => Mode::Colour.label().to_string(),
+                    other => other.label().to_string(),
+                },
                 Row::Colour => cfg.hue.label().to_string(),
                 Row::Brightness => cfg.brightness_label(),
             };
@@ -227,18 +240,33 @@ impl App {
                 mode: Mode::Colour,
                 hue: Hue::Game,
                 level: 2,
+                ..Config::default()
             },
             "rose" => Config {
                 mode: Mode::Colour,
                 hue: Hue::Rose,
                 level: 3,
+                ..Config::default()
             },
             "battery" => Config {
                 mode: Mode::Battery,
                 ..Config::default()
             },
+            "custom" | "custom-detail" => Config {
+                mode: Mode::Custom,
+                ..Config::default()
+            },
             _ => Config::default(),
         };
+        #[cfg(feature = "brick")]
+        let supports_custom = pocket_ui::device::brick() && pocket_ui::brick_profile::board().is_none_or(|b| b.each_light());
+        #[cfg(not(feature = "brick"))]
+        let supports_custom = false;
+        self.leds.normalize_for_board(supports_custom, false);
+        #[cfg(feature = "brick")]
+        {
+            self.brick.detail = supports_custom && mode == "custom-detail";
+        }
         let mut page = SettingsPage::Leds(row);
         for key in parts.next().unwrap_or_default().chars() {
             let b = match key {

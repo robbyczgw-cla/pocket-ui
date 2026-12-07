@@ -4,7 +4,7 @@
 cargo compiles a crate's build.rs into a program and builds that program again only when one of its source files has a
 newer file time than the last compile. Where one target folder serves several source trees (the gate and the build
 wrappers rsync worktrees with their file times to one path), a newer build.rs can carry an older time: cargo then runs
-the OLD program. 27.11.2026 (twice on the Pro's gate): android/handheld's build script, which takes the root build.rs
+the OLD program. 27.11.2026 (twice on a gate machine): android/handheld's build script, which takes the root build.rs
 in with `#[path = "../../build.rs"]`, came from a build.rs before screenscraper_dev existed, wrote no
 `$OUT_DIR/screenscraper_dev.txt`, and `src/screenscraper.rs` did not compile.
 

@@ -202,12 +202,16 @@ const SLOTS: &[(&str, f32, f32, f32)] = &[
     ("ps3", 0.45, 0.72, 1.0),
     ("wiiu", 0.25, 0.58, 1.0),
     ("saturn", 0.45, 0.30, 1.0),
-    // Computers (2026-11-02): where the game's door or port is on each picture.
-    ("c64", 0.80, 0.30, 1.0),
+    // Computers (2026-11-02): where the game's door or port is on each picture. Their floppy disks (0.9): the DOS PC's
+    // 3.5-inch drive in its base, the Amiga 500's in its right side (`Way::FromTheRight`: x is the side's edge), the
+    // C64's 1541 beside it (`system_art::scene_get`'s picture: its door; the drive about half the picture's width).
+    ("pc", 0.31, 0.63, 0.85),
+    ("c64", 0.66, 0.66, 0.46),
     ("atari800", 0.48, 0.28, 1.0),
     ("atari5200", 0.50, 0.30, 1.0),
-    ("amiga", 0.90, 0.42, 1.0),
-    ("zxspectrum", 0.77, 0.25, 1.0),
+    ("amiga", 0.983, 0.42, 1.0),
+    // The +2's tape deck: the top edge of its door (0.9: its tape goes in there).
+    ("zxspectrum", 0.80, 0.38, 1.0),
     // The phone (J2ME): nothing goes in, its display lights up where `PLAIN_DISPLAYS` has it.
     ("j2me", 0.48, 0.42, 1.0),
     // The arcade cabinet: no medium goes in (`lights_up_only`), its screen lights up.
@@ -215,6 +219,18 @@ const SLOTS: &[(&str, f32, f32, f32)] = &[
     // The crate of games: where a system without a picture of its own puts its medium (`STAND_IN`).
     ("ports", 0.50, 0.40, 0.80),
 ];
+
+/// How much larger than the consoles' box (560 x 330 layout pixels) a start's picture may be, across and up: the DOS PC
+/// (a monitor on its base, as tall as it is wide) a sixth taller (a third reached into the shelf's trim above it), the
+/// C64 with its 1541 beside it a third wider, so their drives are not smaller than the other consoles' slots.
+/// 1 for every other picture.
+pub fn scene_room(system: &str) -> (f32, f32) {
+    match crate::system_art::picture_id(system) {
+        "pc" => (1.0, 1.15),
+        "c64" => (1.3, 1.0),
+        _ => (1.0, 1.0),
+    }
+}
 
 /// What stands in for the console of a system without a picture: the crate of games, its medium goes into it.
 pub const STAND_IN: &str = "ports";
@@ -243,20 +259,111 @@ pub fn slot_of(system: &str) -> SlotAt {
     SLOTS.iter().find(|s| s.0 == id).map_or(SlotAt { x: 0.5, y: None, body: 1.0 }, |s| SlotAt { x: s.1, y: Some(s.2), body: s.3 })
 }
 
-/// Systems whose games come on a medium pocket-ui has no picture of (floppy disk, tape) or on none (an arcade board), or
-/// go in where the console's picture doesn't show it: their start shows no medium going in, a false one would be wrong.
-/// The case fades and the machine lights up. A PSP takes its UMD in a door at its back, label out: its rig shows that
-/// (Cozy); the plain animation must not show the disc dropping on its screen.
+/// Systems whose games come on a medium pocket-ui has no picture of (a computer's cartridge, tape or disk of many kinds)
+/// or on none (an arcade board), or go in where the console's picture doesn't show it: their start shows no medium
+/// going in, a false one would be wrong. The case fades and the machine lights up. A PSP takes its UMD in a door at its
+/// back, label out: its rig shows that (Cozy); the plain animation must not show the disc dropping on its screen. The
+/// computers whose games came on floppy disks (`media::floppy_of`: a DOS PC, the Amiga, the C64…) show their disk going
+/// into the drive, the ZX Spectrum its tape going into the +2's deck (0.9).
 pub fn lights_up_only(system: &str) -> bool {
-    // The CD32 has the Amiga's picture but its games are discs.
-    system != "amigacd32"
-        && matches!(
-            crate::system_art::canonical(system),
-            "psp" | "arcade" | "c64" | "c128" | "c16" | "vic20" | "pet" | "amiga" | "amiga500" | "amiga1200" | "zxspectrum" | "zx81" | "msx" | "msx2" | "atarist"
-                | "atari800" | "amstradcpc" | "x68000" | "x1" | "pc-8800" | "pc-9800" | "bbcmicro" | "apple2" | "dragon" | "trs-80"
-                // A phone game comes over the air: nothing goes in, it loads onto the phone (`paint_plain_display`).
-                | "j2me"
-        )
+    matches!(
+        crate::system_art::canonical(system),
+        "psp" | "arcade" | "c16" | "vic20" | "pet" | "zx81" | "msx" | "msx2" | "atari800" | "amstradcpc" | "x1" | "pc-8800"
+            | "pc-9800" | "bbcmicro" | "dragon" | "trs-80"
+            // A phone game comes over the air: nothing goes in, it loads onto the phone (`paint_plain_display`).
+            | "j2me"
+    )
+}
+
+/// How a medium goes into its slot on the picture: down into a slot on top (a cartridge, a disc, a tape into the
+/// Spectrum +2's deck, anything into the crate), or a floppy disk lying flat (seen from above it shows `FLAT` of its
+/// height) into a drive in the machine's front (the DOS PC's, the C64's 1541), pushed in away from the player, or into
+/// the machine's right side (the Amiga 500's drive is in its right side, which its picture shows edge on).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Way {
+    Down,
+    IntoTheFront,
+    FromTheRight,
+}
+
+/// How much of its height a floppy disk lying flat shows, seen from the pictures' height above it.
+pub const FLAT: f32 = 0.3;
+
+/// The way `game` goes into `system`'s picture's slot (`Way`): a floppy disk into the drive in the PC's or the 1541's
+/// front, the Amiga's into its side (the CD32, on the same picture, takes its disc on top); everything else down.
+pub fn way_in(system: &str, game: Game) -> Way {
+    match crate::system_art::picture_id(system) {
+        "amiga" if game.is_floppy() => Way::FromTheRight,
+        "pc" | "c64" if game.is_floppy() => Way::IntoTheFront,
+        _ => Way::Down,
+    }
+}
+
+/// The height a medium `h` high (face on) is shown, `fly` of its way to the slot: a floppy disk going in flat lies down
+/// over the second half of its flight.
+pub fn shown_h(way: Way, h: f32, fly: f32) -> f32 {
+    match way {
+        Way::Down => h,
+        Way::IntoTheFront | Way::FromTheRight => h * (1.0 - (1.0 - FLAT) * ((fly - 0.5) / 0.5).clamp(0.0, 1.0)),
+    }
+}
+
+/// Where a medium `w` x `h` (face on) is (its middle) `sink` of the way (0-1) into its slot at `(x, y)`, going in `way`
+/// `depth` of its length (`slot_depth`): above the slot and down into it; lying flat in front of the slot's line and
+/// pushed back into it; right of the side's edge and in to the left.
+pub fn sunk((x, y): (f32, f32), (w, h): (f32, f32), way: Way, depth: f32, sink: f32) -> (f32, f32) {
+    let flat = h * FLAT;
+    match way {
+        Way::Down => (x, y - h / 2.0 + sink * h * depth),
+        Way::IntoTheFront => (x, y + flat / 2.0 - sink * flat * depth),
+        Way::FromTheRight => (x + w / 2.0 - sink * w * depth, y),
+    }
+}
+
+/// Where a medium is cut on its way in, its rows (top, bottom) and the screen column left of which nothing of it shows:
+/// below a top slot's line, above a front slot's line (what is in the drive), left of a side's edge; `arrived` once it is
+/// over its slot.
+pub fn slot_clip(way: Way, (x, y): (i32, i32), screen_h: i32, arrived: bool) -> ((i32, i32), i32) {
+    match (way, arrived) {
+        (_, false) => ((0, screen_h), i32::MIN),
+        (Way::Down, true) => ((0, y), i32::MIN),
+        (Way::IntoTheFront, true) => ((y, screen_h), i32::MIN),
+        (Way::FromTheRight, true) => ((0, screen_h), x),
+    }
+}
+
+/// Its way from its case to the slot, `fly` 0-1, as parts of the way across and down: straight, but into a side on an arc
+/// (across first, high over the machine, then down beside it), never over the machine's top.
+pub fn flight(way: Way, fly: f32) -> (f32, f32) {
+    match way {
+        Way::FromTheRight => (1.0 - (1.0 - fly) * (1.0 - fly), fly * fly),
+        _ => (fly, fly),
+    }
+}
+
+/// How much of a medium goes into its console (a part of its length): a game card and a floppy disk all of it, a
+/// cartridge as far as its console takes it (it stays out of its slot as it does in the real console).
+pub fn slot_depth(game: Game, ff: FormFactor) -> f32 {
+    match (game, ff) {
+        (Game::Card, _) => 1.0,
+        (g, _) if g.is_disk_or_tape() => 1.0,
+        (_, FormFactor::ConsoleCart) => 0.55,
+        (_, FormFactor::HandheldCart) => 0.65,
+        _ => 0.85,
+    }
+}
+
+/// A medium's width at its slot against its console's width there (`SlotAt::body` of it): a cartridge about a third, a game
+/// card a fifth; a floppy disk as wide as it is against its computer (a 3.5-inch disk 9 cm against an Amiga 500's or a PC's
+/// 40 to 47, a 5.25-inch one 13.3 against a C64 with its 1541 beside it).
+pub fn slot_share(game: Game) -> f32 {
+    match game {
+        Game::Card => 0.2,
+        Game::Floppy35 => 0.2,
+        Game::Floppy525 => 0.22,
+        Game::Tape => 0.23,
+        _ => 0.36,
+    }
 }
 
 /// A rig's pictures, ready to paint: the console's at screen size, what moves at its own (drawn through a map).
@@ -564,7 +671,7 @@ pub const REAR_SINK_FROM: f32 = 0.7;
 
 /// How far open a lid hinged in from its rear edge (`Lid::tuck`) is when all that lies behind its hinge is left out
 /// (`Rigged::hinged`): up to there the cut moves from its rear edge to its hinge (`Lid::trimmed_to`), so the rear strip
-/// goes down gradually, never in one frame (review 03.12.), and the lid's small bounce as it shuts hardly cuts it.
+/// goes down gradually, never in one frame, and the lid's small bounce as it shuts hardly cuts it.
 const LID_TRIM_FROM: f32 = 0.15;
 
 /// A lid's picture is never drawn thinner than this, screen pixels across its hinge (`draw_lid_as`).
@@ -1164,7 +1271,7 @@ impl Scene {
         // From wholly under the screen's edge, also on a tall phone held upright (its floor is high up the screen).
         let sy = sy_final + ((1.0 - st.rise) * (sh + px(160)).max(c.h - sy_final) as f32) as i32;
         // It stands on something: a soft contact shadow under it, as under the case on the shelf (art::soft_shadow), a
-        // console that floated over the floor looked pasted on (polish review 12.11.).
+        // console that floated over the floor looked pasted on.
         art::soft_shadow(c, sx + sw / 12, sy + sh - px(5), sw - sw / 6, px(9), px(12), 0.6 * st.rise, (0, c.h));
         if crate::scene_check::recording() {
             // The stage's floor, and the console on it once it is up (on its way up from below the screen it is held).
@@ -1218,6 +1325,9 @@ impl Scene {
         let behind_edge = at.y.is_some_and(|y| y <= 0.12) && matches!(ff, FormFactor::HandheldCart | FormFactor::CardBox) && fly > 0.5;
         let band = sh / 6;
         let clip_bottom = if behind_edge { slot_y + band } else if fly > 0.5 { slot_y } else { c.h };
+        // Into the machine's side: the disk goes in behind its outline, painted over it again while it sinks.
+        let way = way_in(&system, game);
+        let behind_side = way == Way::FromTheRight && !lights_up_only(&system) && st.sink > 0.0;
         // The slot's bar is the console's own surface a good deal darker, not black: on a PlayStation's lid it reads as a
         // seam, on a dark console as the opening.
         let bar = sprite
@@ -1290,23 +1400,34 @@ impl Scene {
             let (width, back) = ir::face_at(ir::label_away(&system), fly);
             let pic = if back { self.game_back.clone().unwrap_or(pic) } else { pic };
             // The cartridge shrinks onto the slot and sinks in, partly: it stays out of its slot as it does in the real
-            // console. A game card goes in all the way.
-            let end_w = (bw * if game == Game::Card { 0.2 } else { 0.36 }).clamp(if game == Game::Card { 60.0 * k } else { 90.0 * k }, 230.0 * k);
-            let end_h = end_w * gh / gw.max(1.0);
-            let depth = match (game, ff) {
-                (Game::Card, _) => 1.0,
-                (_, FormFactor::ConsoleCart) => 0.55,
-                (_, FormFactor::HandheldCart) => 0.65,
-                _ => 0.85,
+            // console. A game card and a floppy disk go in all the way; an Amiga's disk into the machine's right side.
+            // A disk or tape is as wide as the drive takes it, however small the machine is drawn (it was twice the PC's
+            // drive).
+            let end_w = if game.is_disk_or_tape() {
+                (bw * slot_share(game)).clamp(20.0 * k, 230.0 * k)
+            } else {
+                (bw * slot_share(game)).clamp(if game == Game::Card { 60.0 * k } else { 90.0 * k }, 230.0 * k)
             };
+            let end_h = end_w * gh / gw.max(1.0);
+            let depth = slot_depth(game, ff);
             let start = (fx + fw / 2.0 + out * (fw / 2.0 + gw * 0.45), fy + fh / 2.0);
-            let end = (slot_cx as f32, slot_y as f32 - end_h / 2.0);
-            let (w, h) = (lerp(gw, end_w, fly) * width, lerp(gh, end_h, fly));
-            let (cx, cy) = (lerp(start.0, end.0, fly), lerp(start.1, end.1, fly) + st.sink * end_h * depth);
-            if st.rise > 0.4 {
+            let end = sunk((slot_cx as f32, slot_y as f32), (end_w, end_h), way, depth, 0.0);
+            let into = sunk((slot_cx as f32, slot_y as f32), (end_w, end_h), way, depth, st.sink);
+            let (w, h) = (lerp(gw, end_w, fly) * width, shown_h(way, lerp(gh, end_h, fly), fly));
+            let (ax, ay) = flight(way, fly);
+            let (cx, cy) = (lerp(start.0, end.0, ax) + into.0 - end.0, lerp(start.1, end.1, ay) + into.1 - end.1);
+            // A top slot's bar; a drive's slot is in its picture, a side's is edge on.
+            if st.rise > 0.4 && way == Way::Down && !game.is_disk_or_tape() {
                 c.round_rect(slot_cx - end_w as i32 / 2 - px(8), slot_y - px(4), end_w as i32 + px(16), px(9), px(4), bar);
             }
-            if playful {
+            let (rows, left) = if way == Way::Down { ((0, clip_bottom), i32::MIN) } else { slot_clip(way, (slot_cx, slot_y), c.h, fly >= 1.0) };
+            if game.is_disk_or_tape() {
+                // Scaled smoothly, so the name written on its label stays writing as it shrinks (drawn nearest, it broke
+                // into dots); no seating squash: it goes in all the way and stays there.
+                let shown = if (w as i32, h as i32) == (pic.w, pic.h) { pic } else { Rc::new(pic.scaled_smooth((w as i32).max(1), (h as i32).max(1))) };
+                let (x, y) = ((cx - w / 2.0) as i32, (cy - h / 2.0) as i32);
+                Box::new(move |c: &mut Canvas| art::blit_cols(c, &shown, x, y, 256, rows, ((left.saturating_sub(x)).max(0), shown.w)))
+            } else if playful && way == Way::Down {
                 // Pushed in, it seats: flatter and wider for a moment with the click, then back out a hair (a game card
                 // clicks all the way in and springs back so its edge shows for a moment). Scaled as it is drawn.
                 let (sq, lift) = (keys.squash, keys.lift * if loader == Loader::Card { 4.0 } else { 1.0 });
@@ -1314,10 +1435,10 @@ impl Scene {
                 let h = h0 * (1.0 - 0.14 * sq);
                 // The part in the slot stays where it is: the top comes down as it squashes.
                 let cy = cy + (h0 - h) / 2.0 - lift * end_h;
-                Box::new(move |c: &mut Canvas| art::blit_scaled(c, &pic, (cx - w / 2.0) as i32, (cy - h / 2.0) as i32, w as i32, h as i32, 256, (0, clip_bottom)))
+                Box::new(move |c: &mut Canvas| art::blit_scaled(c, &pic, (cx - w / 2.0) as i32, (cy - h / 2.0) as i32, w as i32, h as i32, 256, rows))
             } else {
                 let shown = if fly > 0.0 { Rc::new(pic.scaled(w as i32, h as i32)) } else { pic };
-                Box::new(move |c: &mut Canvas| art::blit(c, &shown, (cx - w / 2.0) as i32, (cy - h / 2.0) as i32, 256, (0, clip_bottom)))
+                Box::new(move |c: &mut Canvas| art::blit(c, &shown, (cx - w / 2.0) as i32, (cy - h / 2.0) as i32, 256, rows))
             }
         };
         // Behind the case while it comes out, in front once it is on its way.
@@ -1331,6 +1452,9 @@ impl Scene {
             draw_game(c);
             if let (true, Some(sp)) = (behind_edge, sprite) {
                 paint_over(c, sp, (sx, sy), (slot_y - band, slot_y + band));
+            }
+            if let (true, Some(sp)) = (behind_side, sprite) {
+                paint_over(c, sp, (sx, sy), (sy, sy + sh));
             }
         }
         // It is in: the slot lights up for a moment, in the label's colour lifted towards white.
@@ -1537,7 +1661,7 @@ impl Scene {
                 art::blit(c, &front, from.0, from.1, case_fade, all);
             }
             // Only once it is at the opening (`fly` 1): on its way there it is wholly outside and in front of the console, not
-            // dark and behind its lid, where its path crosses the console's top (ritual review 14.11.: the NES cartridge
+            // dark and behind its lid, where its path crosses the console's top (the NES cartridge
             // dived behind the console and came out in front again).
             let on_its_way = flying && pose.fly < 1.0;
             let inside = flying && !on_its_way && !pose.shut_in;
@@ -1846,7 +1970,7 @@ fn draw_lid_as(c: &mut Canvas, l: ir::Lid, pics: &Rigged, o: (f32, f32), open: f
         let spacing = (across.abs() * 0.34).clamp(1.0, 3.0);
         let steps = (((off.0 * s).abs().max((off.1 * s).abs()) / spacing).ceil() as i32).clamp(1, 16);
         // The edge in one plain colour, the lid's own mean a little darker: copies of its picture stacked showed their
-        // outlines as stripes along it (review 03.12.).
+        // outlines as stripes along it.
         let n = n.max(1);
         let rgb = (sum[0] / n) << 16 | (sum[1] / n) << 8 | (sum[2] / n);
         let edge = Pic::of(p.w, p.h, p.px.iter().map(|&q| if q >> 24 == 0 { 0 } else { (q & 0xff00_0000) | rgb }).collect());
@@ -1963,7 +2087,7 @@ mod tests {
         }
     }
 
-    /// 19.11. (Alex, pocket-ui mini's demo): the SNES cartridge went through the console on its way to its slot. On a
+    /// 19.11. (a demo on the Mini V2): the SNES cartridge went through the console on its way to its slot. On a
     /// small screen (the Miyoo's 750 x 560, a phone held across) the console stands big beside the case, and the medium
     /// was painted under the layer over a top slot (SNES, Mega Drive, Master System, PC Engine) or under the whole console
     /// (a slot at the back: Game Boy, GBA, Game Gear) for its whole way. Missed before: on the big screen the path never
@@ -2056,7 +2180,7 @@ mod tests {
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
 
-    /// 03.12. (Alex on the 0.8.2 video): the PlayStation's open lid looked as if it stood behind the console, its foot
+    /// 03.12. (on the 0.8.2 video): the PlayStation's open lid looked as if it stood behind the console, its foot
     /// hidden by the strip of the console's top behind the opening (it was drawn first, the console over it). Open, a lid
     /// stands on the console's top: all of it that is in front of its hinge is seen, nothing of the console hides it.
     /// No test caught it: the rig tests checked the lid's place in the picture, not what is drawn over it.
@@ -2101,7 +2225,7 @@ mod tests {
                 let mut open_frames = 0;
                 for ms in (0..4000u64).step_by(10) {
                     let pose = ir::pose_of(rig.rig.kind(), Duration::from_millis(ms), false);
-                    // One slab: the lid alone has nothing empty between its two faces along its thickness (review 03.12.:
+                    // One slab: the lid alone has nothing empty between its two faces along its thickness (before,
                     // nearly shut, its faces stood apart as two plates and the disc showed between them). Its tapering tips edge-on leave a
                     // few percent.
                     if pose.open > 0.03 {
@@ -2150,8 +2274,8 @@ mod tests {
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
 
-    /// The open lid's foot is at its hinge: what is left out behind it never cuts into the lid in front of it (review
-    /// 03.12.: a cut too far forward would hide the foot in both renders of the test above), and the cut goes down
+    /// The open lid's foot is at its hinge: what is left out behind it never cuts into the lid in front of it
+    /// (a cut too far forward would hide the foot in both renders of the test above), and the cut goes down
     /// gradually as it opens, never more than a few of the lid's pixels from one frame to the next.
     #[test]
     fn an_open_lids_cut_is_at_its_hinge_and_goes_down_gradually() {
@@ -2218,7 +2342,8 @@ mod tests {
 
     fn frame(s: &mut Scene, ms: u64, stage: Stage) -> Vec<u32> {
         let mut buf = vec![0x202020u32; 720 * 1600];
-        let sprite = crate::system_art::get(&s.system).map(|p| p.fitted((560.0 * stage.k) as i32, (330.0 * stage.k) as i32));
+        let (rw, rh) = scene_room(&s.system);
+        let sprite = crate::system_art::scene_get(&s.system).map(|p| p.fitted((560.0 * rw * stage.k) as i32, (330.0 * rh * stage.k) as i32));
         s.paint(&mut Canvas::new(&mut buf, 720, 1600), Duration::from_millis(ms), sprite.as_ref(), stage);
         buf
     }
@@ -2510,15 +2635,68 @@ mod tests {
         // hardware by alias.
         for (system, ..) in SLOTS {
             let at = slot_of(system);
-            let sprite = crate::system_art::get(system).unwrap_or_else(|| panic!("{system}: no picture"));
+            let sprite = crate::system_art::scene_get(system).unwrap_or_else(|| panic!("{system}: no picture"));
             let (x, y) = ((at.x * sprite.w as f32) as u32, (at.y.unwrap() * sprite.h as f32) as u32);
             assert!(sprite.px[(y.min(sprite.h - 1) * sprite.w + x.min(sprite.w - 1)) as usize] >> 24 == 255, "{system}: nothing there at {x},{y}");
         }
-        for system in ["c64", "atari800", "atari5200", "amiga", "zxspectrum"] {
+        for system in ["c64", "atari800", "atari5200", "amiga", "zxspectrum", "pc"] {
             assert!(SLOTS.iter().any(|s| s.0 == system), "{system}: no slot");
         }
         for (alias, own) in [("amigacd32", "amiga"), ("amiga500", "amiga"), ("amiga1200", "amiga")] {
             assert_eq!(slot_of(alias), slot_of(own), "{alias}");
+        }
+    }
+
+    /// 0.9 (a player asked what an old PC game does at its start): the DOS PC, the Amiga and the C64 take their game's
+    /// floppy disk into the drive on their picture, the 3.5-inch or the 5.25-inch one, the ZX Spectrum its tape into its
+    /// deck, with the drive's or deck's sound at the moment it is in. It goes in all the way (nothing of it shows once it
+    /// is in): lying flat into a drive in the front, the Amiga's into its side, never drawn over the machine
+    /// (before, a sliver of it stayed above the side's sloping edge).
+    #[test]
+    fn old_computers_take_their_floppy_disk_into_the_drive_on_their_picture() {
+        crate::motion::set_cozy(true);
+        const DISK: u32 = 0xff00_ff00;
+        let green = |px: &[u32], w: usize| px.iter().enumerate().filter(|(_, p)| (**p & 0xffffff) == DISK & 0xffffff).map(|(i, _)| (i % w, i / w)).collect::<Vec<_>>();
+        for (system, kind, sound, way) in [
+            ("pc", Game::Floppy35, Sound::FloppyIn, Way::IntoTheFront),
+            ("amiga", Game::Floppy35, Sound::FloppyIn, Way::FromTheRight),
+            ("c64", Game::Floppy525, Sound::Floppy525In, Way::IntoTheFront),
+            ("zxspectrum", Game::Tape, Sound::TapeIn, Way::Down),
+        ] {
+            assert_eq!(Game::of(system, "game.zip"), kind, "{system}");
+            assert_eq!(way_in(system, kind), way, "{system}");
+            let cue = cues(true, Medium::of(system), kind, FormFactor::of(system), None, true);
+            assert!(cue.iter().any(|c| c.sound == sound && c.after + ui_sound::hit_at(sound) + SOUND_LEAD == cabinet::in_at(true)), "{system}: {cue:?}");
+            let mut s = scene(system, true);
+            s.game = Some(Rc::new(Pic::new(90, 94, DISK)));
+            let len = cabinet::insert_len(true).as_millis() as u64;
+            // The machine as the scene stands it: in the middle, on the floor by what is seen of it (`paint_plain`).
+            let (rw, rh) = scene_room(system);
+            let sp = crate::system_art::scene_get(system).unwrap().fitted((560.0 * rw) as i32, (330.0 * rh) as i32);
+            let (sx, sy) = ((720 - sp.w as i32) / 2, STAGE.floor + clear_rows_below(&sp.px, sp.w as usize) - sp.h as i32);
+            let on_machine = |(x, y): (usize, usize)| {
+                let (px, py) = (x as i32 - sx, y as i32 - sy);
+                (0..sp.w as i32).contains(&px) && (0..sp.h as i32).contains(&py) && sp.px[(py * sp.w as i32 + px) as usize] >> 24 == 0xff
+            };
+            let mut seen_sinking = false;
+            for ms in (0..len).step_by(8) {
+                let st = cabinet::insert_at(Duration::from_millis(ms), true);
+                let disk = green(&frame(&mut s, ms, STAGE), 720);
+                if st.carry > 0.25 && st.carry < 1.0 {
+                    assert!(!disk.is_empty(), "{system} {ms} ms: the disk on its way");
+                }
+                if st.sink >= 1.0 {
+                    assert!(disk.is_empty(), "{system} {ms} ms: in, yet {} of its pixels show", disk.len());
+                } else if st.sink > 0.0 && !disk.is_empty() {
+                    seen_sinking = true;
+                    // Into the side: it goes in behind the machine's outline, never drawn over the machine.
+                    if way == Way::FromTheRight {
+                        let over = disk.iter().filter(|p| on_machine(**p)).count();
+                        assert_eq!(over, 0, "{system} {ms} ms: {over} of its pixels over the machine");
+                    }
+                }
+            }
+            assert!(seen_sinking, "{system}: seen going in");
         }
     }
 
@@ -2550,8 +2728,14 @@ mod tests {
 
     #[test]
     fn computers_and_arcade_sets_show_no_false_disc() {
-        for system in ["c64", "amiga", "zxspectrum", "atari800", "msx", "mame", "fbneo", "cps2", "naomi", "arcade"] {
+        // A computer's cartridge, an arcade board: no picture of them, the machine lights up.
+        for system in ["atari800", "msx", "mame", "fbneo", "cps2", "naomi", "arcade"] {
             assert!(lights_up_only(system), "{system}");
+        }
+        // The floppy disk computers show their disk going in (0.9), never a disc (the DOS PC dropped a CD into its picture).
+        for system in ["pc", "c64", "c128", "amiga", "amiga500", "amiga1200", "atarist", "apple2", "x68000"] {
+            assert!(!lights_up_only(system), "{system}");
+            assert!(Game::of(system, "game.zip").is_floppy(), "{system}: {:?}", Game::of(system, "game.zip"));
         }
         // A UMD goes in the PSP's back door, label out: a disc dropped on its screen is wrong. Cozy shows its rig (the PSP from
         // behind, `insert_rig`); the plain animation (Quick) shows no medium.
@@ -2834,7 +3018,7 @@ mod tests {
         }
     }
 
-    /// Ritual review 14.11.: the NES cartridge flew to its console dark and behind the lid, and came out in front of it again.
+    /// The NES cartridge flew to its console dark and behind the lid, and came out in front of it again.
     /// On its whole way to the door (420 to 900 ms) it is in front of the console, lit as ever: its colour is on screen in
     /// every frame of it, never gone to the inside's shadow.
     #[test]
@@ -2858,7 +3042,7 @@ mod tests {
         }
     }
 
-    /// Review 11.11.: the 3DS looked off the middle. Every console with its own scene stands in the middle of the
+    /// The 3DS looked off the middle. Every console with its own scene stands in the middle of the
     /// screen as the player sees it, its game in it (Cozy, seated, before the fade): the middle of what is drawn over the
     /// page is within a fiftieth of the screen's width of the screen's middle, its weight within a thirtieth.
     #[test]
@@ -3133,11 +3317,11 @@ mod tests {
         s
     }
 
-    /// 16.11. (Alex's hand test, pocket, 0.4.2-test050.4): with the GBA SP the display stayed dark after the cartridge went in;
+    /// 16.11. (pocket, 0.4.2-test050.4): with the GBA SP the display stayed dark after the cartridge went in;
     /// the power light came on, the game came up out of a dark screen. The SP's glass is on its lid's underside (`under.png`),
     /// which turns open, and its rig had no display at all. Missed before: the display tests listed the rigs by hand
     /// (`RIG_DISPLAYS`) and the SP was not on it, nor any colour. The PSP, on its back for its UMD, showed no glass at all; since
-    /// 16.11. (Alex) it turns back to its front. Now every handheld rig in every colour: just before the game's window comes
+    /// 16.11. it turns back to its front. Now every handheld rig in every colour: just before the game's window comes
     /// (`Scene::hold`), the console's glass is brighter than without its light, in one block of it.
     #[test]
     fn every_handheld_rig_in_every_colour_lights_its_display_before_the_game_comes() {
@@ -3169,7 +3353,7 @@ mod tests {
         assert!(dark.is_empty(), "displays that stay dark at the power-on:\n{}", dark.join("\n"));
     }
 
-    /// 16.11. (Alex: PSP = B): the PSP turns back to its front after its UMD door has shut, as smoothly as it turned to its
+    /// 16.11. (PSP = B): the PSP turns back to its front after its UMD door has shut, as smoothly as it turned to its
     /// back, its display lights there; its start is longer by that turn only (about half a second, never past a second), the
     /// others' as before. While it turns back its UMD is inside, never drawn over the door.
     #[test]
@@ -3234,7 +3418,7 @@ mod tests {
         "ngp", "ngpc", "palm", "pico-8", "pokemini", "psp", "pspminis", "psvita", "supervision", "tic-80", "virtualboy", "wonderswan", "wonderswancolor",
     ];
 
-    /// 15.11. (tester, RG353: "NGP/NGPC should look like GBA"; Ritual review 14.11. found, too, that GP32, Mega Duck, Palm, DSiWare and
+    /// 15.11. (tester, RG353: "NGP/NGPC should look like GBA"; a look at all systems found, too, that GP32, Mega Duck, Palm, DSiWare and
     /// GBA Video started on a TV and Supervision, Game & Watch, Gamate, Arduboy and PSP Minis put their game into the crate): a
     /// handheld's game goes into a handheld on its own display, never a TV, a crate or an empty box.
     /// Missed before: the tests only listed the handhelds that already had a picture.
@@ -3351,7 +3535,7 @@ mod tests {
         assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
-    /// A review (12.11.): the power-on spread an almost white light over the whole screen for about 100 ms, glaring in a dark
+    /// The power-on spread an almost white light over the whole screen for about 100 ms, glaring in a dark
     /// room. Only the console's display may be bright; everything else of the start stays as dark as the fade it replaced.
     /// Missed before: the test only asked whether the glass lit, never how much of the screen was bright.
     #[test]

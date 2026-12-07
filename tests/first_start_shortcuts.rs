@@ -108,7 +108,7 @@ fn the_play_style_page_from_settings_has_four_answers_and_no_child_mode() {
         assert!(!sees(&page, "For a child") && !sees(&page, "Für ein Kind") && !sees(&page, "Para un niño"), "{lang}: {page}");
     }
     // The row itself: in Help & tools above First-start setup, with where the switches stand.
-    let row = card.screen("settings:7:2", "en", "640x480");
+    let row = card.screen("settings:7:3", "en", "640x480");
     assert!(sees(&row, "How you like to play") && sees(&row, "The shelf") && sees(&row, "First-start setup"), "{row}");
 }
 
@@ -203,4 +203,240 @@ fn the_last_page_of_the_first_start_says_what_home_does() {
     std::fs::write(kids.dir.path().join("data/kids.json"), br#"{"on":true}"#).unwrap();
     let page = kids.screen("setup:first-done:device=rg28xx", "en", "640x480");
     assert!(!sees(&page, "HOME"), "Kids Mode: {page}");
+}
+
+/// One render of a state with the frame's records: the words, the text painter's faults (`POCKETUI_TEXT_BOXES`), the
+/// hint bar's box and every string's box (`POCKETUI_NAV_PROBE`), and the page's logical height.
+struct Shot {
+    words: String,
+    faults: String,
+    bar: Option<(i32, i32, i32, i32)>,
+    /// Each string with whether it was painted after the bar began (`‹hints›`).
+    strings: Vec<((i32, i32, i32, i32), String, bool)>,
+    /// Each hint's box (`‹nav:hint›`: its key and its word).
+    keys: Vec<(i32, i32, i32, i32)>,
+    height: i32,
+}
+
+static SHOTS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+impl Card {
+    /// `state` at `size` in `lang` with `text` size (`normal`, `large`); its own files, so several may run at once.
+    fn shot(&self, state: &str, lang: &str, size: (u32, u32), text: &str) -> Shot {
+        let tmp = self.dir.path();
+        let i = SHOTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let (png, words, boxes, nav) = (tmp.join(format!("{i}.png")), tmp.join(format!("{i}.words")), tmp.join(format!("{i}.boxes")), tmp.join(format!("{i}.nav")));
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_pocket-ui"));
+        if tmp.join("wl").exists() {
+            cmd.env("WAYLAND_DISPLAY", tmp.join("wl"));
+        }
+        let out = cmd
+            .args(["--snapshot", state, png.to_str().unwrap()])
+            .env("POCKETUI_MOCK", "1").env("POCKETUI_MOCK_NOW", FIXTURE_NOW)
+            .env("POCKETUI_LANG", lang).env("POCKETUI_TEXT_SIZE", text)
+            .env("POCKETUI_SNAPSHOT_SIZE", format!("{}x{}", size.0, size.1))
+            .env("POCKETUI_FONTS_DIR", format!("{ROOT}/assets/fonts"))
+            .env("POCKETUI_VISIBLE_TEXT", &words).env("POCKETUI_TEXT_BOXES", &boxes).env("POCKETUI_NAV_PROBE", &nav)
+            .env("POCKETUI_DATA", tmp.join("data"))
+            .env("POCKETUI_ES_SYSTEMS", tmp.join("es_systems.cfg"))
+            .output()
+            .unwrap();
+        assert!(out.status.success() && png.exists(), "{state}: {}", String::from_utf8_lossy(&out.stderr));
+        let (mut bar, mut strings, mut keys) = (None, Vec::new(), Vec::new());
+        for line in std::fs::read_to_string(&nav).unwrap_or_default().lines() {
+            let f: Vec<&str> = line.splitn(5, '\t').collect();
+            let Some(r) = (f.len() == 5).then(|| (f[0].parse().ok(), f[1].parse().ok(), f[2].parse().ok(), f[3].parse().ok())) else { continue };
+            let (Some(x0), Some(y0), Some(x1), Some(y1)) = r else { continue };
+            if f[4] == "‹hints›" {
+                bar = Some((x0, y0, x1, y1));
+            } else if f[4].starts_with("‹nav:hint›") {
+                keys.push((x0, y0, x1, y1));
+            } else if !f[4].starts_with('‹') {
+                // Painted before the bar (the probe keeps paint order): the page's own, whatever stands over it.
+                strings.push(((x0, y0, x1, y1), f[4].to_string(), bar.is_some()));
+            }
+        }
+        let shot = Shot {
+            words: std::fs::read_to_string(&words).unwrap_or_default(),
+            faults: std::fs::read_to_string(&boxes).unwrap_or_default(),
+            bar,
+            strings,
+            keys,
+            height: pocket_ui::scaled_layout::logical_size(size).1 as i32,
+        };
+        for f in [png, words, boxes, nav] {
+            let _ = std::fs::remove_file(f);
+        }
+        shot
+    }
+}
+
+/// Every language pocket-ui has a table for, and English.
+fn all_langs() -> Vec<String> {
+    let mut langs: Vec<String> = std::fs::read_dir(format!("{ROOT}/assets/i18n")).unwrap().flatten()
+        .filter_map(|e| e.file_name().to_str().and_then(|n| n.strip_suffix(".tsv")).filter(|n| !n.contains('-')).map(str::to_string)).collect();
+    langs.push("en".to_string());
+    langs.sort();
+    langs
+}
+
+/// Home with no games and files that can't be read (a `.rar`, a copy that stopped). On the Brick at
+/// Large text in German the warning made the buttons stack, and the line under them ran into the hint bar and off the
+/// bottom edge; the text checks passed, because the bar covers what is under it. Here every string of the page must end
+/// above the bar's top and on the screen, on every handheld's screen, Normal and Large, in every language, online,
+/// offline, with a failed download's message, while a download runs, and after B (Look around).
+#[test]
+fn an_empty_home_with_unreadable_files_stays_above_the_hint_bar_on_every_screen_text_size_and_language() {
+    let card = Card::new();
+    // `disk-error`: a long error from the card, the longest message the page shows.
+    let states = ["starter-home:unread", "starter-home:wifi-off:unread", "starter-home:offline:unread", "starter-home:disk-error:unread", "starter-home:busy:unread", "starter-home:around:unread"];
+    let mut jobs = Vec::new();
+    for lang in all_langs() {
+        for size in [(640, 480), (720, 720), (1024, 768), (1240, 1080), (1280, 720)] {
+            for text in ["normal", "large"] {
+                for state in states {
+                    jobs.push((state, lang.clone(), size, text));
+                }
+            }
+        }
+    }
+    let jobs = std::sync::Mutex::new(jobs);
+    let failed = std::sync::Mutex::new(Vec::<String>::new());
+    std::thread::scope(|s| {
+        for _ in 0..std::thread::available_parallelism().map_or(4, |n| n.get().min(6)) {
+            s.spawn(|| loop {
+                let Some((state, lang, size, text)) = jobs.lock().unwrap().pop() else { break };
+                let shot = card.shot(state, &lang, size, text);
+                let name = format!("{state} {lang} {}x{} {text}", size.0, size.1);
+                let mut bad = Vec::new();
+                let Some((_, top, _, _)) = shot.bar else {
+                    failed.lock().unwrap().push(format!("{name}: no hint bar"));
+                    continue;
+                };
+                for ((x0, y0, x1, y1), s, after_bar) in &shot.strings {
+                    // The bar's own keys and words: painted with the bar and inside the box the probe gives each hint
+                    // (`‹nav:hint›`); page text painted before it is checked wherever it stands.
+                    if *after_bar && shot.keys.iter().any(|(kx0, ky0, kx1, ky1)| x0 >= kx0 && x1 <= kx1 && y0 >= ky0 && *y1 <= ky1 + 8) {
+                        continue;
+                    }
+                    if *y1 > top {
+                        bad.push(format!("'{s}' ends at {y1}, under the hint bar's top {top}"));
+                    } else if *y1 > shot.height {
+                        bad.push(format!("'{s}' runs off the bottom edge"));
+                    }
+                }
+                if !shot.faults.trim().is_empty() {
+                    bad.push(format!("text cut or overlapping: {}", shot.faults.trim()));
+                }
+                if !bad.is_empty() {
+                    failed.lock().unwrap().push(format!("{name}: {}", bad.join("; ")));
+                }
+            });
+        }
+    });
+    let mut failed = failed.into_inner().unwrap();
+    failed.sort();
+    assert!(failed.is_empty(), "{} page(s) run into the hint bar or off the screen:\n{}", failed.len(), failed.join("\n"));
+}
+
+/// The warning on the empty Home speaks of game files, as the shelf's notice does ("Some game files can't be read"), not
+/// of "ROM files", names Game check and the key that opens it, and stays on the empty shelf after B.
+#[test]
+fn an_empty_home_with_unreadable_files_says_game_files_and_how_to_open_game_check() {
+    let card = Card::new();
+    for state in ["starter-home:unread", "starter-home:around:unread"] {
+        let page = card.shot(state, "en", (640, 480), "normal").words;
+        let flat = page.lines().collect::<Vec<_>>().join(" ");
+        assert!(flat.contains("Some game files couldn't be read.") && !flat.contains("ROM files"), "{state}: {page}");
+        assert!(flat.contains("Press Y") && flat.contains("Game check"), "{state}: Y opens Game check: {page}");
+        let de = card.shot(state, "de", (640, 480), "normal").words;
+        assert!(de.lines().collect::<Vec<_>>().join(" ").contains("Spiele-Check"), "{state}: {de}");
+    }
+    // Nothing to read on the card: no warning.
+    let plain = card.shot("starter-home", "en", (640, 480), "normal").words;
+    assert!(!plain.contains("couldn't be read"), "{plain}");
+}
+
+/// First start welcome language preview (Right previews live with B Restore, B restores English) and the final
+/// "Your 4 buttons" card across EN/DE/ES at 640x480 with zero text-box faults.
+#[test]
+fn first_start_language_preview_and_your_4_buttons_fit_640x480() {
+    let card = Card::new();
+    // Run without POCKETUI_LANG (which pins `i18n::set` for snapshot suites) so Right genuinely previews German live.
+    let unlocked = |state: &str| {
+        let tmp = card.dir.path();
+        let (png, words, boxes) = (tmp.join("lang.png"), tmp.join("lang.tsv"), tmp.join("lang.boxes"));
+        let _ = std::fs::remove_file(&words);
+        let _ = std::fs::remove_file(&boxes);
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_pocket-ui"));
+        if tmp.join("wl").exists() {
+            cmd.env("WAYLAND_DISPLAY", tmp.join("wl"));
+        }
+        let out = cmd
+            .args(["--snapshot", state, png.to_str().unwrap()])
+            .env("POCKETUI_MOCK", "1").env("POCKETUI_MOCK_NOW", FIXTURE_NOW)
+            .env_remove("POCKETUI_LANG").env("LC_ALL", "C").env("LANG", "C")
+            .env("POCKETUI_SNAPSHOT_SIZE", "640x480")
+            .env("POCKETUI_VISIBLE_TEXT", &words)
+            .env("POCKETUI_TEXT_BOXES", &boxes)
+            .env("POCKETUI_DATA", tmp.join("data"))
+            .env("POCKETUI_ES_SYSTEMS", tmp.join("es_systems.cfg"))
+            .output()
+            .unwrap();
+        assert!(out.status.success() && png.exists(), "{state}: {}", String::from_utf8_lossy(&out.stderr));
+        let problems = std::fs::read_to_string(&boxes).unwrap_or_default();
+        assert!(problems.trim().is_empty(), "{state} 640x480: text clipped or overlapping: {problems}");
+        std::fs::read_to_string(words).unwrap_or_default()
+    };
+    let preview = unlocked("setup:first:r");
+    assert!(sees(&preview, "Willkommen") && sees(&preview, "Wiederherstellen"), "preview in German: {preview}");
+    let restored = unlocked("setup:first:rb");
+    assert!(sees(&restored, "Welcome to your Pocket") && !sees(&restored, "Restore") && !sees(&restored, "Wiederherstellen"), "restored to English: {restored}");
+
+    // "Your 4 buttons" fits cleanly in EN, DE, and ES at 640x480 with all 4 keys present; the RG28XX names its MENU key.
+    for (lang, title, start_hint) in [
+        ("en", "Your 4 buttons", "Open Settings from the shelf."),
+        ("de", "Deine 4 Tasten", "Einstellungen vom Regal aus öffnen."),
+        ("es", "Tus 4 botones", "Abrir Ajustes desde el estante."),
+    ] {
+        let page = card.screen("setup:first-buttons:device=rg28xx", lang, "640x480");
+        assert!(sees(&page, title), "{lang} title missing: {page}");
+        assert!(sees(&page, start_hint), "{lang} START line missing: {page}");
+        for key in ["A", "B", "START", "MENU"] {
+            assert!(page.lines().any(|l| l.trim() == key), "{lang} missing key {key}: {page}");
+        }
+    }
+    // PlayStation button symbols + Large German text on Your 4 buttons: zero text-box faults and no A/B mismatch on preview.
+    for (state, lang, size) in [("setup:first-buttons:device=rg28xx", "de", "large"), ("setup:first:r", "en", "normal")] {
+        let tmp = card.dir.path();
+        let (png, words, boxes) = (tmp.join("ps.png"), tmp.join("ps.tsv"), tmp.join("ps.boxes"));
+        let _ = std::fs::remove_file(&words);
+        let _ = std::fs::remove_file(&boxes);
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_pocket-ui"));
+        if tmp.join("wl").exists() {
+            cmd.env("WAYLAND_DISPLAY", tmp.join("wl"));
+        }
+        cmd.args(["--snapshot", state, png.to_str().unwrap()])
+            .env("POCKETUI_MOCK", "1").env("POCKETUI_MOCK_NOW", FIXTURE_NOW)
+            .env("POCKETUI_PROMPTS", "playstation")
+            .env("POCKETUI_TEXT_SIZE", size)
+            .env("POCKETUI_SNAPSHOT_SIZE", "640x480")
+            .env("POCKETUI_VISIBLE_TEXT", &words)
+            .env("POCKETUI_TEXT_BOXES", &boxes)
+            .env("POCKETUI_DATA", tmp.join("data"))
+            .env("POCKETUI_ES_SYSTEMS", tmp.join("es_systems.cfg"));
+        if state == "setup:first:r" {
+            cmd.env_remove("POCKETUI_LANG").env("LC_ALL", "C").env("LANG", "C");
+        } else {
+            cmd.env("POCKETUI_LANG", lang);
+        }
+        let out = cmd.output().unwrap();
+        assert!(out.status.success() && png.exists(), "{state}: {}", String::from_utf8_lossy(&out.stderr));
+        let problems = std::fs::read_to_string(&boxes).unwrap_or_default();
+        assert!(problems.trim().is_empty(), "{state} playstation {lang} {size}: {problems}");
+        let shown = std::fs::read_to_string(&words).unwrap_or_default();
+        if state == "setup:first:r" {
+            assert!(!sees(&shown, "A takes it") && !sees(&shown, "A übernimmt"), "no hardcoded A/B in PlayStation mode: {shown}");
+        }
+    }
 }

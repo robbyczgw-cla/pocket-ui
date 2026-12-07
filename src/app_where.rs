@@ -109,10 +109,12 @@ fn settings_name(page: SettingsPage) -> String {
         List(row) => return format!("List {}", SETTINGS_GROUPS[app_settings_groups::group_of(row)].0.trim_end_matches('\u{200b}')),
         // The focus on the categories' symbols at the top, the list of this one under them.
         Tabs(row) => return format!("Tabs {}", SETTINGS_GROUPS[app_settings_groups::group_of(row)].0.trim_end_matches('\u{200b}')),
+        Advanced(_) => "Advanced",
         Starter => "Starter",
         GameCheck => "GameCheck",
         Updates => "Updates",
         Battery(_) => "Battery",
+        Shortcuts(_) => "Shortcuts",
         Manual => "Manual",
         About => "About",
         Sync => "Sync",
@@ -206,6 +208,7 @@ fn pause_name(page: Page) -> String {
         Page::PortPerf => "PortPerf".into(),
         Page::ShortcutList { sel } => format!("ShortcutList {sel}"),
         Page::QuitUnsaved { .. } => "QuitUnsaved".into(),
+        Page::PowerOffUnsaved { .. } => "PowerOffUnsaved".into(),
     }
 }
 
@@ -222,6 +225,7 @@ fn shelf_name(screen: Screen) -> String {
         Screen::Connection => "Connection".into(),
         Screen::Rediscover => "Rediscover".into(),
         Screen::Crate => "Crate".into(),
+        Screen::Trophies => "Trophies".into(),
         Screen::Series(i) => format!("Series({i})"),
     }
 }
@@ -630,7 +634,9 @@ impl App {
             Place::SaveHistory => self.save_history_mark().hash(h),
             Place::Card(_) | Place::Box => {
                 if let Some(open) = &self.card {
-                    (open.card.scroll, open.card.mode_mark(), open.card.data.status, &open.card.data.note).hash(h);
+                    // The focused row too: a step between the card's rows that doesn't scroll moved the selection without
+                    // the tick and the sound every other list gives (05.12.2026, the navigation explorer's feedback check).
+                    (open.card.scroll, open.card.focus, open.card.mode_mark(), open.card.data.status, &open.card.data.note).hash(h);
                 }
                 self.curator_mark().hash(h);
             }

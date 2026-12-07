@@ -21,7 +21,7 @@ Steady, breathing, fading, pulsing or off; "Like the rest" follows the colour ab
 Its own brightness, or the one above.	独立亮度，或沿用上方亮度。
 Lights & buttons	灯光与按键
 F1/F2 are shortcuts, not game buttons.	F1/F2 是快捷键，不是游戏按键。
-Set them in Settings › Controls › Lights & buttons.	可在设置 › 按键控制 › 灯光与按键中设置。
+Set them in Settings › Controls › Lights & buttons.	可在设置 › 操作 › 灯光与按键中设置。
 Shortcuts for all games; not game buttons. Choose their action here.	全局游戏快捷键，不是游戏按键。在此选择对应操作。
 Each light	单个灯光
 F1 button	F1 按键
@@ -86,10 +86,10 @@ pocket-ui closes and EmulationStation comes back. Your games, saves and settings
 The starter pack isn't available on dArkOS (pocket-ui only reads dArkOS's folders). Copy games into EASYROMS instead.	dArkOS 上无法使用新手游戏包（pocket-ui 仅读取 dArkOS 的文件夹）。请直接将游戏复制到 EASYROMS。
 Set up Wi-Fi in dArkOS. pocket-ui uses the connection dArkOS makes.	请在 dArkOS 中设置 Wi-Fi，pocket-ui 会直接使用 dArkOS 的网络连接。
 Set up in dArkOS. Shows whether it is connected.	在 dArkOS 中设置，此处仅显示连接状态。
-The clock looks wrong. Play history and the dates on saves will be off until it is set. Set it in dArkOS.	系统时间似乎不准确，设好之前游玩记录和存档日期会有偏差。请在 dArkOS 中校准时间。
 The clock looks wrong, so the update server can't be checked. Set it in dArkOS, or wait for network time over Wi-Fi.	系统时间似乎不准确，无法检查更新服务器。请在 dArkOS 中校准，或等待 Wi-Fi 自动同步时间。
-It listens on your Wi-Fi. Set up Wi-Fi in dArkOS; Settings › Connections › Wi-Fi shows the connection.	通过 Wi-Fi 提供访问。请在 dArkOS 中设置 Wi-Fi，设置 › 网络连接 › Wi-Fi 可查看连接状态。
+It listens on your Wi-Fi. Set up Wi-Fi in dArkOS; Settings › Connections › Wi-Fi shows the connection.	通过 Wi-Fi 提供访问。请在 dArkOS 中设置 Wi-Fi，设置 › 连接 › Wi-Fi 可查看连接状态。
 Turn on to browse your library in any browser on your Wi-Fi. The URL appears here.	开启后，可在同一 Wi-Fi 下的任意浏览器中浏览游戏库。网址会显示在这里。
 Pair one in dArkOS, or plug one into the USB-C port. This handheld's own buttons show up here too.	在 dArkOS 中配对，或插入 USB-C 接口。本掌机自带的按键也会显示在这里。
 Copy games into dArkOS's EASYROMS folders (one per system), then restart pocket-ui.	将游戏复制到 dArkOS 的 EASYROMS 对应主机文件夹中，然后重启 pocket-ui。
 Sleep failed. Still on.	进入休眠失败。设备仍处于开机状态。
+The clock looks wrong, so play history and save dates will be off. Set it in dArkOS.	时钟似乎不对，游戏记录和存档日期会有偏差。请在 dArkOS 中设置时钟。

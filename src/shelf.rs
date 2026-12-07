@@ -5,7 +5,7 @@
 use crate::pad::Button;
 
 /// The name of Home's one-press entry, in one place (a rename is this line, `assets/i18n` and the docs). `feat/big-shelf`
-/// calls a whole look by this name; Alex decides which keeps it.
+/// calls a whole look by this name; which one keeps it is a product decision.
 pub const JUST_PLAY: &str = "Just Play";
 /// Its line under the name.
 pub const JUST_PLAY_LINE: &str = "Less browsing. More playing.";
@@ -157,6 +157,20 @@ pub fn recent_shown(system: &str, hidden: &[String]) -> bool {
     !hidden.iter().any(|h| h == system)
 }
 
+/// Orders a console shelf's game indices: unchanged (A to Z) when `favourites_first` is false; when true,
+/// starred games sit first (preserving A to Z order), followed by the remaining games (preserving A to Z order).
+pub fn order_console_games<F>(indices: Vec<usize>, favourites_first: bool, is_favourite: F) -> Vec<usize>
+where
+    F: Fn(usize) -> bool,
+{
+    if !favourites_first {
+        return indices;
+    }
+    let (mut favs, rest): (Vec<usize>, Vec<usize>) = indices.into_iter().partition(|&g| is_favourite(g));
+    favs.extend(rest);
+    favs
+}
+
 /// Hides `id`, or shows it again if it was hidden. `with_games`: the systems that have games; the last one of
 /// them still on the shelf can't be hidden, or the shelf would be empty.
 pub fn toggle_hidden(hidden: &mut Vec<String>, id: &str, with_games: &[&str]) -> Toggle {
@@ -188,14 +202,14 @@ pub fn hints(selected: Option<Item>, home: bool, starred: bool, system_page: boo
         // HOME opens the quick settings on Home and the shelf (`quick::Sys`).
         hints.push(("HOME", "Quick settings"));
     }
-    // A series' card (`app_series`): early, so it stays among the four the bar shows (a review 26.11.2026: last, it
+    // A series' card (`app_series`): early, so it stays among the four the bar shows (last, it
     // gave way to SELECT).
     if let Some(Item::Series(_)) = selected {
         hints.push(("X", "Details"));
     }
     if let (Some(Item::System(_)), true) = (selected, system_page) {
         // X opens the console page (src/console_page.rs), where START chooses the emulator. Early, so it stays among the four
-        // the bar shows (Alex 02.12.2026: the way to the emulator was "extremely hidden"; last, it gave way to SELECT).
+        // the bar shows (the way to the emulator was "extremely hidden"; last, it gave way to SELECT).
         hints.push(("X", "Details"));
     }
     if let Some(Item::JustPlay) = selected {
@@ -209,8 +223,10 @@ pub fn hints(selected: Option<Item>, home: bool, starred: bool, system_page: boo
         hints.push(("Y", if starred { "Unstar" } else { "Star" }));
     }
     if let Some(Item::SmartShelf(_) | Item::Sticker(_)) = selected {
-        hints.push(("Y", if starred { "Unpin" } else { "Pin" }));
+        // X Options first: the one way to change, order, rename or delete a smart shelf or label, and on Home it also
+        // takes it off Home (before 0.9: behind Y, a bar with four places never showed it).
         hints.push(("X", "Options"));
+        hints.push(("Y", if starred { "Unpin" } else { "Pin" }));
     }
     hints.push(("SELECT", "Recent games"));
     // Settings is not an entry of the list: START opens it (as the menu button does in NextUI).
@@ -219,9 +235,10 @@ pub fn hints(selected: Option<Item>, home: bool, starred: bool, system_page: boo
 }
 
 /// Whether START gives way in the bar (`kit::start_yields`): on a game below Home (a console's shelf, Favourites), where
-/// Y Star / Unstar matters more than Settings, which Home's bar always has (review 19.11. #4).
+/// Y Star / Unstar matters more than Settings, which Home's bar always has.
 pub fn start_yields(selected: Option<Item>, home: bool) -> bool {
-    !home && matches!(selected, Some(Item::Recent(_) | Item::Game(..)))
+    // A smart shelf or label in Curator: Options and Pin before Settings (since 0.9).
+    !home && matches!(selected, Some(Item::Recent(_) | Item::Game(..) | Item::SmartShelf(_) | Item::Sticker(_)))
 }
 
 /// START pressed and let go on its own opens Settings. SELECT + START is the exit combo and START + Vol
@@ -413,7 +430,7 @@ mod tests {
         assert_eq!(toggle_hidden(&mut hidden, "snes", &with_games), Toggle::LastOne);
     }
 
-    /// Review 19.11. #4: on a console's shelf and in Favourites START Settings pushed Y Star / Unstar out of the bar, so
+    /// On a console's shelf and in Favourites START Settings pushed Y Star / Unstar out of the bar, so
     /// nothing said how to unstar a game. Every key a shelf answers is in its bar of four, or listed with why not.
     #[test]
     fn every_shelf_key_is_in_the_bar_or_listed() {
@@ -426,8 +443,8 @@ mod tests {
             (true, "Y", "Unstar", "as Star"),
             (true, "X", "Details", "a console's fact sheet: last, as in the approved mockup (a game's Details always shows, below)"),
             (false, "X", "Details", "as on Home"),
-            (true, "X", "Options", "a smart shelf's or sticker's options: Pin comes first (open point of the review 19.11.)"),
-            (false, "X", "Options", "as on Home"),
+            (true, "Y", "Pin", "on Home a smart shelf's Options (which also takes it off Home) come first (since 0.9)"),
+            (true, "Y", "Unpin", "as Pin"),
         ];
         let mut missing = Vec::new();
         for selected in [None, Some(Item::Recent(0)), Some(Item::Game(0, 0)), Some(Item::System(0)), Some(Item::Favorites), Some(Item::SmartShelf(0)), Some(Item::JustPlay)] {
@@ -446,6 +463,10 @@ mod tests {
                     }
                     if !home && matches!(selected, Some(Item::Game(..) | Item::Recent(_))) {
                         assert!(shown.contains(&("Y", if starred { "Unstar" } else { "Star" })), "below Home a game says Star / Unstar: {shown:?}");
+                    }
+                    if matches!(selected, Some(Item::SmartShelf(_))) {
+                        // Found in the 0.9 hint-bar check: the one way to change, order, rename or delete a smart shelf.
+                        assert!(shown.contains(&("X", "Options")), "a smart shelf says Options: {shown:?}");
                     }
                 }
             }
@@ -473,12 +494,12 @@ mod tests {
             }
         }
         assert!(hints(Some(Item::System(0)), true, false, true).contains(&("X", "Details")), "a system with a fact sheet");
-        // Alex 02.12.2026 (the emulator choice was "extremely hidden"): the bar shows X Details on a console, the way to its page
+        // The emulator choice was "extremely hidden": the bar shows X Details on a console, the way to its page
         // and its START Runs on; last in the list, it gave way to SELECT and START.
         let shown = crate::kit::top_hints(&hints(Some(Item::System(0)), true, false, true), crate::kit::MAX_HINTS);
         assert!(shown.contains(&("X", "Details")), "{shown:?}");
         assert!(!hints(Some(Item::System(0)), true, false, false).iter().any(|h| h.0 == "X"), "a system without one (Ports)");
-        // A review 26.11.2026: a series said "A Play" and had no X; it opens (its games) and X shows its card.
+        // A series said "A Play" and had no X; it opens (its games) and X shows its card.
         for page in [false, true] {
             // What the bar shows (four at most, `kit::top_hints`), not only what the list holds.
             let h = crate::kit::top_hints(&hints(Some(Item::Series(0)), true, false, page), crate::kit::MAX_HINTS);
@@ -513,5 +534,15 @@ mod tests {
         t.pressed(Button::Start, false);
         t.disarm();
         assert!(!t.released(Button::Start));
+    }
+
+    #[test]
+    fn order_console_games_keeps_default_order_and_lifts_favourites_stably_when_enabled() {
+        let indices = vec![0, 1, 2, 3, 4];
+        let is_fav = |g: usize| matches!(g, 2 | 4);
+        assert_eq!(order_console_games(indices.clone(), false, is_fav), vec![0, 1, 2, 3, 4]);
+        assert_eq!(order_console_games(indices.clone(), true, is_fav), vec![2, 4, 0, 1, 3]);
+        assert_eq!(order_console_games(indices.clone(), true, |_| false), vec![0, 1, 2, 3, 4]);
+        assert_eq!(order_console_games(indices, true, |_| true), vec![0, 1, 2, 3, 4]);
     }
 }

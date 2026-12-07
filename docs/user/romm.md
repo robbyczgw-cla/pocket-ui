@@ -7,7 +7,7 @@ completely offline.
 
 ## Pair the Pocket
 
-1. Open Settings → Games → **RomM**.
+1. Open Settings → System → Advanced → **RomM**.
 2. **Server:** enter your RomM address with the on-screen keyboard, just as you type it in a browser, like
    `192.0.2.10:8080`, `romm.example.com` or `https://games.home/romm` (if you omit `http://` or `https://`, pocket-ui
    assumes `http://`). Press **START** to save.
@@ -20,8 +20,9 @@ QR pairing requires RomM 5.0 or newer. Running RomM 4.8 or 4.9? Use **Pair with 
 profile → *Client API Tokens*, create a read-only token for your Pocket, click *Pair*, and enter the 8-digit code shown
 (valid once for 5 minutes).
 
-pocket-ui never asks for your RomM password. It stores only the read-only token RomM issues (readable only by pocket-ui)
-and only reads your games, consoles, files, covers and username.
+pocket-ui never asks for your RomM password. It stores only the token RomM issues (readable only by pocket-ui). It reads
+your games, consoles, files, covers and username, and writes nothing but your saves (see
+[Your saves on every Pocket](#your-saves-on-every-pocket)). A token from **Pair with a code** only reads.
 
 ## Playing a RomM game
 
@@ -41,6 +42,37 @@ pocket-ui refreshes your RomM library automatically shortly after booting (when 
 **Refresh the games**. The RomM page shows how many games and consoles were found and when it last synced. Systems your
 Pocket doesn't play (like PS5 or PC) stay off the shelf and are counted separately on the page.
 
+## Your saves on every Pocket
+
+Pair two handhelds with the same RomM and play a game on one, then go on where you left it on the other. Your in-game
+saves of RomM games go to RomM after you quit and come back on every Pocket paired with it. The page right after
+pairing says it once: **Saves sync with RomM.** Switch it under Settings → System → Advanced → RomM → **Sync saves**.
+
+- **After you quit** a RomM game, its save goes up while you are back on the shelf ("Save sent to RomM · Golden Sun").
+- **Before a RomM game starts**, pocket-ui looks for a newer save on RomM, for a few seconds at most, and the game starts
+  with it ("Save from RomM · Golden Sun (RG35XX Plus)"). No answer? The game starts with the save on this Pocket.
+- **A Pocket that never synced this game before** takes the save on RomM and keeps its own in Older saves.
+- **Played on two Pockets before they synced?** Both saves are kept and the newer one is played on: "Golden Sun: took
+  RomM's save, yours is in Older saves" or "Golden Sun: kept yours, RomM's is in Older saves". The game's card →
+  More → **Older saves** brings the other one back. RomM keeps earlier versions too, as many as its owner set.
+- **Played on in Continue after your last in-game save?** If that play is newer than the save on RomM, nothing is
+  replaced: you continue where you left off, and RomM's save waits in Older saves ("Golden Sun: your Continue is newer,
+  RomM's save is in Older saves"). Your next in-game save goes to RomM as usual.
+- **No Wi-Fi or the server is off?** You play your save as always; it goes up with the next sync, after the next game
+  or when the list is read. The page says how many saves wait.
+- Saves from RomM's own player in the browser and from other RomM apps come to your Pocket too.
+- **What syncs:** the in-game save (`.srm`, `.sav`) of games pocket-ui plays itself. A DS game that still has a
+  DraStic `.dsv` beside it doesn't sync. Once you have played it here and saved in the game, move the `.dsv` to another
+  folder (keep it as a copy) and the game syncs from then on. Not yet: save states, the cartridge
+  clock (`.rtc`), memory cards (PlayStation 2, GameCube) and games that play in another emulator.
+- **Two games of one name** (on the same console, in any folder, also hidden ones, like a translation beside the
+  original or two discs both called "Disc 1"): such a game doesn't sync with RomM, so no save can go to the wrong game.
+  Its card says **Not synced: the name isn't unique**. Rename one of them to sync it.
+- **Pocket Sync and RomM:** while **Sync saves** is on, RomM keeps the saves of RomM games and Pocket Sync keeps all your
+  other games' saves, so a save never goes two ways.
+- **Paired before (pocket-ui 0.8 or older, or with a code)?** The row says **Pair again**: press A and approve the QR
+  code once more (RomM 5.0 and newer) so RomM can keep your saves.
+
 ## When something goes wrong
 
 Errors show up in plain English right on the RomM page or when a download can't start:
@@ -53,10 +85,12 @@ Errors show up in plain English right on the RomM page or when a download can't 
 | This RomM is older than 5.0 | Use **Pair with a code** instead. |
 | Not enough free space: this game needs … more | Free up space on your SD card (Settings → System → Storage), then try again. |
 | The download stopped | Your connection dropped. Launch the game again to resume where it left off. |
+| Can't sync saves · Pair again | Pair again in Settings → System → Advanced → RomM (QR code, RomM 5.0 and newer). |
+| Couldn't reach RomM · … goes up with the next sync | Nothing is lost: the save goes after your next game or when the list is read. |
 | RomM doesn't have this game any more | Run **Refresh the games**. |
 
 ## Unpair
 
-Go to Settings → Games → RomM → **Unpair** and press A again to confirm. Your Pocket forgets the server and token, and
+Go to Settings → System → Advanced → RomM → **Unpair** and press A again to confirm. Your Pocket forgets the server and token, and
 undownloaded server-only games leave the shelf while anything already downloaded stays on your card. You can also revoke
 the token inside RomM (*Client API Tokens*), which prompts your Pocket to pair again.

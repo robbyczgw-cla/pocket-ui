@@ -542,7 +542,7 @@ impl FilesPage {
 
     /// The instructions run past the page: Up/Down are worth a hint.
     pub fn scrolls(&self) -> bool {
-        self.lines > self.room
+        self.lines > self.room && self.room > 0
     }
 
     /// Hints for the page; the caller paints them (the shelf also makes them touchable).
@@ -590,13 +590,13 @@ impl FilesPage {
         y += 22;
         text.draw(c, Face::Body, 24, MARGIN, y, pal().dust, "On this Pocket");
         let place = text.fit(Face::Title, 37, &self.place.to_string_lossy(), w);
-        text.draw(c, Face::Title, 37, MARGIN, y + 42, pal().chalk, &place);
-        y += 42;
+        text.draw(c, Face::Title, 37, MARGIN, y + crate::type_scale::line(37, 5), pal().chalk, &place);
+        y += crate::type_scale::line(37, 5);
         if let Some(more) = self.also.first() {
             let line = format!("and {}", more.to_string_lossy());
             let line = text.fit(Face::Body, 24, &line, w);
-            text.draw(c, Face::Body, 24, MARGIN, y + 34, pal().chalk, &line);
-            y += 34;
+            text.draw(c, Face::Body, 24, MARGIN, y + crate::type_scale::line(24, 10), pal().chalk, &line);
+            y += crate::type_scale::line(24, 10);
         }
 
         y += 56;
@@ -608,22 +608,26 @@ impl FilesPage {
             names => format!("the folders {}", and_list(names)),
         };
         if let (true, Some(ip)) = (share.on, share.ip.as_deref()) {
+            // The lines step with their type (`type_scale::line`: 42, 78 and 112 at the design's size; Large at the
+            // Brick's millimetres on the 720x720 square ran the addresses into each other).
+            let (l1, step) = (crate::type_scale::line(37, 5), crate::type_scale::line(24, 10));
+            let (l2, l3) = (l1 + crate::type_scale::line(24, 12), l1 + crate::type_scale::line(24, 12) + step);
             let (win, url) = self.addresses(ip);
             let win = text.fit(Face::Title, 37, &win, w);
-            text.draw(c, Face::Title, 37, MARGIN, y + 42, pal().chalk, &win);
+            text.draw(c, Face::Title, 37, MARGIN, y + l1, pal().chalk, &win);
             let url = text.fit(Face::Body, 24, &url, w);
-            text.draw(c, Face::Body, 24, MARGIN, y + 78, pal().chalk, &url);
+            text.draw(c, Face::Body, 24, MARGIN, y + l2, pal().chalk, &url);
             let login = format!(
                 "User {}   Password {}",
                 crate::wifi::SHARE_LOGIN,
                 share.password.as_deref().unwrap_or("(not set yet)")
             );
-            text.draw(c, Face::Body, 24, MARGIN, y + 112, pal().chalk, &login);
-            y += 34;
+            text.draw(c, Face::Body, 24, MARGIN, y + l3, pal().chalk, &login);
+            y += step;
             let how = format!("Put {what} there.");
             let how = text.fit(Face::Body, 24, &how, w);
-            text.draw(c, Face::Body, 24, MARGIN, y + 112, pal().dust, &how);
-            y += 112;
+            text.draw(c, Face::Body, 24, MARGIN, y + l3, pal().dust, &how);
+            y += l3;
         } else {
             let first = match (toggle, share.ip.is_some()) {
                 (Toggle::Here { busy: true, dots }, _) => format!("Switching file sharing{dots}"),
@@ -639,24 +643,30 @@ impl FilesPage {
             }
             let wrapped: Vec<String> = lines.iter().flat_map(|l| text.wrap_prose(Face::Body, 24, l, w)).take(3).collect();
             for l in wrapped {
-                text.draw(c, Face::Body, 24, MARGIN, y + 40, pal().chalk, &l);
-                y += 34;
+                text.draw(c, Face::Body, 24, MARGIN, y + crate::type_scale::line(24, 16), pal().chalk, &l);
+                y += crate::type_scale::line(24, 10);
             }
             y += 6;
         }
 
         // PortMaster's own words, as they are, in what is left of the page.
         y += 56;
-        text.draw(c, Face::Body, 24, MARGIN, y, pal().dust, "PortMaster says");
         let lines = inst_lines(text, &self.inst, w - 24);
-        let (top, bottom, pitch) = (y + 40, crate::kit::content_bottom(c.h), 32);
-        self.room = ((bottom - top) / pitch).max(1) as usize;
+        let (top, bottom, pitch) = (y + crate::type_scale::line(24, 16), crate::kit::content_bottom(c.h), crate::type_scale::line(24, 8));
+        // The heading only with a line of PortMaster's under it (on the Smart Pro's 720 lines in Large text neither has room
+        // over the hint bar).
+        if top <= bottom {
+            text.draw(c, Face::Body, 24, MARGIN, y, pal().dust, "PortMaster says");
+        }
+        // None where the first line would stand on the hint bar (the Smart Pro's 720 lines in Large text): the page above
+        // already said where the files go.
+        self.room = if top > bottom { 0 } else { ((bottom - top) / pitch).max(1) as usize };
         self.lines = lines.len();
         self.scroll = self.scroll.min(self.lines.saturating_sub(self.room));
         for (i, l) in lines.iter().skip(self.scroll).take(self.room).enumerate() {
             text.draw(c, Face::Body, 24, MARGIN, top + i as i32 * pitch, pal().chalk, l);
         }
-        if self.lines > self.room {
+        if self.lines > self.room && self.room > 0 {
             // A scroll bar along the right edge, as on the game card.
             let track = self.room as i32 * pitch;
             let thumb = (track * self.room as i32 / self.lines as i32).max(24);

@@ -37,7 +37,7 @@ public class PocketActivity extends PocketBase {
         if (fromLauncher(intent) && Views.HANDHELD.equals(Views.chosen(this))) { Views.show(this, Views.HANDHELD); finish(); }
     }
     /** Finished (Settings → View, or Android ending it): its process ends before NativeActivity's onDestroy, which waits for
-     *  the native loop, and the loop never ends (review of 12.11.2026, #1: the next start of this view hung). Not when it
+     *  the native loop, and the loop never ends (the next start of this view hung). Not when it
      *  handed over at once (`routedAway`): its library returned, nothing waits. */
     @Override protected void onDestroy() {
         if (!routedAway) Views.endProcess(this);
@@ -667,6 +667,8 @@ abstract class PocketBase extends NativeActivity {
     /** "on"/"off" around a RomM game's download, https and plain http alike (`romm_net::AndroidNet::fetch`): the screen stays on (`Awake`). */
     public String awakeHold(String on) { if ("on".equals(on)) Awake.begin(); else Awake.end(); return ""; }
     public String rommFetch(String address, String token, String destination, String stopFile, String size, String userAgent) { return RommHttp.fetch(address, token, destination, stopFile, size, userAgent); }
+    /** One save to RomM over HTTPS (`romm_net::AndroidNet::upload`, `romm_saves`): a multipart POST. Worker threads only. */
+    public String rommUpload(String address, String token, String path, String field, String fileName, String userAgent) { return RommHttp.upload(address, token, path, field, fileName, userAgent); }
     /** Android's TLS trust store; redirects remain HTTPS; bounded responses and worker-only disk writes. */
     public String httpGet(String address, String destination, String maximum) throws Exception {
         long limit = Long.parseLong(maximum);
@@ -733,6 +735,8 @@ abstract class PocketBase extends NativeActivity {
     public String cancelLaunch(){synchronized(handOver){launchTurn++;holding=false;heldStart=null;return Boolean.toString(launching.getAndSet(false));}}
     /** A worker is still making the game ready, or its start hasn't been handed to Android yet. */
     public String launchOnItsWay(){return Boolean.toString(launching.get());}
+    /** Whether this window has the focus now (`app_android::android_app_handed`). */
+    public String windowFocused(){return Boolean.toString(hasWindowFocus());}
     public String launchFailed(){boolean failed=launchFailed;launchFailed=false;return Boolean.toString(failed);}
     private void whenReleased(int turn,Runnable start){
         Runnable checked=()->{if(launchCurrent(turn))start.run();else android.util.Log.i(TAG,"launch: cancelled start dropped");};
@@ -789,8 +793,33 @@ abstract class PocketBase extends NativeActivity {
         final int turn;
         synchronized(handOver){if(!launching.compareAndSet(false,true))return "Already opening a game";turn=launchTurn;launchFailed=false;}
         // The playing note (with a new launch id) before the start: a pause-menu press for the game before is stale from here on.
-        // Not started here is said on the shelf (`appStartFailed`), never only in the log (lead 27.11.2026).
+        // Not started here is said on the shelf (`appStartFailed`), never only in the log.
         whenReleased(turn,()->{try{if(profile.startsWith("retroarch:")&&!EmulatorIntents.readsSharedFiles(this,app)){android.util.Log.w(TAG,"launchApp: "+app+" can't read files by path");appStartFailed("files");return;}String noPath=EmulatorIntents.pathAppWouldGetUri(this,app,file);if(noPath!=null){android.util.Log.w(TAG,"launchApp: "+app+" can't read files by path ("+noPath+")");appStartFailed(noPath);return;}if(!Extras.gameStarted(this,intent.getComponent()==null?null:intent.getComponent().getPackageName())){android.util.Log.w(TAG,"launchApp: storage refused the launch note, not started");appStartFailed("storage");return;}startActivity(intent);writeSmall(last,game);}catch(Exception e){Extras.gameEnded(this);android.util.Log.w(TAG,"launchApp: "+e);appStartFailed("open");}finally{launching.set(false);}});
+        return "";
+    }
+    /** The handheld view's start's scene for an Android game (Ports & apps): held as `holdLaunch`, without our player's
+     *  warm-up (no game of ours comes). */
+    public String holdAppLaunch(){synchronized(handOver){holding=true;heldStart=null;launchFailed=false;}return "";}
+    /** The handheld view's start of an Android game (Ports & apps, `android_games`): the app as a home screen starts it
+     *  (`AppDrawer.launch`), when the start's scene lets it (`holdAppLaunch`/`releaseLaunch`). "" or why not at once; Android
+     *  refusing it later is said as `appStartFailed` ("missing": the app went, "open"). */
+    public String launchGameApp(String pkg){
+        final Intent intent=getPackageManager().getLaunchIntentForPackage(pkg);
+        if(intent==null)return "missing";
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK|Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
+        final int turn;
+        synchronized(handOver){if(!launching.compareAndSet(false,true))return "Already opening a game";turn=launchTurn;launchFailed=false;}
+        // Opened only while this window has the focus: Home pressed after the scene let go would else open the game over
+        // the home screen before the handheld view hears of it. Without the focus (the shade pulled down)
+        // it waits; Home's cancel (`cancelLaunch`) drops it; after 25 s it gives up (inside the handheld view's 30 s watch).
+        final long until=android.os.SystemClock.uptimeMillis()+25000;
+        final android.os.Handler main=new android.os.Handler(android.os.Looper.getMainLooper());
+        whenReleased(turn,new Runnable(){public void run(){
+            if(!launchCurrent(turn))return;
+            if(!hasWindowFocus()&&android.os.SystemClock.uptimeMillis()<until){main.postDelayed(this,100);return;}
+            // The package looked up first: the focus and the turn are checked right before the start.
+            try{if(getPackageManager().getLaunchIntentForPackage(pkg)==null){appStartFailed("missing");return;}if(!launchCurrent(turn))return;if(!hasWindowFocus()){appStartFailed("open");return;}startActivity(intent);}catch(Exception e){android.util.Log.w(TAG,"launchGameApp: "+e);appStartFailed("open");}finally{launching.set(false);}
+        }});
         return "";
     }
     /** A small note file, "" when it is missing or unreadable. */

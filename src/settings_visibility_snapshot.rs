@@ -9,7 +9,7 @@ use std::process::Command;
 #[cfg(not(feature = "brick"))]
 use pocket_ui::device;
 
-use super::{row_name, rows, shown_groups, SETTINGS_GROUPS};
+use super::{advanced_rows, row_name, rows, shown_groups, SETTINGS_GROUPS};
 
 const CHILD: &str = "POCKETUI_TEST_SETTINGS_VISIBILITY_CHILD";
 const NO_MOTOR: &str = "POCKETUI_TEST_SETTINGS_NO_MOTOR";
@@ -31,11 +31,15 @@ fn settings_visibility_by_profile() {
             }
             assert_eq!(pocket_ui::rumble::motor_found(), Some(false));
         }
-        let actual: Vec<_> = shown_groups().into_iter().map(|group| {
+        let mut actual: Vec<_> = shown_groups().into_iter().map(|group| {
             let category = SETTINGS_GROUPS[group].0.trim_end_matches('\u{200b}');
             let names: Vec<_> = rows(group).into_iter().map(row_name).collect();
             format!("{category} | {}", names.join(" | "))
         }).collect();
+        let adv: Vec<_> = advanced_rows().into_iter().map(row_name).collect();
+        if !adv.is_empty() {
+            actual.push(format!("System › Advanced | {}", adv.join(" | ")));
+        }
         for line in actual {
             println!("{PREFIX}{line}");
         }

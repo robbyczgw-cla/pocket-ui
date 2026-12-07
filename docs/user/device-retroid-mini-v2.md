@@ -1,32 +1,33 @@
 # Retroid Pocket Mini V2
 
-The handheld pocket-ui is tested on most. Run it as **pocket-ui OS** from an SD card, which boots straight to your shelf
-and leaves Android untouched, or keep Android and install **pocket-ui for Android**.
+The handheld we test pocket-ui on most. Run it as **pocket-ui OS** from an SD card to boot straight to your shelf while
+leaving Android untouched, or keep Android and install **pocket-ui for Android**.
 
-- **pocket-ui as:** SD card image, or the [Android app](device-android.md)
+- **Edition:** SD card image, or the [Android app](device-android.md)
 - **Status:** Played on
-- **Get it:** [install page: Retroid Pocket Mini V2](https://pocketui.xyz/install.html#rp-mini-v2)
+- **Get it:** [Install page: Retroid Pocket Mini V2](https://pocketui.xyz/install.html#rp-mini-v2)
 
 ## Good to know
 
-- **Starting the card:** hold Volume Down and press Power, set **Boot mode: Loader** and pick **Start**. The choice
-  sticks while the card is in; **Boot mode: Android** goes back to Android
+- **Booting from the card:** Hold Volume Down and press Power, set **Boot mode: Loader** and select **Start**. The
+  setting stays active while the card is inserted. Choose **Boot mode: Android** to return to Android
   ([Start pocket-ui](getting-started.md#2-start-pocket-ui)).
-- **Already on ROCKNIX?** Two files on a fresh ROCKNIX card or the Ports installer add pocket-ui without flashing again
-  ([Getting started](getting-started.md#fresh-card-two-files)).
-- **Buttons:** the names follow the Mini V2's printed layout, A right and B bottom. Settings → Controls → Buttons →
-  **Button layout** swaps them in menus ([Controls](controls.md#button-layout)).
-- **Fan:** Settings → Playing → **Performance & fan** sets how fast it runs and how loud the fan gets, in games and in
+- **Already on ROCKNIX?** You can add pocket-ui without reflashing by copying two files onto a fresh ROCKNIX card or
+  by running the Ports installer ([Getting started](getting-started.md#fresh-card-two-files)).
+- **Buttons:** Button labels follow the Mini V2's printed layout (A on the right, B on the bottom). Use Settings →
+  Controls → Buttons → **Button layout** to swap them in menus ([Controls](controls.md#button-layout)).
+- **Fan:** Settings → System → Advanced → **Performance & fan** controls performance and fan noise in both games and
   menus ([Performance and fan](performance.md)).
-- **Games:** from NES to PS2, GameCube, Wii and 3DS. Send them over Wi-Fi from your phone or computer
-  ([Add games](getting-started.md#5-add-games)); [Systems](systems.md) has the emulators.
-- **Updates:** Settings → System → **Updates** over Wi-Fi, or one zip on the card ([Updates](updates.md)).
+- **Games:** Plays everything from NES through PS2, GameCube, Wii and 3DS. Transfer games over Wi-Fi from your phone or
+  computer ([Add games](getting-started.md#5-add-games)), and see [Systems](systems.md) for the list of emulators.
+- **Updates:** Update over Wi-Fi in Settings → System → **Updates**, or with a single zip file on the card
+  ([Updates](updates.md)).
 
 ## Known limits
 
-- Skip ROCKNIX's own update on this handheld: it also overwrites the bootloader Android needs. Update through pocket-ui
-  ([Safe mode](safe-mode.md#opening-rocknixs-own-menu)).
-- TV output over USB-C to HDMI isn't tested on hardware yet ([Known limits](troubleshooting.md#known-limits)).
+- Do not run ROCKNIX's built-in updater on this handheld, because it overwrites the bootloader that Android needs.
+  Always update through pocket-ui ([Safe mode](safe-mode.md#opening-rocknixs-own-menu)).
+- TV output over USB-C to HDMI has not been tested on real hardware yet ([Known limits](troubleshooting.md#known-limits)).
 
 ## More
 

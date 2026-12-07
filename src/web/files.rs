@@ -223,8 +223,8 @@ pub fn system_folder_ok(roots: &Roots, sys: &crate::library::SysInfo) -> bool {
 
 /// `dir` exists (or is made, one level below `root`) and is really inside `root` once links are followed; returns
 /// it with every link resolved, and that is the path the upload is written through. The first folder below `root`,
-/// after resolving, must not be one of the [`NEVER`] folders (a link `roms/gba` → `roms/ports` is refused, review
-/// F12), except `allowed` (the BIOS folder for BIOS files, `ports` for a port's own folder).
+/// after resolving, must not be one of the [`NEVER`] folders (a link `roms/gba` → `roms/ports` is refused),
+/// except `allowed` (the BIOS folder for BIOS files, `ports` for a port's own folder).
 fn inside(root: &Path, dir: &Path, allowed: Option<&str>) -> Result<PathBuf, String> {
     if !dir.exists() {
         if dir.parent() != Some(root) {
@@ -267,7 +267,7 @@ fn script(name: &str) -> bool {
 }
 
 /// Native code by its name: shared libraries (`.so`, `.so.1`, `.so.1.2`), executables and kernel modules. A port's
-/// engine could load these as root; no game data needs them (review F10). The content is checked too ([`ELF`]).
+/// engine could load these as root; no game data needs them. The content is checked too ([`ELF`]).
 fn native(name: &str) -> bool {
     let lower = name.to_lowercase();
     let so = lower.ends_with(".so") || lower.split(".so.").nth(1).is_some_and(|v| !v.is_empty() && v.split('.').all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit())));
@@ -348,7 +348,7 @@ pub fn free_space(dir: &Path) -> Option<u64> {
     }
 }
 
-/// Bytes promised to the uploads under way: each counts against the free space until it ends (review F9).
+/// Bytes promised to the uploads under way: each counts against the free space until it ends.
 static RESERVED: std::sync::Mutex<u64> = std::sync::Mutex::new(0);
 
 /// Whether `len` more bytes fit, with `free` bytes free and `reserved` promised to other uploads: [`RESERVE`] stays
@@ -446,7 +446,7 @@ static TEMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::ne
 
 /// Removes the temporary files an earlier pocket-ui left in the uploads folder `tmp_dir` (it ended in the middle of an
 /// upload): hidden files ending in `.upload` whose process id is not ours. Only there, only plain files, never through
-/// a link: a file of that pattern anywhere else (a game folder) is never touched (review L3).
+/// a link: a file of that pattern anywhere else (a game folder) is never touched.
 pub fn sweep_leftovers(tmp_dir: &Path) {
     let dir = tmp_dir;
     if !std::fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir()) {
@@ -473,7 +473,7 @@ pub fn sweep_leftovers(tmp_dir: &Path) {
 
 /// Writes `len` bytes from `r` to `target`: a temporary file in `tmp_dir` (`Roots::uploads`), synced, then renamed into place (over an existing file
 /// only with `overwrite`). `target`'s folder must be the one the checks resolved (no link in it): it is resolved again
-/// just before the rename, and a folder that became a link meanwhile is refused (review F11). `gate` is asked between
+/// just before the rename, and a folder that became a link meanwhile is refused. `gate` is asked between
 /// chunks: while a game runs the upload pauses; switched off, it stops.
 pub fn receive(r: &mut impl Read, target: &Path, tmp_dir: &Path, len: u64, overwrite: bool, gate: &Gate) -> Result<Written, Refused> {
     use std::os::unix::fs::OpenOptionsExt;
@@ -817,7 +817,7 @@ fn place(tmp: &Path, target: &Path, overwrite: bool) -> Result<(), Refused> {
 
 /// Renames without replacing: `renameat2(RENAME_NOREPLACE)` (ext4, exFAT and FAT take it), else a hard link and an
 /// unlink. A file system with neither refuses: a check followed by a plain rename could replace a file that appeared
-/// in between (review F11).
+/// in between.
 #[cfg(target_os = "linux")]
 fn rename_noreplace(from: &Path, to: &Path) -> io::Result<()> {
     use std::os::unix::ffi::OsStrExt;

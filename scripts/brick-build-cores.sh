@@ -276,8 +276,11 @@ echo "$CORES" | while IFS='|' read -r id repo commit dir mk so; do
   so=${id}_libretro.so
   # Licence files of the core itself (every top-level file whose name says licence/copying/copyright/notice, plus libretro/).
   mkdir -p "$OUT/licences/$id"
-  ( cd "$src" && for l in $(ls | grep -i -E '^(licen[sc]e|copying|copyright|notice|authors|readme-license)' ); do [ -f "$l" ] && cp "$l" "$OUT/licences/$id/"; done
-    find . -type f \( -iname 'license*' -o -iname 'licence*' -o -iname 'copying*' -o -iname 'copyright*' -o -iname 'notice*' \) ! -path '*/.git/*' | while read -r p; do
+  ( cd "$src" && for l in $(ls | grep -i -E '^(licen[sc]e|copying|copyright|notice|authors|readme-license)' ); do
+      case "$l" in *.o|*.a|*.d|*.so) continue ;; esac
+      [ -f "$l" ] && cp "$l" "$OUT/licences/$id/"
+    done
+    find . -type f \( -iname 'license*' -o -iname 'licence*' -o -iname 'copying*' -o -iname 'copyright*' -o -iname 'notice*' \) ! -path '*/.git/*' ! -path './build/*' ! -name '*.o' ! -name '*.a' ! -name '*.d' ! -name '*.so' | while read -r p; do
       d="$OUT/licences/$id/$(dirname "${p#./}" | tr '/' '_')"; mkdir -p "$d"; cp "$p" "$d/"; done )
   if [ "$id" = dsperate ]; then cp "$src/include/libretro.h" "$OUT/licences/$id/libretro.h"; fi
   # armGBA keeps the MPL-2.0 and SameBoy texts in LICENSES/ (names the search above does not take).

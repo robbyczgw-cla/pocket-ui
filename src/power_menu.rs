@@ -160,7 +160,7 @@ impl Choice {
 
 /// The battery at the top of the menu: the level ("73 %", None without a reading) and under it "Charging" on the
 /// charger, nothing on battery, "No battery found" without a level. No time left: an estimate seen in passing misled
-/// (Alex, 30.11.2026: the RG556 at 28 % in a PS2 game said over 5 h, it lasted about 1.5 h); the time left is on
+/// (the RG556 at 28 % in a PS2 game said over 5 h, it lasted about 1.5 h); the time left is on
 /// Settings → Battery only, with what it is based on.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BatteryLine {
@@ -198,7 +198,7 @@ mod tests {
         assert_eq!(choices(false), [Choice::Sleep, Choice::Restart, Choice::PowerOff, Choice::RestartUi]);
     }
 
-    /// 28.11.2026 (review #17): on the RG556 Start Android left Linux unable to start by itself again
+    /// 28.11.2026: on the RG556 Start Android left Linux unable to start by itself again
     /// (only `fastboot set_active b` from a computer brings pocket-ui OS back). The RG556's power menu has no Start Android;
     /// every other device's menu is as before.
     #[test]

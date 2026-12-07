@@ -366,6 +366,12 @@ mod watch {
     /// socket until an output changes.
     pub fn watch(send: impl Fn(Option<Tv>) -> bool + Send + 'static) {
         let Some(path) = ipc::socket() else { return };
+        // The type's sizes follow the output at once, from this thread: a TV keeps the design's rules, the panel the
+        // handheld's millimetres (`type_scale::set_screen`); the UI's own message comes a moment later.
+        let send = move |tv: Option<Tv>| {
+            crate::type_scale::set_external_output(tv.is_some());
+            send(tv)
+        };
         let _ = std::thread::Builder::new().name("display-out".into()).spawn(move || {
             let mut state = State::new(SETTLE);
             let mut wait = Duration::from_secs(1);

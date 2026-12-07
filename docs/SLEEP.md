@@ -72,6 +72,16 @@ then does what ROCKNIX's wake hook did). Deep sleep and its wake were then measu
   rejects custom command overrides in normal use.
 - `no-autosuspend` in either the active data directory or `/storage/.config/pocket-ui` blocks the idle transition
   into deep sleep, even when a test redirects `POCKETUI_DATA`. Manual sleep and low-battery power-off keep working.
+  On handhelds that support idle deep sleep (not screen-off-only devices such as the Brick, whose remote-access marker
+  stays on purpose, and not env-only `POCKETUI_NO_AUTOSUSPEND` test runs), pocket-ui shows `"Sleep is off for testing."`
+  as a one-line notice at start and in Settings → System → Sleep & power, and logs it on idle light sleep, so a
+  forgotten marker cannot silently drain the battery. The marker counts only for 24 hours after it was last touched
+  (`sleep::MARKER_FRESH`): test sessions `touch` it at their start, and one nobody touched for a day is ignored with one
+  log line (`sleep: … was last touched N h ago (more than 24 h): it no longer holds idle sleep off`); while a marker
+  holds light sleep, the timers look again every 15 minutes, so one that stops counting on a dark screen still leads on
+  to the suspend. An age that can't be known still counts: a clock not set yet, a marker dated before the clock was set
+  (until it is touched again or removed), one dated ahead (until the clock passes it), a file system without
+  modification times. The Brick never reads it (it never suspends from idle).
 - The power key is ours only while a logind `handle-power-key` inhibitor is held (`systemd-inhibit … cat`);
   otherwise logind suspends as before and pocket-ui only repairs volume and quantum afterwards (it notices
   the suspend from CLOCK_BOOTTIME − CLOCK_MONOTONIC).
@@ -100,8 +110,13 @@ then does what ROCKNIX's wake hook did). Deep sleep and its wake were then measu
 - The Linux status corner, Quick settings, battery sampler and sleep/low-battery decisions share
   `battery::read_charge`. System inputs with an `online` attribute take precedence over the battery status for
   deciding whether power is connected. An online input keeps the safeguard inactive and the battery status
-  determines whether to show active charging. Without an input `online` attribute, the battery status supplies
-  both decisions. Controller supplies (device scope, HID or PS controller names) are skipped.
+  determines whether to show active charging; no input online means the battery, even with a status stuck at
+  "Charging" (ROCKNIX's SM8250 fuel gauge keeps the last charger status it was told). A USB-C port's own supply
+  (`tcpm-source-psy-*`) holds a power contract, not the charger, so it counts only when no charger supply's `online`
+  can be read (none there, or an I/O error): the Mini V2 on 05.12.2026 had the port online, `pm8150b-charger` at 0
+  and a falling level (`battery::inputs`, the same list the charge screen reads). Without an input `online`
+  attribute, the battery status supplies both decisions. Controller supplies (device scope, HID or PS
+  controller names) are skipped.
 - Battery per game (`src/battery_games.rs`): the sampler also adds each minute on battery to the game running at both
   ends of it (`battery_history::set_game`; same rules: no gap, no jump, not plugged in; minutes in light sleep,
   `set_asleep` from `sleep.rs`, and the stretch to the sample after a wake count for no game; every change into or out
@@ -235,9 +250,12 @@ and are unchanged.
   before the next try (2, 4, 8, 16, then every 30 min, `Timers::deep_wait`); a new dark period starts at 2 min again.
 - `low_battery::Guard`, fed every 30 s on its own thread (`battery-guard`; the first sysfs read is the thread's too):
   at ≤ 5 % (RG Rotate: 10 %) on battery `Sleep::take_battery_warning` gives the app one warning (a notice on the shelf, the OSD level
-  pill over a pocket-core game; a dark screen gets none); at ≤ 2 % (RG Rotate: 5 %) in two readings in a row (one stray reading of
+  pill over a pocket-core game with a `note` how to save now, `low_battery::save_now_text`; a dark screen gets none); at ≤ 2 % (RG Rotate: 5 %) in two readings in a row (one stray reading of
   the gauge is no reason) `Sleep` runs the power-off path (`shut_down_for`: "Battery empty. Saving…", the game saves
-  and quits, `resume.json`, `systemctl poweroff`), from Awake or Light, or right after a suspend under way returns.
+  and quits, `resume.json`, `battery-empty.json` for the next start, `systemctl poweroff`), from Awake or Light, or right
+  after a suspend under way returns. The next start says it once, as the switch-off after sleeping does (`app_auto_off`):
+  "The battery ran out, so the Pocket switched off. <game> was saved first, right where you were." (a game whose emulator
+  saves nothing on Quit is not named); a failed power-off command removes the note again.
   The levels per handheld (`low_battery::limits_for`, `Device::battery_limits`): 5 % / 2 % (`HANDHELD`), and since
   0.8.3 10 % / 5 % on the RG Rotate only (`SMALL_CELL`, 03.12.2026): at 2 % the gauge of its small cell
   (1900 mAh) can be past the PMIC's hard cut, losing the game in memory and leaving the ext4 card unclean. The levels
@@ -247,14 +265,38 @@ and are unchanged.
   empty"); the switch-off follows at the second reading and its last words are `low_battery::EMPTY_OFF_TEXT` ("Battery
   empty. Connect the charger.") instead of "Switching off…", and stay 3 s after the sync. The last look for a charger is the
   fresh read in `Sleep::tick` right before `shut_down_for` (above); once the game is being saved the switch-off goes on.
-- A power off with a game running (`Game::quit_for_power_off`) posts Quit (pocket-core: the command FIFO; when that
-  write fails, SIGTERM, which pocket-core takes as the same Quit with the same exit save) and waits until the game's
-  process group is gone (`quit::POWER_OFF_WAIT`, longer while it writes its exit save, up to `SAVE_LIMIT`). A game still
-  there after that has not shown that its progress was written: a power off the player asked for (power menu, quick
-  settings) then stays on, says "The game didn't quit. Save it, then switch off again." and leaves the game running (no `resume.json`; review #4). The low-battery guard, the heat guard and
-  the switch-off after sleeping (its state was confirmed saved before) still switch off after the wait; one of them whose
-  alert came while a refused power off of the same game was under way gets only what is left of that wait
-  (`System::quit_wait`), so the two together wait once; one that comes later (the game played on) gets the whole wait. The refusal wraps on the screen (`sleep::overlay_lines`).
+- A power off with a game running (`Game::quit_for_power_off`) posts Quit (pocket-core: `quit confirm` through the command
+  FIFO for a power off the player asked for, the plain `quit` for an empty battery, heat or "anyway"; when that write fails, SIGTERM, which pocket-core takes as a plain Quit with the same exit save) and waits until the
+  game's process group is gone (`quit::POWER_OFF_WAIT`, longer while it writes its exit save, up to `SAVE_LIMIT`).
+  pocket-core's game counts as saved only with its **exit receipt** (`exit_receipt`, `/tmp/pocket-core.exit`): after the
+  exit save pocket-core reads the battery save and the auto state back from the card (`fsutil::verify_on_card`: size, and
+  the whole file, after dropping the page cache) and writes one line
+  `<pgid> saved|failed <why> ended|alive`. The Auto's temporary file is read back before it replaces the one before
+  (`fsutil::write_verified`): one that doesn't read back as written never takes the Continue's name. A battery save that
+  doesn't is written again at the next flush or quit. The PPSSPP exit watchdog's end leaves a failed receipt. The sleep save (`autosave <token>`) leaves the same line with the token in
+  `/tmp/pocket-core.autosaved`; the switch-off after sleeping goes by it (`sleep::autosave_confirmed`), not by the file's time. sync(2) at
+  a power off or suspend waits at most `SYNC_LIMIT` (20 s): a card that stopped answering doesn't hold the power off. With `quit confirm` a save that isn't confirmed keeps the game (so does a game the freeze guard took for frozen:
+  its moment isn't written, receipt `failed frozen`, the question says why): pocket-core
+  stays, paused, writes `… failed … alive`, and waits for the next command (`quit` ends it anyway, `resume` plays on).
+  Other emulators write no receipt: their ending is all they say.
+- A power off the player asked for (power menu, quick settings) stays on when the progress isn't confirmed
+  (`sleep::refusal_for`, `Sleep::take_power_refusal`): the game still there (kept by pocket-core after its save failed,
+  or it didn't quit in the wait) → the game is paused again (the power off had let it run to quit; before, it ran on
+  behind the pause menu) and the pause menu asks "Couldn't save. Switch off?" (or "Game didn't quit. …", "… Restart?") with **Keep playing** and **Switch off anyway** (`app_save_trouble`, `Page::PowerOffUnsaved`;
+  the anyway path is `Sleep::shut_down_anyway`: plain `quit`, a game still there after the wait gets SIGKILL, no second
+  question). The same power action asked again for the same game while its pause menu is still open (Kids Mode's own pause screen
+  can't show the question; with a dead controller only the power key works) goes on as "anyway" (`Sleep::shut_down`,
+  `refused_game`); back in the game first, the next one asks again. Only a game the pause menu had stopped (SIGSTOP,
+  `Ctx::menu_froze`) is stopped again; RetroArch pauses itself. A refusal ends cartridge mode until the next power on.
+  The game ended without a confirmed save (its receipt says failed, or there is none: killed or crashed
+  mid-save) → the shelf says "Stayed on: the game closed without a confirmed save. Switch off again to go on." and the
+  next power off goes on. No `resume.json` in both cases. The low-battery guard, the heat guard and the switch-off after
+  sleeping (its state was confirmed saved before) still switch off after the wait and log an unconfirmed save in
+  `logs/shutdown.log`; one of them whose alert came while a refused power off of the same game was under way gets only
+  what is left of that wait (`System::quit_wait`), so the two together wait once; one that comes later (the game played on)
+  gets the whole wait.
+- The pause menu's ordinary Quit of a pocket-core game that left no receipt (killed or crashed in the middle of its exit
+  save) gets the shelf notice "The game closed before its save was confirmed. Your last good save is safe." (`game_exited`).
 - A reading at or under the switch-off level at 3.70 V or higher is vetoed (`low_battery::Reading::vetoed`): it breaks the shutdown sequence
   and never switches off, but it still gives the warning (03.12.2026; before, the whole reading was dropped and a
   Pocket started near the switch-off level got no warning). A vetoed 0 % gives none: that is the gauges' known false zero.
@@ -270,8 +312,10 @@ and are unchanged.
     from 14 November 2026 had 25 % at 3.683–3.684 V under a 271–274 mA load.
   - R36S (RK817): the profile uses 3.30 V. Both the stock and ROCKNIX open-circuit tables place that
     voltage between 10 % and 15 %. An R36S V22 on ROCKNIX 20261101 reported 3.598 V at 48 % under a 375 mA load.
-- External power stops all of it: battery `status` Charging, Full or Not charging, or any non-battery supply in
-  `/sys/class/power_supply` with `online` = 1. So `no-autosuspend` on the charger overnight keeps the device up.
+- External power stops all of it, as `battery::read_charge` decides it (above): a charger supply in
+  `/sys/class/power_supply` with `online` = 1 (or 16, the raw plug-in bit `pm8150b-charger` reports on ROCKNIX
+  20261001; the USB-C port's only where no charger's `online` can be read), or,
+  on a device without any `online`, the battery `status` Charging, Full or Not charging. So `no-autosuspend` on the charger overnight keeps the device up.
 - Not covered: a charger too weak to keep up while plugged (it counts as external power).
 - Android's player (26.11.2026, `android/src/player_battery.rs`): the same `Guard` on a thread of the `:player` process,
   fed every 30 s from Android's sticky battery broadcast (`PlayerActivity.batteryLevel`: percent and `EXTRA_PLUGGED`,
@@ -326,7 +370,7 @@ amixer -c 0 -M set "${DEVICE_AUDIO_MIXER}" ${DEVICE_VOLUME}%
   Brick's own card via `POCKETUI_POWER_KEY`); there the hint bar shows `POWER Next, hold: OK`
   (`Sys::power_key_steps`). Where it is not (the Brick under the community launcher card, logind without the inhibitor) the press still reaches
   the menu and closes it, as before; Android's power key is Android's and its handheld view has no power menu.
-  Guards (review 29.11.): `MenuKey::Run` runs only while the menu is armed (a pad move or a new menu takes it
+  Guards: `MenuKey::Run` runs only while the menu is armed (a pad move or a new menu takes it
   back); a release that comes before `MenuHeld` could be told is `MenuRunLate` and runs what is selected; a closed
   or newly opened menu drops an old menu press (`Sleep::power_menu_closed`); the release `pad::Mux` makes up for a
   device that went away is dropped in `app_players` (`Sleep::power_key_lost`), and the evdev reader sends none for
@@ -464,10 +508,26 @@ would suspend without saving the game, as the power key would.
   (logind's), pocket-ui does nothing with it.
 - **Not handled:** the power key pressed while the lid is closed wakes the Pocket with the lid shut (Screen off after
   and Sleep after send it back to sleep, 2 + 2 minutes by default).
-- **A swivel is no lid** (`Model::lid_turns_screen`, the Anbernic RG Rotate, experimental, no card yet): its hall sensor
-  ("Hall Swivel" on `gpio-keys-system`) reports `SW_LID` 1 when the screen is swivelled, a normal way to play. The
-  inhibitor still covers `handle-lid-switch`, but `on_lid` only logs it: no sleep, no dark screen, no wake. Turning the
-  picture is the system's (the T618 card's `lid-rotate` service sets sway's `transform 90` turned, `0` open). The touch
+- **A swivel is no lid** (`Model::lid_turns_screen`, the Anbernic RG Rotate, pre-alpha, at your own risk): its hall sensor
+  ("Hall Swivel" on `gpio-keys-system`) reports `SW_LID` 1 when the screen is swivelled closed over the D-pad and face
+  buttons. What that does is Settings › System › Sleep & power › **Swivel closed** (`sleep_settings::Swivel`, only on
+  that device, `ROTATE_ROWS`; kept as `swivel` in `sleep.json`, missing = Sleep), handled in `Sleep::on_swivel`, only
+  while the inhibitor is held:
+  - **Sleep** (default, 02.12.2026: "open = wake, close = sleep"): only the closing *edge* while awake counts. It
+    waits `SWIVEL_SETTLE` (1 s; a bounce or a swing straight back never sleeps), then takes the light sleep of a while
+    without input (`light`: screen off, game paused, pocket-core's sound held; the Rotate is screen-off-only, so no
+    suspend, the Switch off after deadline applies) and pocket-core writes its Auto state on a thread of its own
+    (`Game::save_for_sleep`, the deep sleep's first step), so a flat battery or crash in the dark still continues from
+    there. Held while `swivel_held` says so (`Ctx::busy`: a launch, a quit, an update, install, download or backup;
+    `Ctx::setup`: the first start; a game started less than `SWIVEL_LAUNCH_HOLD` (10 s) ago, still loading; the power menu; a slot save being written; a USB device controller `configured`,
+    i.e. a test card's USB network to a computer); it looks again every `SWIVEL_RETRY` and sleeps once nothing holds
+    it, unless the swivel was opened or a button pressed meanwhile. Dark with the swivel closed (`swivel_slept`), only
+    Power or opening wakes it (the shoulder keys stay reachable in a pocket). Opening wakes any light sleep
+    (`wake_light`, the game resumes as after Power). Closed while already dark: a game playing on behind Power's Screen
+    off pauses. The start level (`pad::lid_at_start`; a reader's first event, a new source, also after a restart) and a swivel still closed after Power woke it never sleep. `autosave` is written to pocket-core's FIFO before the screen goes dark and before `sleep` (only the wait for the new file is on a thread), so a core waiting on a swap of the dark output can't miss it and it can't reach the next game. A close the idle timer overtook stays a closed swivel's sleep.
+  - **Rotate picture** (the behaviour before the setting): `on_swivel` only logs it: no sleep, no dark screen, no wake.
+
+  Turning the picture is the system's either way (the T618 card's `lid-rotate` service sets sway's `transform 90` turned, `0` open). The touch
   panel's raw coordinates do not turn with it, so the pad reader publishes every swivel level to `touch::SWIVEL` (tagged
   with its source: a retiring reader can't undo its replacement's level) and the touch reader turns each report as
   `lid-rotate`'s transform for that level ([DEVICES.md](DEVICES.md#touch)).
@@ -479,7 +539,10 @@ would suspend without saving the game, as the power key would.
 
 Tests (`sleep::tests`): closing sleeps by default and turns only the screen off when set so, a second close changes
 nothing, opening wakes; a dark screen goes to deep sleep on closing; right after waking a close still sleeps; without
-the inhibitor nothing happens; the Mini V2's inhibitor stays `handle-power-key`; the RG Rotate's swivel neither sleeps nor darkens. `pad::lid_tests`: the evdev stream
+the inhibitor nothing happens; the Mini V2's inhibitor stays `handle-power-key`; the RG Rotate's swivel set to Rotate picture neither sleeps nor darkens;
+set to Sleep it sleeps once settled and opening wakes, bounces and the start level never sleep, a press while closed keeps it awake, it waits for
+busy/setup/power menu/USB session, closed on a dark screen pauses a game playing on, without the inhibitor nothing (`closing_the_rotates_swivel_*`,
+`a_swivel_*`, `the_swivel_waits_*`); `sleep_settings::tests`: only the Rotate has the row, Sleep by default, kept in the file. `pad::lid_tests`: the evdev stream
 (`SW_LID` 1, a report, a headphone switch, `SW_LID` 0) reads as closed and opened; a swivel turned before the start is an
 event, a Flip 2 lid closed before the start is not. `touch::tests::the_rg_rotates_touch_follows_the_swivel_at_every_tap`:
 a tap on the turned picture's top left lands there, on the same reading, and back at the top right when opened.

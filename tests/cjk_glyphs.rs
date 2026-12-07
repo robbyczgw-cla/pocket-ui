@@ -113,7 +113,7 @@ fn pocket_ui_fonts() -> std::ffi::OsString {
 /// pocket-ui's own Chinese fonts (when `own`) and not the fallback font (`font`) has.
 fn unpaintable(strings: &[String], font: Option<&Path>, own: bool) -> Vec<String> {
     let fallback = font.and_then(pocket_ui::text_fallback::open);
-    let covered = |c: char| (pocket_ui::latinise::base_covers(c) && (own || !pocket_ui::text_fallback::is_cjk(c))) || fallback.as_ref().is_some_and(|f| f.has(c));
+    let covered = |c: char| (pocket_ui::latinise::base_covers(c) && (own || !(pocket_ui::text_fallback::is_cjk(c) || pocket_ui::text_fallback::is_korean(c)))) || fallback.as_ref().is_some_and(|f| f.has(c));
     strings
         .iter()
         .filter(|s| s.chars().any(|c| c.is_alphanumeric() && !covered(c)))
@@ -211,15 +211,18 @@ fn cards_of_japanese_and_korean_games_paint_no_letter_no_font_has() {
         let card = &own[state];
         assert!(card.iter().any(|s| s.contains("ファイナル")) && card.iter().all(|s| !s.contains("Fainarufantajii")), "{state}: the name as written: {card:?}");
     }
-    // The Korean card is Korean even without a system font: pocket-ui ships hangul (`text_fallback::korean`), so its
-    // name and its description are painted as written, never in Latin letters (until 21.11.2026: "Jeldaui Jeonseol").
-    let info = &shown["info:split:snes:젤다"];
+    // The Korean card is Korean even without a system font when pocket-ui's shipped fonts are present (`own`, as on
+    // every card and APK), and falls back cleanly to Latin without any font (`shown`, `POCKETUI_FONTS_DIR=off`).
+    let bare = &shown["info:split:snes:젤다"];
+    assert!(bare.iter().any(|s| s.contains("Jeldaui")), "{bare:?}");
+    assert!(bare.iter().all(|s| !s.contains('?')), "{bare:?}");
+    let info = &own["info:split:snes:젤다"];
     assert!(info.iter().any(|s| s.contains("젤다의")), "{info:?}");
     assert!(info.iter().any(|s| s.contains("링크가")), "the description too: {info:?}");
     assert!(info.iter().all(|s| !s.contains('?') && !s.contains("Jeldaui") && !s.contains("Ringkeu")), "{info:?}");
 }
 
-/// Lead 22.11.2026: a language still being translated (Korean, `Lang::complete` false) is not among the welcome's
+/// A language still being translated (Korean, `Lang::complete` false) is not among the welcome's
 /// language pills (the Settings row walks the same `Lang::row`); a developer sees it with `POCKETUI_LANG_PREVIEW=1`.
 /// Before, "한국어" stood there as the seventh choice and its pages were English.
 #[test]
@@ -228,10 +231,14 @@ fn the_welcome_offers_korean_only_when_it_is_complete_or_previewed() {
     let tmp = tmp_guard.path().to_path_buf();
     library(&tmp);
     let stub = wayland(&tmp);
-    let shown = |preview: bool| {
-        let data = tmp.join(format!("data-welcome-{preview}"));
+    let fonts_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/fonts");
+    let shown = |label: &str, preview: bool, fonts: &str, env_lang: Option<&str>, saved_lang: Option<&str>| {
+        let data = tmp.join(format!("data-welcome-{label}"));
         std::fs::create_dir_all(&data).unwrap();
-        let (png, text) = (tmp.join(format!("welcome-{preview}.png")), tmp.join(format!("welcome-{preview}.txt")));
+        if let Some(code) = saved_lang {
+            std::fs::write(data.join("settings.json"), format!(r#"{{"language": "{code}"}}"#)).unwrap();
+        }
+        let (png, text) = (tmp.join(format!("welcome-{label}.png")), tmp.join(format!("welcome-{label}.txt")));
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_pocket-ui"));
         if let Some(s) = &stub {
             cmd.env("WAYLAND_DISPLAY", &s.path);
@@ -239,10 +246,14 @@ fn the_welcome_offers_korean_only_when_it_is_complete_or_previewed() {
         if preview {
             cmd.env("POCKETUI_LANG_PREVIEW", "1");
         }
+        match env_lang {
+            Some(code) => { cmd.env("POCKETUI_LANG", code); }
+            None => { cmd.env_remove("POCKETUI_LANG"); }
+        }
         let out = cmd
             .args(["--snapshot", "setup:first", png.to_str().unwrap()])
             .env("POCKETUI_MOCK", "1")
-            .env("POCKETUI_LANG", "en")
+            .env("POCKETUI_FONTS_DIR", fonts)
             .env("POCKETUI_VISIBLE_TEXT", &text)
             .env("POCKETUI_ES_SYSTEMS", tmp.join("es_systems.cfg"))
             .env("POCKETUI_DATA", &data)
@@ -251,13 +262,23 @@ fn the_welcome_offers_korean_only_when_it_is_complete_or_previewed() {
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
         std::fs::read_to_string(&text).unwrap_or_default()
     };
-    let (plain, preview) = (shown(false), shown(true));
+    let fonts_str = fonts_dir.to_str().unwrap();
+    let (plain, preview, fontless, fontless_saved_ko) = (
+        shown("plain", false, fonts_str, Some("en"), None),
+        shown("preview", true, fonts_str, Some("en"), None),
+        shown("fontless-en", false, "off", Some("en"), None),
+        shown("fontless-saved-ko", false, "off", None, Some("ko")),
+    );
     drop(stub);
     assert!(plain.contains("Italiano") && plain.contains("Deutsch"), "the languages are there: {plain}");
-    // Korean is complete (switched on 2026-11): offered to everyone; before, only to a developer's preview.
+    // Korean is complete (switched on 2026-11): offered to everyone when its shipped fonts are present.
     assert_eq!(plain.contains("한국어"), pocket_ui::i18n::Lang::Ko.complete(), "Korean is offered exactly when its translation is complete: {plain}");
     assert!(preview.contains("한국어"), "a developer's preview shows it: {preview}");
     // Chinese is being translated (24.11.2026): not offered yet, a developer's preview shows its name in its own letters.
     assert_eq!(plain.contains("简体中文"), pocket_ui::i18n::Lang::Zh.complete(), "{plain}");
     assert!(preview.contains("简体中文"), "a developer's preview shows it: {preview}");
+    // Without shipped fonts, Korean is not offered and a saved Korean setting falls back cleanly to English UI strings.
+    assert!(!fontless.contains("한국어"), "Korean must not be offered without its font files: {fontless}");
+    assert!(!fontless_saved_ko.contains("한국어") && fontless_saved_ko.contains("Welcome to your Pocket"),
+        "saved Korean without fonts falls back to English UI: {fontless_saved_ko}");
 }

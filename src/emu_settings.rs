@@ -543,7 +543,7 @@ pub const RGROTATE_START_DEFAULTS: &[(&str, &str)] = &[
 /// system.cfg after pocket-ui's start defaults on `model` (None: nothing to change): `START_DEFAULTS` where their key has no
 /// value, and the handheld's own (`device_start_defaults`) only where ROCKNIX's `get_setting <key> <platform>` would find
 /// nothing at all: a `system.cores`, bare `cores` or `global.cores` is a choice for every system and is not shadowed by a
-/// `<platform>.cores` of ours (review 01.12.2026).
+/// `<platform>.cores` of ours.
 pub fn start_defaults_for(cfg: &str, model: Option<crate::device::Model>) -> Option<String> {
     let first = with_unset_defaults(cfg, START_DEFAULTS);
     let now = first.as_deref().unwrap_or(cfg);
@@ -718,7 +718,7 @@ const PPSSPP_LAYOUT: &str = "DisplayLayout.Landscape";
 
 /// PSP: ROCKNIX's PPSSPP on its own (`ppsspp-sa`, v1.20.2). It has no channel for settings while a game runs, and pocket-ui
 /// keeps no save states for it (the game saves inside itself), so every row applies the next time the game starts
-/// (`Live::NextStart`, as Xbox; the rows don't each say so, the note after a change does: review 29.11.). Resolution, Show FPS and CPU clock are ROCKNIX's own per-game keys, which start_ppsspp.sh
+/// (`Live::NextStart`, as Xbox; the rows don't each say so, the note after a change does). Resolution, Show FPS and CPU clock are ROCKNIX's own per-game keys, which start_ppsspp.sh
 /// writes into ppsspp.ini on every start (`internal_resolution` 2, 3, 4 else 1; `show_fps` 1 → iShowStatusFlags 2, the FPS
 /// counter bit; `clock_speed` 222 or 333 else 0, the game's own). Frame skip and Screen scaling are pocket-ui's keys, written
 /// into ppsspp.ini by `ppsspp_launch_config` just before the script runs, on every start (unset: ROCKNIX's ini for the
@@ -1057,7 +1057,7 @@ pub static XEMU: Table = Table {
 /// adds no flag and dsperate.ini decides: ROCKNIX's has `layout = horizontal` on every image, the rest are DSperate's
 /// defaults (frameskip 0, no tuning, integer_scale off, linear and aa false): the first choices. No Layout row:
 /// ROCKNIX's `screen_layout` key is melonDS's Screen sizes too (numbers there, names here), so a game switched between the two
-/// would lose one emulator's choice (review 30.11.); ROCKNIX's dsperate.ini keeps `layout = horizontal`. No Main screen row
+/// would lose one emulator's choice; ROCKNIX's dsperate.ini keeps `layout = horizontal`. No Main screen row
 /// either: `main_screen` only matters in the single, picture-in-picture and big + small layouts, not in that one.
 pub static DSPERATE: Table = Table {
     title: "DSperate",
@@ -1206,7 +1206,7 @@ pub fn supermodel_launch_config(ini: &str, cfg: &str, file: &str) -> String {
         (Some(b), None) => match lines[b..].iter().position(|l| supermodel_global(l)).map(|g| b + g) {
             Some(g) => (lines[..b].to_vec(), &lines[b + 1..g], lines[g + 1..].to_vec()),
             // Both deleted: where the block ends can't be told, so it claims nothing. Every line stays (the old sections
-            // become the player's), only the begin line goes, and a new block follows at the end (recheck).
+            // become the player's), only the begin line goes, and a new block follows at the end.
             None => {
                 let mut kept = lines.clone();
                 kept.remove(b);
@@ -1525,7 +1525,7 @@ fn es_line<'a>(cfg: &'a str, key: &str) -> Option<&'a str> {
 }
 
 /// The value ROCKNIX's `get_setting <key> <platform> <file>` finds: the game's, the platform's, then `system.`, the bare
-/// key and `global.` (001-functions; the bare key was missing until 30.11.2026, review).
+/// key and `global.` (001-functions; the bare key was missing until 30.11.2026).
 pub fn es_get(cfg: &str, platform: &str, file: &str, key: &str) -> Option<String> {
     [
         es_game_key(platform, file, key),
@@ -2022,7 +2022,7 @@ pub fn duckstation_launch_config(ini: &str) -> String {
 fn duckstation_launch() {
     let path = Path::new(DUCKSTATION_SETTINGS);
     // Only a missing file takes the template; one that can't be read as text (a stray byte in a comment, a card error)
-    // stays exactly as it is, controls and memory card paths included (review 30.11.).
+    // stays exactly as it is, controls and memory card paths included.
     let old = match std::fs::read(path) {
         Ok(bytes) => match String::from_utf8(bytes) {
             Ok(text) => Some(text),
@@ -2046,7 +2046,7 @@ fn duckstation_launch() {
 fn supermodel_launch(rom: &Path) {
     let file = rom.file_name().and_then(|f| f.to_str()).unwrap_or_default();
     // The first start: start_supermodel.sh copies ROCKNIX's folder only when there is none. Done the same way here first,
-    // so choices made on This game before it apply to that start too (review 30.11.); the script then finds the folder.
+    // so choices made on This game before it apply to that start too; the script then finds the folder.
     let dir = Path::new(SUPERMODEL_INI).ancestors().nth(2).unwrap_or(Path::new("/"));
     if !dir.exists() && Path::new(SUPERMODEL_SOURCE).is_dir() {
         let copied = std::process::Command::new("cp").args(["-r", SUPERMODEL_SOURCE, "/storage/.config/"]).status();
@@ -2197,7 +2197,7 @@ fn read(p: &Path) -> String {
 fn find_choice(s: &Setting, value: &str, stored: bool) -> Option<usize> {
     let num = |v: &str| v.trim().parse::<f32>().ok();
     // A row whose start script compares exactly and plays everything else as one choice ([`c_else`]): exact here too, so
-    // "TRUE" or "01" shows what the game gets, Off (review 30.11.).
+    // "TRUE" or "01" shows what the game gets, Off.
     let exact = s.choices.iter().any(|c| c.also.contains(&OTHER));
     let same = |a: &str, b: &str| {
         if exact {
@@ -3604,7 +3604,7 @@ mod tests {
     }
 
     /// A choice for every system (`system.cores=little`, a bare `cores`, `global.cores`) is found by ROCKNIX's
-    /// `get_setting cores <platform>` after `<platform>.cores`. Before the review of 01.12.2026 the RG Rotate's start
+    /// `get_setting cores <platform>` after `<platform>.cores`. Before 01.12.2026 the RG Rotate's start
     /// wrote `n64.cores=big` and the like over it, so N64 games ran on the big cores against the player's choice.
     #[test]
     fn the_rg_rotates_big_cores_never_shadow_a_choice_for_every_system() {
@@ -3946,7 +3946,7 @@ mod tests {
     }
 
 
-    /// Alex 28.11. (RG556): the pause menu of an ARMSX2 game had no rumble row at all, and Burnout's rumble annoyed him.
+    /// On the RG556 the pause menu of an ARMSX2 game had no rumble row at all, and Burnout's rumble got annoying.
     /// ARMSX2's and Dolphin's rumble goes through pocket-ui's bridge, so Game rumble (every game) is a row of their Options,
     /// after the settings; More… and Advanced… move down one. Azahar's rumble is not ours: no row there.
     #[test]
@@ -4092,12 +4092,12 @@ mod tests {
         std::fs::write(&f.system_cfg, &cfg).unwrap();
         let m = Menu::for_game(Emu::OptionsOnly(OptionsOnly::Ppsspp), "psp", &rom, None, &f).unwrap();
         assert_eq!(m.rows().into_iter().map(|r| r.1).collect::<Vec<_>>(), ["3x", "Skip 2", "Fullscreen", "On", "222 MHz"]);
-        // The next game, with nothing chosen, plays ROCKNIX's defaults again: no Skip 2 or Fullscreen left over (review 29.11.).
+        // The next game, with nothing chosen, plays ROCKNIX's defaults again: no Skip 2 or Fullscreen left over.
         let next = rocknix_start_ppsspp(&cfg, "Other.iso", &ppsspp_launch_config(&after, Some(PPSSPP), &cfg, "Other.iso"));
         assert_eq!(ppsspp_plays(&next), ["1", "0", "aspect", "1", "0"]);
     }
 
-    /// review, 29.11.: the launch hook passed only a standalone session's emulator, and PPSSPP has none, so Frame skip and Screen
+    /// The launch hook passed only a standalone session's emulator, and PPSSPP has none, so Frame skip and Screen
     /// scaling never reached ppsspp.ini.
     #[test]
     fn a_ppsspp_start_prepares_its_options() {
@@ -4169,7 +4169,7 @@ mod tests {
         assert_eq!(ppsspp_launch_cfg(&es_set("", &es_game_key("psp", "A [b].iso", PPSSPP_FRAME_SKIP), Some("auto")), "A [b].iso"), None);
     }
 
-    /// recheck 29.11.: ROCKNIX's H700 ini skips 3 frames, RK3566's 1; a game without a Frame skip of its own keeps the
+    /// ROCKNIX's H700 ini skips 3 frames, RK3566's 1; a game without a Frame skip of its own keeps the
     /// device's count (and gets it back after a game that had one), and the page says so.
     #[test]
     fn without_a_choice_the_psp_rows_play_what_rocknix_ships_for_the_device() {
@@ -4290,7 +4290,7 @@ mod tests {
     const FLYCAST_SM8550: &str = "[audio]\nbackend = pulse\n\n[config]\npvr.AutoSkipFrame = 2\npvr.rend = 0\nrend.Resolution = 480\n\n[input]\nmaple_sdl_joystick_0 = 0\n";
     const FLYCAST_H700: &str = "[audio]\nbackend = pulse\n\n[input]\nmaple_sdl_joystick_0 = 0\n";
 
-    /// Alex 29.11.2026, after PPSSPP: every game gets pocket-ui's Options. The four emulators ROCKNIX starts on their own
+    /// After PPSSPP: every game gets pocket-ui's Options. The four emulators ROCKNIX starts on their own
     /// whose script reads per-game keys now have the page; the rest stay listed in docs/BIG-EMULATORS.md.
     #[test]
     fn rocknix_emulators_on_their_own_have_options() {
@@ -4410,7 +4410,7 @@ mod tests {
             let cfg = es_set("", &es_game_key("dreamcast", file, "show_fps"), Some("1"));
             assert_ne!(plays(&rocknix_start_flycast(&cfg, file, template))[3], "1");
         }
-        // Only a line in `[config]` counts (review 30.11.): one in another section gets its `[config]` twin.
+        // Only a line in `[config]` counts: one in another section gets its `[config]` twin.
         let elsewhere = "[input]\nrend.ShowFPS = no\n\n[config]\nrend.ShowFPS=no\n";
         let fixed = flycast_launch_config(elsewhere);
         assert!(fixed.lines().any(|l| l == "rend.ShowFPS = no") && ini_get(&fixed, "config", "rend.ShowFPS").as_deref() == Some("no"), "{fixed}");
@@ -4446,7 +4446,7 @@ mod tests {
             }
             assert_eq!(Menu::for_game(Emu::OptionsOnly(OptionsOnly::Flycast), "dreamcast", &rom, None, &f).unwrap().rows()[row].1, m.rows()[row].1);
         }
-        // A choice saved under the old key alone (pocket-ui before this fix, H700 cards on 20261001) still shows (review).
+        // A choice saved under the old key alone (pocket-ui before this fix, H700 cards on 20261001) still shows.
         let (f, _dir) = files("dreamcast", &[(SYSTEM_CFG, &format!("{}=normal\n", es_game_key("dreamcast", file, "auto_frame_skip")))]);
         let rom = f.at(&format!("/storage/roms/dreamcast/{file}"));
         let m = Menu::for_game(Emu::OptionsOnly(OptionsOnly::Flycast), "dreamcast", &rom, None, &f).unwrap();
@@ -4466,7 +4466,7 @@ mod tests {
         }
     }
 
-    /// review, 30.11.: get_setting reads the bare key before `global.`; the page showed `global.`'s value instead.
+    /// Get_setting reads the bare key before `global.`; the page showed `global.`'s value instead.
     #[test]
     fn es_get_follows_get_settings_order() {
         let cfg = "global.show_fps=0\nshow_fps=1\n";
@@ -4487,7 +4487,7 @@ mod tests {
             let (f, _dir) = files(system, &[(SYSTEM_CFG, "")]);
             let rom = f.at(&format!("/storage/roms/{system}/{file}"));
             let mut m = Menu::for_game(emu, system, &rom, None, &f).expect("a page");
-            // Every choice, also on a 1 GB test host (review 30.11.).
+            // Every choice, also on a 1 GB test host.
             m.fit_memory(false);
             let t = table(emu, system).unwrap();
             let firsts: Vec<String> = t.settings.iter().map(|s| s.choices[0].label.to_string()).collect();
@@ -4798,7 +4798,7 @@ mod tests {
         }
         // No Speed hack row (RG556 device test 30.11.): ROCKNIX 20261101's start_dsperate.sh reads no `speed_hack`.
         assert!(DSPERATE.settings.iter().all(|s| s.store != Store::Es("speed_hack")));
-        // No row writes `screen_layout`, melonDS's Screen sizes key for the same game (review 30.11.).
+        // No row writes `screen_layout`, melonDS's Screen sizes key for the same game.
         assert!(DSPERATE.settings.iter().all(|s| s.store != Store::Es("screen_layout")));
         // melonDS keeps its own DS table; pocket-core's `dsperate` core is not this page.
         assert_eq!(table(Emu::OptionsOnly(OptionsOnly::MelonDs), "nds").map(|t| t.title), Some("melonDS"));
@@ -4906,18 +4906,18 @@ mod tests {
         let added = format!("{ab}Stretch = true\n");
         assert_eq!(supermodel_plays(&added, "lostwsga")[2], "1");
         assert_eq!(supermodel_plays(&added, "scud")[2], "1");
-        // Taken back after that, the added line still belongs to Global (review: it fell into the last game section above).
+        // Taken back after that, the added line still belongs to Global (it fell into the last game section above).
         let reset = supermodel_launch_config(&supermodel_launch_config(&added, "", "scud.zip"), "", "daytona2.zip");
         assert!(!reset.contains(SUPERMODEL_BEGIN), "{reset}");
         assert_eq!(supermodel_plays(&reset, "lostwsga")[2], "1", "{reset}");
         assert_eq!(supermodel_plays(&reset, "scud")[2], "1");
-        // The end line deleted by hand: the player's lines after the block's `[ Global ]` stay (review: they were dropped).
+        // The end line deleted by hand: the player's lines after the block's `[ Global ]` stay (they were dropped).
         let no_end = added.replace(&format!("{SUPERMODEL_END}\n"), "");
         let again = supermodel_launch_config(&no_end, &both, "scud.zip");
         assert!(again.ends_with("Stretch = true\n"), "{again}");
         assert_eq!(supermodel_plays(&again, "lostwsga")[2], "1");
         assert_eq!(supermodel_plays(&again, "scud")[0], "1");
-        // Both the end line and the closing `[ Global ]` deleted, a player's section after the block: it stays (recheck).
+        // Both the end line and the closing `[ Global ]` deleted, a player's section after the block: it stays.
         let bare = format!("{}[ scud ]\nSoundVolume = 70\n", ab.replace(&format!("[ Global ]\n{SUPERMODEL_END}\n"), ""));
         let mixed = format!("{}[ scud ]\nStretch = true\nSoundVolume = 70\n", ab.replace(&format!("[ Global ]\n{SUPERMODEL_END}\n"), ""));
         for damaged in [bare, mixed] {

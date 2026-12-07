@@ -121,7 +121,7 @@ impl App {
     }
 
     pub(crate) fn pc_streaming_input(&mut self, b: Button) -> Option<SettingsPage> {
-        let back = Some(SettingsPage::List(super::settings_row(SETTINGS_NAME)));
+        let back = Some(super::settings_back(SETTINGS_NAME));
         let Some(page) = self.moonlight.page.as_mut() else { return back };
         let (proxy, data_dir) = (self.proxy.clone(), self.data_dir.clone());
         // From memory, never waits (`wifi::ip`).

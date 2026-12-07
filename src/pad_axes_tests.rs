@@ -1,4 +1,4 @@
-//! The axes of Android's pads, per device (review of 12.11.2026, #9): the file the patched winit uses
+//! The axes of Android's pads, per device: the file the patched winit uses
 //! (`vendor/winit-0.30.13-android/.../axes.rs`) is included as it is, and two simulated pads are driven through it. Where a second
 //! physical pad can't be had, this is the same input the device gets from a second virtual pad (`vpad`).
 

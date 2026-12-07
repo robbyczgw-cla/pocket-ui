@@ -1100,7 +1100,7 @@ mod tests {
         }
     }
 
-    /// Alex 28.11. (RG556): rumble annoyed him in every game, and the only switch was each game's or console's Rumble row.
+    /// On the RG556 rumble got annoying in every game, and the only switch was each game's or console's Rumble row.
     /// Game rumble Off now wins over every game's own choice, High included; On leaves each game its own.
     #[test]
     fn game_rumble_off_wins_over_every_games_own_strength() {
@@ -1145,7 +1145,7 @@ mod tests {
     }
 
     /// Android's player runs the core's first frame inside `Player::new` (and one more after a resume): Game rumble Off must be
-    /// set before it, or the start can shake (review 29.11.2026).
+    /// set before it, or the start can shake.
     #[test]
     fn android_s_player_sets_game_rumble_before_the_core_runs() {
         let player = include_str!("../android/src/player.rs");

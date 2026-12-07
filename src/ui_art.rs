@@ -88,6 +88,24 @@ pub enum Sticker {
     Streak,
     /// A game played again after a long time.
     CameBack,
+    /// Your year: the first game of the year (a sprout in its pot).
+    First,
+    /// Your year: the most played game (a crown).
+    TopGame,
+    /// Your year: half of the sessions late in the evening.
+    NightOwl,
+    /// Your year: sessions early in the morning.
+    EarlyBird,
+    /// Your year: most of the time at weekends (an armchair and a cup).
+    Weekend,
+    /// Your year: games that went on after sleep (a moon on its pillow).
+    Sleep,
+    /// Your year: the longest session (a mug and a pad).
+    Marathon,
+    /// Your year: what the player leaned into (a painter's palette).
+    Genres,
+    /// Your year: the RetroAchievements tally (a rosette).
+    Rosette,
 }
 
 const FILES: &[(Art, &[u8])] = &[
@@ -122,6 +140,15 @@ const FILES: &[(Art, &[u8])] = &[
     (Art::Sticker(Sticker::TenGames), include_bytes!("../assets/ui-art/sticker-ten-games.png")),
     (Art::Sticker(Sticker::Streak), include_bytes!("../assets/ui-art/sticker-streak.png")),
     (Art::Sticker(Sticker::CameBack), include_bytes!("../assets/ui-art/sticker-came-back.png")),
+    (Art::Sticker(Sticker::First), include_bytes!("../assets/ui-art/sticker-first.png")),
+    (Art::Sticker(Sticker::TopGame), include_bytes!("../assets/ui-art/sticker-topgame.png")),
+    (Art::Sticker(Sticker::NightOwl), include_bytes!("../assets/ui-art/sticker-night-owl.png")),
+    (Art::Sticker(Sticker::EarlyBird), include_bytes!("../assets/ui-art/sticker-earlybird.png")),
+    (Art::Sticker(Sticker::Weekend), include_bytes!("../assets/ui-art/sticker-weekend.png")),
+    (Art::Sticker(Sticker::Sleep), include_bytes!("../assets/ui-art/sticker-sleep.png")),
+    (Art::Sticker(Sticker::Marathon), include_bytes!("../assets/ui-art/sticker-marathon.png")),
+    (Art::Sticker(Sticker::Genres), include_bytes!("../assets/ui-art/sticker-genres.png")),
+    (Art::Sticker(Sticker::Rosette), include_bytes!("../assets/ui-art/sticker-rosette.png")),
     (Art::Emblem(Emblem::Curator), include_bytes!("../assets/ui-art/emblem-curator.png")),
     (Art::Emblem(Emblem::Streaming), include_bytes!("../assets/ui-art/emblem-streaming.png")),
     (Art::Emblem(Emblem::Sticker), include_bytes!("../assets/ui-art/emblem-sticker.png")),
@@ -230,6 +257,17 @@ pub fn above_words_row(c: &mut Canvas, arts: &[Art], x: i32, centered: bool, top
     (y + h + 28 - caps).max(0)
 }
 
+/// What [`above_words`] returns on a screen `screen_h` high, without painting: a page that measures its lines before it
+/// paints them (`App::starter_home_fit`) counts the picture's push too.
+pub fn words_drop(screen_h: i32, art: Art, top: i32, title_base: i32, title_px: u32) -> i32 {
+    let (_, h) = row_size(&[art], empty_scale(screen_h));
+    if h == 0 {
+        return 0;
+    }
+    let caps = title_base - crate::type_scale::px(title_px) as i32 * 3 / 4;
+    ((caps - 28 - h).max(top) + h + 28 - caps).max(0)
+}
+
 /// Pixels of the picture between two pictures of a row.
 pub const ROW_GAP: i32 = 16;
 
@@ -322,6 +360,19 @@ mod tests {
     }
 
     use super::*;
+
+    /// A page that measures before it paints (Home with no games) moves its words by what the painted picture moves them.
+    #[test]
+    fn the_measured_push_is_the_painted_one() {
+        for (w, h) in [(1280, 960), (1024, 768), (1240, 1080)] {
+            let mut buf = vec![0u32; (w * h) as usize];
+            let mut c = crate::gfx::Canvas::new(&mut buf, w, h);
+            for top in [110, 0, -40] {
+                let painted = above_words(&mut c, Art::NoGames, 40, false, top, 300 - (110 - top), 50);
+                assert_eq!(words_drop(h as i32, Art::NoGames, top, 300 - (110 - top), 50), painted, "{w}x{h} top {top}");
+            }
+        }
+    }
 
     #[test]
     fn every_picture_decodes_with_on_off_transparency() {

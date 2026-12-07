@@ -90,6 +90,13 @@ impl App {
         page
     }
 
+    /// Help & tools › Last restart: the code in words, in a notice (the row shows only while there is one).
+    pub(crate) fn say_last_restart(&mut self) {
+        if let Some(r) = pocket_ui::restart_code::shown(pocket_ui::recents::now_secs()) {
+            self.warn(last_restart_text(&r));
+        }
+    }
+
     /// The row of the Settings list B returns to from About.
     fn about_back_row(&self) -> usize {
         back_row(self.about.back_to)
@@ -332,6 +339,17 @@ impl App {
         };
         true
     }
+}
+
+/// "Last restart D140AK: the device shut down unexpectedly on 2026-12-06 (version 0.9.0). …": the notice of the row.
+pub(crate) fn last_restart_text(r: &pocket_ui::restart_code::Restart) -> String {
+    format!(
+        "Last restart {}: {} on {} (version {}). Share this code when you report a problem or ask in chat.",
+        r.code(),
+        r.cause.words(),
+        &pocket_ui::crash::timestamp(r.at)[..10],
+        r.version
+    )
 }
 
 #[cfg(test)]

@@ -50,6 +50,8 @@ const SEEN_MAX: usize = 8;
 
 pub(crate) struct PocketSyncUi {
     dir: PathBuf,
+    /// Games whose saves RomM save sync owns (`app_romm`, `romm_saves`): Pocket Sync leaves them alone.
+    owned_games: Arc<Vec<PathBuf>>,
     prefs: Prefs,
     page: Option<PocketPage>,
     store: Option<Arc<Store>>,
@@ -86,6 +88,7 @@ impl PocketSyncUi {
             prefs: Prefs::load(&dir),
             log: Log::load(&dir),
             dir,
+            owned_games: Arc::new(Vec::new()),
             page: None,
             store: None,
             svc: None,
@@ -121,6 +124,7 @@ impl PocketSyncUi {
             #[cfg(target_os = "android")]
             let layout = super::app_android::pocket_sync_layout();
             let store = Arc::new(Store::new(self.dir.clone(), layout, me));
+            store.set_owned_elsewhere(net::owned_keys(&store.layout, self.owned_games.iter().map(PathBuf::as_path)));
             #[cfg(not(target_os = "android"))]
             if !self.still {
                 let pending = pocket_ui::save_history::pending_restore_paths(&pocket_ui::save_history::default_root())
@@ -237,6 +241,22 @@ fn outcome(name: &str, r: &Result<Report, SyncError>, game: &dyn Fn(&str) -> Str
 }
 
 impl App {
+    /// RomM save sync owns these games' saves now (`app_romm`): Pocket Sync leaves them out from here on; none gives
+    /// every game back to it. The keys are made on a thread (a RomM list can hold 50 000 games).
+    pub(crate) fn pocket_sync_set_owned(&mut self, games: Vec<PathBuf>) {
+        static LATEST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let games = Arc::new(games);
+        self.pocket_sync.owned_games = games.clone();
+        if let Some(store) = self.pocket_sync.store.clone() {
+            // Only the newest set counts: an older thread that ends later leaves it alone.
+            let mine = LATEST.fetch_add(1, Ordering::AcqRel) + 1;
+            let _ = std::thread::Builder::new().name("pocket-sync-owned".into()).spawn(move || {
+                let keys = net::owned_keys(&store.layout, games.iter().map(PathBuf::as_path));
+                store.set_owned_elsewhere_if(keys, || LATEST.load(Ordering::Acquire) == mine);
+            });
+        }
+    }
+
     /// The paired Pockets by the first seven letters of their id (the device part of a copy's name), for the page of
     /// two versions: "From TrimUI Brick".
     pub(crate) fn pocket_sync_names(&self) -> Vec<(String, String)> {

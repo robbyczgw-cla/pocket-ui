@@ -28,6 +28,8 @@ pub(crate) const NO_PICKER: &str = "No picture picker found on this device.";
 pub(crate) const RUNNING: &str = "A game is running. Quit it first to change the cover.";
 pub(crate) const GONE: &str = "That game isn't in your library anymore.";
 pub(crate) const NOT_SAVED: &str = "Could not save: is the SD card full?";
+/// Android's: its storage is the device's, not an SD card (an Android analysis 02.12.2026).
+pub(crate) const NOT_SAVED_ANDROID: &str = "Could not save: is the storage full?";
 
 /// Why a cover was not changed (`App::set_custom_cover`); the card and the web companion each say it in their words.
 #[derive(Debug)]
@@ -42,7 +44,7 @@ impl NotChanged {
         match self {
             NotChanged::Running => RUNNING.into(),
             NotChanged::Gone => GONE.into(),
-            NotChanged::Io(_) => NOT_SAVED.into(),
+            NotChanged::Io(_) => if pocket_ui::device::android_profile() { NOT_SAVED_ANDROID.into() } else { NOT_SAVED.into() },
         }
     }
 }

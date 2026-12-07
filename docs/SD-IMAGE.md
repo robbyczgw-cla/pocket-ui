@@ -379,7 +379,10 @@ Windows PC opens as a normal drive, with `roms/<system>/` ready. What and why:
 - *Its mount.* The seed's drop-in `rocknix-automount.service.d/10-pocket-games.conf` runs `deploy/image/games-mount.sh` after
   automount, for this drive only: mounted again with `noatime` (exFAT ignores options on a remount; file sharing writes as
   root, like everything else on the Pocket), and first `fsck.exfat -p` when the drive's dirty flag is set. There's nothing to
-  replay on exFAT after a power cut, so this stands in for ext4's journal. Costs nothing on a clean drive.
+  replay on exFAT after a power cut, so this stands in for ext4's journal. Costs nothing on a clean drive. While it checks,
+  the boot screen says so with a bar and the time left (the stage file `/run/pocket-ui-start`; its estimate is the last
+  check's time on this card in `/storage/.pocket-games-check-secs`, else one from the drive's size; BOOT-SPLASH.md "A start
+  that says what it does").
 - *Saves on exFAT.* Checked on the real file system (Linux 6.8 exfat, 2026-10-31): rename over a file, fsync, chmod (a
   silent no-op) and writing as an unprivileged user work; the dirty flag is on the card from the first write until a sync, so a power
   cut does leave it set. Hard links, symlinks, chown and `:` `?` in names are refused, and pocket-ui copes: Dolphin's and
@@ -661,19 +664,24 @@ See BINARY-SIZE.md for the size attribution and why the translation tables stay 
 
 ## Experimental SM8250 tester cards (Pocket 5 and Flip 2)
 
-`scripts/make-image.sh --model rp5|flip2 --version 0.3.2 --bin-dir DIR` uses
+`scripts/make-image.sh --model rp5|flip2|rp5-visionox|flip2-visionox --version 0.3.2 --bin-dir DIR` uses
 the same pinned ROCKNIX 20261001 SM8250 base and existing release programs.
 Supply the public 0.3.2 programs, not binaries from a development tree.
 These cards have **not booted on hardware**; testers are wanted. They select
 the original-panel `Retroid Pocket 5` or `Retroid Pocket Flip2` tree appended
-to ROCKNIX's KERNEL. Visionox panels need a separate image and are not covered.
+to ROCKNIX's KERNEL. The `-rp5-visionox` and `-flip2-visionox` cards are the same card with ROCKNIX's
+`Retroid Pocket 5 Visionox` or `Retroid Pocket Flip2 Visionox` tree from the same pinned KERNEL (the 12 GB units'
+Visionox screen and touch; `sm8250-retroidpocket-{rp5,flip2}-visionox.dts` at 20261001). Each card carries exactly one
+tree: a Visionox unit stays black on the original-screen card and the other way round, and each card's notes say
+which screen it is for.
 
 The shared builder disables both `/soc@0/ufshc@1d84000` and
 `/soc@0/phy@1d87000`, checks their status and the original and patched tree
 hashes, and gives GRUB exactly one model-specific device tree.
 `check-image.sh` infers the model from the image name and checks the pinned
 tree, disabled UFS, GRUB, partitions and per-model hostname (`pocket-rp5`,
-`pocket-flip2`). Existing device recognition supplies the experimental About
+`pocket-flip2`, `pocket-rp5-visionox`, `pocket-flip2-visionox`). `scripts/image/test-sm8250-dtb.sh KERNEL` proves every
+`SM8250_MODELS` tree against the pinned KERNEL. Existing device recognition supplies the experimental About
 row and first-start untested notice. No bootloader is flashed.
 
 `--system-file FILE` can reuse a previously repacked SYSTEM; its pinned MD5
@@ -707,7 +715,7 @@ and game smoke have been reported on each model.
 ## SM4450 Classic beta
 
 Needs ROCKNIX's bootloader (ABL) already installed on your Classic; this card does not install it.
-**Classic Rev Q only. The six-button variant and other revisions are not supported.**
+**For the Classic, Classic Rev Q and Classic 6 Rev Q. The six-button Classic without Rev Q is not supported yet.**
 The prerequisite is ROCKNIX's SM4450 ABL, described by the upstream
 [ABL release](https://github.com/ROCKNIX/abl/releases/tag/v1.2).
 A stock Retroid Loader/GRUB boot path has not been established for this model. Do not apply
@@ -720,18 +728,19 @@ builds `pocket-ui-0.3.2-rp-classic.img.xz`, notes and SHA256SUMS.
 The Classic uses ROCKNIX **20261101**, for its touch-resume and digital-trigger fixes.
 Unlike the October families, this base has an EFI-stub KERNEL, separate DTBs in `dtbs/`
 and a BLS entry in `loader/entries/`. The existing compatible OpenABL reads that entry and
-boots KERNEL with the selected Classic Rev Q DTB. KERNEL, DTBs and BLS stay unchanged.
+boots KERNEL with the tree its "Device model" setting names. The card keeps the three Classic trees of `dtbs/`
+(pins.sh `SM4450_TREES`, checked by md5 and `model`) and drops only the RG55G1's. KERNEL, those DTBs and BLS stay unchanged.
 No GRUB or SD U-Boot is added. An older October ABL is not a verified prerequisite.
 
-The Classic tree disables its internal eMMC controller (`/soc@0/mmc@7c4000`);
+Every Classic tree disables its internal eMMC controller (`/soc@0/mmc@7c4000`);
 its removable card controller (`/soc@0/mmc@8804000`) remains enabled. The offline checker
-verifies both properties, the exact tree, firmware availability and boot command line.
+verifies both properties, the exact trees, firmware availability for each and boot command line.
 The FAT `openabl/` folder and SYSTEM `usr/share/bootloader/openabl` payload are removed;
 unchecked system updates are refused by the existing image boot hook. This card does not
 install or update ABL, and it is not an internal Android installation. These are offline
 checks, not proof of boot or electrical safety on a real Classic.
 
-Test only on a spare card in an already ROCKNIX-booting Classic Rev Q. With the existing
+Test only on a spare card in a Classic that already boots ROCKNIX. With the existing
 ABL configured for this exact model and SD boot, insert the card while powered off and boot.
 To return to Android use the existing ABL's Android option. Do not change or flash ABL for this
 test. First boot may resize STORAGE and restart once. Report the hardware revision, Android

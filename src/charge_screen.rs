@@ -280,37 +280,23 @@ fn far() -> Instant {
 /// The battery now (`battery::read`): None without a readable capacity.
 pub fn read_battery(dir: &Path) -> Option<Reading> {
     let s = crate::battery::read(dir, 0)?;
-    // `read_charge` says Discharging when a system supply reports `online` 0 (the RG556's aw32257), and goes by the
-    // battery's own status without any (`charging`/`full` false = on battery).
-    let status = std::fs::read_to_string(dir.join("status")).unwrap_or_default();
-    // A charger's `online` there but unreadable says nothing: no unplug from it (review 30.11.: an I/O error read as
-    // Discharging and switched off a Pocket on its charger).
-    let plugged = match online_supplies(dir) {
-        Some(states) if states.iter().any(Option::is_none) && !states.contains(&Some(true)) => None,
-        Some(_) => Some(s.plugged()),
-        None => (!status.trim().is_empty()).then_some(s.plugged()),
+    // Plugged or not from ONE read of the supplies `battery::read_charge` goes by (`battery::inputs`), not from a
+    // second one: a replug between two reads must not hand the unplug timer the older answer.
+    let states = crate::battery::inputs(dir).states;
+    let plugged = if states.contains(&Some(true)) {
+        Some(true)
+    } else if states.iter().any(Option::is_none) {
+        // A charger's `online` there but unreadable says nothing: no unplug from it (an I/O error read
+        // as Discharging and switched off a Pocket on its charger).
+        None
+    } else if !states.is_empty() {
+        Some(false)
+    } else {
+        // No `online` anywhere: the battery's own status (`charging`/`full` false = on battery), when it has one.
+        let status = std::fs::read_to_string(dir.join("status")).unwrap_or_default();
+        (!status.trim().is_empty()).then_some(s.plugged())
     };
-    Some(Reading { percent: s.capacity, plugged, full: s.full && s.capacity >= crate::battery::FULL_FROM })
-}
-
-/// The `online` of each supply `battery::read_charge` goes by (not the battery itself, no other battery, no gamepad's):
-/// Some(on) when readable, None when there but unreadable. None without any such supply.
-fn online_supplies(battery: &Path) -> Option<Vec<Option<bool>>> {
-    let parent = battery.parent()?;
-    let states: Vec<Option<bool>> = std::fs::read_dir(parent)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| {
-            *p != battery
-                && std::fs::read_to_string(p.join("type")).is_ok_and(|t| t.trim() != "Battery")
-                && !crate::battery::peripheral_supply(p)
-                && p.join("online").exists()
-        })
-        .map(|p| std::fs::read_to_string(p.join("online")).ok().and_then(|v| v.trim().parse::<u8>().ok()).map(|v| v == 1))
-        .collect();
-    (!states.is_empty()).then_some(states)
+    Some(Reading { percent: s.capacity, plugged, full: plugged != Some(false) && s.full && s.capacity >= crate::battery::FULL_FROM })
 }
 
 // ---- the Wi-Fi radio --------------------------------------------------------------------------------------------
@@ -340,7 +326,7 @@ pub fn radio_off(rfkill: &Path, note: &Path) -> Vec<String> {
             noted.push(name.clone());
         }
         // The note first, whole on the card (atomic): a crash between the two leaves a radio noted that is still on, never
-        // one off and forgotten; no note, no block (review 30.11.).
+        // one off and forgotten; no note, no block.
         if crate::fsutil::write_atomic(note, (noted.join("\n") + "\n").as_bytes()).is_err() {
             eprintln!("charge: Wi-Fi note not written, {name} stays on");
             continue;
@@ -366,7 +352,7 @@ pub fn radio_back(rfkill: &Path, note: &Path) -> Vec<String> {
             left.push(name.to_string());
         }
     }
-    // One that couldn't be put back stays noted for the next try (review 30.11.).
+    // One that couldn't be put back stays noted for the next try.
     if left.is_empty() {
         let _ = std::fs::remove_file(note);
     } else {
@@ -584,7 +570,7 @@ mod tests {
         assert_eq!(read_battery(&bat), None);
     }
 
-    /// review 30.11.: an `online` that can't be read (an I/O error) was taken for an unplug, and the Pocket switched off
+    /// An `online` that can't be read (an I/O error) was taken for an unplug, and the Pocket switched off
     /// on its charger 3 s later. Unknown now, so nothing switches off.
     #[test]
     fn an_unreadable_charger_is_no_unplug() {
@@ -596,7 +582,39 @@ mod tests {
         assert_eq!(read_battery(&bat), Some(Reading { percent: 70, plugged: None, full: false }));
     }
 
-    /// review 30.11.: the device Power was held on went away (its release never comes); the hold ends, no start.
+    /// The charge screen reads the same supplies as the rest (`battery::inputs`). The Mini V2's stuck
+    /// "Charging" with its charger offline and the USB-C port's contract left over is an unplug; a port that is the only
+    /// input and can't be read says nothing; with the charger unreadable the port's contract counts.
+    #[test]
+    fn the_charge_screen_goes_by_the_charger_and_the_port_only_without_one() {
+        let d = TestDir::new("charge-read-port");
+        let ps = d.join("power_supply");
+        let put = |supply: &str, file: &str, v: &str| {
+            std::fs::create_dir_all(ps.join(supply)).unwrap();
+            std::fs::write(ps.join(supply).join(file), format!("{v}\n")).unwrap();
+        };
+        for (f, v) in [("type", "Battery"), ("status", "Charging"), ("capacity", "33")] {
+            put("battery", f, v);
+        }
+        put("pm8150b-charger", "type", "USB");
+        put("pm8150b-charger", "online", "0");
+        put("tcpm-source-psy-c440000.spmi:pmic@2:typec@1500", "type", "USB");
+        put("tcpm-source-psy-c440000.spmi:pmic@2:typec@1500", "online", "1");
+        let bat = ps.join("battery");
+        assert_eq!(read_battery(&bat).unwrap().plugged, Some(false), "Mini V2 05.12.: charger off, port contract left over");
+
+        std::fs::remove_file(ps.join("pm8150b-charger").join("online")).unwrap();
+        std::fs::create_dir(ps.join("pm8150b-charger").join("online")).unwrap(); // there, but reading it fails
+        assert_eq!(read_battery(&bat).unwrap().plugged, Some(true), "charger unreadable: the port's contract counts");
+
+        std::fs::remove_dir_all(ps.join("pm8150b-charger")).unwrap();
+        let port = ps.join("tcpm-source-psy-c440000.spmi:pmic@2:typec@1500").join("online");
+        std::fs::remove_file(&port).unwrap();
+        std::fs::create_dir(&port).unwrap();
+        assert_eq!(read_battery(&bat).unwrap().plugged, None, "the only input unreadable: nothing switches off");
+    }
+
+    /// The device Power was held on went away (its release never comes); the hold ends, no start.
     #[test]
     fn a_power_hold_on_a_device_that_went_away_starts_nothing() {
         let t0 = Instant::now();

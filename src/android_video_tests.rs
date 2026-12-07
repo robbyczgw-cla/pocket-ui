@@ -545,3 +545,90 @@ fn a_band_upload_changes_exactly_its_rows_of_the_overlay() {
     assert_eq!(read(), shown);
     drop(gfx); drop(context);
 }
+
+#[test]
+fn raw_frame_upload_matches_software_image_for_all_pixel_formats_and_padded_pitch() {
+    use crate::libretro::{Frame, PIXEL_0RGB1555, PIXEL_RGB565, PIXEL_XRGB8888};
+    let _lock = crate::hw_render::TEST_GLOBALS.lock().unwrap_or_else(|e| e.into_inner());
+    let Some((mut gfx, context, _fbo)) = compositor() else { return };
+    let full = ((32, 32), (0, 0, 32, 32));
+    let area = Area::new(0, 0, 32, 32);
+    let clear = vec![0u32; 32 * 32];
+    let (w, h) = (8u32, 8u32);
+    // Test RGB565 (padded pitch), XRGB8888 (padded pitch), and 0RGB1555 (padded pitch).
+    let frames = [
+        {
+            let pitch = (w as usize + 3) * 2;
+            let mut data = vec![0xaa; pitch * h as usize];
+            for y in 0..h as usize {
+                for x in 0..w as usize {
+                    let r = ((x * 4) & 0x1f) as u16;
+                    let g = ((y * 8) & 0x3f) as u16;
+                    let b = (((x + y) * 2) & 0x1f) as u16;
+                    let v = (r << 11) | (g << 5) | b;
+                    let off = y * pitch + x * 2;
+                    data[off..off + 2].copy_from_slice(&v.to_le_bytes());
+                }
+            }
+            Frame { width: w, height: h, pitch, format: PIXEL_RGB565, data }
+        },
+        {
+            let pitch = (w as usize + 2) * 4;
+            let mut data = vec![0x55; pitch * h as usize];
+            for y in 0..h as usize {
+                for x in 0..w as usize {
+                    let v = ((x as u32 * 30) << 16) | ((y as u32 * 30) << 8) | (((x + y) as u32 * 16) & 0xff);
+                    let off = y * pitch + x * 4;
+                    data[off..off + 4].copy_from_slice(&v.to_le_bytes());
+                }
+            }
+            Frame { width: w, height: h, pitch, format: PIXEL_XRGB8888, data }
+        },
+        {
+            let pitch = (w as usize + 1) * 2;
+            let mut data = vec![0x00; pitch * h as usize];
+            for y in 0..h as usize {
+                for x in 0..w as usize {
+                    let r = ((x * 4) & 0x1f) as u16;
+                    let g = ((y * 4) & 0x1f) as u16;
+                    let b = (((x ^ y) * 3) & 0x1f) as u16;
+                    let v = (r << 10) | (g << 5) | b;
+                    let off = y * pitch + x * 2;
+                    data[off..off + 2].copy_from_slice(&v.to_le_bytes());
+                }
+            }
+            Frame { width: w, height: h, pitch, format: PIXEL_0RGB1555, data }
+        },
+    ];
+    for (idx, frame) in frames.iter().enumerate() {
+        let rgb = frame.to_rgb();
+        let img = Image {
+            w: frame.width,
+            h: frame.height,
+            px: rgb.chunks_exact(3).map(|p| (u32::from(p[0]) << 16) | (u32::from(p[1]) << 8) | u32::from(p[2])).collect(),
+        };
+        gfx.present_frame(&clear, (32, 32), full.1, Some((graphics::GamePicture::Software(&img), area)), graphics::Upload::All, &[], None, full);
+        let want = read();
+        // Raw upload with empty overlay must produce identical pixels and skip the overlay pass even if pixels buffer is non-zero.
+        let garbage = vec![0xff_ff_00u32; 32 * 32];
+        let seq = (idx + 1) as u64;
+        gfx.present_frame(&garbage, (32, 32), full.1, Some((graphics::GamePicture::Raw { frame, seq }, area)), graphics::Upload::Empty, &[], None, full);
+        let got = read();
+        // 0RGB1555 expands 5-bit green to 6-bit RGB565 (`g << 1 | g >> 4`, matching Linux `video::rgb1555_to_565`),
+        // which differs by at most 3 from `Frame::to_rgb()`'s 5->8 truncation.
+        let tol = if frame.format == PIXEL_0RGB1555 { 3 } else { 1 };
+        let worst = got.chunks_exact(4).zip(want.chunks_exact(4)).map(|(a, b)| (0..3).map(|c| a[c].abs_diff(b[c])).max().unwrap()).max().unwrap();
+        assert!(worst <= tol, "format {} differed from Software by {worst} (limit {tol})", frame.format);
+        // Repeating the same seq with mutated bytes proves the compositor skips re-uploading on duplicate refreshes.
+        let mut altered = frame.clone();
+        altered.data.fill(0xff);
+        gfx.present_frame(&garbage, (32, 32), full.1, Some((graphics::GamePicture::Raw { frame: &altered, seq }, area)), graphics::Upload::Empty, &[], None, full);
+        assert_eq!(read(), got, "duplicate seq must keep the previously uploaded texture");
+        // Advancing seq with the same format exercises the ping-pong tex_sub_image_2d path and updates pixels.
+        let next_seq = (idx + 100) as u64;
+        gfx.present_frame(&garbage, (32, 32), full.1, Some((graphics::GamePicture::Raw { frame: &altered, seq: next_seq }, area)), graphics::Upload::Empty, &[], None, full);
+        assert_ne!(read(), got, "new seq must upload the updated frame");
+    }
+    drop(gfx);
+    drop(context);
+}

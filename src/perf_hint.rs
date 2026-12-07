@@ -40,7 +40,7 @@ pub struct Hint {
     session: Option<backend::Session>,
     state: Option<State>,
     /// The session being opened on a helper thread: the manager's calls are synchronous Binder calls, which must not
-    /// hold up the GL thread's frame (review 02.12.2026). The session names the GL thread by its id.
+    /// hold up the GL thread's frame. The session names the GL thread by its id.
     opening: Option<std::sync::mpsc::Receiver<(Option<backend::Session>, State)>>,
 }
 
@@ -134,6 +134,13 @@ fn switched_off() -> bool {
 /// The refresh period for a display rate, the hint's target.
 pub fn target_for(display_hz: f64) -> Duration {
     Duration::from_secs_f64(1.0 / display_hz.clamp(10.0, 480.0))
+}
+
+/// The hint's target for a core frame: the refreshes it has (`core_pacing::refreshes_per_frame`: a 60 fps core on a
+/// 120 Hz panel runs every second refresh and has two of them), one refresh when frames go by time. Only refreshes that
+/// run the core are reported, so a target of one refresh there asked for clocks the game never needed.
+pub fn target_for_core(core_fps: f64, display_hz: f64) -> Duration {
+    target_for(display_hz) * crate::core_pacing::refreshes_per_frame(core_fps, display_hz).unwrap_or(1)
 }
 
 #[cfg(target_os = "android")]
@@ -291,6 +298,10 @@ mod tests {
         hint.retarget(target_for(90.0));
         assert_eq!(hint.target, target_for(90.0));
         assert!((target_for(60.0).as_secs_f64() - 1.0 / 60.0).abs() < 1e-9);
+        // A 60 fps core on a 120 Hz panel runs every second refresh: its frame has two refreshes, not one.
+        assert_eq!(target_for_core(60.0, 120.0), target_for(120.0) * 2);
+        assert_eq!(target_for_core(60.0, 60.0), target_for(60.0));
+        assert_eq!(target_for_core(50.0, 120.0), target_for(120.0), "frames by time: one refresh");
         assert_eq!(target_for(0.0), Duration::from_millis(100));
     }
 
@@ -300,9 +311,11 @@ mod tests {
     fn the_android_player_reports_each_played_refresh_and_logs_the_hint() {
         let player = include_str!("../android/src/player.rs");
         let paint = player.find("        self.paint();").expect("the paint");
-        let report = player.find("self.hint.report(call.elapsed())").expect("the report");
-        assert!(paint < report, "the turn includes the paint");
+        let work = player.find("let work_wall = call.elapsed().saturating_sub(clear_idle);").expect("the turn work");
+        let report = player.find("self.hint.report(work_wall)").expect("the report");
+        assert!(paint < work && work < report, "the turn includes the paint");
         assert!(player.contains("adpf={}") && player.contains("self.hint.label()"), "the pacing line says adpf=");
-        assert!(player.contains("self.hint.retarget(pocket_ui::perf_hint::target_for(hz))"), "a new display mode retargets");
+        assert!(player.contains("self.hint.retarget(pocket_ui::perf_hint::target_for_core(self.core.av.timing.fps, hz))"), "a new display mode retargets");
+        assert!(player.contains("self.hint.retarget(pocket_ui::perf_hint::target_for_core(av.timing.fps, self.display_hz))"), "a core's new rate retargets");
     }
 }

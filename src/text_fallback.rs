@@ -78,11 +78,10 @@ pub fn open(path: &Path) -> Option<Arc<Fallback>> {
 }
 
 /// Galmuri11 (the Retro style's) and Noto Sans KR Regular (Barlow's), cut to the 2,350 hangul syllables of KS X 1001, the
-/// compatibility jamo and a few marks (`scripts/korean-fonts.py`, 474 and 265 KB): the Korean letters every handheld
-/// paints, with a system CJK font or without (the Brick, the Android app). Read like the system's font (`raster`, from
-/// the binary's own pages), never through fontdue.
-const KOREAN_PIXEL: &[u8] = include_bytes!("../assets/fonts/Galmuri11-KSX1001.ttf");
-const KOREAN_SANS: &[u8] = include_bytes!("../assets/fonts/NotoSansKR-Regular-KSX1001.otf");
+/// compatibility jamo and a few marks (`scripts/korean-fonts.py`, 474 and 265 KB): external font files next to the
+/// programs (`shipped_dir`, alongside the Chinese and Japanese pairs), mapped like the system's font.
+pub const KOREAN_PIXEL_FILE: &str = "Galmuri11-KSX1001.ttf";
+pub const KOREAN_SANS_FILE: &str = "NotoSansKR-Regular-KSX1001.otf";
 /// Galmuri11's pixel in its units: 1200 to the em, a syllable 11 pixels high on the baseline.
 pub const KOREAN_PIXEL_UNITS: f32 = 100.0;
 /// How many of Galmuri11's pixels a syllable stands high.
@@ -95,17 +94,22 @@ pub fn is_korean(ch: char) -> bool {
     matches!(ch as u32, 0xAC00..=0xD7A3 | 0x1100..=0x11FF | 0x3130..=0x318F | 0xA960..=0xA97F | 0xD7B0..=0xD7FF)
 }
 
-/// The shipped Korean font for a pixel face (`pixel`: Galmuri11) or any other (Noto Sans KR), parsed once per process.
-pub fn korean(pixel: bool) -> &'static Fallback {
-    static PIXEL: std::sync::OnceLock<Fallback> = std::sync::OnceLock::new();
-    static SANS: std::sync::OnceLock<Fallback> = std::sync::OnceLock::new();
-    let (slot, bytes) = if pixel { (&PIXEL, KOREAN_PIXEL) } else { (&SANS, KOREAN_SANS) };
-    slot.get_or_init(|| parse(bytes).expect("embedded Korean font"))
+/// The shipped Korean font for a pixel face (`pixel`: Galmuri11) or any other (Noto Sans KR), opened once per process;
+/// `None` when its file is not on the card.
+pub fn korean(pixel: bool) -> Option<Arc<Fallback>> {
+    let dir = shipped_dir()?;
+    open(&dir.join(if pixel { KOREAN_PIXEL_FILE } else { KOREAN_SANS_FILE }))
+}
+
+/// Whether the shipped Korean fonts are there: Korean is offered only then (`i18n::Lang::offered`), never as lines
+/// with nothing to paint them.
+pub fn korean_available() -> bool {
+    korean(false).is_some() && korean(true).is_some()
 }
 
 /// Whether the shipped Korean fonts paint `ch` (both have the same letters).
 pub fn korean_has(ch: char) -> bool {
-    is_korean(ch) && korean(false).has(ch)
+    is_korean(ch) && korean(false).is_some_and(|f| f.has(ch))
 }
 
 /// The Chinese fonts pocket-ui ships for the Retro style's pixel faces (Fusion Pixel 12px, Simplified Chinese forms) and
@@ -124,7 +128,38 @@ pub const CJK_JA_SANS_FILE: &str = "NotoSansJP-Regular-CJK.otf";
 /// Fusion Pixel's ideographs stand one of its pixels below the baseline (Galmuri's on it): how many.
 pub const CJK_PIXEL_DROP: i32 = 1;
 
-/// The folder of pocket-ui's own font files (`CJK_PIXEL_FILE`, `CJK_SANS_FILE`): `POCKETUI_FONTS_DIR` if set (empty or
+/// All external font files pocket-ui ships in its `fonts/` folder (`scripts/shipped-fonts.sh`).
+const SHIPPED_FONT_FILES: &[&str] = &[
+    CJK_SANS_FILE,
+    CJK_PIXEL_FILE,
+    CJK_JA_SANS_FILE,
+    CJK_JA_PIXEL_FILE,
+    KOREAN_SANS_FILE,
+    KOREAN_PIXEL_FILE,
+];
+
+fn dir_has_all_shipped_fonts(dir: &Path) -> bool {
+    SHIPPED_FONT_FILES.iter().all(|f| dir.join(f).is_file())
+}
+
+fn dir_has_any_shipped_fonts(dir: &Path) -> bool {
+    SHIPPED_FONT_FILES.iter().any(|f| dir.join(f).is_file())
+}
+
+fn pick_shipped_dir(env: Option<std::ffi::OsString>, places: [Option<PathBuf>; 4]) -> Option<PathBuf> {
+    match env {
+        Some(p) if p.is_empty() || p == "off" => None,
+        Some(p) => Some(PathBuf::from(p)),
+        None => {
+            // Prefer a directory holding the complete shipped set before falling back to a partial one so a single
+            // leftover font in an earlier directory (e.g. app/bin/fonts) cannot shadow the full set in app/fonts.
+            pick_dir(None, places.clone(), &dir_has_all_shipped_fonts)
+                .or_else(|| pick_dir(None, places, &dir_has_any_shipped_fonts))
+        }
+    }
+}
+
+/// The folder of pocket-ui's own font files (`CJK_PIXEL_FILE`, `CJK_SANS_FILE`, `KOREAN_PIXEL_FILE`, `KOREAN_SANS_FILE`): `POCKETUI_FONTS_DIR` if set (empty or
 /// `off`: none, as on a card without them), else `fonts/` next to the program (a release's folder) or one folder up (the
 /// Brick's `app/`, its programs in `app/bin`), else on Android `fonts/` in the app's own files (copied there from the APK), else the source tree's `assets/fonts`
 /// (builds on the computer: tests, snapshots, the virtual device).
@@ -147,7 +182,7 @@ pub fn shipped_dir() -> Option<PathBuf> {
         #[cfg(not(debug_assertions))]
         let built: Option<PathBuf> = None;
         let source = std::env::var_os("CARGO_MANIFEST_DIR").map(PathBuf::from).or(built).map(|d| d.join("assets/fonts"));
-        pick_dir(std::env::var_os("POCKETUI_FONTS_DIR"), [exe, app, android, source], &|d| d.join(CJK_SANS_FILE).is_file())
+        pick_shipped_dir(std::env::var_os("POCKETUI_FONTS_DIR"), [exe, app, android, source])
     })
     .clone()
 }
@@ -575,6 +610,33 @@ mod tests {
         let pixel = cjk(true).unwrap();
         // GB 2312 and JIS X 0208 whole in the sans; the pixel font lacks a few rare ones, which come from the sans.
         assert!("设置继续游戏存档国ア".chars().all(|c| pixel.has(c)));
+    }
+
+    #[test]
+    fn the_shipped_korean_fonts_load_from_files_beside_the_chinese_and_japanese_ones() {
+        assert!(korean_available(), "assets/fonts has both Korean files");
+        let (pixel, sans) = (korean(true).unwrap(), korean(false).unwrap());
+        for ch in "설정계속하기게임젤다의전설".chars() {
+            assert!(korean_has(ch) && pixel.has(ch) && sans.has(ch), "{ch}");
+        }
+        assert!(!korean_has('A') && !korean_has('国'));
+        let shipped = include_str!("../scripts/shipped-fonts.sh");
+        assert!(shipped.contains(KOREAN_PIXEL_FILE) && shipped.contains(KOREAN_SANS_FILE));
+        // A folder holding only the Korean fonts (without the Chinese sans marker) is still discovered, while a later
+        // folder holding the complete set beats an earlier partial one.
+        let partial = crate::testutil::TestDir::new("kr-only-fonts");
+        std::fs::write(partial.join(KOREAN_PIXEL_FILE), b"stub").unwrap();
+        std::fs::write(partial.join(KOREAN_SANS_FILE), b"stub").unwrap();
+        assert_eq!(pick_shipped_dir(None, [Some(partial.to_path_buf()), None, None, None]), Some(partial.to_path_buf()));
+        let full = crate::testutil::TestDir::new("all-shipped-fonts");
+        for f in SHIPPED_FONT_FILES {
+            std::fs::write(full.join(f), b"stub").unwrap();
+        }
+        assert_eq!(
+            pick_shipped_dir(None, [Some(partial.to_path_buf()), Some(full.to_path_buf()), None, None]),
+            Some(full.to_path_buf()),
+            "complete shipped set must beat an earlier partial directory",
+        );
     }
 
     /// Every letter of the Chinese tables is one both shipped Chinese fonts paint (GB 2312's hanzi and the marks; the

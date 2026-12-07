@@ -46,7 +46,7 @@ pub(crate) struct EmuChoiceUi {
 
 impl EmuChoiceUi {
     /// A Brick write failed for the page numbered `serial`: that page, if it is still the open one, says "Not saved.". Another
-    /// page opened since (another console, the same one again from the card) is not marked (review 02.12.2026). True when marked.
+    /// page opened since (another console, the same one again from the card) is not marked. True when marked.
     #[cfg_attr(not(feature = "brick"), allow(dead_code))]
     /// That page also stands on what the file says again (`file`, read only then), so Save changes writes the choice
     /// again instead of finding it already saved.
@@ -61,7 +61,7 @@ impl EmuChoiceUi {
     }
 
     /// News of the download of `self.download`: to the open page only where its own player's core is that core, so a page
-    /// opened for another console meanwhile is never marked installed or failed (review 02.12.2026). A download that ended is
+    /// opened for another console meanwhile is never marked installed or failed. A download that ended is
     /// forgotten. True when a page took it.
     #[cfg_attr(not(all(target_os = "android", feature = "handheld")), allow(dead_code))]
     pub(crate) fn download_news(&mut self, state: pocket_ui::emu_choice_page::Download, installed: Option<bool>) -> bool {
@@ -121,7 +121,9 @@ pub(crate) fn inputs_for<'a>(sys: &'a System, path: Option<&Path>, host_bin: boo
             pocket_core:host_bin.then(pocket_ui::ds::default_core),
             pocket_cores:pocket_ui::ds::CORES,
             file_ok:true,
-            fell_back,default_override:None,rocknix_first:false,
+            // A two-screen handheld (the RG DS Plus): ROCKNIX's DraStic first, over both screens; pocket-core's DS cores
+            // stay a choice in Runs on (`hostsys::two_screens_rocknix_first`).
+            fell_back,default_override:None,rocknix_first:hostsys::two_screens_rocknix_first(&sys.name, pocket_ui::device::current().model),
         };
     }
     if pocket_ui::device::darkos_port() {
@@ -139,6 +141,8 @@ pub(crate) fn inputs_for<'a>(sys: &'a System, path: Option<&Path>, host_bin: boo
         .map(|(_, core)| *core)
         .or_else(|| hostsys::route(system, bios))
         .filter(|_| host_bin);
+    // H700 class: gpSP by default, mGBA kept for a game whose moment it made; armGBA by default on a Brick run of this
+    // build (`h700_gba`: `armgba_default`).
     let gba = pocket_ui::h700_gba::is_gba(system) && pocket_ui::h700_gba::enabled() && pocket_core.is_some();
     let pocket_core = if gba { Some(pocket_ui::h700_gba::default_core(system, path)) } else { pocket_core };
     // Options → Picture → Mode 7: HD and HD widescreen start a Super Nintendo game with bsnes-hd (`mode7_hd`).
@@ -170,8 +174,9 @@ pub(crate) fn inputs_for<'a>(sys: &'a System, path: Option<&Path>, host_bin: boo
     #[cfg(feature = "brick")]
     let pocket_core = pocket_ui::brick_profile::additional_core(system).or_else(|| pocket_core.map(pocket_ui::brick_profile::core_for));
     let pocket_core = pocket_core.filter(|_| host_bin);
-    // dArkOS's boards are H700 rows: gpSP by default, mGBA kept for a Continue moment it made (`h700_gba`), with the
-    // gpSP of dArkOS's RetroArch (start.sh points POCKETUI_GBA_CORE at it). Never on a Brick (not an H700 model).
+    // The Brick: armGBA by default where it is on the card, gpSP or mGBA kept for a game whose moment it made
+    // (`h700_gba::armgba_default`). dArkOS's boards are H700 rows: gpSP by default, mGBA kept the same
+    // way, with the gpSP of dArkOS's RetroArch (start.sh points POCKETUI_GBA_CORE at it).
     let gba = pocket_ui::h700_gba::is_gba(system) && pocket_ui::h700_gba::enabled() && pocket_core.is_some();
     let pocket_core = if gba { Some(pocket_ui::h700_gba::default_core(system, path)) } else { pocket_core };
     Inputs {
@@ -317,10 +322,10 @@ impl App {
 
     /// `runner_inputs`, for a Kids Mode's game when `kids`: ROCKNIX's emulator first by default (`hostsys::rocknix_first`,
     /// PSP on the R36S) gives way to pocket-core, whose moments the mode keeps; standalone PPSSPP can't be offered there
-    /// (`kids::route_keeps_moment`; review P1 30.11.2026). A saved choice still wins.
+    /// (`kids::route_keeps_moment`). A saved choice still wins.
     pub(crate) fn runner_inputs_for<'a>(&self, sys: &'a System, path: Option<&Path>, host_bin: bool, kids: bool) -> Inputs<'a> {
         if let Some(phone) = pocket_ui::play_route::phone() {
-            return self.phone_inputs(sys, &phone);
+            return self.phone_inputs(sys, &phone, path);
         }
         kids_inputs(inputs_for(sys, path, host_bin, path.is_some_and(|p| self.fallback.contains(p))), kids)
     }
@@ -380,7 +385,7 @@ impl App {
         let i = self.runner_inputs(sys, game.map(|(_, p)| p), host_bin);
         let phone = pocket_ui::play_route::phone();
         // A console of a merged shelf is named with its folder, as its row in Settings › Games › Emulators ("Mega Drive
-        // (megadrive)"): which folder the choice is for (review 03.12.2026).
+        // (megadrive)"): which folder the choice is for.
         let system_name = if game.is_none() && !shelf.parts.is_empty() {
             super::app_emulators::row_name(&sys.fullname, &sys.name, true)
         } else {
@@ -452,7 +457,7 @@ impl App {
             return;
         };
         // Opened from a game's card (X More › Console, the Cabinet's way): the game's folder system on a merged shelf
-        // (`genesis` on the Mega Drive's), whose choice that game plays with (review 03.12.2026).
+        // (`genesis` on the Mega Drive's), whose choice that game plays with.
         // The card that opened this page: kept on the page (`OpenConsole::card`), or, over another console page, on the way
         // back to that one (`open_console_from_card`); a page a link led to has none there.
         let card_game = self.console.as_ref().and_then(|o| match o.back.last() {
@@ -767,7 +772,11 @@ impl App {
             (Some(_), _) => page.subject.system_name.clone(),
             (None, _) => format!("{}: every game", page.subject.system_name),
         };
-        self.text.draw(c, Face::Body, 28, pad + NU_BTN_PAD, pad + 104, pal().dust, &sub);
+        // Lower by as much as its letters would meet the title's (Large at the Brick's millimetres on the 720x720 square:
+        // "Super Nintendo" over "Save changes · Super Nintendo"); where they clear, where it always stood.
+        let title_base = pocket_ui::kit::header_title(c.h);
+        let clear = self.text.lower_under((Face::Title, 50, &title), (Face::Body, 28, &sub), (pad + 104 - title_base).max(0));
+        self.text.draw(c, Face::Body, 28, pad + NU_BTN_PAD, pad + 104 + clear, pal().dust, &sub);
         let top = pocket_ui::kit::header_bottom(c.h) + 46;
 
         // The rows: the page's own, or the three ways to save.
@@ -882,6 +891,8 @@ fn save_desc(s: pocket_ui::emu_choice_page::SaveChoice) -> &'static str {
     match s {
         Console => "Every game on this console starts with these. A game's own choices are removed.",
         Game => "Only this game starts with these: what differs from the console's is kept for it.",
+        // Android has no ROCKNIX: its defaults are pocket-ui's own (Android walk 03.12.2026).
+        Defaults if pocket_ui::device::android_profile() => "Back to pocket-ui's default emulator and settings for this console and this game.",
         Defaults => "Back to ROCKNIX's settings and pocket-ui's default emulator for this console and this game.",
         Discard => "Your change goes: games start with what was saved before.",
     }
@@ -898,7 +909,7 @@ mod tests {
 
     /// A 7z game goes to pocket-core as a zip does (`seven_zip`; the R36S's card has every GBA game as a 7z). Red before:
     /// every 7z stayed with RetroArch.
-    /// 30.11.2026 (review P1): on the R36S an unset PSP game defaults to standalone PPSSPP (`hostsys::rocknix_first`), which
+    /// 30.11.2026: on the R36S an unset PSP game defaults to standalone PPSSPP (`hostsys::rocknix_first`), which
     /// Kids Mode can't offer (its menus stay open): the mode's picker left every PSP game out and the child's shelf
     /// stopped at the start. Inside the mode the default is pocket-core again, which keeps the mode's moments.
     #[test]
@@ -936,7 +947,7 @@ mod tests {
         EmuChoicePage::new(subject, Cfg::default(), Cfg::default(), |r| !r.is_pocket_core())
     }
 
-    /// review 02.12.2026: the Android download's news went to whatever page was open. Start the PSP core's download, B, open
+    /// The Android download's news went to whatever page was open. Start the PSP core's download, B, open
     /// N64's page: "System installed" and our player ready landed on N64, whose core was still missing. Red before: the
     /// poll marked the open page (`page.download_state` on `self.emu.page`, whatever it was about).
     #[test]
@@ -959,7 +970,7 @@ mod tests {
         assert!(psp.subject.phone.as_ref().unwrap().own.as_ref().unwrap().present, "PSP's page: installed");
     }
 
-    /// review 02.12.2026: the Brick writes system.cfg on a thread; its failure, coming back after the page was closed and
+    /// The Brick writes system.cfg on a thread; its failure, coming back after the page was closed and
     /// another one opened, marked that other page "Not saved." although nothing was saved there. Red before: the answer
     /// carried no page and `emu_choice_written` marked the open one.
     #[test]
@@ -981,7 +992,7 @@ mod tests {
         assert!(!ui.mark_not_saved(ui.opened, Cfg::default));
     }
 
-    /// review 03.12.2026: in the Cabinet a Genesis game's X More › Console page, START opened the merged Mega Drive shelf's
+    /// In the Cabinet a Genesis game's X More › Console page, START opened the merged Mega Drive shelf's
     /// Runs on; saving there changed the `megadrive` folder, not the game's `genesis`. Red before: START always took the
     /// shelf's id.
     #[test]
