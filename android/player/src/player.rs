@@ -2855,11 +2855,11 @@ impl Player {
         self.density = density;
         self.view = view;
         self.window = (w.max(0) as u32, h.max(0) as u32);
-        // The handhelds' pause menu is laid out as Linux lays it out on this screen (`scaled_layout::logical_size`: the Mini
-        // V2's 1240x1080 at 1:1), so its pages are Linux's in every size; the game and the touch controls keep the
-        // density's layout.
+        // The handhelds' pause menu is laid out as Android's handheld view lays it out (`logical_size_for(..., true)`:
+        // 1440x1440 on 720x720, 1:1 on 1240x1080/1920x1080, 1080 lines on QHD+ tablets/phones); the game and touch
+        // controls keep the density's layout.
         self.logical = if menu {
-            pocket_ui::scaled_layout::logical_size((self.view.2 as u32, self.view.3 as u32))
+            pocket_ui::scaled_layout::logical_size_for((self.view.2 as u32, self.view.3 as u32), true)
         } else {
             pocket_ui::scaled_layout::mobile_size((self.view.2 as u32, self.view.3 as u32), density)
         };
@@ -3421,9 +3421,14 @@ impl Player {
         self.overlay_empty = false;
         let held_label = self.held.held().map(|b| self.control_label(b as u16).to_string());
         // Exact 2:1 small panels (720x720 RG Rotate, 640x480, 720x480): paint the handheld pause menu natively into
-        // the physical panel buffer (`Canvas::screen(..., 2)`), just like Linux's `ScaledFrame` `Paint::Native`. That
-        // produces exact 1:1 physical pixels for Departure Mono and crisp 2:1 box-filtered Barlow with 4x less upload.
-        let native_2x = list.is_some() && self.view.2 > 0 && self.view.3 > 0 && (w, h) == (self.view.2 * 2, self.view.3 * 2);
+        // the physical panel buffer (`Canvas::screen(..., 2)`), just like Linux's and `android/handheld`'s
+        // `ScaledFrame` (`Paint::Native`). That produces exact 1:1 physical pixels for Departure Mono and crisp 2:1
+        // box-filtered Barlow with 4x less upload, while respecting `scaled_layout::native_divisor` (`POCKETUI_PAINT`).
+        let native_2x = list.is_some()
+            && self.view.2 > 0
+            && self.view.3 > 0
+            && pocket_ui::scaled_layout::native_divisor((self.view.2 as u32, self.view.3 as u32)) == Some(2)
+            && (w, h) == (self.view.2 * 2, self.view.3 * 2);
         let tex_size = if native_2x { (self.view.2, self.view.3) } else { (w, h) };
         self.pixels.resize((tex_size.0 * tex_size.1) as usize, 0);
         let rows = self.rows();

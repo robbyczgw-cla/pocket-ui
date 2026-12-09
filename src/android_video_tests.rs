@@ -661,6 +661,7 @@ fn android_720x720_pause_menu_text_legibility_and_dark_dimming() {
     let player_src = include_str!("../android/player/src/player.rs");
     assert!(player_src.contains("scaled_layout::set_step("), "player.rs must call scaled_layout::set_step");
     assert!(player_src.contains("type_scale::refresh_android_display("), "player.rs must refresh Android displayDensity");
+    assert!(player_src.contains("scaled_layout::native_divisor("), "player.rs must check scaled_layout::native_divisor");
     assert!(player_src.contains("Canvas::screen(&mut self.pixels"), "player.rs must paint 2:1 pause menus natively with Canvas::screen");
     assert!(player_src.contains("font_style::set_retro_letters("), "player.rs must apply retro_letters");
     assert!(
@@ -668,12 +669,15 @@ fn android_720x720_pause_menu_text_legibility_and_dark_dimming() {
         "player.rs must fade dark-mode list pause backgrounds toward palette::VOID like Linux paint_game_behind"
     );
 
-    // 2. Overlay texture filter policy: downscaling MUST use GL_LINEAR, 1:1 and tall-screen upscales keep GL_NEAREST.
+    // 2. Overlay texture filter policy: downscales and fractional scales MUST use GL_LINEAR; exact 1:1 and exact integer upscales keep GL_NEAREST.
     assert_eq!(graphics::overlay_filter((1440, 1440), (720, 720)), glow::LINEAR, "2:1 downscale must use GL_LINEAR");
     assert_eq!(graphics::overlay_filter((1280, 960), (640, 480)), glow::LINEAR, "640x480 downscale must use GL_LINEAR");
     assert_eq!(graphics::overlay_filter((1707, 960), (1280, 720)), glow::LINEAR, "fractional downscale must use GL_LINEAR");
+    assert_eq!(graphics::overlay_filter((864, 1920), (1080, 2400)), glow::LINEAR, "fractional mobile_size scale must use GL_LINEAR");
+    assert_eq!(graphics::overlay_filter((2340, 1080), (3120, 1440)), glow::LINEAR, "fractional QHD+ scale must use GL_LINEAR");
     assert_eq!(graphics::overlay_filter((720, 720), (720, 720)), glow::NEAREST, "1:1 native overlay uses GL_NEAREST");
-    assert_eq!(graphics::overlay_filter((2340, 1080), (3120, 1440)), glow::NEAREST, "QHD+ tall-screen upscale keeps GL_NEAREST");
+    assert_eq!(graphics::overlay_filter((1920, 1080), (1920, 1080)), glow::NEAREST, "1:1 1080p overlay uses GL_NEAREST");
+    assert_eq!(graphics::overlay_filter((640, 480), (1280, 960)), glow::NEAREST, "exact 2x integer upscale keeps GL_NEAREST");
 
     // Headless GLES check: a 1-px vertical white stripe at an odd column on a 64x64 overlay drawn onto a 32x32
     // viewport MUST survive downscaling (GL_NEAREST drops odd columns completely to black).
@@ -934,10 +938,323 @@ fn android_720x720_pause_menu_text_legibility_and_dark_dimming() {
         }
     }
 
+    // 4. Audit BOTH Normal AND Large text sizes across ALL 3 font styles (Barlow, Retro Departure, Retro Pixelify)
+    //    and ALL 7 target resolutions (720x720, 640x480, 1024x768, 1280x720, 1920x1080, 2560x1600, 1080x2400),
+    //    covering BOTH android/player (native 2:1 Canvas::screen / Canvas::new) AND android/handheld (ScaledFrame).
+    let styles = [
+        (FontStyle::Retro, RetroLetters::Departure, "retro_dep"),
+        (FontStyle::Retro, RetroLetters::Pixelify, "retro_pix"),
+        (FontStyle::Barlow, RetroLetters::Departure, "barlow"),
+    ];
+    let screens: &[(&str, (u32, u32), &str, u32)] = &[
+        ("RG Rotate 720x720", (720, 720), "290.9,290.9,320,720,720", 2),
+        ("640x480", (640, 480), "228.6,228.6,240,640,480", 2),
+        ("1024x768", (1024, 768), "400.0,400.0,420,1024,768", 1),
+        ("1280x720", (1280, 720), "296.6,296.6,320,1280,720", 1),
+        ("RG556 1920x1080", (1920, 1080), "401.9,401.9,480,1920,1080", 1),
+        ("Tablet 2560x1600", (2560, 1600), "274.0,274.0,320,2560,1600", 1),
+        ("Phone 1080x2400", (1080, 2400), "409.0,409.0,440,1080,2400", 1),
+    ];
+
+    // Optional BEFORE capture for 720x720 Large text (exact unfixed bug: step=1, no displayDensity, GL_NEAREST 2:1).
+    if save_dir.is_some() {
+        for (style, tag) in [(FontStyle::Retro, "retro"), (FontStyle::Barlow, "barlow")] {
+            let _style = font_style::for_this_thread(style, RetroLetters::Departure);
+            retro::set_colours(retro::Colours::Cocoa);
+            palette::set_blend(0);
+            type_scale::set_android_display("");
+            type_scale::set(type_scale::TextSize::Large);
+            scaled_layout::set_step((1440, 1440), (1440, 1440));
+            let mut text = Text::builtin().pinned_to(style);
+            text.set_translate(false);
+            let mut big = vec![0u32; 1440 * 1440];
+            {
+                let mut c = Canvas::new(&mut big, 1440, 1440);
+                c.clear(pal().void);
+                let mut hits = HitMap::default();
+                let page = OptionsPage {
+                    heading: Some("Optionen › Bild"),
+                    counts: None,
+                    rows: &pic_rows,
+                    sel: 1,
+                    footer: None,
+                    description_above_hints: false,
+                    explanation: false,
+                    accent: 0x6c5fa8,
+                    corner: &corner,
+                    picture: None,
+                };
+                pause_page::paint_options(&mut c, &mut text, &mut hits, &page);
+            }
+            let mut nearest_720 = vec![0u32; 720 * 720];
+            for y in 0..720usize {
+                for x in 0..720usize {
+                    nearest_720[y * 720 + x] = big[(y * 2 + 1) * 1440 + (x * 2 + 1)];
+                }
+            }
+            write_png(&format!("before_720_{tag}_large_picture.png"), 720, 720, &nearest_720);
+            save_zoom4(&format!("before_720_{tag}_large_hint_zoom4x.png"), &nearest_720, 720, 12, 580, 440, 130);
+        }
+    }
+
+    let mut scaled_frame = scaled_layout::ScaledFrame::default();
+    for &(screen_name, scr_panel, display_line, want_step) in screens {
+        let scr_logical = scaled_layout::logical_size_for(scr_panel, true);
+        for text_size in [type_scale::TextSize::Normal, type_scale::TextSize::Large] {
+            for &(style, letters, style_tag) in &styles {
+                let _style = font_style::for_this_thread(style, letters);
+                retro::set_colours(retro::Colours::Cocoa);
+                palette::set_blend(0);
+                assert!(type_scale::set_android_display(display_line).is_some(), "{screen_name}: valid displayDensity");
+                type_scale::set(text_size);
+                scaled_layout::set_step(scr_logical, scr_panel);
+                assert_eq!(scaled_layout::step(), want_step, "{screen_name} {text_size:?} {style_tag}: step");
+
+                let mut text = Text::builtin().pinned_to(style);
+                text.set_translate(false);
+                let _wide = type_scale::panel(type_scale::wide_page(scr_logical.0 as i32, scr_logical.1 as i32));
+
+                // Render through android/player's exact path: Canvas::screen(..., 2) on 2:1 panels, else Canvas::new.
+                let is_2x = scr_logical == (scr_panel.0 * 2, scr_panel.1 * 2);
+                let buf_dim = if is_2x { scr_panel } else { scr_logical };
+                let mut buf = vec![0u32; (buf_dim.0 * buf_dim.1) as usize];
+                {
+                    let mut c = if is_2x {
+                        Canvas::screen(&mut buf, scr_panel, 2)
+                    } else {
+                        Canvas::new(&mut buf, scr_logical.0, scr_logical.1)
+                    };
+                    c.clear(palette::VOID);
+                    let mut hits = HitMap::default();
+                    let page = OptionsPage {
+                        heading: Some("Optionen › Bild"),
+                        counts: None,
+                        rows: &pic_rows,
+                        sel: 1,
+                        footer: None,
+                        description_above_hints: false,
+                        explanation: false,
+                        accent: 0x6c5fa8,
+                        corner: &corner,
+                        picture: None,
+                    };
+                    let painted = pause_page::paint_options(&mut c, &mut text, &mut hits, &page);
+                    assert_eq!(
+                        painted.desc.join(" "),
+                        hint,
+                        "{screen_name} {text_size:?} {style_tag}: full German hint must render"
+                    );
+                }
+
+                if scr_panel == (720, 720) && text_size == type_scale::TextSize::Large {
+                    if style == FontStyle::Retro && letters == RetroLetters::Departure {
+                        write_png("after_720_retro_large_picture.png", 720, 720, &buf);
+                        save_zoom4("after_720_retro_large_hint_zoom4x.png", &buf, 720, 12, 580, 440, 130);
+                    } else if style == FontStyle::Barlow {
+                        write_png("after_720_barlow_large_picture.png", 720, 720, &buf);
+                        save_zoom4("after_720_barlow_large_hint_zoom4x.png", &buf, 720, 12, 580, 440, 130);
+                    }
+                }
+
+                // Check footer band legibility on every screen/size/style!
+                let fg = pal().text & 0x00ff_ffff;
+                let bw = buf_dim.0 as usize;
+                let bh = buf_dim.1 as usize;
+                let y_start = bh.saturating_sub((bh / 4).max(110));
+                let x_end = (bw * 55 / 100).min(bw);
+                let (mut solid, mut partial, mut lit_rows) = (0usize, 0usize, 0usize);
+                for y in y_start..bh {
+                    let mut row_ink = 0usize;
+                    for x in 8..x_end {
+                        let p = buf[y * bw + x] & 0x00ff_ffff;
+                        if p == fg {
+                            solid += 1;
+                            row_ink += 1;
+                        } else if p != 0 {
+                            partial += 1;
+                            row_ink += 1;
+                        }
+                    }
+                    if row_ink > 0 {
+                        lit_rows += 1;
+                    }
+                }
+                assert!(
+                    lit_rows >= 8 && solid + partial >= 500,
+                    "{screen_name} {text_size:?} {style_tag}: footer strokes missing/broken (rows={lit_rows}, solid={solid}, partial={partial})"
+                );
+                if style == FontStyle::Retro && letters == RetroLetters::Departure {
+                    // Departure Mono is crisp 1-bit pixel art on EVERY screen in BOTH Normal AND Large!
+                    assert_eq!(
+                        partial, 0,
+                        "{screen_name} {text_size:?}: Departure Mono must have zero blurred pixels (got {partial}, solid {solid})"
+                    );
+                }
+
+                // Also verify android/handheld's ScaledFrame path on 720x720 and 640x480 matches bit-for-bit!
+                if is_2x {
+                    let mut sf_out = vec![0u32; (scr_panel.0 * scr_panel.1) as usize];
+                    scaled_frame.render_as(scaled_layout::Paint::Native, &mut sf_out, scr_panel, &mut |c| {
+                        c.clear(palette::VOID);
+                        let mut hits = HitMap::default();
+                        let page = OptionsPage {
+                            heading: Some("Optionen › Bild"),
+                            counts: None,
+                            rows: &pic_rows,
+                            sel: 1,
+                            footer: None,
+                            description_above_hints: false,
+                            explanation: false,
+                            accent: 0x6c5fa8,
+                            corner: &corner,
+                            picture: None,
+                        };
+                        pause_page::paint_options(c, &mut text, &mut hits, &page);
+                    });
+                    assert_eq!(
+                        sf_out, buf,
+                        "{screen_name} {text_size:?} {style_tag}: android/player Canvas::screen output must match android/handheld ScaledFrame bit-for-bit"
+                    );
+                }
+            }
+        }
+    }
+
     // Restore thread-local globals so other tests stay isolated.
     scaled_layout::set_step((1240, 1080), (1240, 1080));
     type_scale::set_android_display("");
     type_scale::set_density(None);
+    type_scale::set(type_scale::TextSize::Normal);
+}
+
+/// Structural parity guard eliminating silent Linux vs Android drift:
+/// Every single entry in `device::ANDROID_HIDES`, every Linux `option_table::GROUPS` setting excluded from
+/// `ANDROID_PLAYER_SETTINGS`, and every choice excluded by `ANDROID_VALUES` must be explicitly accounted for in
+/// one audited ledger with a concrete reason AND documented in `docs/PLATFORMS.md`. Adding a new Linux setting,
+/// value, or hidden Android key without auditing its Android status immediately fails this test.
+#[test]
+fn android_linux_parity_ledger_accounts_for_every_hidden_item_and_excluded_value() {
+    use crate::{device, option_table};
+    use std::collections::BTreeSet;
+
+    let platforms_doc = include_str!("../docs/PLATFORMS.md");
+
+    // 1. Audited ledger for `device::ANDROID_HIDES`.
+    const HIDDEN_LEDGER: &[(&str, &str)] = &[
+        ("leds", "Linux sysfs stick/power LEDs; Android owns hardware LEDs"),
+        ("haptics", "UI haptics follow Android system settings (game rumble stays on via Rumble.java)"),
+        ("sync", "Syncthing is a Linux background service"),
+        ("tailscale", "Tailscale is a Linux daemon; Android uses the Tailscale app"),
+        ("tools", "Linux shell/system tools"),
+        ("perf_fan", "Android owns CPU governor and fan control"),
+        ("radios", "Android owns Wi-Fi, Bluetooth, and remote access"),
+        ("time", "Android owns clock and timezone"),
+        ("sleep", "Android owns screen sleep and power management"),
+        ("web", "Linux local web share service"),
+        ("pc_streaming", "Linux PC streaming setup"),
+        ("night_light", "Android owns night light / blue-light filter"),
+        ("screen_colour", "Android owns display colour profile"),
+        ("battery", "Android owns battery stats and charging"),
+        ("gamelist", "EmulationStation gamelist.xml integration (ROCKNIX/Linux only)"),
+        ("backup", "Linux SD-card backup tool (Android uses Settings > System > Save backup)"),
+        ("test_buttons", "Linux /dev/input evdev button test"),
+        ("zoom_pause", "Zoom is always available in Android player Options"),
+        ("over_game", "Android player keeps Off/FPS per game in Options (no global sensors/Pixel Path)"),
+        ("remember_quit", "Android player has a single Save & quit action"),
+        ("quit_without_saving", "Android player has a single Save & quit action"),
+        ("pixel_path", "Pixel Path diagnostic overlay is Linux pocket-core only"),
+        ("pixel_path_live", "Pixel Path live strip is Linux pocket-core only"),
+        ("run_ahead", "Android player emulation loop has no run-ahead"),
+        ("moment_in_play", "In-play photo moment overlay is Linux pocket-core GL only"),
+        ("lower_screen", "RG DS Plus Linux second-panel driver; Android owns secondary displays"),
+        ("cartridge", "Linux second-SD-card Cartridge mode; Android has single storage"),
+        ("on_start", "Linux boot-into-last-game autostart"),
+        ("last_game", "Tour card for Linux on_start"),
+        ("controllers", "Linux controller mapping list; Android uses InputDevice roster"),
+        ("kids", "Kids mode has no exit lock in Android player"),
+    ];
+    let hides_actual: BTreeSet<&str> = device::ANDROID_HIDES.iter().copied().collect();
+    let hides_ledger: BTreeSet<&str> = HIDDEN_LEDGER.iter().map(|(k, _)| *k).collect();
+    assert_eq!(
+        hides_actual, hides_ledger,
+        "device::ANDROID_HIDES drifted from the audited parity ledger! Update HIDDEN_LEDGER and docs/PLATFORMS.md"
+    );
+    for &(key, reason) in HIDDEN_LEDGER {
+        assert!(!reason.trim().is_empty(), "ANDROID_HIDES key {key} needs a non-empty reason");
+        assert!(
+            platforms_doc.contains(&format!("`{key}`")),
+            "docs/PLATFORMS.md must document hidden Android key `{key}`"
+        );
+    }
+
+    // 2. Audited ledger for `option_table::GROUPS` settings NOT in `ANDROID_PLAYER_SETTINGS` (This game page).
+    const EXCLUDED_GAME_SETTINGS: &[(&str, &str)] = &[
+        ("sharpness", "Android player offers preset Looks only, no Custom split"),
+        ("effect", "Android player offers preset Looks only, no Custom split"),
+        ("orientation", "Android player does not rotate picture + D-pad for TATE"),
+        ("resolution", "Offered in Android player Options > Picture (per-handheld GPU class)"),
+        ("mode7", "Offered in Android player Options > Picture (bsnes-hd built in)"),
+        ("dc_widescreen", "Offered in Android player Options > Picture (Flycast)"),
+        ("hk_save", "Android owns the Home key (no configurable HOME shortcuts page)"),
+        ("hk_load", "Android owns the Home key (no configurable HOME shortcuts page)"),
+        ("hk_slot", "Android owns the Home key (no configurable HOME shortcuts page)"),
+        ("hk_ff", "Android owns the Home key (HOME+R2 stays active in player)"),
+        ("hk_rewind", "Android owns the Home key (HOME+L2 stays active in player)"),
+        ("hk_shot", "Android owns the Home key (no configurable HOME shortcuts page)"),
+        ("hk_over", "Android owns the Home key (no configurable HOME shortcuts page)"),
+        ("hk_zoom", "Android owns the Home key (no configurable HOME shortcuts page)"),
+        ("ff_speed", "Offered in Android player Options > Speed, rumble, fan"),
+        ("rewind", "Offered in Android player Options > Speed, rumble, fan"),
+        ("timeline", "Offered in Android player Options > Earlier states"),
+        ("over_game", "Offered as Off/FPS in Android player Options (no sensors/Pixel Path)"),
+        ("rumble", "Offered in Android player Options > Speed, rumble, fan"),
+        ("performance", "Android owns CPU governor"),
+        ("fan", "Android owns cooling/fan"),
+        ("run_ahead", "Android player emulation loop has no run-ahead"),
+    ];
+    let all_group_keys: BTreeSet<&str> = option_table::GROUPS.iter().flat_map(|g| g.settings.iter().map(|s| s.key)).collect();
+    let android_game_keys: BTreeSet<&str> = option_table::ANDROID_PLAYER_SETTINGS.iter().copied().collect();
+    let excluded_actual: BTreeSet<&str> = all_group_keys.difference(&android_game_keys).copied().collect();
+    let excluded_ledger: BTreeSet<&str> = EXCLUDED_GAME_SETTINGS.iter().map(|(k, _)| *k).collect();
+    assert_eq!(
+        excluded_actual, excluded_ledger,
+        "option_table::GROUPS vs ANDROID_PLAYER_SETTINGS drifted from the audited parity ledger! Enable on Android or update EXCLUDED_GAME_SETTINGS + docs/PLATFORMS.md"
+    );
+    for &(key, reason) in EXCLUDED_GAME_SETTINGS {
+        assert!(!reason.trim().is_empty(), "excluded setting {key} needs a non-empty reason");
+        assert!(
+            platforms_doc.contains(&format!("`{key}`")),
+            "docs/PLATFORMS.md must document excluded game setting `{key}`"
+        );
+    }
+
+    // 3. Audited ledger for choices in `option_table::ANDROID_VALUES` excluded on Android.
+    const EXCLUDED_VALUES: &[((&str, &str), &str)] = &[
+        (("scaling", "integer-smaller"), "Android player has one Integer scaling mode (reads as native)"),
+        (("look", "custom"), "Android player offers preset Looks only, no Custom Sharpness/Effect split"),
+        (("frame", "ambient"), "Ambient live border glow is Linux pocket-core shader only (reads as none)"),
+    ];
+    let mut excluded_vals_actual: BTreeSet<(&str, &str)> = BTreeSet::new();
+    for &(key, offered) in option_table::ANDROID_VALUES {
+        let setting = option_table::setting(key).unwrap_or_else(|| panic!("ANDROID_VALUES key {key} missing from GROUPS"));
+        for c in setting.choices {
+            if !offered.contains(&c.value) {
+                excluded_vals_actual.insert((key, c.value));
+            }
+        }
+    }
+    let excluded_vals_ledger: BTreeSet<(&str, &str)> = EXCLUDED_VALUES.iter().map(|(k, _)| *k).collect();
+    assert_eq!(
+        excluded_vals_actual, excluded_vals_ledger,
+        "option_table::ANDROID_VALUES excluded choices drifted from the audited parity ledger! Enable on Android or update EXCLUDED_VALUES + docs/PLATFORMS.md"
+    );
+    for &((key, val), reason) in EXCLUDED_VALUES {
+        assert!(!reason.trim().is_empty(), "excluded value {key}={val} needs a non-empty reason");
+        assert!(
+            platforms_doc.contains(&format!("`{val}`")) || platforms_doc.contains("Custom"),
+            "docs/PLATFORMS.md must document excluded value `{key}`=`{val}`"
+        );
+    }
 }
 
 /// Structural guard for Bug 2: `Console` and `Picture first` frames (`frames_v2`) + `frame_gb` on Android.

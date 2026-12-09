@@ -603,13 +603,21 @@ pub(super) enum Upload {
     Rows(i32, i32),
 }
 
-/// Texture filter for the overlay texture (`size`) drawn into `view_size`: downscaling (e.g. a 1440x1440 menu on a
-/// 720x720 panel) with `GL_NEAREST` drops every second row and column and breaks 1-px strokes, so downscaling uses
-/// `GL_LINEAR`. Exact 1:1 and tall-screen upscales (QHD+ phones from 1080 lines) keep `GL_NEAREST` so pixel fonts stay sharp.
+/// Texture filter for the overlay texture (`size`) drawn into `view_size`:
+/// - Exact 1:1 (including 2:1 native `Canvas::screen` pause menus) and exact integer upscales keep `GL_NEAREST` so
+///   every pixel lands cleanly on whole physical pixels.
+/// - Any downscale (e.g. 1440x1440 -> 720x720) or fractional scale (e.g. density-scaled touch overlays or non-integer
+///   ratios) uses `GL_LINEAR` so `GL_NEAREST` never drops rows/columns or mangles thin strokes.
 pub(super) fn overlay_filter(size: (i32, i32), view_size: (i32, i32)) -> u32 {
-    if size.0 > view_size.0 || size.1 > view_size.1 {
-        glow::LINEAR
-    } else {
+    let exact_integer_upscale = size.0 > 0
+        && size.1 > 0
+        && view_size.0 >= size.0
+        && view_size.1 >= size.1
+        && view_size.0 % size.0 == 0
+        && view_size.1 % size.1 == 0;
+    if exact_integer_upscale {
         glow::NEAREST
+    } else {
+        glow::LINEAR
     }
 }

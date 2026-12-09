@@ -41,8 +41,9 @@ recent 64-bit boxes). It is in the TV's apps row with its own banner and opens o
 ## Known limits
 
 - Android deletes an app's private data when you uninstall it: make a [save backup](android-mvp.md#save-backup) first (Settings → System → **Save backup**).
-- Android still handles notifications, system bars and battery rules. Settings → System → Advanced → **Run in background** asks
+- Android still handles notifications, system bars, radios, display colour, sleep, CPU performance, fans and battery rules. Settings → System → Advanced → **Run in background** asks
   Android to let pocket-ui keep working in the background.
+- In pocket-ui's built-in player, **Screen frame** includes **Console**, **Picture first** and every handheld/TV bezel (no live **Ambient** border glow). **Look** offers every preset Look (no separate Custom Sharpness/Effect split). **Screen orientation** (TATE), **Run-ahead**, **Pixel Path** and Linux HOME shortcuts are pocket-ui OS only.
 - Native Android games on the shelf keep their own saves and don't use save states.
 - On a TV, play games with a controller: the remote alone moves through the shelf and the menus, not through games.
 

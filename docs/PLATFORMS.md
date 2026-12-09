@@ -1,26 +1,36 @@
 # What each platform has
 
-One table of what a player can use, taken from the code and the docs (0.9.1). "Not seen" means the code has it but nobody has
-watched it on that platform's real device. ROCKNIX handhelds are the reference: every feature below was seen there, unless its row says otherwise.
-Android is supported by its own launcher and player.
+One table of what a player can use on ROCKNIX / Linux handhelds versus Android, taken directly from the code (`device::ANDROID_HIDES`, `option_table::ANDROID_PLAYER_SETTINGS`, `option_table::ANDROID_VALUES`, and `pause_options`). Every remaining difference is guarded by `android_linux_parity_ledger_accounts_for_every_hidden_item_and_excluded_value` so no new Linux feature can be silently dropped on Android.
 
-| Feature | ROCKNIX handhelds | Android |
-|---|---|---|
-| Insert animations (the console takes the game) | yes | yes, at the phone's pixels (emulator) |
-| Continue (open cases: A goes straight back to the saved moment) | yes | yes (emulator) |
-| Kids mode | yes | no: not in scope, the Android app has no such mode |
-| Game check | yes | yes (emulator); no "hide a twin" fix |
-| Second card (copying games without Wi-Fi) | yes, where the handheld has a slot | no |
-| "Sign in…" for a Wi-Fi that wants a sign-in page | yes | no |
-| PSP ISOs of any size in the built-in player | yes | yes (emulator), a first start copies the game into the app and needs that much room; other systems' games up to 512 MB |
-| Cabinet and TV | yes, with multi-shelf navigation | yes (emulator), with shelves for recent games, favourites and each system in the Shelf and Cabinet looks; TV beside the cases in landscape |
-| Case stickers | yes, editable | yes (emulator), the five case stickers; no Curator stickers of your own |
-| Memory card (pause menu) | yes | yes (emulator) |
-| Game connections | yes | yes (emulator) |
-| Pause menu | yes | yes, touch and controller looks |
-| Achievements | yes | yes, RetroAchievements in pocket-ui's own player |
-| Screen frames | yes, all built-in frames | yes, all built-in frames including Console and Picture first (no live Ambient) |
-| Spanish | yes | in the code, not seen |
-| Second card with games | H700 handhelds (their second slot), from ROCKNIX's automount and device trees | no |
-| USB file transfer | retired (not offered; the code stays) | no |
-| File sharing and its row on Add games | yes | no |
+## Main shelves, system and hardware
+
+| Feature | ROCKNIX / Linux handhelds | Android | Why they differ |
+|---|---|---|---|
+| Shelf, Cabinet, Easy, Split, Minimal, Big shelf | yes | yes | Same shared painters (`ScaledFrame`, `Paint::Native`) |
+| Insert animations, Continue, Case stickers, Memory card, Game connections, Achievements | yes | yes | Shared across both editions |
+| Kids mode (`kids`) | yes | no | Android's player has no exit lock |
+| Game check | yes | yes (no "hide a twin" fix) | Android scans user folders directly |
+| On start (`on_start`, `last_game`) | yes | no | Linux boot-into-last-game autostart only |
+| Second SD card and Cartridge mode (`cartridge`) | yes | no | Android has single app storage and OS power management |
+| Lower screen (`lower_screen`) | yes (RG DS Plus) | no | Android owns secondary displays |
+| Radios, sleep, battery, time, night light, screen colour (`radios`, `sleep`, `battery`, `time`, `night_light`, `screen_colour`) | yes | no | Owned by Android system settings |
+| Performance & fan (`perf_fan`, `performance`, `fan`) | yes | no | Android owns the CPU governor and cooling |
+| LEDs, UI haptics, button test (`leds`, `haptics`, `test_buttons`, `controllers`) | yes | no (game rumble stays on via Android motor/pad) | Linux sysfs and `/dev/input` hardware controls; Android owns system haptics and `InputDevice` roster |
+| Linux services: Syncthing, Tailscale, web share, PC streaming, tools, gamelists, card backup (`sync`, `tailscale`, `web`, `pc_streaming`, `tools`, `gamelist`, `backup`) | yes | no | Linux OS services; Android uses its own apps and Settings › System › Save backup |
+| Android-only pages (Home app, All apps, Ports & apps, Save backup, Run in background, Android extras) | no | yes | Android app integration |
+
+## In-game pause menu & Picture options
+
+| Feature | ROCKNIX / Linux handhelds | Android player | Why they differ |
+|---|---|---|---|
+| Pause menu & live Picture preview | yes | yes (handheld list menu, native 2:1 on 720×720 / 640×480) | Same `pause_page` painter and `preview::Live` |
+| Screen scaling (`scaling`) | Integer, Integer smaller, Aspect, Fullscreen | Integer, Aspect, Fullscreen | Player has one Integer mode (`integer-smaller` reads as `native`) |
+| Looks (`look`, `lcd_colour`, `sharpness`, `effect`) | Clean, Smooth, Soft, Bloom, LCD grid (+ GBA LCD colours), Scanlines, Old TV, Custom | Clean, Smooth, Soft, Bloom, LCD grid (+ GBA LCD colours), Scanlines, Old TV | Player offers preset Looks only (no separate Custom Sharpness/Effect rows; saved Custom reads as its preset Look) |
+| Screen frames (`frame`, `frame_colour`, `frame_tv`, `frame_brick`, `frame_pocket`, `frame_clamshell`, `frame_gb`) | All built-in frames including Console, Picture first, Game Boy model, and Ambient | All built-in frames including Console, Picture first, and Game Boy model | Ambient live border glow is Linux pocket-core's shader only (`ambient` reads as `none`) |
+| Screen orientation / TATE (`orientation`) | yes | no | Android player does not rotate picture + D-pad for TATE |
+| 3D Resolution, SNES Mode 7 HD, Dreamcast Widescreen (`resolution`, `mode7`, `dc_widescreen`) | This game + pause menu | Pause menu › Options › Picture | Kept in the player's own Picture page by handheld GPU class |
+| Speed, rumble, Earlier states (`ff_speed`, `rewind`, `timeline`, `rumble`) | This game + pause menu | Pause menu › Options | Kept in the player's own Options pages (not duplicated on This game) |
+| Over the game (`over_game`) | Off, FPS, FPS + sensors, Pixel Path | Off, FPS (in player Options) | Sensors and Pixel Path diagnostic strip are Linux pocket-core only (`pixel_path`, `pixel_path_live`) |
+| HOME shortcuts (`hk_save`, `hk_load`, `hk_slot`, `hk_ff`, `hk_rewind`, `hk_shot`, `hk_over`, `hk_zoom`) | Configurable per game | No Shortcuts page (HOME+L2/R2 active when pad sends Home) | Android owns the Home key |
+| Run-ahead (`run_ahead`) | yes (light cores) | no | Android player loop does not run ahead |
+| Zoom & Save & quit (`zoom_pause`, `remember_quit`, `quit_without_saving`, `moment_in_play`) | Toggleable Zoom, quit choices, in-play photo overlay | Zoom always in Options, single Save & quit, no in-play photo overlay | Android player keeps a simpler single Save & quit flow; in-play photo overlay is pocket-core GL only |
