@@ -34,7 +34,7 @@ fn has_fan() -> bool {
 /// Effect are not there). Everything else of Linux's list is pocket-core's: the
 /// player has no rewind or Earlier setting, no fast-forward, rumble, fan or run-ahead, no screen turn and no HOME shortcuts, so a
 /// row for them would be a switch that does nothing. Over the game (FPS) is in the player's own Options, kept by the player.
-pub const ANDROID_PLAYER_SETTINGS: &[&str] = &["scaling", "look", "lcd_colour", "frame", "frame_colour", "frame_tv", "frame_brick", "frame_pocket", "frame_clamshell"];
+pub const ANDROID_PLAYER_SETTINGS: &[&str] = &["scaling", "look", "lcd_colour", "frame", "frame_colour", "frame_tv", "frame_brick", "frame_pocket", "frame_clamshell", "frame_gb"];
 
 /// Whether a game setting is out of the page, given Android's profile.
 pub fn game_setting_out_in(key: &str, android: bool) -> bool {
@@ -591,7 +591,7 @@ pub(crate) fn frame_systems(value: &str) -> Option<&'static [&'static str]> {
 pub const ANDROID_VALUES: &[(&str, &[&str])] = &[
     ("scaling", &["native", "aspect", "fullscreen"]),
     (LOOK, &["clean", "smooth", "soft", "bloom", "lcd", "scanlines", "oldtv"]),
-    ("frame", &["none", "auto", "brick", "pocket", "shell", "wide", "clamshell", "twin", "gloss", "crt", "studio", "portable-tv", "woodgrain", "arcade", "glow"]),
+    ("frame", &["none", "auto", "console", "picture-first", "brick", "pocket", "shell", "wide", "clamshell", "twin", "gloss", "crt", "studio", "portable-tv", "woodgrain", "arcade", "glow"]),
 ];
 
 /// A saved value as Android's player draws it, in the values it offers (`ANDROID_VALUES`): what a Linux card or an older
@@ -602,8 +602,6 @@ pub fn android_reading<'a>(key: &str, value: &'a str) -> &'a str {
         ("scaling", "integer-smaller") => "native",
         // Ambient is pocket-core's fill around the picture, drawn live: the player draws none.
         ("frame", "ambient") => "none",
-        // The Console and Picture first frames are pocket-core's: the player draws the console's own frame.
-        ("frame", "console" | "picture-first") => "auto",
         _ => value,
     }
 }

@@ -186,6 +186,7 @@ public final class PlayerActivity extends Activity {
     private boolean fromHandheld(){try{return "handheld".equals(new org.json.JSONObject(playerSettings()).optString("pause_menu"));}catch(org.json.JSONException e){return false;}}
     public String batterySaver(){return Boolean.toString(((android.os.PowerManager)getSystemService(POWER_SERVICE)).isPowerSaveMode());}
     public String fontScale(){return Float.toString(getResources().getConfiguration().fontScale);}
+    public String displayDensity(){return PocketBase.displayDensityOf(this);}
     public String playerSettings(){String value=getIntent().getStringExtra("settings");return value==null?"":value;}
     /** A short tick for an on-screen button (the system's haptic setting decides whether it is felt). */
     public String haptic(){if(hapticsEnabled)runOnUiThread(()->getWindow().getDecorView().performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY));return "";}

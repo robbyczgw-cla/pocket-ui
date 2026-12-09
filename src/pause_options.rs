@@ -715,7 +715,6 @@ mod tests {
         ("sharpness", "feature missing on Android: the player has no Custom look"),
         ("effect", "feature missing on Android: the player has no Custom look"),
         ("orientation", "feature missing on Android: the player doesn't turn the picture and the D-pad"),
-        ("frame_gb", "feature missing on Android: the player draws neither the Console nor the Picture first frame"),
         // Shortcuts: HOME + a button. Android owns Home; the player's pause menu opens on Back / Mode.
         ("hk_save", "Linux only: no HOME layer, Android owns Home"),
         ("hk_load", "Linux only: no HOME layer, Android owns Home"),

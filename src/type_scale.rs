@@ -417,9 +417,12 @@ pub fn external_output() -> bool {
     EXTERNAL.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-/// The Android player's library knows no handheld (`device_model.rs`): its type keeps the design.
+/// The Android player's library has no Linux model table (`device_model.rs`), so it sizes type from Android's own
+/// display density (`set_android_display`, `PocketBase.displayDensityOf`), as the handheld view does.
 #[cfg(all(target_os = "android", not(feature = "handheld")))]
-pub fn set_screen(_logical: (u32, u32), _panel: (u32, u32)) {}
+pub fn set_screen(logical: (u32, u32), panel: (u32, u32)) {
+    set_density(android_ppi().and_then(|ppi| density_from_ppi(ppi, logical, panel)));
+}
 
 #[cfg(not(test))]
 static DENSITY: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);

@@ -84,10 +84,12 @@ abstract class PocketBase extends NativeActivity {
      *  pixels as it is turned now, the panel's own pixels (its largest mode; another size: a lowered resolution) and 1 for an
      *  external display (Display.FLAG_PRESENTATION on a display other than the built-in one: HDMI, a cast). The handheld view sizes its type in that display's
      *  millimetres (the TrimUI Brick's, as pocket-ui OS on every handheld). */
-    @SuppressWarnings("deprecation") public String displayDensity() {
+    @SuppressWarnings("deprecation") public String displayDensity() { return displayDensityOf(this); }
+    /** Shared by `PocketBase` and `PlayerActivity` so the player sizes its pause menu in the display's millimetres too. */
+    @SuppressWarnings("deprecation") static String displayDensityOf(android.app.Activity activity) {
         android.util.DisplayMetrics m = new android.util.DisplayMetrics();
-        android.view.Display display = android.os.Build.VERSION.SDK_INT >= 30 ? getDisplay() : null;
-        if (display == null) display = getWindowManager().getDefaultDisplay();
+        android.view.Display display = android.os.Build.VERSION.SDK_INT >= 30 ? activity.getDisplay() : null;
+        if (display == null) display = activity.getWindowManager().getDefaultDisplay();
         display.getRealMetrics(m);
         // The panel's own pixels: its largest mode (a lowered resolution may be the active mode itself).
         android.view.Display.Mode panel = display.getMode();

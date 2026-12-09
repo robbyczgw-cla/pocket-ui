@@ -438,6 +438,8 @@ mod tests {
         // Whatever Linux adds later is out until the player draws it.
         let shown: Vec<&str> = keys.iter().copied().filter(|k| applies_in(k, "gba", true)).collect();
         assert_eq!(shown, ["scaling", "look", "lcd_colour", "frame", "frame_colour", "frame_tv", "frame_brick", "frame_pocket", "frame_clamshell"]);
+        let shown_gb: Vec<&str> = keys.iter().copied().filter(|k| applies_in(k, "gb", true)).collect();
+        assert!(shown_gb.contains(&"frame_gb"), "Game Boy offers Game Boy model on Android: {shown_gb:?}");
     }
 
     /// Every value Android's handheld view offers for a picture row changes what its player draws, and no two values draw the same.

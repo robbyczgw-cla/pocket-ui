@@ -632,3 +632,507 @@ fn raw_frame_upload_matches_software_image_for_all_pixel_formats_and_padded_pitc
     drop(gfx);
     drop(context);
 }
+
+/// Structural guard for Bug 1 (Anbernic RG Rotate 720x720 Android Player pause menu):
+/// - `player.rs` calls `scaled_layout::set_step`, refreshes `displayDensity`, loads `retro_letters`, paints 2:1
+///   handheld pause menus natively with `Canvas::screen`, and dims dark-mode paused games toward `palette::VOID`.
+/// - `player_graphics.rs` switches the overlay texture filter to `GL_LINEAR` whenever downscaling (never `GL_NEAREST`),
+///   preserving 1-px strokes in headless GLES too.
+/// - Rendering the 720x720 German pause menu (Options over a bright FFVI screen, and Picture with the exact German
+///   hint "Reine Pixel, nichts hinzugefügt, bei jeder Skalierung gleich groß.") in both Retro (Departure Mono) and
+///   Barlow produces `step() == 2`, unbroken crisp strokes, and strong dark dimming matching Linux.
+#[test]
+fn android_720x720_pause_menu_text_legibility_and_dark_dimming() {
+    use crate::{
+        font_style::{self, FontStyle, RetroLetters},
+        gfx::Canvas,
+        i18n,
+        palette::{self, pal},
+        pause_page::{self, OptRow, OptionsPage},
+        retro,
+        scaled_layout,
+        status_corner::Corner,
+        text::Text,
+        touch::HitMap,
+        type_scale,
+    };
+
+    // 1. Source-level guards on android/player/src/player.rs.
+    let player_src = include_str!("../android/player/src/player.rs");
+    assert!(player_src.contains("scaled_layout::set_step("), "player.rs must call scaled_layout::set_step");
+    assert!(player_src.contains("type_scale::refresh_android_display("), "player.rs must refresh Android displayDensity");
+    assert!(player_src.contains("Canvas::screen(&mut self.pixels"), "player.rs must paint 2:1 pause menus natively with Canvas::screen");
+    assert!(player_src.contains("font_style::set_retro_letters("), "player.rs must apply retro_letters");
+    assert!(
+        player_src.contains("let behind = if list_dark { palette::VOID } else { pal().void };"),
+        "player.rs must fade dark-mode list pause backgrounds toward palette::VOID like Linux paint_game_behind"
+    );
+
+    // 2. Overlay texture filter policy: downscaling MUST use GL_LINEAR, 1:1 and tall-screen upscales keep GL_NEAREST.
+    assert_eq!(graphics::overlay_filter((1440, 1440), (720, 720)), glow::LINEAR, "2:1 downscale must use GL_LINEAR");
+    assert_eq!(graphics::overlay_filter((1280, 960), (640, 480)), glow::LINEAR, "640x480 downscale must use GL_LINEAR");
+    assert_eq!(graphics::overlay_filter((1707, 960), (1280, 720)), glow::LINEAR, "fractional downscale must use GL_LINEAR");
+    assert_eq!(graphics::overlay_filter((720, 720), (720, 720)), glow::NEAREST, "1:1 native overlay uses GL_NEAREST");
+    assert_eq!(graphics::overlay_filter((2340, 1080), (3120, 1440)), glow::NEAREST, "QHD+ tall-screen upscale keeps GL_NEAREST");
+
+    // Headless GLES check: a 1-px vertical white stripe at an odd column on a 64x64 overlay drawn onto a 32x32
+    // viewport MUST survive downscaling (GL_NEAREST drops odd columns completely to black).
+    if let Some((mut gfx, context, _fbo)) = compositor() {
+        let mut stripe_even = vec![0u32; 64 * 64];
+        let mut stripe_odd = vec![0u32; 64 * 64];
+        for y in 0..64 {
+            stripe_even[y * 64 + 16] = 0xff_ffff;
+            stripe_odd[y * 64 + 17] = 0xff_ffff;
+        }
+        let full = ((32, 32), (0, 0, 32, 32));
+        for (name, buf) in [("even", &stripe_even), ("odd", &stripe_odd)] {
+            gfx.present_frame(buf, (64, 64), (0, 0, 32, 32), None, graphics::Upload::All, &[], None, full);
+            let shown = read();
+            let lit_rows = (0..32).filter(|&y| {
+                (0..32).any(|x| {
+                    let i = (y * 32 + x) * 4;
+                    shown[i] > 40 && shown[i + 1] > 40 && shown[i + 2] > 40
+                })
+            }).count();
+            assert_eq!(lit_rows, 32, "2:1 downscale dropped 1-px {name} stripe rows (only {lit_rows}/32 rows visible)");
+        }
+        drop(gfx);
+        drop(context);
+    }
+
+    // 3. Render 720x720 RG Rotate German Pause Menu (Options + Picture) in Retro/Departure Mono and Barlow.
+    let _lang = i18n::for_this_thread(i18n::Lang::De);
+    let panel = (720u32, 720u32);
+    let logical = scaled_layout::logical_size_for(panel, true);
+    assert_eq!(logical, (1440, 1440));
+
+    let save_dir = std::env::var_os("POCKET_SAVE_PAUSE_PNG_DIR").map(std::path::PathBuf::from);
+    let write_png = |name: &str, w: u32, h: u32, px: &[u32]| {
+        if let Some(dir) = &save_dir {
+            let _ = std::fs::create_dir_all(dir);
+            let path = dir.join(name);
+            let mut rgb = Vec::with_capacity((w * h * 3) as usize);
+            for &p in px {
+                rgb.push(((p >> 16) & 0xff) as u8);
+                rgb.push(((p >> 8) & 0xff) as u8);
+                rgb.push((p & 0xff) as u8);
+            }
+            let file = std::fs::File::create(&path).unwrap();
+            let mut enc = png::Encoder::new(file, w, h);
+            enc.set_color(png::ColorType::Rgb);
+            enc.set_depth(png::BitDepth::Eight);
+            let mut writer = enc.write_header().unwrap();
+            writer.write_image_data(&rgb).unwrap();
+        }
+    };
+    let save_zoom4 = |name: &str, src: &[u32], w: u32, x0: u32, y0: u32, cw: u32, ch: u32| {
+        if save_dir.is_none() {
+            return;
+        }
+        let (zw, zh) = (cw * 4, ch * 4);
+        let mut z = vec![0u32; (zw * zh) as usize];
+        for y in 0..ch {
+            for x in 0..cw {
+                let p = src[((y0 + y) * w + (x0 + x)) as usize];
+                for dy in 0..4 {
+                    for dx in 0..4 {
+                        z[((y * 4 + dy) * zw + (x * 4 + dx)) as usize] = p;
+                    }
+                }
+            }
+        }
+        write_png(name, zw, zh, &z);
+    };
+
+    let hint = "Reine Pixel, nichts hinzugefügt, bei jeder Skalierung gleich groß.";
+    let opt_rows = vec![
+        OptRow::new("Bild", ">", "Skalierung, Aussehen und Bildschirmrahmen."),
+        OptRow::new("Emulator", ">", "Optionen dieses Emulators."),
+        OptRow::new("Steuerung", ">", "Tastenbelegung und Analog-Stick."),
+        OptRow::new("Cheats", ">", "Cheats für dieses Spiel."),
+        OptRow::new("Schnellvorlauf & Rücklauf", ">", "Geschwindigkeit, Vibration und Anzeige."),
+        OptRow::new("Zoom", "", "Das Bild vergrößern und verschieben."),
+        OptRow::new("Screenshot", "", "Ein Bild dieses Moments speichern."),
+    ];
+    let pic_rows = vec![
+        OptRow::new("Bildskalierung", "Ganzzahlig", "Ganzzahlig nutzt ganzzahlige Skalierung."),
+        OptRow::new("Aussehen", "Klar", hint),
+        OptRow::new("Bildschirmrahmen", "Konsole", "Zeichnet die Konsole um das Spiel herum."),
+    ];
+    // Bright FFVI-like game frame behind Options.
+    let bright_game = Image { w: 256, h: 224, px: vec![0xee_f4_ff; 256 * 224] };
+    let corner = Corner { clock: Some("14:02".into()), wifi: false, battery: Some("84%".into()) };
+
+    // Optional BEFORE capture simulating the exact unfixed bug (step=1, no displayDensity, GL_NEAREST 2:1, pal().void dimming).
+    if save_dir.is_some() {
+        for (style, tag) in [(FontStyle::Retro, "retro"), (FontStyle::Barlow, "barlow")] {
+            let _style = font_style::for_this_thread(style, RetroLetters::Departure);
+            retro::set_colours(retro::Colours::Cocoa);
+            palette::set_blend(0);
+            type_scale::set_android_display("");
+            type_scale::set(type_scale::TextSize::Normal);
+            scaled_layout::set_step((1440, 1440), (1440, 1440)); // bug: step stayed 1, no density
+            let mut text = Text::builtin().pinned_to(style);
+            text.set_translate(false);
+            let mut big = vec![0u32; (logical.0 * logical.1) as usize];
+            {
+                let mut c = Canvas::new(&mut big, logical.0, logical.1);
+                c.clear(pal().void);
+                c.blit_scaled(&bright_game, 0, 180, 1440, 1080);
+                c.shade_rect(0, 0, 1440, 1440, pal().void, crate::eject::PAUSE_FADE);
+                let mut hits = HitMap::default();
+                let page = OptionsPage {
+                    heading: Some("Optionen"),
+                    counts: None,
+                    rows: &opt_rows,
+                    sel: 0,
+                    footer: None,
+                    description_above_hints: false,
+                    explanation: false,
+                    accent: 0x6c5fa8,
+                    corner: &corner,
+                    picture: None,
+                };
+                pause_page::paint_options(&mut c, &mut text, &mut hits, &page);
+            }
+            let mut nearest_720 = vec![0u32; (720 * 720) as usize];
+            for y in 0..720usize {
+                for x in 0..720usize {
+                    nearest_720[y * 720 + x] = big[(y * 2 + 1) * 1440 + (x * 2 + 1)];
+                }
+            }
+            write_png(&format!("before_720_{tag}_options.png"), 720, 720, &nearest_720);
+
+            big.fill(0);
+            {
+                let mut c = Canvas::new(&mut big, logical.0, logical.1);
+                c.clear(pal().void);
+                let mut hits = HitMap::default();
+                let page = OptionsPage {
+                    heading: Some("Optionen › Bild"),
+                    counts: None,
+                    rows: &pic_rows,
+                    sel: 1,
+                    footer: None,
+                    description_above_hints: false,
+                    explanation: false,
+                    accent: 0x6c5fa8,
+                    corner: &corner,
+                    picture: None,
+                };
+                pause_page::paint_options(&mut c, &mut text, &mut hits, &page);
+            }
+            for y in 0..720usize {
+                for x in 0..720usize {
+                    nearest_720[y * 720 + x] = big[(y * 2 + 1) * 1440 + (x * 2 + 1)];
+                }
+            }
+            write_png(&format!("before_720_{tag}_picture.png"), 720, 720, &nearest_720);
+            save_zoom4(&format!("before_720_{tag}_hint_zoom4x.png"), &nearest_720, 720, 12, 610, 440, 100);
+        }
+    }
+
+    // FIXED rendering: set_android_display (RG Rotate 720x720) + set_step((1440,1440), (720,720)) + Canvas::screen(..., 2) + VOID dimming.
+    for (style, tag) in [(FontStyle::Retro, "retro"), (FontStyle::Barlow, "barlow")] {
+        let _style = font_style::for_this_thread(style, RetroLetters::Departure);
+        retro::set_colours(retro::Colours::Cocoa);
+        palette::set_blend(0);
+        assert_eq!(type_scale::set_android_display("290.9,290.9,320,720,720"), Some(290.9));
+        type_scale::set(type_scale::TextSize::Normal);
+        scaled_layout::set_step(logical, panel);
+        assert_eq!(scaled_layout::step(), 2, "720x720 menu must set scaled_layout::step() == 2");
+
+        let mut text = Text::builtin().pinned_to(style);
+        text.set_translate(false);
+
+        // A. Options page over bright FFVI screen: verify dark dimming matches Linux VOID fade (225/255).
+        let mut opt_buf = vec![0u32; (panel.0 * panel.1) as usize];
+        {
+            let mut c = Canvas::screen(&mut opt_buf, panel, 2);
+            c.clear(palette::VOID);
+            c.blit_scaled(&bright_game, 0, 180, 1440, 1080);
+            c.shade_rect(0, 0, 1440, 1440, palette::VOID, crate::eject::PAUSE_FADE);
+            // Sample a background pixel over the dimmed bright game before painting rows.
+            let sample = c.pixels()[360 * 720 + 600];
+            let (r, g, b) = ((sample >> 16) & 0xff, (sample >> 8) & 0xff, sample & 0xff);
+            assert!(
+                r <= 34 && g <= 34 && b <= 34,
+                "{tag}: bright FFVI game behind Options must be dimmed near black (got #{sample:06x})"
+            );
+            let mut hits = HitMap::default();
+            let page = OptionsPage {
+                heading: Some("Optionen"),
+                counts: None,
+                rows: &opt_rows,
+                sel: 0,
+                footer: None,
+                description_above_hints: false,
+                explanation: false,
+                accent: 0x6c5fa8,
+                corner: &corner,
+                picture: None,
+            };
+            pause_page::paint_options(&mut c, &mut text, &mut hits, &page);
+        }
+        write_png(&format!("after_720_{tag}_options.png"), 720, 720, &opt_buf);
+
+        // B. Picture page with German bottom description: verify crisp, unbroken strokes at 720x720.
+        let mut pic_buf = vec![0u32; (panel.0 * panel.1) as usize];
+        {
+            let mut c = Canvas::screen(&mut pic_buf, panel, 2);
+            c.clear(palette::VOID);
+            let mut hits = HitMap::default();
+            let page = OptionsPage {
+                heading: Some("Optionen › Bild"),
+                counts: None,
+                rows: &pic_rows,
+                sel: 1,
+                footer: None,
+                description_above_hints: false,
+                explanation: false,
+                accent: 0x6c5fa8,
+                corner: &corner,
+                picture: None,
+            };
+            let painted = pause_page::paint_options(&mut c, &mut text, &mut hits, &page);
+            assert_eq!(painted.desc.join(" "), hint, "{tag}: full German hint must render without truncation");
+        }
+        write_png(&format!("after_720_{tag}_picture.png"), 720, 720, &pic_buf);
+        save_zoom4(&format!("after_720_{tag}_hint_zoom4x.png"), &pic_buf, 720, 12, 610, 440, 100);
+
+        // Inspect footer pixel band (left half of bottom 120 physical rows, clear of right-side hint pill).
+        let fg = pal().text & 0x00ff_ffff;
+        let mut solid_ink = 0usize;
+        let mut partial_ink = 0usize;
+        let mut non_empty_rows = 0usize;
+        for y in 600..715usize {
+            let mut row_ink = 0usize;
+            for x in 16..420usize {
+                let p = pic_buf[y * 720 + x] & 0x00ff_ffff;
+                if p == fg {
+                    solid_ink += 1;
+                    row_ink += 1;
+                } else if p != 0 {
+                    partial_ink += 1;
+                    row_ink += 1;
+                }
+            }
+            if row_ink > 0 {
+                non_empty_rows += 1;
+            }
+        }
+        assert!(non_empty_rows >= 20, "{tag}: German bottom hint must span >= 20 lit physical rows (got {non_empty_rows})");
+        assert!(solid_ink + partial_ink >= 800, "{tag}: German bottom hint has too few ink pixels ({})", solid_ink + partial_ink);
+        if style == FontStyle::Retro {
+            // Departure Mono at step == 2 on Canvas::screen(..., 2): every font pixel lands on whole physical pixels
+            // with 100% solid ink and ZERO half-grey blur or dropped strokes!
+            assert_eq!(
+                partial_ink, 0,
+                "Retro Departure Mono at step=2 must have zero blurred/half-grey pixels in 720x720 footer (got {partial_ink}, solid {solid_ink})"
+            );
+            assert!(solid_ink >= 1400, "Retro Departure Mono 720x720 footer strokes look thinned/dropped (only {solid_ink} solid pixels)");
+        }
+    }
+
+    // Restore thread-local globals so other tests stay isolated.
+    scaled_layout::set_step((1240, 1080), (1240, 1080));
+    type_scale::set_android_display("");
+    type_scale::set_density(None);
+}
+
+/// Structural guard for Bug 2: `Console` and `Picture first` frames (`frames_v2`) + `frame_gb` on Android.
+/// Verifies option table, `pause_options`, `this_game_page`, `picture::Settings` options/style/place/frame_plan,
+/// Linux pixel-for-pixel placement parity in controller mode, touch-pad safety in portrait/landscape phone mode,
+/// and real `bezel::generate` + headless GLES `render_preview` rendering across RG Rotate, RG556, and phone panels.
+#[test]
+fn android_console_and_picture_first_frames_parity_and_geometry() {
+    use crate::{
+        bezel::{self, Style},
+        frames_v2::{self, GbModel, Kind, Variant},
+        option_table, pause_options, this_game_page,
+        video::{FrameMode, VideoSettings},
+    };
+    use std::collections::BTreeMap;
+
+    // 1. Option table & UI screens expose Console, Picture first, and frame_gb on Android.
+    let android_frames = option_table::ANDROID_VALUES.iter().find(|(k, _)| *k == "frame").unwrap().1;
+    assert!(android_frames.contains(&"console"), "ANDROID_VALUES frame must offer console");
+    assert!(android_frames.contains(&"picture-first"), "ANDROID_VALUES frame must offer picture-first");
+    assert!(option_table::ANDROID_PLAYER_SETTINGS.contains(&"frame_gb"), "ANDROID_PLAYER_SETTINGS must include frame_gb");
+    assert_eq!(option_table::android_reading("frame", "console"), "console");
+    assert_eq!(option_table::android_reading("frame", "picture-first"), "picture-first");
+    assert_eq!(option_table::android_reading("frame", "ambient"), "none");
+
+    for sys in ["gba", "gb", "gbc", "snes", "nds", "psx"] {
+        let vals: Vec<_> = pause_options::setting_choices("frame", sys, None).iter().map(|c| c.value).collect();
+        assert!(vals.contains(&"console"), "{sys}: pause_options must offer console");
+        assert!(vals.contains(&"picture-first"), "{sys}: pause_options must offer picture-first");
+    }
+    let gb_console: BTreeMap<String, String> = [("frame".into(), "console".into())].into();
+    let gb_keys: Vec<_> = pause_options::picture_settings("gb", None, &gb_console).iter().map(|s| s.key).collect();
+    assert!(gb_keys.contains(&"frame_gb"), "pause_options must show frame_gb for gb + console: {gb_keys:?}");
+    assert!(option_table::applies_in("frame_gb", "gb", true));
+    assert!(option_table::applies_in("frame_gb", "gbc", true));
+    assert!(!option_table::applies_in("frame_gb", "gba", true));
+
+    // This game -> Picture must show frame_gb when frame == console on GB/GBC (and applies_in(..., true) is true).
+    let dir = crate::testutil::TestDir::new("android-frames-v2-parity");
+    let rom = dir.join("Tetris.gb");
+    std::fs::write(&rom, b"rom").unwrap();
+    std::fs::create_dir_all(dir.join("game-settings")).unwrap();
+    std::fs::write(dir.join("game-settings/gb.json"), r#"{"frame":"console","frame_gb":"pocket"}"#).unwrap();
+    let page = this_game_page::ThisGamePage::new(
+        this_game_page::Subject {
+            system: "gb".into(),
+            system_name: "Game Boy".into(),
+            name: "Tetris".into(),
+            rom: rom.clone(),
+            hosted: true,
+            on_pocket_core: true,
+            core: "gambatte".into(),
+            runs_on: "Gambatte on pocket-core".into(),
+            emu: None,
+        },
+        &dir,
+        crate::emu_settings::Files { system_cfg: dir.join("system.cfg"), root: dir.to_path_buf() },
+    );
+    assert!(
+        page.picture_rows().contains(&this_game_page::Row::Setting("frame_gb")),
+        "ThisGamePage::picture_rows must include frame_gb when frame == console"
+    );
+
+    // picture::Settings::options() exposes Console and Picture first, and frame_style() returns Style::V2.
+    let s_gb = picture::Settings::load(&dir, "gb", &rom, Default::default());
+    let frame_opt = s_gb.options().into_iter().find(|o| o.key == "picture.frame").unwrap();
+    let labels: Vec<&str> = frame_opt.values.iter().map(|v| v.label.as_str()).collect();
+    assert!(labels.contains(&"Console") && labels.contains(&"Picture first"), "Mobile sheet options missing Console/Picture first: {labels:?}");
+    assert_eq!(
+        s_gb.frame_style("gb"),
+        Some(Style::V2(frames_v2::design(Variant::Console, "gb", GbModel::Pocket))),
+        "frame_gb=pocket must flow through picture::Settings::frame_style"
+    );
+    for (gb_val, want_kind) in [("auto", Kind::GameBoy(GbModel::Dmg)), ("dmg", Kind::GameBoy(GbModel::Dmg)), ("pocket", Kind::GameBoy(GbModel::Pocket)), ("color", Kind::GameBoy(GbModel::Color))] {
+        let mut s = picture::Settings::load(&dir, "gb", std::path::Path::new("x.gb"), Default::default());
+        s.set_values(&[("frame", "console".into()), ("frame_gb", gb_val.into())]).unwrap();
+        match s.frame_style("gb") {
+            Some(Style::V2(d)) => assert_eq!((d.variant, d.kind), (Variant::Console, want_kind), "gb {gb_val}"),
+            other => panic!("expected Style::V2 for gb {gb_val}, got {other:?}"),
+        }
+    }
+
+    // 2. Geometry & bezel::generate checks across RG Rotate (720x720), RG556 (1920x1080), and portrait phone (1080x2400 touch).
+    let systems = [
+        ("gba", (240u32, 160u32), 1.5f64),
+        ("gb", (160, 144), 160.0 / 144.0),
+        ("snes", (256, 224), 4.0 / 3.0),
+        ("nds", (256, 384), 256.0 / 384.0),
+        ("psx", (320, 240), 4.0 / 3.0),
+    ];
+    let screens = [
+        ("RG Rotate 720x720", (720i32, 720i32), (0, 0, 720, 720), (1440, 1440), false),
+        ("RG556 1920x1080", (1920, 1080), (0, 0, 1920, 1080), (1920, 1080), false),
+        ("Portrait 1080x2400 touch", (1080, 2400), (0, 48, 1080, 2304), (864, 1843), true),
+    ];
+    for (label, window, view, logical, touch) in screens {
+        for (system, native, aspect) in systems {
+            for frame in ["console", "picture-first"] {
+                for scaling in ["native", "aspect"] {
+                    let mut s = picture::Settings::load(&dir, system, std::path::Path::new("g.rom"), Default::default());
+                    s.set_values(&[("frame", frame.into()), ("scaling", scaling.into())]).unwrap();
+                    let style = s.frame_style(system).expect("V2 style");
+                    assert!(matches!(style, Style::V2(_)), "{label} {system} {frame}: expected Style::V2, got {style:?}");
+
+                    let space = s.place(window, view, logical, native, aspect, touch);
+                    assert!(space.game.w > 0 && space.game.h > 0, "{label} {system} {frame} {scaling}: empty game rect");
+                    assert!(
+                        space.game.x >= 0 && space.game.y >= 0 && space.game.x + space.game.w <= space.size.0 && space.game.y + space.game.h <= space.size.1,
+                        "{label} {system} {frame} {scaling}: game {:?} outside space {:?}",
+                        space.game, space.size
+                    );
+                    if !touch {
+                        // Controller mode MUST match Linux VideoSettings::picture_rect pixel for pixel!
+                        let linux = VideoSettings {
+                            scaling: crate::video::Scaling::parse(scaling),
+                            frame: FrameMode::parse(frame),
+                            ..Default::default()
+                        };
+                        let want = linux.picture_rect(system, window.0 as u32, window.1 as u32, native.0, native.1, aspect as f32);
+                        assert_eq!(
+                            (space.game.x as u32, space.game.y as u32, space.game.w as u32, space.game.h as u32),
+                            (want.x, want.y, want.w, want.h),
+                            "{label} {system} {frame} {scaling}: Android place() drifted from Linux picture_rect"
+                        );
+                    } else {
+                        // Portrait touch: game and frame room must stay clear of the touch pad at the bottom.
+                        let room_h = (logical.1 - 510).max(logical.1 / 2);
+                        assert!(
+                            space.game.y + space.game.h <= room_h,
+                            "{label} {system} {frame} {scaling}: game {:?} enters touch pad below {room_h}",
+                            space.game
+                        );
+                    }
+
+                    let pad = if touch { (0, (logical.1 - 510).max(logical.1 / 2)) } else { (0, space.size.1) };
+                    let room = picture::Settings::frame_room(space.size, touch, space.game, pad);
+                    let plan = s.frame_plan(system, space.size, space.view, room, space.game, native.0);
+                    let plan = plan.unwrap_or_else(|| panic!("{label} {system} {frame} {scaling}: missing frame_plan"));
+                    assert_eq!(plan.style, style);
+                    assert!(plan.hole.x + plan.hole.w <= plan.room.2 && plan.hole.y + plan.hole.h <= plan.room.3);
+                    // Verify real CPU frame generation succeeds and leaves the picture hole clear (excluding DS hinge inlay).
+                    if scaling == "native" {
+                        let b = bezel::generate(plan.style, plan.room.2, plan.room.3, plan.hole, plan.px)
+                            .unwrap_or_else(|| panic!("{label} {system} {frame}: bezel::generate returned None"));
+                        assert_eq!((b.w, b.h), (plan.room.2, plan.room.3));
+                        for by in [plan.hole.y, plan.hole.y + plan.hole.h - 1] {
+                            for bx in [plan.hole.x, plan.hole.x + plan.hole.w - 1] {
+                                if b.inlay.is_some_and(|r| bx >= r.x && bx < r.x + r.w && by >= r.y && by < r.y + r.h) {
+                                    continue;
+                                }
+                                let a = b.rgba[((by * b.w + bx) * 4 + 3) as usize];
+                                assert_eq!(a, 0, "{label} {system} {frame}: frame covers game corner ({bx},{by})");
+                            }
+                        }
+                    }
+                }
+            }
+            // Fullscreen in controller mode fills the whole window and plans no frame.
+            if !touch {
+                let mut s = picture::Settings::load(&dir, system, std::path::Path::new("g.rom"), Default::default());
+                s.set_values(&[("frame", "console".into()), ("scaling", "fullscreen".into())]).unwrap();
+                let space = s.place(window, view, logical, native, aspect, false);
+                assert_eq!((space.game.x, space.game.y, space.game.w, space.game.h), (0, 0, window.0, window.1));
+                let room = picture::Settings::frame_room(space.size, false, space.game, (0, space.size.1));
+                assert!(s.frame_plan(system, space.size, space.view, room, space.game, native.0).is_none());
+            }
+        }
+    }
+
+    // 3. Headless GLES live preview check: render_preview paints visible Console and Picture first frames around the game!
+    if let Some((mut gfx, context, _fbo)) = compositor() {
+        gfx.frame_in_background(false);
+        let game_img = Image { w: 240, h: 160, px: vec![0x20_c0_40; 240 * 160] };
+        let window = (360i32, 360i32);
+        let view = (0, 0, 360, 360);
+        for frame in ["console", "picture-first"] {
+            let mut s = picture::Settings::load(&dir, "gba", std::path::Path::new("a.gba"), Default::default());
+            s.set_values(&[("frame", frame.into()), ("scaling", "aspect".into())]).unwrap();
+            let space = s.place(window, view, window, (240, 160), 1.5, false);
+            let room = picture::Settings::frame_room(space.size, false, space.game, (0, space.size.1));
+            let plan = s.frame_plan("gba", space.size, space.view, room, space.game, 240).unwrap();
+            let (rgba, drawn) = gfx
+                .render_preview(window, view, (&game_img, space.game), Some(&plan), (space.size, space.view))
+                .expect("offscreen preview");
+            assert!(drawn, "{frame}: synchronous frame must report drawn=true");
+            // Top border pixel outside the game hole must show non-black Console/Picture-first frame artwork.
+            let border_lit = (0..space.game.y.max(0) as usize).any(|y| {
+                (0..360usize).any(|x| {
+                    let i = (y * 360 + x) * 4;
+                    rgba[i] > 10 || rgba[i + 1] > 10 || rgba[i + 2] > 10
+                })
+            });
+            assert!(border_lit, "{frame}: Picture page live preview drew no visible frame pixels around the game");
+        }
+        drop(gfx);
+        drop(context);
+    }
+}

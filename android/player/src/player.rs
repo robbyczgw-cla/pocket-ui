@@ -2839,7 +2839,6 @@ impl Player {
         let size = play_cards::text_size(self.text_size, font_scale);
         pocket_ui::type_scale::set(size);
         let [left, top, right, bottom] = insets;
-        self.density = density;
         let inset = (left, bottom, (w - left - right).max(1), (h - top - bottom).max(1));
         self.game_view = inset;
         // The handhelds' pause menu fills the panel as Linux's does (its own 30 px margins), not the safe insets Android
@@ -2849,9 +2848,11 @@ impl Player {
         let (view, menu_top) = pocket_ui::scaled_layout::menu_view((w, h), hole);
         let view = if menu { view } else { inset };
         self.top = if menu { menu_top } else { top };
-        if self.view != view {
+        if self.view != view || (self.density - density).abs() > 0.001 {
             log::info!("player viewport: physical={w}x{h} insets={insets:?} hole={hole:?} density={density} menu={menu}");
+            pocket_ui::type_scale::refresh_android_display(|| pocket_ui::platform::android::string("displayDensity"));
         }
+        self.density = density;
         self.view = view;
         self.window = (w.max(0) as u32, h.max(0) as u32);
         // The handhelds' pause menu is laid out as Linux lays it out on this screen (`scaled_layout::logical_size`: the Mini
@@ -2862,6 +2863,10 @@ impl Player {
         } else {
             pocket_ui::scaled_layout::mobile_size((self.view.2 as u32, self.view.3 as u32), density)
         };
+        // Tell Departure Mono and type_scale the exact canvas-to-panel step (e.g. 2 on a 720x720 RG Rotate laid out at
+        // 1440x1440), as Linux's ScaledFrame does before every paint: without this, step stays 1 and Departure Mono
+        // rasterizes odd-width strokes that break on small panels.
+        pocket_ui::scaled_layout::set_step(self.logical, (self.view.2.max(1) as u32, self.view.3.max(1) as u32));
         // Overlay pixels per dp: the touch controls are sized in dp (at least 56 dp a button).
         self.dp = self.logical.0 as f32 / (self.view.2.max(1) as f32 / density.max(0.5));
         // The compositor can run below the core rate (notably SwiftShader on high-DPI phones).
@@ -3415,7 +3420,12 @@ impl Player {
         }
         self.overlay_empty = false;
         let held_label = self.held.held().map(|b| self.control_label(b as u16).to_string());
-        self.pixels.resize((w * h) as usize, 0);
+        // Exact 2:1 small panels (720x720 RG Rotate, 640x480, 720x480): paint the handheld pause menu natively into
+        // the physical panel buffer (`Canvas::screen(..., 2)`), just like Linux's `ScaledFrame` `Paint::Native`. That
+        // produces exact 1:1 physical pixels for Departure Mono and crisp 2:1 box-filtered Barlow with 4x less upload.
+        let native_2x = list.is_some() && self.view.2 > 0 && self.view.3 > 0 && (w, h) == (self.view.2 * 2, self.view.3 * 2);
+        let tex_size = if native_2x { (self.view.2, self.view.3) } else { (w, h) };
+        self.pixels.resize((tex_size.0 * tex_size.1) as usize, 0);
         let rows = self.rows();
         let display_options = self.display_options();
         // Hardcore greys Load and Earlier in the sheet (read before the canvas holds the pixels).
@@ -3423,10 +3433,14 @@ impl Player {
         let selected_place_name = self.place_name();
         // Load on From the start rings no slot (Linux's `on_slot`); Save keeps its ring meanwhile.
         let at_start = self.at_start() && self.list_rows().get(self.list_sel).map(|r| r.item) == Some(pause_list::Item::Load);
-        let mut c = Canvas::new(&mut self.pixels, w as u32, h as u32);
+        let mut c = if native_2x {
+            Canvas::screen(&mut self.pixels, (tex_size.0 as u32, tex_size.1 as u32), 2)
+        } else {
+            Canvas::new(&mut self.pixels, w as u32, h as u32)
+        };
         c.clear(0);
         // Paused backgrounds are painted only when the menu changes; active frames are scaled by GLES.
-        if self.paused {
+        if self.paused && list.is_none() {
             // In the overlay's pixels (`game_area`), where the picture stands behind the sheet.
             if let Some((image, rect)) = self.frame.as_deref().zip(self.game_area) {
                 c.blit_scaled(image, rect.x, rect.y, rect.w, rect.h);
@@ -3476,6 +3490,7 @@ impl Player {
                 }
             }
         }
+        let list_dark = list.is_some() && !pal().is_light();
         if let Some(list) = list {
             // The handhelds' menu over the paused game, darkened as Linux's (`paint_game_behind`, 225). The game where the
             // screen showed it, in the menu's own pixels (`game_area`): the menu is laid out larger than the window on
@@ -3483,10 +3498,12 @@ impl Player {
             // the screen in the top left corner behind Options (01.12.2026).
             // Not behind the Picture page's preview, which is the game's picture there (Linux's `picture_preview_shown`):
             // beside it the paused game read as a second picture (RG Rotate 05.12.2026, 720x720).
-            c.clear(pal().void);
+            let behind = if list_dark { palette::VOID } else { pal().void };
+            c.clear(behind);
             if let Some((image, rect)) = self.frame.as_deref().zip(game_area).filter(|_| picture_page.is_none()) {
                 c.blit_scaled(image, rect.x, rect.y, rect.w, rect.h);
-                c.shade_rect(0, 0, w, h, pal().void, 225);
+                // Dark palettes fade toward pure black (`VOID`), matching Linux's `paint_game_behind(c, VOID, 225)`.
+                c.shade_rect(0, 0, w, h, behind, pocket_ui::eject::PAUSE_FADE);
             }
             self.hits.clear();
             self.pad_places.clear();
@@ -3632,14 +3649,14 @@ impl Player {
             paint_level_bar(&mut c, &mut self.text, bar);
         }
         self.core.frontend_current();
-        self.gfx.backdrop = if self.paused { pal().void } else { 0 };
+        self.gfx.backdrop = if self.paused { if list_dark { palette::VOID } else { pal().void } } else { 0 };
         let hw = self.core.hw.as_ref().filter(|_| sample);
         let same_layout = layout_before == (self.controls.clone(), self.dpad, self.menu_button);
         let upload = match band_only {
             Some((y0, y1)) if !self.paused && same_layout => player_graphics::Upload::Rows(y0, y1),
             _ => player_graphics::Upload::All,
         };
-        self.gfx.present_frame(&self.pixels, (w, h), self.view, game, upload, &crt, frame_plan.as_ref(), (pic_size, pic_view));
+        self.gfx.present_frame(&self.pixels, tex_size, self.view, game, upload, &crt, frame_plan.as_ref(), (pic_size, pic_view));
         if let Some(hw) = hw { hw.after_sampling(); }
         self.overlay_size = if self.paused { None } else { Some(self.logical) };
     }
@@ -3695,13 +3712,25 @@ fn paint_level_bar(c: &mut Canvas, text: &mut Text, bar: &pocket_ui::osd::Data) 
     pocket_ui::osd::paint(&mut Canvas::new(&mut px, W as u32, H as u32), text, 0, 0, bar, NOTE_PILL);
     let (x, y) = (((w - W) / 2).max(0), TOP);
     let alpha = ((NOTE_ALPHA * 255.0) as u32) << 24;
-    let pixels = c.pixels_mut();
-    for row in 0..H {
-        for col in 0..W {
-            let p = px[(row * W + col) as usize];
-            let (sx, sy) = (x + col, y + row);
-            if p != NOTE_KEY && (0..w).contains(&sx) && (0..h).contains(&sy) {
-                pixels[(sy * w + sx) as usize] = alpha | (p & 0xff_ffff);
+    if c.n() == 1 {
+        let pixels = c.pixels_mut();
+        for row in 0..H {
+            for col in 0..W {
+                let p = px[(row * W + col) as usize];
+                let (sx, sy) = (x + col, y + row);
+                if p != NOTE_KEY && (0..w).contains(&sx) && (0..h).contains(&sy) {
+                    pixels[(sy * w + sx) as usize] = alpha | (p & 0xff_ffff);
+                }
+            }
+        }
+    } else {
+        let a = (NOTE_ALPHA * 255.0) as u8;
+        for row in 0..H {
+            for col in 0..W {
+                let p = px[(row * W + col) as usize];
+                if p != NOTE_KEY {
+                    c.blend(x + col, y + row, p, a);
+                }
             }
         }
     }
@@ -4182,6 +4211,7 @@ pub extern "system" fn Java_xyz_pocketui_app_PlayerActivity_nativeCreate<'local>
         pocket_ui::i18n::set(language);
         let font_scale = pocket_ui::platform::android::string("fontScale").parse::<f32>().unwrap_or(1.0);
         pocket_ui::type_scale::set_system_scale(font_scale);
+        pocket_ui::type_scale::refresh_android_display(|| pocket_ui::platform::android::string("displayDensity"));
         let text_size = prefs["text_size"].as_str().unwrap_or("normal");
         // Two sizes since 05.12.2026: a saved "medium" is Large, as in the launcher's settings; a system font between is the
         // system scale's own (`set_system_scale`).
@@ -4200,6 +4230,7 @@ pub extern "system" fn Java_xyz_pocketui_app_PlayerActivity_nativeCreate<'local>
         pocket_ui::palette::set_colours(pref!(pocket_ui::palette::Colours, "colours"));
         pocket_ui::font_style::set(pref!(pocket_ui::font_style::FontStyle, "font"));
         pocket_ui::retro::set_colours(pref!(pocket_ui::retro::Colours, "retro_colours"));
+        pocket_ui::font_style::set_retro_letters(pref!(pocket_ui::font_style::RetroLetters, "retro_letters"));
         pocket_ui::button_prompts::set(pref!(pocket_ui::button_prompts::PromptStyle, "prompts"));
         pocket_ui::motion::set_level(pref!(pocket_ui::motion::Motion, "motion"));
         pocket_ui::motion::set_cozy(prefs["cozy"].as_bool().unwrap_or(true));

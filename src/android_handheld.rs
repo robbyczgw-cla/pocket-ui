@@ -439,7 +439,7 @@ pub fn launch_settings(launcher: &str, view: &serde_json::Value, picture: Option
 /// The handheld view's settings (`settings.json`) that the player shows too: its language, the look of its menus, Console
 /// boot screen (`boot_screen`), Mono audio (`mono_audio`), and where the pads' A sits in games (`game_buttons`). The
 /// same names and shapes as the Mobile view's file (`Preferences`), so a value copies as it is.
-const VIEW_KEYS: [&str; 12] = ["language", "text_size", "colours", "font", "retro_colours", "prompts", "motion", "extras", "gba_model", "boot_screen", "mono_audio", "game_buttons"];
+const VIEW_KEYS: [&str; 13] = ["language", "text_size", "colours", "font", "retro_colours", "retro_letters", "prompts", "motion", "extras", "gba_model", "boot_screen", "mono_audio", "game_buttons"];
 
 /// A game's settings for the player (`launch_settings`): their effective values (`options::GameSettings::effective`) and
 /// the folder and ROM whose `game_settings` files hold them.

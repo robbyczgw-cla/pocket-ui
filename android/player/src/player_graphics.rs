@@ -37,6 +37,8 @@ pub(super) struct Graphics {
     texture: glow::Texture,
     vao: glow::VertexArray,
     size: (i32, i32),
+    /// Current `TEXTURE_MIN_FILTER`/`TEXTURE_MAG_FILTER` on `self.texture` (`overlay_filter`).
+    overlay_filter: u32,
     /// Double-buffered game textures so uploading a fresh frame never stalls Mali on the previous frame's sample.
     game_textures: [glow::Texture; 2],
     game_sizes: [(i32, i32, u32); 2],
@@ -154,6 +156,7 @@ impl Graphics {
                 texture,
                 vao,
                 size: (0, 0),
+                overlay_filter: glow::NEAREST,
                 game_textures,
                 game_sizes: [(0, 0, u32::MAX); 2],
                 game_slot: 0,
@@ -352,6 +355,12 @@ impl Graphics {
             gl.bind_vertex_array(Some(self.vao));
             gl.active_texture(glow::TEXTURE0);
             gl.bind_texture(glow::TEXTURE_2D, Some(self.texture));
+            let filter = overlay_filter(size, (view.2, view.3));
+            if self.overlay_filter != filter {
+                gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MIN_FILTER, filter as i32);
+                gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAG_FILTER, filter as i32);
+                self.overlay_filter = filter;
+            }
             match upload {
                 Upload::Rows(y0, y1) if self.size == size && 0 <= y0 && y0 < y1 && y1 <= size.1 => {
                     // Only the band of rows the pressed touch controls changed (`Player::pad_changed`).
@@ -592,4 +601,15 @@ pub(super) enum Upload {
     All,
     /// Rows `y0..y1` (pressed touch controls changed, nothing else).
     Rows(i32, i32),
+}
+
+/// Texture filter for the overlay texture (`size`) drawn into `view_size`: downscaling (e.g. a 1440x1440 menu on a
+/// 720x720 panel) with `GL_NEAREST` drops every second row and column and breaks 1-px strokes, so downscaling uses
+/// `GL_LINEAR`. Exact 1:1 and tall-screen upscales (QHD+ phones from 1080 lines) keep `GL_NEAREST` so pixel fonts stay sharp.
+pub(super) fn overlay_filter(size: (i32, i32), view_size: (i32, i32)) -> u32 {
+    if size.0 > view_size.0 || size.1 > view_size.1 {
+        glow::LINEAR
+    } else {
+        glow::NEAREST
+    }
 }
